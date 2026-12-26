@@ -13,6 +13,7 @@
 //! storage; loading it likewise grants no registration or device authority.
 
 pub mod admin;
+pub mod consent;
 pub mod credential;
 pub mod github;
 pub mod handshake;
@@ -45,6 +46,20 @@ pub struct DeviceSummary {
     pub project: String,
     pub expires_at: u64,
     pub revoked: bool,
+}
+
+fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
+    authority
+        .devices()
+        .into_iter()
+        .map(|device| DeviceSummary {
+            device_id: device.id().to_owned(),
+            name: device.name().to_owned(),
+            project: device.project().to_owned(),
+            expires_at: device.expires_at(),
+            revoked: device.is_revoked(),
+        })
+        .collect()
 }
 
 /// One PC runtime's shared authority. Starts disabled and deliberately cannot
@@ -125,17 +140,28 @@ impl MobileHost {
             .authorization
             .read()
             .map_err(|_| AuthorizationError::Unavailable)?;
-        Ok(authority
-            .devices()
-            .into_iter()
-            .map(|device| DeviceSummary {
-                device_id: device.id().to_owned(),
-                name: device.name().to_owned(),
-                project: device.project().to_owned(),
-                expires_at: device.expires_at(),
-                revoked: device.is_revoked(),
-            })
-            .collect())
+        Ok(summaries(&authority))
+    }
+
+    /// The phones and their mailboxes while phone connections are off. `None`
+    /// when they were never on, or their files are not to be had now.
+    fn link_while_off(
+        &mut self,
+        home: &std::path::Path,
+        setup: impl FnOnce() -> Option<link::LinkSetup>,
+    ) -> Option<Arc<link::Link>> {
+        if self.link.is_some() || self.device_store.is_some() || self.has_registration() {
+            return None;
+        }
+        if let Some(link) = self.closing.upgrade() {
+            return Some(link);
+        }
+        let opened = link::was_used(home)
+            .then(setup)
+            .flatten()
+            .and_then(|setup| link::Link::open(home, setup).ok())?;
+        self.closing = Arc::downgrade(&opened.link);
+        Some(opened.link)
     }
 
     /// Trusted PC only. Keep the revocation even if the private store fails.
@@ -204,9 +230,28 @@ impl MobileHost {
         Ok(())
     }
 
+    /// The person's answer in this PC's own window for one waiting phone.
+    /// Without an answer the phone keeps waiting.
+    pub fn answer_phone(&self, request_id: &str, answer: Result<bool, String>, now: u64) {
+        let Some(link) = &self.link else { return };
+        let problem = match answer {
+            Ok(true) => match self.approve_phone(request_id, now) {
+                Ok(_) => return,
+                Err(error) => error.to_string(),
+            },
+            Ok(false) => {
+                link.desk().refuse(request_id);
+                return;
+            }
+            Err(problem) => problem,
+        };
+        link.desk().ask_again(request_id, problem.clone());
+        link.note_failure(problem);
+    }
+
     /// Trusted PC only: approve the waiting phone. Success means that the
     /// device is saved; only then does the phone learn of it.
-    pub fn approve_phone(&self, request_id: &str, now: u64) -> Result<String, link::LinkError> {
+    fn approve_phone(&self, request_id: &str, now: u64) -> Result<String, link::LinkError> {
         let link = self.link.as_ref().ok_or(link::LinkError::NotEnabled)?;
         let store = self
             .device_store

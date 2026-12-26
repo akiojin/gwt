@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
@@ -137,7 +138,7 @@ function TaskRow({ task, onFollow }) {
   return (
     <li>
       <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`} onClick={event => onFollow(task, event)}>
-        <span className="side-row__icon side-row__icon--small" aria-hidden="true">{task.initial}</span>
+        <ProjectIcon project={task} small />
         <span className="task-mark__label">{task.project}</span>
         <span className="side-row__name">{task.title}</span>
         <TaskMark state={task.state} label={task.stateLabel} />
@@ -150,7 +151,7 @@ function ProjectRow({ project, onFollow, ...link }) {
   return (
     <a className="side-row" href={project.url} title={project.name} {...link}
       aria-current={project.current ? "page" : undefined} onClick={event => onFollow(project, event)}>
-      <span className="side-row__icon" aria-hidden="true">{project.initial}</span>
+      <ProjectIcon project={project} />
       <span className="side-row__name">{project.name}</span>
       <TaskMark state={project.mark} label={project.note} />
       <Badge project={project} />
@@ -371,13 +372,27 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
   );
 }
 
+const selectShowNavigation = state => state.showNavigation;
+
+// Brings back a navigation that was hidden to give the page its width.
+function ShowNavigation({ store, onToggleNavigation }) {
+  const copy = useStoreSelector(store, selectShowNavigation);
+  return copy ? (
+    <button type="button" className="app-head__item app-head__show" data-show-navigation title={copy.title} aria-label={copy.label} onClick={onToggleNavigation}>
+      <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v14H4z" /><path d="M9 5v14" /></svg>
+    </button>
+  ) : null;
+}
+
 // The project of a project page, with its state as a shape and a word, not
 // colour alone.
-export function AppHeaderContext({ store, side, onChoose, onFollow }) {
+export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = useStoreSelector(store, selectProject);
   const label = useStoreSelector(store, selectSwitchLabel);
+  const show = <ShowNavigation store={store} onToggleNavigation={onToggleNavigation} />;
   return project ? (
     <>
+      {show}
       <ProjectSwitch name={project.name} label={label} side={side} onChoose={onChoose} onFollow={onFollow} />
       <span className="app-head__project">
         <span className="app-head__project-name" title={project.name}>{project.name}</span>
@@ -386,16 +401,16 @@ export function AppHeaderContext({ store, side, onChoose, onFollow }) {
         ) : null}
       </span>
     </>
-  ) : null;
+  ) : show;
 }
 
 // The whole header, for pages that do not ship its skeleton in their HTML.
-export function AppHeader({ store, side, onChoose, onFollow }) {
+export function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const brand = useStoreSelector(store, selectBrand);
   return (
     <header className="app-head">
       <span className="app-head__brand">{brand}</span>
-      <AppHeaderContext store={store} side={side} onChoose={onChoose} onFollow={onFollow} />
+      <AppHeaderContext store={store} side={side} onChoose={onChoose} onFollow={onFollow} onToggleNavigation={onToggleNavigation} />
       <div className="app-head__row">
         <AppHeaderNav store={store} onChoose={onChoose} />
       </div>

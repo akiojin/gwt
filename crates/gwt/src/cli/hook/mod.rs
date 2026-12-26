@@ -24,6 +24,7 @@ pub mod block_git_branch_ops;
 pub mod block_git_dir_override;
 pub mod board_reminder;
 pub(crate) mod branch_freshness;
+mod commit_area_guard;
 mod context;
 pub mod coordination_event;
 pub mod diagnostics;

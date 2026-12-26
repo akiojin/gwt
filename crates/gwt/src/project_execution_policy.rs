@@ -200,8 +200,23 @@ pub fn write_observation(repo: &Path, observation: &RuntimeObservation) -> io::R
     result
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread looked at whether a Project is open.
+    pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Show `repo` as open in this process.
+#[cfg(test)]
+pub(crate) fn open_for_test(repo: &Path) {
+    write_observation(repo, &tests::accepted_observation(repo)).unwrap();
+    assert_eq!(actual_open(repo), Ok(true));
+}
+
 /// A dead or reused GUI process cannot leave behind an actual-open grant.
 pub fn observation(repo: &Path) -> Result<Option<RuntimeObservation>, String> {
+    #[cfg(test)]
+    LOOKS.set(LOOKS.get() + 1);
     if !observation_path(repo)
         .try_exists()
         .map_err(|error| error.to_string())?
@@ -974,7 +989,7 @@ mod tests {
         assert_eq!(status.effective_state, "stopping");
         assert_eq!(status.operation_outcome.unwrap().choice, Choice::Continue);
     }
-    fn accepted_observation(repo: &Path) -> RuntimeObservation {
+    pub(super) fn accepted_observation(repo: &Path) -> RuntimeObservation {
         let receipt = ActualViewReceipt {
             receipt_id: uuid::Uuid::new_v4().to_string(),
             accepted_at: gwt_core::timestamp::UtcTimestamp::now(),

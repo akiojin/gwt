@@ -221,6 +221,45 @@ test.describe("Machine settings", () => {
     }
   });
 
+  // Issue #6476: the phone connection, turned off with a phone still allowed,
+  // and while a new phone is being allowed.
+  test("the phone connection fits every width", async ({ page }, info) => {
+    const settings = page.locator(".settings-root"), phone = settings.locator(".phone-connection");
+    const inAMinute = Math.floor(Date.now() / 1000) + 240;
+    const base = {
+      available: true, enabled: true, page: "https://phone.example", pairing: { stage: "none" } as object,
+      devices: [{ device_id: "d1", name: "A phone with a rather long name", project: "p", expires_at: 1893456000, revoked: false }],
+      link: { repository: "octo/gwt-mobile-link", github_problem: null, revocations_left: 0, last_failure: null },
+    };
+    const waiting = { stage: "waiting", request_id: "r1", name: "Pixel", check_code: "012345", expires_at: inAMinute };
+    const states = {
+      off: { ...base, enabled: false, link: { ...base.link, revocations_left: 1 } },
+      waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
+      window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
+      problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+    };
+    let view: object = states.off;
+    await page.route("**/internal/mobile/panel", route => route.fulfill({ json: view }));
+    for (const [name, state] of Object.entries(states)) {
+      view = state;
+      await page.reload();
+      for (const [width, height] of WIDTHS) {
+        await page.setViewportSize({ width, height });
+        await openSettingsTab(settings, "system");
+        await expect(phone.getByText("Allowed phones (1)")).toBeVisible();
+        if (name === "off") await expect(phone.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
+        else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
+        await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);
+        expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+          `${name} does not scroll sideways at ${width}px`).toBe(true);
+        await phone.scrollIntoViewIfNeeded();
+        const shot = info.outputPath(`phone-connection-${name}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`phone-connection-${name}-${width}`, { path: shot, contentType: "image/png" });
+      }
+    }
+  });
+
   // FR-038, AC-028 and AC-029.
   test("the settings of this computer and of the project are two screens", async ({ page }, info) => {
     const settings = page.locator(".settings-root"), scope = settings.locator(".settings-scope");
@@ -246,6 +285,42 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-of-this-computer.png") });
     await settings.locator('[data-settings-panel="general"]').getByRole("button", { name: "Project settings", exact: true }).click();
     await marked("project-settings");
+  });
+
+  // FR-042 and project-per-browser-tab FR-045.
+  test("the mark of a project is chosen in its settings and follows everywhere", async ({ page }, info) => {
+    const key = await page.evaluate(() => location.pathname.split("/").filter(Boolean).at(-1)!);
+    const list = (mark?: string) => page.evaluate(({ key, mark }) => (window as any).__settingsEmit({ kind: "side_list", full: true, removed: [],
+      projects: [["0", "game-server"], [key, "gwt", mark], ["2", "game-tools"], ["3", "browser-terminal"]].map(([id, title, mark]) => ({
+        project_key: String(id).padStart(16, "0"), title, mark, running: 0, error: false, disconnected: false })),
+      tasks: [{ id: "t1", project_key: key, title: "Keep the relay open", state: "running", issue_number: 7, window_id: null, started_at_ms: 1 }],
+    }), { key, mark });
+    await list();
+    const icons = page.locator("[data-side-projects] .side-row__icon");
+    await expect(icons).toHaveText(["GS", "GW", "GT", "B"]);
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const row = page.locator("[data-settings-mark]"), field = row.getByLabel("Up to two letters, or one emoji", { exact: true });
+    await row.getByRole("button", { name: "Change", exact: true }).click();
+    await expect(field).toBeFocused();
+    await field.fill("gs");
+    await expect(row.getByRole("alert")).toHaveText("game-server has this mark now.");
+    await expect(row.getByRole("button", { name: "Use this mark", exact: true })).toBeDisabled();
+    await field.fill("x");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await row.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-mark-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await field.press("Enter");
+    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: "X" }]);
+    await page.evaluate(() => (window as any).__settingsEmit({ kind: "project_mark" }));
+    await list("X");
+    await expect(field).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Change", exact: true })).toBeFocused();
+    await expect(icons).toHaveText(["GS", "X", "GT", "B"]);
+    await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
   });
 
   // settings-and-profiles FR-039, FR-040.

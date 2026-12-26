@@ -85,6 +85,10 @@ export function createUpdateCtaController({
   // Called when the backend staged, put off or discarded a release, so an
   // open updates screen can read the staged release again.
   onStagedChange = () => {},
+  // The task in one window of any open project, as the navigation lists it.
+  findTask = () => null,
+  // Opens what an update waits for.
+  openTask = () => {},
   // Injectable clock for the drain and auto-apply countdown.
   now = () => Date.now(),
   scheduleFrame,
@@ -194,7 +198,10 @@ export function createUpdateCtaController({
       noAsset,
       autoUpdate: settings ? Boolean(settings.auto_apply_updates_effective) : null,
       staged: settings?.staged_update || null,
+      nightOnly: settings?.update_hours === "night",
+      history: settings?.history || [],
       waiting: phase === "draining" ? waitingForText() : "",
+      waitingFor: phase === "draining" ? drainBlockers.map(waitingRow).filter(Boolean) : [],
       remainingSeconds: null,
       cancelling: false,
       ...patch,
@@ -438,6 +445,23 @@ export function createUpdateCtaController({
       default:
         return null;
     }
+  }
+
+  // One row of what the drain waits for. Only a task that has a place to open
+  // can be pressed.
+  function waitingRow(blocker) {
+    const label = describeBlocker(blocker);
+    if (!label) return null;
+    if (blocker.kind === "pending_acquire_claim") {
+      return { key: `claim:${blocker.issue_number}`, title: `Task #${blocker.issue_number}`, state: "Starting", task: { issue: blocker.issue_number } };
+    }
+    if (blocker.kind !== "active_pane") return { key: `${blocker.kind}:${label}`, title: label, state: "", task: null };
+    const task = findTask(blocker.window_id);
+    return {
+      key: blocker.window_id, project: task?.project || "", title: task?.title || blocker.label,
+      state: blocker.state === "starting" ? "Starting" : "Running",
+      task: task ? { windowId: task.windowId, issue: task.issue, projectKey: task.projectKey, url: task.url } : null,
+    };
   }
 
   function waitingForText() {
@@ -913,6 +937,7 @@ export function createUpdateCtaController({
       discardStaged: onDiscardStaged,
       skipScheduled: () => cancelScheduled?.(),
       stopWaiting: onStopWaiting,
+      openWaiting: openTask,
       openLog: () => openUpdateLog(lastError?.logPath),
       setAutoUpdate,
       refresh: readUpdateSettings,

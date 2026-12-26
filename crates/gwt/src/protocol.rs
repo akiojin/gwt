@@ -858,6 +858,15 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// SPEC gui/theme-management FR-025: add a task with what is wanted and
+    /// its theme. `queue` puts it into this terminal's queue as well.
+    AddTask {
+        request_id: u64,
+        #[serde(flatten)]
+        task: crate::task_registration::NewTask,
+        #[serde(default)]
+        queue: bool,
+    },
     /// The tasks of this project that finished and how work ended, for the
     /// Tasks screen (issue-window-sole-work-surface FR-065, FR-066).
     LoadFinishedWork {
@@ -1461,6 +1470,16 @@ pub enum FrontendEvent {
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
+    },
+    /// When gwt may update by itself. Answered like the preference above.
+    SetUpdateHours {
+        hours: crate::update_settings::UpdateHours,
+    },
+    /// The mark of this project in the navigation; none goes back to the one
+    /// from its name. Answered by [`BackendEvent::ProjectMark`].
+    SetProjectMark {
+        #[serde(default)]
+        mark: Option<String>,
     },
     /// Read the current project's complete saved launch profile pool.
     #[serde(rename = "get_issue_monitor_profiles")]
@@ -2271,6 +2290,9 @@ pub struct ProjectOwnerHealthView {
 pub struct SideProjectView {
     pub project_key: String,
     pub title: String,
+    /// The mark a person chose; none is made from the title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
     /// A task of it failed.
@@ -2542,6 +2564,9 @@ pub struct AppStateView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkAgentView {
+    /// What a blocked agent waits for, as its last `blocked` post says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
@@ -3649,6 +3674,12 @@ pub enum BackendEvent {
         /// The PM of the whole computer; unset while there is none.
         pm: Option<SidePmState>,
     },
+    /// Whether the mark of a project was saved. The mark itself comes with the
+    /// list above, to every page.
+    ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The notices of the open projects and of this machine, for every page:
     /// everything once, then only what changed (notification-toast-center
     /// FR-034). The newest `latest_at` comes first.
@@ -4042,6 +4073,15 @@ pub enum BackendEvent {
     ThemeError {
         request_id: u64,
         message: String,
+    },
+    /// Client-scoped reply to [`FrontendEvent::AddTask`]: the task, or why
+    /// none was added.
+    TaskAdded {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<Box<crate::task_registration::AddedTask>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// Client-scoped reply to [`FrontendEvent::LoadFinishedWork`]. `error` says
     /// why nothing could be read.
@@ -4850,6 +4890,8 @@ pub enum BackendEvent {
         /// What to know about that folder, when it can cause trouble later.
         #[serde(skip_serializing_if = "Option::is_none")]
         projects_folder_note: Option<String>,
+        /// What gwt shows when it is opened.
+        open_screen: gwt_config::OpenScreen,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,
@@ -5990,6 +6032,7 @@ impl BackendEvent {
             BackendEvent::SchedulerStatus { .. } => "issue_monitor_status",
             BackendEvent::SchedulerProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
+            BackendEvent::TaskAdded { .. } => "task_added",
             BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
@@ -6110,6 +6153,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -7879,6 +7923,7 @@ mod tests {
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
                 }],
                 agents: vec![super::ActiveWorkAgentView {
+                    stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
                     agent_id: "codex".to_string(),

@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gwt_config::{PerfConfig, Settings, WorktreeCleanupMode};
+use gwt_config::{OpenScreen, PerfConfig, Settings, WorktreeCleanupMode};
 use serde::{Deserialize, Serialize};
 
 use crate::{agent_names::TraitSpeed, protocol::BackendEvent};
@@ -39,6 +39,9 @@ pub struct MachineSettingsChange {
     /// Where new projects are put, or an empty string for Automatic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects_folder: Option<String>,
+    /// What gwt shows when it is opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_screen: Option<OpenScreen>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +241,18 @@ fn folder_note(folder: &Path, home: Option<&Path>) -> Option<String> {
         })
 }
 
+/// The address that opening gwt shows, from the address of its Home. Read when
+/// gwt is opened, so an unreadable config opens Home.
+///
+/// Only the browser knows its last screen, so Home gets the question.
+pub fn open_url(config: &Path, home_url: &str) -> String {
+    let last = load(config).is_ok_and(|settings| settings.open_screen == OpenScreen::Last);
+    if !last {
+        return home_url.to_string();
+    }
+    format!("{}/?view=last", home_url.trim_end_matches('/'))
+}
+
 fn load(path: &Path) -> Result<Settings, MachineSettingsError> {
     if !path.exists() {
         return Ok(Settings::default());
@@ -291,6 +306,9 @@ pub fn apply_change(
         }
         if let Some(folder) = folder {
             settings.projects_folder = folder;
+        }
+        if let Some(screen) = change.open_screen {
+            settings.open_screen = screen;
         }
         if let Some(enabled) = change.measurement_enabled {
             settings.perf.enabled = enabled;
@@ -382,6 +400,7 @@ fn snapshot(
             .as_deref()
             .and_then(|folder| folder_note(folder, home.as_deref())),
         projects_folder: folder.map(|folder| folder.display().to_string()),
+        open_screen: settings.open_screen,
         terminal_shell: settings.terminal.shell,
         terminal_shells: shells,
         measurement_enabled: settings.perf.enabled,
@@ -531,6 +550,31 @@ mod tests {
             saved.worktree_cleanup.mode_for(Some("owner/kept")),
             WorktreeCleanupMode::Off
         );
+    }
+
+    #[test]
+    fn gwt_opens_on_home_until_the_last_screen_is_chosen() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.toml");
+        let url = || open_url(&config, "http://127.0.0.1:4000/");
+        assert_eq!(url(), "http://127.0.0.1:4000/");
+        let choose = |screen| {
+            apply_change(
+                &config,
+                &MachineSettingsChange {
+                    open_screen: Some(screen),
+                    ..Default::default()
+                },
+                &shells(),
+            )
+            .unwrap()
+        };
+        choose(OpenScreen::Last);
+        assert_eq!(url(), "http://127.0.0.1:4000/?view=last");
+        choose(OpenScreen::Home);
+        assert_eq!(url(), "http://127.0.0.1:4000/");
+        std::fs::write(&config, "open_screen = [").unwrap();
+        assert_eq!(url(), "http://127.0.0.1:4000/");
     }
 
     #[test]

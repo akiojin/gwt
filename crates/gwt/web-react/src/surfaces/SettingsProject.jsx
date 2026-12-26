@@ -1,7 +1,9 @@
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { SettingsButton, SettingsCopy, SettingsLink, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { explainedProps } from "../components/explained.js";
+import { focusElement } from "../hosts/focus.js";
 import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { projectCapacityNote } from "./settings-texts.js";
@@ -10,6 +12,52 @@ const selectState = state => state;
 const NOTHING = {};
 const PROJECT = { key: "settings-project-autonomy",
   text: "Stop or start this project. Stopping halts new Issue assignments and the Project Manager patrol together; agents already working finish first." };
+
+const MARKS = ["🌱", "📦", "🧰", "🎮", "📚", "🧪", "🛒", "🗓️"];
+const selectProjects = state => state.projects;
+const markNote = project => project.ownIcon ? "You chose this mark."
+  : project.wideIcon ? "Another open project starts with the same letter, so this one has more than one."
+    : "The first letter of its name.";
+
+// FR-042: what stands for this project in the navigation of every page.
+function Mark({ side, store, actions }) {
+  const projects = useStoreSelector(side, selectProjects);
+  const { pending, error, saved } = useStoreSelector(store, selectState);
+  // `text` is what is being typed; the form leaves once the mark is saved.
+  const [form, setForm] = useState(null);
+  const field = useRef(null), change = useRef(null);
+  const open = form !== null && form.saved === saved, left = form !== null && !open;
+  useLayoutEffect(() => { if (open) focusElement(field.current); }, [open]);
+  useLayoutEffect(() => { if (left) { setForm(null); focusElement(change.current); } }, [left]);
+  const project = projects.find(project => project.current);
+  if (!project) return null;
+  const mark = open ? actions.cleanMark(form.text) : "";
+  const other = mark && projects.find(other => other !== project && other.icon === mark);
+  const choose = text => setForm({ text, saved });
+  return <div data-settings-mark="">
+    <h3 className="settings-card-title">Appearance</h3>
+    <div className="settings-card">
+      <SettingsRow title="Mark" help={markNote(project)} details={open ? <form className="settings-mark-form" onSubmit={event => {
+        event.preventDefault();
+        if (mark && !other) actions.setProjectMark(mark);
+      }}>
+        <div className="settings-mark-choices" role="group" aria-label="Choose a picture">
+          {MARKS.map(choice => <button key={choice} type="button" className="settings-mark-choice" aria-pressed={mark === choice} onClick={() => choose(choice)}>{choice}</button>)}
+        </div>
+        <label className="settings-inline-field">Up to two letters, or one emoji
+          <input ref={field} type="text" className="settings-input" autoComplete="off" maxLength={24} value={form.text} onChange={event => choose(event.target.value)} /></label>
+        <div className="settings-link-row">
+          <button type="submit" className="wizard-button" disabled={!mark || Boolean(other) || pending}>Use this mark</button>
+          {project.ownIcon ? <SettingsButton disabled={pending} onClick={() => actions.setProjectMark(null)}>Back to automatic</SettingsButton> : null}
+        </div>
+        <p className="settings-help settings-row-reason" role="alert">{other ? `${other.name} has this mark now.` : error}</p>
+      </form> : null}>
+        <ProjectIcon project={project} />
+        <button ref={change} type="button" className="wizard-button" aria-expanded={open} onClick={() => open ? setForm(null) : choose("")}>{open ? "Cancel" : "Change"}</button>
+      </SettingsRow>
+    </div>
+  </div>;
+}
 
 // Where this project is. New projects have their own setting, for every project.
 const Place = ({ project, actions }) => <div data-settings-place="">
@@ -81,6 +129,7 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
   const { environments = null, environmentsError = null } = state;
   const view = useMemo(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return <>
+    {project.root ? <Mark side={stores.side} store={stores.projectMark} actions={actions} /> : null}
     {project.root ? <Place project={project} actions={actions} /> : null}
     <HowWorkRuns project={project} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}

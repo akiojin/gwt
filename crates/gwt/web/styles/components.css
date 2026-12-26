@@ -836,6 +836,14 @@ body {
   height: 18px;
 }
 
+/* Two letters, or a letter and a number. The names beside it stay in line. */
+.side-row__icon--wide {
+  width: 26px;
+  margin-inline: -3px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
 .side-fold {
   min-height: 30px;
   font-size: var(--type-xs);
@@ -980,6 +988,11 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-head__text b { font-weight: 600; line-height: 1.5; }
 .need-head :is(small, time) { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .need-head time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.need-answered__line { display: flex; align-items: center; }
+.need-answered__line > .need-head { flex: 1 1 0; width: auto; min-width: 0; }
+.need-answered__line > .text-button { flex: none; margin-right: var(--space-4); }
+.need-answered > p { padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 16px + var(--space-3)); }
 
 .need-card__body {
   display: grid;
@@ -1507,6 +1520,28 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   }
 }
 
+/* ⌘B gives the width of the navigation to the page. A narrow window has no
+   navigation to hide: there it is a sheet. */
+.app-head__item.app-head__show {
+  display: none;
+}
+
+@media (min-width: 861px) {
+  html[data-navigation="hidden"] {
+    --app-side-width: 0px;
+  }
+
+  html[data-navigation="hidden"] .workspace-tools {
+    display: none;
+  }
+
+  html[data-navigation="hidden"] .app-head__item.app-head__show {
+    display: inline-flex;
+    flex: none;
+    margin-right: var(--space-2);
+  }
+}
+
 /* Below 861px the navigation is a sheet over the page: the tabs at the bottom
    lead to the screens used most. Tasks opens the tasks alone, More the whole
    navigation. */
@@ -1686,6 +1721,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .needs-you { padding: var(--space-3) var(--space-3) var(--space-6); }
   .needs-you :is(.text-button, .wizard-button, .need-head) { min-height: 44px; }
   .need-card__body { padding-left: var(--space-4); }
+  .need-answered__line { flex-wrap: wrap; }
+  .need-answered__line > .need-head { flex-basis: 100%; }
+  .need-answered__line > .text-button { margin: 0 0 0 calc(var(--space-4) + 16px); }
   .need-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .knowledge-row-select { padding: var(--space-3); gap: var(--space-0-5) var(--space-2); }
 }
@@ -2824,7 +2862,7 @@ button.op-runtime-health-detail__process {
   position: fixed;
   inset: 0;
   background: var(--color-scrim);
-  z-index: 50;
+  z-index: var(--z-system-modal);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-fast) var(--motion-curve);
@@ -2864,7 +2902,14 @@ button.op-runtime-health-detail__process {
 
 .op-hotkey-card__group {
   display: grid;
+  align-content: start;
   gap: var(--space-2);
+}
+
+@media (max-width: 640px) {
+  .op-hotkey-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .op-hotkey-card__group-title {
@@ -2884,14 +2929,20 @@ button.op-runtime-health-detail__process {
   font-size: var(--type-sm);
 }
 
+.op-hotkey-card__keys {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+}
+
 kbd.op-kbd {
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  background: var(--color-button-bg);
-  color: var(--color-button-fg);
+  background: var(--color-surface);
+  color: var(--color-text);
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-button-border);
+  border: 1px solid var(--color-border-strong);
   letter-spacing: var(--tracking-mono);
   white-space: nowrap;
 }
@@ -6020,7 +6071,7 @@ button.workspace-board-ref:focus-visible {
 .project-themes__bar > i { display: block; height: 100%; background: var(--color-state-success); }
 .project-themes__badge { flex-shrink: 0; padding: 0 var(--space-2); border: 1px solid currentColor; border-radius: var(--radius-sm); color: var(--color-text-muted); font-size: var(--type-xs); }
 .project-themes__badge[data-status="in_progress"], .project-themes__badge[data-status="open"] { color: var(--color-state-active); }
-.project-themes__badge[data-status="almost_done"], .project-themes__badge[data-status="completed"] { color: var(--color-state-success); }
+.project-themes__badge[data-status="almost_done"], .project-themes__badge[data-status="finished"], .project-themes__badge[data-status="completed"] { color: var(--color-state-success); }
 .project-themes__chevron { flex-shrink: 0; color: var(--color-text-muted); }
 .project-themes__empty { padding: var(--space-3); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-sm); }
 .project-themes__empty h2 { margin: 0; font-size: var(--type-lg); }
@@ -6032,6 +6083,16 @@ button.workspace-board-ref:focus-visible {
 .project-themes__progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 .project-themes button.project-themes__danger:not(:disabled) { color: var(--color-state-blocked); }
 .modal-body .project-themes__error { margin-top: var(--space-2); }
+.project-themes button.project-themes__primary:not(:disabled) { border-color: var(--color-accent); color: var(--color-text-strong); }
+.project-themes__purpose { white-space: pre-line; }
+.project-themes__conditions { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding-left: var(--space-4); }
+.project-themes__conditions > li { padding-left: var(--space-1); }
+.project-themes__conditions > li[data-met]::marker { content: "✓ "; color: var(--color-state-success); }
+.project-themes__conditions small { display: block; }
+.project-themes__form { display: flex; flex-direction: column; gap: var(--space-3); }
+.project-themes__form label, .project-themes__field { display: flex; flex-direction: column; gap: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
+.project-themes__form textarea, .project-themes__field textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-md); resize: vertical; }
+.project-themes__row-text > q { margin: var(--space-1) 0; color: var(--color-text-strong); }
 
 /* Issue 8713: shared navigation for the machine-wide tools. */
 .tool-navigation {

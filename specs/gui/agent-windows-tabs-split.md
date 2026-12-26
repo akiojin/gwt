@@ -3,7 +3,7 @@ id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
 version: 36
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-kanban-queue-surface
@@ -227,7 +227,7 @@ supersedes_issues:
 - **AC-082**（PA-5）: 既存 fixture を使う最小の拒否/不変性・理由表示回帰と正当保存の負例、既存 schedule/固定 tool 移行・復元テストで検証する。新 suite・実共有ホストの再割当・大きなテスト行列を作らない（検証方法：原典 AC-82）。
 - **AC-083**: 廃止済み（#7775 / PR #7818 により撤去。PM 裁定 2026-12-19）。旧定義：canonical rosterに存在する無効memberはlive割当が無くてもTeamに同stableID/順序で残り、Restingを示す。selection・履歴・保存設定はreadback/切断再同期/画面reloadで保持し、表示のための登録/設定mutationを送らない。実canonical rosterから消えたmemberを過去cacheから復活させない。（検証方法：原典 AC-83、2026-11-03 追補）。
 - **AC-084**: 登録総数、有効人数、Active、並行capacityを区別する。実census終了後も登録memberの行を消さず、起動・停止・再割当・容量変更を表示更新から発火しない。（検証方法：原典 AC-84）。
-- **AC-085**（添付修復節）: 既unit回帰のRED→GREEN/独立reviewと、既works-agents headed Chromium dark/light・約400px・reload/切断再同期・console/page error0でAC-084を実測する。既Issueのfinal-head/Windows/CI/coverage/base包含も通常gateであり、局所unitやlistを実headed/配送PASSへ換算しない。 検証はplanの既commandを用いる。新store/backend/schema/permission契約は無い。保存/監査policyの新機能や大きいAgent優先/三粒度割当draftとは分離する。（検証方法：原典 AC-85、2026-11-03。原典では未チェック）。
+- **AC-085**（添付修復節）: 既unit回帰のRED→GREEN/独立reviewと、既works-agents headed Chromium dark/light・約400px・reload/切断再同期・console/page error0でAC-084を実測する。既Issueのfinal-head/Windows/CI/coverage/base包含も通常gateであり、局所unitやlistを実headed/配送PASSへ換算しない。 検証はplanの既commandを用いる。新store/backend/schema/permission契約は無い。保存/監査policyの新機能や大きいAgent優先/三粒度割当draftとは分離する。（検証方法：原典 AC-85、2026-11-03。原典では未チェック）。（2026-12-26 確認：画面は、CI のブラウザーの試験で、添付の 13 件が明暗の両方で通り、400px、読み直し、console と page の error 0 を含む。Windows は、添付の試験 48 件が GitHub の Windows で通った。以後は、公開前の Windows の検査が毎回この試験を動かす。Windows の PC で、窓に実際にファイルを落とす確認は、まだしていない）
 - **AC-086**（添付修復節）: 元target/operationを保った正常添付は一つのphysical body writeだけを行い、実owner receipt成功後だけAttachedとなって既700ms表示後に隠れる。queue受理・upload100%・空event vectorだけでは成功にならず、他member/別Session/currentworkを変更しない。（検証方法：原典 AC-86。原典では未チェック）。
 - **AC-087**（添付修復節）: missing window/tab/Session、handler 前 ProjectContext 不在/foreign 拒否、staging 中の target 置換、owner refusal/timeout/接続喪失、legacy 不足契約は同 operation へ Failed または正直な Unknown を返し、100% Queued に無限滞留せず、自動再送/二重 write/置換 Session への注入を行わない（検証方法：原典 AC-87。原典では未チェック）。
 - **AC-088**（添付修復節）: 完了/retired operationの遅いQueued、wrong targetのreceipt、旧operationのsuccess/timer、reentry/reconnectがcurrentoperationのsurfaceを再表示/上書き/隠すことも再注入することもない。既clipboard/drop・backend owner completion testsと最終同headの実headed dark/light/約400px/keyboard・console/page error0で確認する。（検証方法：原典 AC-88。原典では未チェック）。
@@ -393,3 +393,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v34 r1（2026-12-25、#7007）：意味変更。PM とエージェントの名前とアイコンを、端末の題、左の並び、下の帯から外した（FR-009）。
 - v35 r1（2026-12-25、#7007）：意味変更。動いているエージェントを並べた画面（Works、画面での名前は Monitor）を外した。関係する要件と基準に、廃止と置き換え先を書いた。AC-135 に、担当の端末をどこで開くかを加えた。
 - v36 r1（2026-12-26、#7007）：Works を外して見えなくなっていた、担当が止まった理由の文字を、担当の窓に出す（AC-136）。
+- v36 r2（2026-12-26、#4777）：AC-085（添付）に、画面と Windows で確かめたことと、残りを書いた。意味は変えていない。

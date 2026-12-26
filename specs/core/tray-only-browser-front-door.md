@@ -3,7 +3,7 @@ id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - gwt-cli
@@ -133,7 +133,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 
 - **AC-001**: **macOS Finder 起動**: Given `/Applications/GWT.app` をユーザーが Finder からダブルクリック、When `gwt` プロセスが起動、Then menubar に tray icon が出現し、Dock にアイコンは出ず、Cmd-Tab にも GWT は登場しない (`LSUIElement=true`)。Tray menu には `Open in browser` / `About GWT` / `Quit` のみが並び、browser は自動では開かない（原典 Acceptance Scenarios 1）。
 - **AC-002**: **terminal `gwt`**: Given terminal で `gwt` (引数なし) を実行、When 既に同一ユーザーで tray-resident process が動いている、Then 新規プロセスは tray を二重に作らず単純に exit し、stderr に既存 server の URL を出力する。動いていない場合は tray を起動して foreground に張り付き、Ctrl-C / SIGTERM で graceful shutdown する。いずれの経路でも browser は自動では開かない（原典 Acceptance Scenarios 2）。
-- **AC-003**: **Open click**: Given tray icon の `Open` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザ (macOS: `open` / Windows: `cmd /C start "" <url>` / Linux: `xdg-open`) が起動し `http://127.0.0.1:<port>/` を開く。同じ URL を 2 回以上開いた場合でも tray-resident process は影響を受けず動作継続する（原典 Acceptance Scenarios 3）。
+- **AC-003**: **Open click**: Given tray icon の `Open` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザ (macOS: `open` / Windows: `cmd /C start "" <url>` / Linux: `xdg-open`) が起動し `http://127.0.0.1:<port>/` を開く。同じ URL を 2 回以上開いた場合でも tray-resident process は影響を受けず動作継続する（原典 Acceptance Scenarios 3）。（2026-12-26 追記：「前に見ていた画面」を選んである時は、ホームの代わりに settings-and-profiles FR-043 の URL を開く。）
 - **AC-004**: **About click**: Given tray icon の `About GWT` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザで `http://127.0.0.1:<port>/#about` を開き、browser UI は既存 Version / Release Notes surface を About context として表示する。macOS / Windows / Linux の全 OS で同じ WebSocket / browser surface を使い、OS native About ダイアログには依存しない（原典 Acceptance Scenarios 4）。
 - **AC-005**: **autostart opt-in**: Given browser UI の Settings > System で `Launch GWT at login` を ON にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp で login item を register (System Settings「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」が表示される)、macOS 12 以下は `~/Library/LaunchAgents/GWT.plist`、Windows は `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT`、Linux は `~/.config/autostart/GWT.desktop` を install する。次回 OS ログイン時に `gwt` が自動起動し、tray icon のみ出現、browser は自動では開かない（原典 Acceptance Scenarios 5）。
 - **AC-006**: **autostart opt-out**: Given Settings > System で `Launch GWT at login` を OFF にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp を unregister、macOS 12 以下および Windows / Linux は上記 install されたファイル / レジストリ値を uninstall し、次回ログイン時に gwt は起動しない（原典 Acceptance Scenarios 6。原典で番号 6 が 2 件あるうちの 1 件目）。
@@ -213,3 +213,4 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v3 r1（2026-12-25、#8153）：入れ替わりの時の guard ファイルの扱い（FR-018・AC-031）を定めた。
 - v4 r1（2026-12-25）：意味変更。ログアウトの合図でも正常に終わり、終わった理由をログに残すこと（FR-019・AC-032）を定めた。
 - v5 r1（2026-12-25、#8132）：意味変更。macOS のメニューバーの画像を、枠を細い線で残した 18pt の専用画像に定めた（FR-8132-2・AC-8132-3）。
+- v5 r2（2026-12-26）：AC-003 に、「前に見ていた画面」を選んである時は settings-and-profiles FR-043 の URL を開くことを足した。

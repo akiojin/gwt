@@ -3,6 +3,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { tellNotices } from "./_helpers/notices";
 import { chooseInViewsMenu, openTaskIssue, showTaskList } from "./_helpers/tasks-screen";
 import { openSettingsTab } from "./_helpers/settings";
 
@@ -833,9 +834,7 @@ test("Issue #5415 failed initial startup requeues once and releases its Active s
   await expect(inGroup(page, "queued", 5)).toBeVisible();
   await expect(inGroup(page, "active", 5)).toHaveCount(0);
   await expect(row(page, 5)).toHaveCount(1);
-  await page.evaluate(message => (window as any).__queueEvent({
-    kind: "issue_monitor_toast", level: "error", issue_number: 5, message,
-  }), diagnosis);
+  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "An Issues request failed.", details: diagnosis });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toContainText(diagnosis);
 });

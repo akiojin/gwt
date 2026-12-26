@@ -759,7 +759,112 @@ pub fn persist_update_apply_result_in(
     dir: &Path,
     result: &UpdateApplyResult,
 ) -> Result<(), String> {
-    write_json_atomically(dir, "apply-result.json", result, "update apply result")
+    // Read before the result is replaced: a history that does not exist yet
+    // starts with the result an earlier version of gwt left.
+    let history = load_update_history_in(dir);
+    write_json_atomically(dir, "apply-result.json", result, "update apply result")?;
+    record_update_history(dir, history, result);
+    Ok(())
+}
+
+const UPDATE_HISTORY_FILE: &str = "apply-history.json";
+const UPDATE_HISTORY_LIMIT: usize = 200;
+
+/// Every settled update of this computer, oldest first
+/// (release-notes-window FR-036).
+pub fn load_update_history_in(dir: &Path) -> Result<Vec<UpdateApplyResult>, String> {
+    let path = dir.join(UPDATE_HISTORY_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Failed to read update history: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(load_update_apply_result_in(dir).into_iter().collect())
+        }
+        Err(error) => Err(format!("Failed to read update history: {error}")),
+    }
+}
+
+/// The newest `limit` updates of this install, newest first.
+pub fn load_own_update_history(limit: usize) -> Vec<UpdateApplyResult> {
+    let history =
+        load_update_history_in(&crate::paths::gwt_updates_dir()).unwrap_or_else(|error| {
+            tracing::warn!(target: "gwt::update", %error, "update history unavailable");
+            Vec::new()
+        });
+    history
+        .into_iter()
+        .rev()
+        .filter(|entry| !belongs_to_another_install(entry.target_exe.as_deref()))
+        .take(limit)
+        .collect()
+}
+
+/// Records a download that failed, so nothing was applied.
+pub fn record_update_download_failure(version: &str, reason: &str) {
+    let current = effective_current_version();
+    let dir = crate::paths::gwt_updates_dir();
+    record_update_history(
+        &dir,
+        load_update_history_in(&dir),
+        &UpdateApplyResult {
+            outcome: UpdateApplyOutcome::Failure,
+            from_version: current.clone(),
+            to_version: version.trim().trim_start_matches('v').to_string(),
+            observed_version: current,
+            attempt: 1,
+            recorded_at: UtcTimestamp::now().to_rfc3339(),
+            message: Some(reason.to_string()),
+            notify_on_gui_startup: false,
+            target_exe: std::env::current_exe().ok(),
+        },
+    );
+}
+
+/// Adds one update to the history. The history never decides anything, so a
+/// failure is logged and the update goes on; a file that cannot be read is
+/// left as it is.
+fn record_update_history(
+    dir: &Path,
+    history: Result<Vec<UpdateApplyResult>, String>,
+    result: &UpdateApplyResult,
+) {
+    let written = history.and_then(|mut history| {
+        if !merge_update_history(&mut history, result) {
+            return Ok(());
+        }
+        let excess = history.len().saturating_sub(UPDATE_HISTORY_LIMIT);
+        history.drain(..excess);
+        write_json_atomically(dir, UPDATE_HISTORY_FILE, &history, "update history")
+    });
+    if let Err(error) = written {
+        log_update_event(
+            "fail",
+            &[("stage", "record_update_history"), ("reason", &error)],
+        );
+    }
+}
+
+/// Whether `result` changed the history. The same settle can be written twice,
+/// and a download that keeps failing for one reason stays one row.
+fn merge_update_history(history: &mut Vec<UpdateApplyResult>, result: &UpdateApplyResult) -> bool {
+    if history.iter().any(|entry| {
+        entry.recorded_at == result.recorded_at && entry.to_version == result.to_version
+    }) {
+        return false;
+    }
+    if let Some(last) = history.last_mut().filter(|last| {
+        result.outcome == UpdateApplyOutcome::Failure
+            && last.outcome == result.outcome
+            && last.to_version == result.to_version
+            && last.message == result.message
+            && last.target_exe == result.target_exe
+    }) {
+        last.attempt = last.attempt.saturating_add(1);
+        last.recorded_at = result.recorded_at.clone();
+        return true;
+    }
+    history.push(result.clone());
+    true
 }
 
 /// Load the last apply result, or `None` when absent or malformed.
@@ -4087,6 +4192,79 @@ mod tests {
             UpdateState::Available { latest, .. } => assert_eq!(latest, "999.0.0"),
             _ => panic!("expected Available from cache, got {state:?}"),
         }
+    }
+
+    #[test]
+    fn every_settled_update_stays_in_the_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let result = |outcome, to: &str, at: &str, message: Option<&str>| UpdateApplyResult {
+            outcome,
+            from_version: "9.61.0".into(),
+            to_version: to.into(),
+            observed_version: to.into(),
+            attempt: 1,
+            recorded_at: at.into(),
+            message: message.map(str::to_string),
+            notify_on_gui_startup: true,
+            target_exe: None,
+        };
+        // An earlier version of gwt left only the last result.
+        let before = result(
+            UpdateApplyOutcome::Success,
+            "9.61.0",
+            "2026-12-01T00:00:00Z",
+            None,
+        );
+        write_json_atomically(dir, "apply-result.json", &before, "fixture").unwrap();
+        let failure = |at| {
+            result(
+                UpdateApplyOutcome::Failure,
+                "9.62.0",
+                at,
+                Some("The connection was lost."),
+            )
+        };
+        persist_update_apply_result_in(dir, &failure("2026-12-02T00:00:00Z")).unwrap();
+        persist_update_apply_result_in(dir, &failure("2026-12-02T00:05:00Z")).unwrap();
+        let success = result(
+            UpdateApplyOutcome::Success,
+            "9.62.0",
+            "2026-12-03T00:00:00Z",
+            None,
+        );
+        persist_update_apply_result_in(dir, &success).unwrap();
+        // The notice of the same settle was shown: not another update.
+        let shown = UpdateApplyResult {
+            notify_on_gui_startup: false,
+            ..success.clone()
+        };
+        persist_update_apply_result_in(dir, &shown).unwrap();
+        let history = load_update_history_in(dir).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| (
+                    entry.to_version.as_str(),
+                    entry.recorded_at.as_str(),
+                    entry.attempt
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("9.61.0", "2026-12-01T00:00:00Z", 1),
+                ("9.62.0", "2026-12-02T00:05:00Z", 2),
+                ("9.62.0", "2026-12-03T00:00:00Z", 1),
+            ]
+        );
+
+        fs::write(dir.join(UPDATE_HISTORY_FILE), "{").unwrap();
+        persist_update_apply_result_in(dir, &before).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(UPDATE_HISTORY_FILE)).unwrap(),
+            "{",
+            "a history that cannot be read keeps its bytes"
+        );
+        assert_eq!(load_update_apply_result_in(dir), Some(before));
     }
 
     fn fake_app_bundle(root: &Path, version: &str) -> PathBuf {
