@@ -4666,7 +4666,7 @@ summary.profile-group-title:focus-visible {
     line-height: 44px;
   }
 
-  .modal-shell :is(.icon-button, .text-button) {
+  .modal-shell :is(.icon-button, .text-button, .wizard-button) {
     min-width: 44px;
   }
 }
