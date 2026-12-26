@@ -63,7 +63,7 @@ test("AC-1: every agent's sessions are listed newest first with issue, environme
   // Issue #4777 AC-HIST2: what was recorded, and what is only today's setting.
   assert.equal(document.querySelector(".agent-history .roster-description").textContent.trim(),
     "Every session in this project, newest first, with the model and reasoning recorded when it started. "
-    + "Execution environment is the one this project uses for the session's tool now.");
+    + "Tool and account is the one this project uses now for the session's tool.");
 });
 
 test("AC-1: a project with no recorded session says so", async () => {
