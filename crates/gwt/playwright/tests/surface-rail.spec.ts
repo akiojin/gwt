@@ -114,7 +114,7 @@ test.describe("Surface rail", () => {
   });
 
   // Issue #8516: the status strip stays on one line without overflowing at
-  // 1278px and narrower; a long Auto-run value keeps its full text in title.
+  // 1278px and narrower; a long "Run automatically" value keeps its full text in title.
   test("status strip does not overflow at 1278px and narrower widths", async ({ page }, testInfo) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page);
@@ -157,7 +157,7 @@ test.describe("Surface rail", () => {
     await page.setViewportSize({ width: 1278, height: 900 });
     const load = page.locator("#op-strip-runtime-health-value");
     expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-    // Dismiss transient notices before capturing the Load and Auto-run cards.
+    // Dismiss transient notices before capturing the Load and "Run automatically" cards.
     await page.locator(".toast-alerts__dismiss").evaluateAll(buttons => buttons.forEach(button => (button as HTMLElement).click()));
     await expect(page.locator(".toast-alerts__item")).toHaveCount(0);
     await strip.screenshot({ path: testInfo.outputPath("status-strip-1278.png") });
@@ -681,7 +681,7 @@ test.describe("Surface rail", () => {
       await expect(popup).toBeHidden();
     };
     for (const [name, pattern] of [
-      ["Autonomous", /human approval/i],
+      ["Work without asking", /your approval/i],
     ] as const) await explain(issues.locator("[data-settings-issues-controls]").getByLabel(name, { exact: true }), pattern);
     const pm = await openPmSettings(page);
     for (const [role, pattern] of [

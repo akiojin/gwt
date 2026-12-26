@@ -143,10 +143,17 @@ test("an address opens the view it names", () => {
 });
 
 test("a screen that needs a project says so when none is open", () => {
-  const { app, document, sockets } = fixture();
+  const { app, document, sockets, assigned } = fixture();
+  const entry = id => document.querySelector(`[data-destination="${id}"]`);
+  const said = () => document.querySelector("[data-hub-needs-project]");
   sockets[0].open();
   sockets[0].deliver(hubState([], []));
-  const said = () => document.querySelector("[data-hub-needs-project]");
+  for (const id of ["settings", "updates", "bug"]) {
+    assert.equal(entry(id).getAttribute("aria-disabled"), "true", id);
+    assert.match(entry(id).getAttribute("title"), /Open a project/, id);
+  }
+  assert.equal(entry("environments").hasAttribute("aria-disabled"), false);
+  // The shortcuts and the bell's "Notification settings" have no such mark.
   assert.equal(said().hidden, true);
   for (const [open, words] of [[app.openSettings, /gwt settings are shown/], [() => app.openInProject("updates"), /gwt updates/], [() => app.openInProject("bug"), /report about gwt/], [() => app.runCommand("open-logs"), /This screen belongs to a project/]]) {
     open();
@@ -156,6 +163,12 @@ test("a screen that needs a project says so when none is open", () => {
   }
   app.showView("home");
   assert.equal(said().hidden, true, "it goes with the screen it was said on");
+  app.openSettings();
+  sockets[0].deliver(hubState([projectA]));
+  assert.equal(said().hidden, true);
+  assert.equal(entry("settings").hasAttribute("aria-disabled"), false);
+  app.openSettings();
+  assert.deepEqual(assigned, [`/p/${projectA.project_key}?view=settings`]);
 });
 
 test("empty catalog states are explicit", () => {

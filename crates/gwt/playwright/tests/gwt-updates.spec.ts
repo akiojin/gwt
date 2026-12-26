@@ -15,6 +15,7 @@ const ENTRIES = [
   { version: "9.62.0", date: "2026-12-23", sections: [
     section("Features", ["Show the record and plan of each agent, with the reason it waits and what it needs next", "Split notifications by what they need"]),
     section("Bug Fixes", ["Resume a paused session"]),
+    section("Documentation", ["Describe the update history"]), section("Miscellaneous Tasks", ["Sort the build steps", "Name the test shards"]),
   ] },
   { version: "9.61.0", date: "2026-12-20", sections: [section("Bug Fixes", ["Keep the window while the event loop lives"])] },
   { version: "9.60.0", date: "2026-12-14", sections: [section("Features", ["Add a list of themes"])] },
@@ -76,6 +77,9 @@ test("the screen shows the update and its notes, and fits every width", async ({
   const newest = screen.locator('.gwt-updates__release[data-version="9.62.0"]');
   await expect(newest.getByRole("button", { expanded: true })).toBeVisible();
   await expect(newest).toContainText("Split notifications by what they need");
+  // What only the builders of gwt can notice is there, and folded.
+  await expect(newest.getByText("Changes for the people who build gwt")).toBeVisible();
+  await expect(newest.getByText("Name the test shards")).toBeHidden();
   // The corner notice would say the same thing twice.
   await expect(page.locator("#update-cta")).toBeHidden();
 

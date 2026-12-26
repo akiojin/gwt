@@ -146,11 +146,11 @@ export function otherNameNotes(held = []) {
 }
 
 // The one line under "Run automatically".
-export function runNote({ state, agents = 0, queued = 0, held = "" }) {
+export function runNote({ state, agents = 0, queued = 0, held = "", tasksOn = false }) {
   if (state === "unknown") return "Waiting for the state of this project.";
   if (state === "stop_pending") return `Stopping. ${agents} ${agents === 1 ? "agent finishes its" : "agents finish their"} work first.`;
-  if (state === "partial") return "Only a part of it runs. Turn it on to start the rest.";
-  if (state === "stopped") return queued ? "Stopped. Turn it on, and the queue goes on from the top." : "Stopped. Nothing starts by itself.";
+  if (state === "partial" && tasksOn) return "Tasks start, but the PM is stopped. Turn it on to start the PM too.";
+  if (state === "stopped" || state === "partial") return queued ? "Stopped. Turn it on, and the queue goes on from the top." : "Stopped. Nothing starts by itself.";
   return held || (queued ? "Tasks start in the PM's order as places open." : "Tasks start in the PM's order. Nothing is queued now.");
 }
 

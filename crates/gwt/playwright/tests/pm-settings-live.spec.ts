@@ -112,7 +112,7 @@ test.describe("Project Manager Settings", () => {
       const originalPmState = await footerPm.getAttribute("data-pm-state");
       const originalPmCount = await page.locator('.workspace-window[data-pm="true"]').count();
       const originalMonitorEnabled = await monitorEnabled(page);
-      const originalPatrol = originalMonitorEnabled ? "Autonomous loop active" : "Scheduler stopped";
+      const originalPatrol = originalMonitorEnabled ? "Patrol active" : "Run automatically is off";
       async function expectPatrol(expected: string, shared = false) {
         const statuses = shared ? [autonomyStatus, sharedStatus] : [autonomyStatus];
         for (const status of statuses) {
@@ -212,7 +212,7 @@ test.describe("Project Manager Settings", () => {
         const pauseCursor = await messageCursor(page);
         await sendLiveGwtEvent(page, { kind: "set_project_autonomy", running: false });
         await waitForPmPaused(page, pauseCursor, true);
-        await expectPatrol("Autonomous loop stopped with the project", true);
+        await expectPatrol("Patrol stopped with the project", true);
         await expect(footerPm).toHaveAttribute("data-pm-paused", "true");
         await expect(footerPm).toHaveAttribute("data-pm-state", originalPmState!);
         await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(originalPmCount);
@@ -224,7 +224,7 @@ test.describe("Project Manager Settings", () => {
         await openProjectManagerSettings(page);
         const reloadedInterval = pmInterval(page);
         await expect(reloadedInterval).toHaveValue("10");
-        await expectPatrol("Autonomous loop stopped with the project");
+        await expectPatrol("Patrol stopped with the project");
         await expect(footerPm).toHaveAttribute("data-pm-paused", "true");
 
         const expectedTheme = testInfo.project.name.endsWith("light")

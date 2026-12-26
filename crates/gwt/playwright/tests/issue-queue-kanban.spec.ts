@@ -661,13 +661,13 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await expect(settings).toBeVisible();
   const controls = settings.locator("[data-settings-issues-controls]");
   const project = controls.locator('[data-settings-launch-action="project-autonomy"]');
-  const state = project.locator("[data-project-autonomy-state]");
+  const state = project.locator("[data-project-autonomy-state]"), run = project.getByRole("switch", { name: "Run automatically", exact: true });
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await page.evaluate(event => { (window as any).__queueStatus({ enabled: true, active_count: 1 }); (window as any).__queueEvent(event); }, pm(false));
   await expect(state).toHaveText("Running");
 
   const dialog = page.getByRole("dialog", { name: "Stop this project?" });
-  await project.getByRole("button", { name: "Stop…" }).click();
+  await run.click();
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("New assignments and the Project Manager patrol stop now");
   await expect(dialog).toContainText("Until then, Keep running takes the stop back");
@@ -678,7 +678,7 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([]);
-  await project.getByRole("button", { name: "Stop…" }).click();
+  await run.click();
   await dialog.getByRole("button", { name: "Stop project" }).click();
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([{ kind: "set_project_autonomy", running: false }]);
@@ -691,7 +691,7 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
   await page.evaluate(() => (window as any).__queueStatus({ enabled: false, active_count: 0 }));
   await expect(state).toHaveText("Stopped");
-  await project.getByRole("button", { name: "Start" }).click();
+  await run.click();
   await expect(dialog).toHaveCount(0);
   expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
 });
@@ -743,7 +743,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   for (const name of ["Max active", "Max active mode", "Apply Max active"]) {
     await expect(controls.getByLabel(name, { exact: true })).toHaveCount(0);
   }
-  await expect(controls.getByLabel("Autonomous", { exact: true })).toBeVisible();
+  await expect(controls.getByLabel("Work without asking", { exact: true })).toBeVisible();
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await expect(controls.locator('[data-settings-launch-action="project-autonomy"]')).toBeVisible();
   await expect(settings.locator('[data-settings-panel="general"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
@@ -758,7 +758,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await openSettingsTab(settings, "issues");
   await expect(controls).not.toContainText(/labels/i);
-  const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
+  const autonomous = controls.getByRole("switch", { name: "Work without asking", exact: true });
   await autonomous.focus();
   await confirm(page, [3, 4]);
   await expect(autonomous).toBeFocused();

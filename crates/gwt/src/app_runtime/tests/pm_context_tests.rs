@@ -1107,7 +1107,22 @@ fn the_pm_starts_once_the_repository_is_converted() {
     );
 
     let context = runtime.project_context("tab-1").expect("project context");
-    runtime.handle_migration_done(&context, &repo);
+    let events = runtime.handle_migration_done(&context, &repo);
+    // The new incarnation has no view; the page that is open is asked again.
+    let (client, generation, nonce) = events
+        .iter()
+        .find_map(|event| match (&event.target, &event.event) {
+            (
+                DispatchTarget::Client(client),
+                BackendEvent::ProjectViewChallenge {
+                    generation, nonce, ..
+                },
+            ) => Some((client.clone(), *generation, nonce.clone())),
+            _ => None,
+        })
+        .expect("the open page is asked for its view");
+    let migrated = runtime.project_context("tab-1").expect("migrated context");
+    runtime.accept_project_view_ready(&migrated, &client, generation, &nonce, "page");
     drain_pm_worktree_preparation(&mut runtime, &recorded_events);
     assert_eq!(windows(&runtime), 1);
 }

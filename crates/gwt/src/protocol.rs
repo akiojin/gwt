@@ -7769,6 +7769,8 @@ mod tests {
                 missing: vec!["workflow".into()],
                 install_command: None,
                 needs_first: None,
+                versions: None,
+                found: Vec::new(),
                 tool: None,
             }],
             can_continue: false,

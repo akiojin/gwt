@@ -5839,6 +5839,10 @@ fn apply_monitor_config_set(
         update_drain.as_ref(),
         caller_is_resident_pm,
     )?;
+    if enabled == Some(true) {
+        // Without an account the status names what is missing.
+        prefs.fill_launch_profile_pool();
+    }
     let mut candidate =
         crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     if let Some(enabled) = enabled {
