@@ -20,14 +20,51 @@ pub struct TrayProjectEntry {
     pub error_count: usize,
 }
 
+/// The decisions of every open project that wait for the person (FR-017).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WaitingDecisions {
+    pub count: usize,
+    /// A queue could not be read, so there may be more.
+    pub partial: bool,
+}
+
+impl WaitingDecisions {
+    /// `3`, or `3+` when some could not be counted; `None` for nothing to show.
+    pub fn label(self) -> Option<String> {
+        let more = if self.partial { "+" } else { "" };
+        (self.count > 0).then(|| format!("{}{more}", self.count))
+    }
+
+    /// The same for the small mark on an icon, which has room for one digit.
+    pub fn mark(self) -> Option<String> {
+        if self.count > 9 {
+            Some("9+".into())
+        } else {
+            self.label()
+        }
+    }
+
+    pub fn menu_label(self) -> String {
+        match self.label() {
+            Some(count) => format!("Needs you ({count})"),
+            None => "Needs you".into(),
+        }
+    }
+}
+
 /// Bounded runtime projection; contains no filesystem paths or OS handles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TraySnapshot {
     pub projects: Vec<TrayProjectEntry>,
+    pub waiting: WaitingDecisions,
 }
 
 impl TraySnapshot {
-    pub fn new(open: Vec<TrayProjectEntry>, recent: Vec<TrayProjectEntry>) -> Self {
+    pub fn new(
+        open: Vec<TrayProjectEntry>,
+        recent: Vec<TrayProjectEntry>,
+        waiting: WaitingDecisions,
+    ) -> Self {
         let mut seen = HashSet::new();
         Self {
             projects: open
@@ -35,6 +72,7 @@ impl TraySnapshot {
                 .chain(recent)
                 .filter(|entry| seen.insert(entry.project_key.clone()))
                 .collect(),
+            waiting,
         }
     }
 
@@ -141,6 +179,7 @@ impl TrayMenuGeneration {
 /// stringly-typed allocations.
 pub mod ids {
     pub const OPEN: &str = "gwt.tray.open";
+    pub const NEEDS_YOU: &str = "gwt.tray.needs_you";
     pub const COPY_URL: &str = "gwt.tray.copy_url";
     pub const QUIT: &str = "gwt.tray.quit";
     pub const OPEN_PROJECT: &str = "gwt.tray.open_project";
@@ -151,6 +190,7 @@ pub mod ids {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Open,
+    NeedsYou,
     CopyUrl,
     Quit,
     OpenProject,
@@ -160,22 +200,21 @@ pub enum MenuAction {
 impl MenuAction {
     /// Resolve browser-opening actions to the running Hub or its intake.
     pub fn browser_url(self, browser_url: &str) -> Option<String> {
-        let action = match self {
+        let query = match self {
             Self::Open => return Some(browser_url.to_string()),
-            Self::OpenProject => "open-folder",
-            Self::Clone => "clone",
+            Self::NeedsYou => "view=decisions",
+            Self::OpenProject => "action=open-folder",
+            Self::Clone => "action=clone",
             Self::CopyUrl | Self::Quit => return None,
         };
-        Some(format!(
-            "{}/?action={action}",
-            browser_url.trim_end_matches('/')
-        ))
+        Some(format!("{}/?{query}", browser_url.trim_end_matches('/')))
     }
 
     /// Map a tray-icon `MenuEvent` id back to a typed action.
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             ids::OPEN => Some(Self::Open),
+            ids::NEEDS_YOU => Some(Self::NeedsYou),
             ids::COPY_URL => Some(Self::CopyUrl),
             ids::QUIT => Some(Self::Quit),
             ids::OPEN_PROJECT => Some(Self::OpenProject),
@@ -220,6 +259,7 @@ mod tests {
         let snapshot = TraySnapshot::new(
             vec![open.clone()],
             vec![open.clone(), recent.clone(), recent.clone()],
+            WaitingDecisions::default(),
         );
         assert_eq!(snapshot.projects, vec![open, recent]);
         assert_eq!(snapshot, snapshot.clone());
@@ -235,16 +275,42 @@ mod tests {
     }
 
     #[test]
+    fn the_waiting_count_names_what_is_known() {
+        let shown = |count, partial| {
+            let waiting = WaitingDecisions { count, partial };
+            (waiting.label(), waiting.mark(), waiting.menu_label())
+        };
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(shown(0, false), (None, None, "Needs you".into()));
+        assert_eq!(shown(0, true), (None, None, "Needs you".into()));
+        assert_eq!(
+            shown(3, false),
+            (some("3"), some("3"), "Needs you (3)".into())
+        );
+        assert_eq!(
+            shown(3, true),
+            (some("3+"), some("3+"), "Needs you (3+)".into())
+        );
+        assert_eq!(
+            shown(12, false),
+            (some("12"), some("9+"), "Needs you (12)".into())
+        );
+    }
+
+    #[test]
     fn rebuild_commits_only_after_success_and_rejects_stale_ids() {
         let entry = project("aaaaaaaaaaaaaaaa", "A", true, 1, 1);
         let mut current = TrayMenuGeneration::new(
             1,
-            TraySnapshot::new(vec![entry], vec![]),
+            TraySnapshot::new(vec![entry], vec![], WaitingDecisions::default()),
             "http://localhost:1234/",
         );
         let old_id = current.items[0].id.clone();
-        let recovered =
-            TraySnapshot::new(vec![project("aaaaaaaaaaaaaaaa", "A", true, 0, 0)], vec![]);
+        let recovered = TraySnapshot::new(
+            vec![project("aaaaaaaaaaaaaaaa", "A", true, 0, 0)],
+            vec![],
+            WaitingDecisions::default(),
+        );
         let failed = current.rebuild(recovered.clone(), "http://localhost:1234/", |_| {
             Err("platform unavailable")
         });
@@ -270,8 +336,11 @@ mod tests {
     #[test]
     fn failed_partial_install_ids_are_never_reused() {
         let mut current = TrayMenuGeneration::new(0, TraySnapshot::default(), "http://localhost/");
-        let snapshot =
-            TraySnapshot::new(vec![project("aaaaaaaaaaaaaaaa", "A", true, 0, 0)], vec![]);
+        let snapshot = TraySnapshot::new(
+            vec![project("aaaaaaaaaaaaaaaa", "A", true, 0, 0)],
+            vec![],
+            WaitingDecisions::default(),
+        );
         let mut failed_id = String::new();
         assert_eq!(
             current.rebuild(snapshot.clone(), "http://localhost/", |next| {
@@ -289,7 +358,11 @@ mod tests {
     #[test]
     fn failed_install_is_repaired_even_if_runtime_returns_to_previous_snapshot() {
         let mut current = TrayMenuGeneration::new(0, TraySnapshot::default(), "http://localhost/");
-        let changed = TraySnapshot::new(vec![project("aaaaaaaaaaaaaaaa", "A", true, 0, 0)], vec![]);
+        let changed = TraySnapshot::new(
+            vec![project("aaaaaaaaaaaaaaaa", "A", true, 0, 0)],
+            vec![],
+            WaitingDecisions::default(),
+        );
         assert!(current
             .rebuild(changed, "http://localhost/", |_| Err("partial install"))
             .is_err());
@@ -326,6 +399,7 @@ mod tests {
         // entries; a rename would silently break click dispatch. Pin the
         // exact strings so future edits surface as test failures.
         assert_eq!(ids::OPEN, "gwt.tray.open");
+        assert_eq!(ids::NEEDS_YOU, "gwt.tray.needs_you");
         assert_eq!(ids::COPY_URL, "gwt.tray.copy_url");
         assert_eq!(ids::QUIT, "gwt.tray.quit");
         assert_eq!(ids::OPEN_PROJECT, "gwt.tray.open_project");
@@ -341,6 +415,7 @@ mod tests {
                 "http://127.0.0.1:54321/?action=open-folder",
             ),
             (ids::CLONE, "http://127.0.0.1:54321/?action=clone"),
+            (ids::NEEDS_YOU, "http://127.0.0.1:54321/?view=decisions"),
         ] {
             assert_eq!(
                 MenuAction::from_id(id)

@@ -46,6 +46,7 @@ pub(super) fn run_with_start_evidence<E: CliEnv>(
     match action {
         SkillStateAction::Start { spec } => {
             let state = SkillState {
+                conversation_id: gwt_agent::ambient_conversation_id(),
                 start_evidence,
                 active: true,
                 owner_spec: Some(spec),

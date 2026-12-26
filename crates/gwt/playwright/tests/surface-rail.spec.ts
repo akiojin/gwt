@@ -907,6 +907,9 @@ test.describe("Surface rail", () => {
           expect(captions, `${panel} caption labels keep their own height`).not.toContain("44px");
         }
         await openSettingsTab(settings, "system");
+        // A long project name gives way, so the button beside it is not cut off.
+        const row = (await page.locator(".app-head__row").boundingBox())!, close = (await page.locator("#close-project-button").boundingBox())!;
+        expect(close.x + close.width, `Close Project is whole at ${width}px`).toBeLessThanOrEqual(row.x + row.width + 0.5);
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');
