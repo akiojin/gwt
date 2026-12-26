@@ -1,4 +1,4 @@
-/* SPEC #7007, SPEC repository-browser-window FR-077 to FR-093 — the
+/* SPEC #7007, SPEC repository-browser-window FR-077 to FR-097 — the
  * Branches screen of a project.
  *
  * AC-039: one screen holds branches, worktrees and files.
@@ -6,6 +6,9 @@
  *         what stays, and the branch on GitHub stays unless it is ticked.
  * AC-045, AC-046: an open screen does not poll, and every part fits at 1440,
  *         1024, 390 and 360 pixels.
+ *
+ * AC-050, AC-051: branches that are only on GitHub are listed; a check adds the
+ *         new ones, and a start opens the launch screen for that branch.
  *
  * Runs against the embedded frontend with a stub backend, in both themes,
  * with zero console / page errors. Nothing real is deleted.
@@ -15,7 +18,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { installRepositoryBackend, REPOSITORY } from "./_helpers/repository-backend";
 import { chooseInNavigation } from "./_helpers/navigation";
 
-type Sent = { kind?: string; action?: string; branches?: string[]; delete_remote?: boolean };
+type Sent = { kind?: string; action?: string; branches?: string[]; delete_remote?: boolean; branch_name?: string };
 
 const theme = () => (test.info().project.name.includes("light") ? "light" : "dark");
 const sentOf = (page: Page, kind: string): Promise<Sent[]> =>
@@ -61,6 +64,18 @@ test.describe("Branches", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  test("a branch that is only on GitHub can be started here (AC-050, AC-051)", async ({ page }) => {
+    const { screen, errors } = await open(page);
+    const github = screen.getByRole("region", { name: "On GitHub only" });
+    await expect(github.locator("[data-repo-github]")).toHaveCount(3);
+    expect((await sentOf(page, "repository")).map(({ action }) => action), "opening asks GitHub nothing").not.toContain("check_github");
+    await github.getByRole("button", { name: "Check GitHub" }).click();
+    await expect(github.locator("[data-repo-github]")).toHaveCount(4);
+    await github.locator('[data-repo-github="feature/dark-theme"]').getByRole("button", { name: "Start here" }).click();
+    await expect.poll(async () => (await sentOf(page, "open_launch_wizard")).map(({ branch_name }) => branch_name)).toEqual(["feature/dark-theme"]);
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   test("branches, worktrees and files fit at every width (AC-039, AC-045, AC-046)", async ({ page }, info) => {
     const { screen, errors } = await open(page);
     await screen.locator('[data-repo-file="src"]').click();
@@ -68,7 +83,7 @@ test.describe("Branches", () => {
     await expect(screen.locator(".repo-screen__text")).toContainText("createServer({ port: 3000 })");
     for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
       await page.setViewportSize({ width, height });
-      for (const [part, target] of [["branches", ".repo-screen__header"], ["worktrees", '[aria-label="Worktrees"]'], ["files", ".repo-screen__files"]]) {
+      for (const [part, target] of [["branches", ".repo-screen__header"], ["github", ".repo-screen__github"], ["worktrees", '[aria-label="Worktrees"]'], ["files", ".repo-screen__files"]]) {
         await screen.locator(target).evaluate(node => {
           const root = node.closest(".repo-screen")!;
           root.scrollTop += node.getBoundingClientRect().top - root.getBoundingClientRect().top;
