@@ -83,6 +83,129 @@ fn rejected_disabled_scans_do_not_schedule_themselves() {
     );
 }
 
+/// AS-3737-108: a wake and a "scan now" that arrive while a scan runs are one
+/// scan after it, and never one beside it.
+#[test]
+fn a_wake_during_a_scan_asks_for_one_scan_after_it() {
+    let _prefs_budget = pin_prefs_hang_guard();
+    let _env = crate::env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
+    let root = temp.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    let scope =
+        RuntimeScope::from_project_root(&root, gwt_core::daemon::RuntimeTarget::Host).unwrap();
+    crate::save_scheduler_prefs(
+        &crate::scheduler_prefs_path_for_repo_path(&root),
+        &crate::SchedulerPrefs {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let scans = Arc::new(AtomicUsize::new(0));
+    let overlapped = Arc::new(AtomicBool::new(false));
+    let slept = Arc::new(AtomicBool::new(false));
+    let looks = Arc::new(AtomicUsize::new(0));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(Some(held));
+    let (scan_count, overlap, running) = (
+        scans.clone(),
+        overlapped.clone(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (asleep, look_count) = (slept.clone(), looks.clone());
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let hub = BroadcastHub::new();
+        let shutdown = Arc::new(DaemonShutdown::new());
+        let worker = spawn_scheduler_worker_with_lease(
+            scope,
+            hub.clone(),
+            shutdown.clone(),
+            crate::SchedulerConfig {
+                // Longer than this test: only the wake and the request scan.
+                poll_interval_secs: 30,
+                ..Default::default()
+            },
+            gwt_core::deadline_budget::HANG_GUARD,
+            SchedulerWorkerTestHooks {
+                scan_override: Some(Arc::new(move |monitor| {
+                    overlap.fetch_or(running.swap(true, Ordering::SeqCst), Ordering::SeqCst);
+                    scan_count.fetch_add(1, Ordering::SeqCst);
+                    if let Some(held) = held.lock().unwrap().take() {
+                        let _ = held.recv();
+                    }
+                    running.store(false, Ordering::SeqCst);
+                    Ok(monitor)
+                })),
+                admission_override: Some(Arc::new(Ok)),
+                wake_clock: Some((
+                    Arc::new(move || {
+                        look_count.fetch_add(1, Ordering::SeqCst);
+                        let sleep = if asleep.load(Ordering::SeqCst) {
+                            Duration::from_secs(2011)
+                        } else {
+                            Duration::ZERO
+                        };
+                        (std::time::SystemTime::now() + sleep, Instant::now())
+                    }),
+                    Duration::from_millis(10),
+                )),
+                hold_effects: true,
+                ..Default::default()
+            },
+            None,
+        );
+        let until = |reached: Box<dyn Fn() -> bool>| async move {
+            // test-hygiene: allow-wall-clock-deadline Only bounds a broken fixture.
+            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+                while !reached() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the driver reaches the state")
+        };
+        let more_looks = |count: usize| {
+            let looks = looks.clone();
+            let from = looks.load(Ordering::SeqCst);
+            until(Box::new(move || {
+                looks.load(Ordering::SeqCst) >= from + count
+            }))
+        };
+        let scanned = |count: usize| {
+            let scans = scans.clone();
+            until(Box::new(move || scans.load(Ordering::SeqCst) >= count))
+        };
+        scanned(1).await;
+        slept.store(true, Ordering::SeqCst);
+        more_looks(3).await;
+        hub.publish_scheduler_control(DaemonFrame::Event {
+            channel: crate::runtime_daemon_events::SCHEDULER_CONTROL_CHANNEL.into(),
+            payload: crate::runtime_daemon_events::scheduler_payload(
+                "control",
+                serde_json::json!({"scan_now": {}}),
+                std::process::id(),
+            ),
+        })
+        .await
+        .unwrap();
+        more_looks(3).await;
+        assert_eq!(scans.load(Ordering::SeqCst), 1, "the running scan is alone");
+        release.send(()).unwrap();
+        scanned(2).await;
+        more_looks(20).await;
+        shutdown.request();
+        worker.await.unwrap();
+    });
+    assert_eq!(scans.load(Ordering::SeqCst), 2, "one scan for both");
+    assert!(!overlapped.load(Ordering::SeqCst));
+}
+
 /// Run explicitly with cargo test and --ignored --nocapture; nextest's normal
 /// per-test timeout is intentionally shorter than this ten-minute measurement.
 #[test]

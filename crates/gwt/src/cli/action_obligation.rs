@@ -685,6 +685,22 @@ fn set_paused_locked(worktree: &Path, session_id: &str, paused: bool) -> io::Res
     save(worktree, &state)
 }
 
+/// Whether `prompt` takes back everything that was asked, and asks for nothing
+/// in its place.
+#[must_use]
+pub fn takes_all_back(prompt: &str) -> bool {
+    !user_directive::sent_by_gwt(prompt)
+        && withdrawal(prompt).is_some_and(|rest| classify_prompt(rest).is_none())
+}
+
+/// managed-hooks-v2 FR-156: the user took back what the agent of a task works
+/// on. The scheduler must not go on with it by itself, as after a pause.
+pub fn pause(worktree: &Path, session_id: &str) -> io::Result<()> {
+    crate::cli::trusted_store::with_write_lease_wait(worktree, prompt_write_lease_wait(), || {
+        set_paused_locked(worktree, session_id, true)
+    })
+}
+
 /// Since when this session's work is paused by the user. A record that cannot
 /// be read pauses nothing.
 #[must_use]

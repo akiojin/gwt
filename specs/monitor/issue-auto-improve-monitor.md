@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 27
+version: 28
 revision: 1
 status: current
 depends_on: []
@@ -251,7 +251,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
   - 束ね方の決まり：Primary は開いている課題だけで、member は開いていて読み取り済みの課題だけを数える。1つの課題は1つの bundle にだけ入る。互いに名前を書いた2件は番号の小さい方を Primary にし、member 自身の `Bundle-with:` は働かない。同じ bundle の中の `Blocked-by:` は待たない。
   - member に既に自分の担当がいる間、Primary は始まらず、その理由を出す。
 - FR-090: bundle 実行の PR merge 検知時、Monitor は全メンバーへ fan-out しなければならない: 全員を Merged（persisted）にし、bundled member へ「Primary の PR で解決」クロスリンクコメントを投稿して close する。PR body には `Closes` を併記してよいが完了検知の正は Monitor の fan-out とする。fan-out の一部失敗はリトライ対象として残し、silent skip してはならない。（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、Monitor が束ねた全メンバーを Merged にして close する部分と、「完了検知の正は Monitor の fan-out」とする部分は置き換え。精算は束ねた Issue の 1 件ごとに行う（specs/core/issue-completion-settlement.md の FR-007・FR-008）。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
-- FR-091: bundle 起動時、Execution Control Record の `bundled_required_owners` に全 bundled member を記録しなければならない（SPEC #3248 FR-033 の受け皿の初実装）。実行の完了判定・Stop gate との整合は #3248 の bundled-required coverage 契約に従う。 続きから始めた起動は、前の記録の member を引き継ぐ。
+- FR-091: bundle 起動時、Execution Control Record の `bundled_required_owners` に全 bundled member を記録しなければならない（SPEC #3248 FR-033 の受け皿の初実装）。実行の完了判定・Stop gate との整合は #3248 の bundled-required coverage 契約に従う。 続きから始めた起動は、前の記録の member を引き継ぐ。 Primary の PR の独立レビューは、member の受け入れ条件も `#43 AC-1` の形で全部判定し、1つでも抜けるか不合格なら取り込みに進まない。マージ後に確かめる条件は除き、条件の書かれていない member と SPEC の member は `#43` の1条件（その Issue、または PR 本文が名指す部分を届けている）で判定する。member の本文が読めない間はレビューを始めない。合格したら、member ごとに自分の条件だけの判定を残し、それぞれの `issue.settle` の証拠にする。
 - FR-092: `issue.monitor.status`（Issue #3357）および Issue サーフェスの表示は、`BlockedByDependency`（blocker 番号・hold 状態・循環警告含む）と `BundledWith`（primary 番号含む）を機械可読に含めなければならない。`dependency` の `bundle_with` が Primary 側の相手、`bundled_with` が member 側の Primary を持つ。始まった後の Primary にも相手の番号を出す。画面の行は、Primary に「With #43, #44」、member に「Bundled」と「Worked on together with #42.」を出す。
 - FR-093: window close / launch 失敗 / stale 復元による requeue（FR-021, FR-023）は bundle 全体を一体として扱い、bundled member を個別の独立行に分解してはならない。bundle 解除は body から `Bundle-with:` マーカーを除去した次の scan でのみ行われる。
 
@@ -1090,4 +1090,5 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v24 r1（2026-12-26、#7007、#7728）：意味変更。起動の設定が無い時の「Start」が、設定の画面を開く規則（FR-030、FR-033、FR-095、AS-D0707a-16、AS-D0707b-19、AS-D0805-62、AC-048）を、アカウントの順で始まる形に置き換えた。
 - v25 r1（2026-12-26、#7040）：意味変更。前の名前のパソコンに残った順番を、画面と PM から見つけて引き取れるようにした（FR-7040、AC-158 の追記）。
 - v26 r1（2026-12-26、#8149）：意味変更。繰り返し回数の印と並び（FR-053〜FR-055）の廃止と、Background の置き方（FR-056〜FR-084）と古い設定の画面（FR-027〜FR-052）の後継を明記した。文面は変えていない。
-- v27 r1（2026-12-26、#7007）：意味変更。タスクの行から起動の設定を開く規則（FR-177）が、タスクの内容の「How it runs」に置き換わったことを明記した。
+- v27 r1（2026-12-27、#8526）：意味変更。まとめた課題の PR の独立レビューが、Primary だけでなく member の受け入れ条件も判定するようにした（FR-091）。
+- v28 r1（2026-12-26、#7007）：意味変更。タスクの行から起動の設定を開く規則（FR-177）が、タスクの内容の「How it runs」に置き換わったことを明記した。

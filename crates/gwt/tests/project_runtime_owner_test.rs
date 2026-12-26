@@ -94,6 +94,30 @@ impl RealOwnerFixture {
         }
     }
 
+    /// What the owners of this project said, for a failure to tell its reason.
+    fn owner_log(&self) -> String {
+        let mut said = fs::read_to_string(self.home.join("daemon.stderr")).unwrap_or_default();
+        let mut dirs = vec![self.home.join(".gwt")];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.to_string_lossy().contains("log") {
+                    let text = fs::read_to_string(&path).unwrap_or_default();
+                    for line in text
+                        .lines()
+                        .filter(|line| line.contains("gwt.owner.recovery"))
+                    {
+                        said.push_str(line);
+                        said.push('\n');
+                    }
+                }
+            }
+        }
+        said
+    }
+
     /// Start the owner that follows one that is gone.
     fn restart(&mut self, startup_intent: Option<gwt_core::daemon::DaemonStartIntent>) {
         (self.child, self.endpoint, self.deadline) =
@@ -855,8 +879,7 @@ impl HostedAgent {
                 .await
                 .unwrap_or_else(|error| {
                     // Why the owner no longer has the seat is in its own log.
-                    let log = fs::read_to_string(fixture.home.join("daemon.stderr"));
-                    panic!("{error}: {log:?}")
+                    panic!("{error}: {}", fixture.owner_log())
                 });
             if snapshot["screen"].as_str().unwrap().contains(text) {
                 break;

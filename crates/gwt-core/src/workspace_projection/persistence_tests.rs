@@ -2014,6 +2014,26 @@ fn preserve_workspace_work_event_log_rejects_existing_conflict_before_any_public
 
 #[cfg(unix)]
 #[test]
+fn a_deleted_worktree_is_the_same_place_through_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let same = |left: PathBuf, right: PathBuf| {
+        session_bound_paths_match(Some(&left), Some(&right)).unwrap()
+    };
+
+    assert!(same(link.join("gone/tree"), real.join("gone/tree")));
+    assert!(!same(link.join("gone/tree"), real.join("gone/other")));
+    assert!(!same(link.join("gone"), real.join("gone/tree")));
+    // One side is still there, so the two are not the same worktree.
+    std::fs::create_dir(real.join("kept")).unwrap();
+    assert!(!same(link.join("gone"), real.join("kept")));
+}
+
+#[cfg(unix)]
+#[test]
 fn preserve_workspace_work_event_log_rejects_symlinked_source_and_managed_parents() {
     for linked_component in ["source", ".gwt", "work", "events"] {
         let temp = tempfile::tempdir().expect("tempdir");

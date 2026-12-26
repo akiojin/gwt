@@ -7263,6 +7263,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
         },
         slice: None,
         design: None,
+        bundle: Vec::new(),
     };
     let body = crate::session_launch::stamp_github_body(
         &crate::scheduler::merged_evidence_authorization_text(
@@ -8225,7 +8226,7 @@ fn run_issue_settle<E: CliEnv>(
     let undelivered = if outstanding.is_empty() && !confirm_delivered {
         settlement::render_issue_delivery_warning(
             number,
-            "精算前検査",
+            settlement::DeliveryCheck::BeforeSettlement,
             &gwt_git::integration_base_branch(env.repo_path()),
             settlement::fetched_issue_owner_delivery(env.repo_path(), number),
         )
