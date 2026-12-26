@@ -157,6 +157,19 @@ test("AC-024: the App is made without a project, from the first setup", async ()
   at.restore();
 });
 
+test("AC-026: a computer that cannot keep a key goes on without the App", async () => {
+  const at = page();
+  const settled = [];
+  at.apps.mountSetup(at.main, { onReady: (...value) => settled.push(value) });
+  await at.answer({ ...own(), unavailable: "This computer has no credential store." });
+  assert.deepEqual(at.messages(), [["read", false]], "nothing is looked for that could not be used");
+  assert.match(at.main.textContent, /This computer has no credential store\. gwt writes with your own login\./);
+  assert.equal(at.find("[data-github-app-start]"), null);
+  assert.equal(at.find("[data-github-app-by-id]"), null);
+  assert.deepEqual(settled, [[false, true], [true, false]]);
+  at.restore();
+});
+
 test("FR-048: a second computer finds the App and takes only a key of its own", async () => {
   const posted = [];
   let refuse = "GitHub does not accept this key for this App ID.";

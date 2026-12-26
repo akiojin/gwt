@@ -623,6 +623,15 @@ test("Hub retries an observed draining project with an opaque single-use token w
   assert.deepEqual(socket.sent.at(-1), { kind: "refresh_orphan_daemons" });
 });
 
+test("a project that could not start says why on the page where Start was pressed", () => {
+  const { document, sockets } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  sockets[0].deliver({ kind: "project_start_refused", needs_account: true,
+    message: "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on." });
+  assert.match(document.querySelector('[role="alert"]').textContent, /Add one in Tools and accounts/);
+});
+
 test("the search leaves out a project that is still shutting down, and keeps that it was tried", () => {
   const { app, document, sockets } = fixture();
   app.showView("projects");

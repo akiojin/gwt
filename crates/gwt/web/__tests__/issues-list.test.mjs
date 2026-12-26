@@ -36,7 +36,7 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
     windowMap: new Map([[win.id, body]]), workspaceWindowById: id => id === win.id ? win : null,
     getWorkspaceWindows: () => [win, ...windows], pendingIndexOpenTargetsByPreset: new Map(),
     knowledgeKindForPreset: () => "issue", focusWindowLocally() {}, sendWindowFocus() {}, focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {}, launchPending: {},
+    startByHand() {}, launchPending: {},
     agentActivityModel: createUiStateStore({ snapshot: { host_id: "host", observed_at: "2026-12-24T00:00:00Z" }, byIssue, agents: [], count: windows.length, issueCount: 0, pmCount: 0 }),
     windowDisplayTitle: item => item.id, windowRoleBadgeLabel: () => "Codex", ...extra,
   });
@@ -339,7 +339,7 @@ test("a task that is not ready says what to do about it, and leads there (schedu
   assert.equal(place().querySelector('[data-action="open-branch-settings"]').getAttribute("href"), link);
 });
 
-test("what came of a queue change is said on the task where it was pressed, with the way on (FR-074)", async t => {
+test("what came of a queue change is said on the task where it was pressed, with the way on (FR-075)", async t => {
   const page = await mount();
   t.after(page.close);
   const entries = [issue(1), issue(2)];
@@ -362,7 +362,7 @@ test("what came of a queue change is said on the task where it was pressed, with
   assert.equal(said(), "", "another task does not say it");
 });
 
-test("a task nobody worked on yet shows its question, answered there, and what is on record (FR-075)", async t => {
+test("a task nobody worked on yet shows its question, answered there, and what is on record (FR-076)", async t => {
   const replies = createUiStateStore(null), begun = new Set([2]);
   const page = await mount({ surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number) } });
   t.after(page.close);
@@ -399,7 +399,7 @@ test("a task nobody worked on yet shows its question, answered there, and what i
   assert.equal(asked("load_task_notes").length, reads, "a task that began has all this in its conversation");
 });
 
-test("after gwt was opened again, the list begins with the tasks that did not go on (FR-076)", async t => {
+test("after gwt was opened again, the list begins with the tasks that did not go on (FR-077)", async t => {
   const stopped = { id: "w1", preset: "agent", session_id: "s1", linked_issue_number: 1, status: "stopped" };
   const catalog = left => ({ catalog: { appState: { tabs: [{ workspace: { windows: [{ id: "win-1" }, stopped], not_resumed: left } }] }, runtimeStates: {} } });
   const windowCatalogModel = createUiStateStore(catalog([{ session_id: "s1", reason: "too_old", message: "This agent had not worked for a long time." }]));
@@ -421,7 +421,7 @@ test("after gwt was opened again, the list begins with the tasks that did not go
   assert.equal(box(), null);
 });
 
-test("each reason a task waits has its way out beside it, where gwt has one (FR-077)", async t => {
+test("each reason a task waits has its way out beside it, where gwt has one (FR-078)", async t => {
   const went = [], running = [];
   const page = await mount({ surface: { openAccounts: () => went.push("accounts"), openDecisions: () => went.push("needs"),
     projectAutonomy: () => ({ autonomy: { monitor_enabled: false, pm_paused: true, active_agents: 0 }, onSetRunning: value => running.push(value) }) } });
@@ -448,7 +448,7 @@ test("each reason a task waits has its way out beside it, where gwt has one (FR-
   assert.deepEqual(running, [true]);
 });
 
-test("a task opens on GitHub once its Issue was read, wherever the repository is there (FR-078)", async t => {
+test("a task opens on GitHub once its Issue was read, wherever the repository is there (FR-079)", async t => {
   const page = await mount();
   t.after(page.close);
   page.show([issue(1)]);
@@ -458,7 +458,7 @@ test("a task opens on GitHub once its Issue was read, wherever the repository is
   assert.equal(page.action("open-on-github").getAttribute("href"), "https://github.com/o/r/issues/1");
 });
 
-test("while the tasks are read the list has their shape, and a read that failed can be tried again there (FR-079)", async t => {
+test("while the tasks are read the list has their shape, and a read that failed can be tried again there (FR-080)", async t => {
   const page = await mount();
   t.after(page.close);
   const loads = () => page.sent.filter(({ kind }) => kind === "load_knowledge_bridge");

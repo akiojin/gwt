@@ -99,7 +99,7 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
     focusWindowLocally: (id) => focused.push(id),
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     createTerminalRuntime: (id, root, options) => {
       terminalMounts.push({ id, root, options });
@@ -412,7 +412,7 @@ test("FR-015: stopping an agent is offered only in the ⋯ menu", async (t) => {
   const stop = detail.querySelector('[data-action="stop-agent"]');
   assert.equal(stop?.getAttribute("role"), "menuitem", "the task's ⋯ menu offers the stop, never a visible button");
 
-  // FR-073: it asks how to stop, as on the task's conversation, and only the answer stops.
+  // FR-074: it asks how to stop, as on the task's conversation, and only the answer stops.
   const stops = () => fx.sent.filter(({ kind }) => ["stop_window", "stop_task"].includes(kind));
   click(stop);
   assert.deepEqual(stops(), []);

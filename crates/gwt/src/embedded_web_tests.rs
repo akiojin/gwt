@@ -67,11 +67,7 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
 fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     let strip = status_strip_jsx();
     assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
-    for label in [
-        "Project",
-        "Run automatically",
-        "Load",
-    ] {
+    for label in ["Project", "Run automatically", "Load"] {
         assert!(
             strip.contains(&format!(
                 "<span className=\"op-status-strip__label\">{label}</span>"
@@ -132,10 +128,6 @@ fn project_shell_surface_js() -> &'static str {
 /// SPEC-3015 — generated protocol enum contract (see web_protocol_enums.rs).
 fn protocol_enums_js() -> &'static str {
     root_js_module_source("/protocol-enums.js")
-}
-
-fn workspace_resume_picker_js() -> &'static str {
-    root_js_module_source("/workspace-resume-picker-modal.js")
 }
 
 fn launch_wizard_surface_js() -> &'static str {
@@ -390,8 +382,8 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         "Issues processing control must use Start/Stop labels"
     );
     assert!(
-        surface_js.contains("Agent settings") && surface_js.contains("Project Agent settings"),
-        "Issue surface must retain the Agent settings of one task"
+        surface_js.contains("howItRuns(detail.work"),
+        "the details of a task must say how it runs"
     );
     assert!(
         surface_js.contains("exclusion_reason") && surface_js.contains("Unknown (${state})"),
@@ -2064,8 +2056,8 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected knowledge bridge detail selection event in embedded html",
     );
     assert!(
-        html.contains("open_issue_launch_wizard"),
-        "expected issue launch wizard event in embedded html",
+        html.contains("createStartByHand({"),
+        "a task must open the sheet that starts it by hand",
     );
     assert!(
         html.contains("Refreshing cached work items"),
@@ -2540,14 +2532,12 @@ fn embedded_web_launch_wizard_actions_flow_through_named_transport() {
         )
         .expect("valid regex");
 
+    let start_by_hand = root_js_module_source("/start-by-hand.js");
     assert!(
-        html.contains("function openIssueLaunchWizard(windowId, issueNumber)"),
-        "expected issue-launch entrypoint helper in embedded html",
-    );
-    assert!(
-        html.contains("kind: \"open_issue_launch_wizard\"")
-            && html.contains("issue_number: issueNumber"),
-        "expected issue launch wizard entrypoint to send the canonical frontend event payload",
+        start_by_hand.contains("kind: \"start_by_hand\"")
+            && !html.contains("kind: \"open_issue_launch_wizard\"")
+            && !html.contains("kind: \"open_launch_wizard\""),
+        "every start by hand must go through the one sheet",
     );
     assert!(
             submit_action.is_match(html),
@@ -2602,7 +2592,7 @@ fn embedded_web_shared_bundle_keeps_user_facing_copy_english_only() {
     let japanese_scripts = regex::Regex::new(r"[ぁ-んァ-ン一-龯]").expect("valid regex");
 
     assert!(
-            include_str!("../web-react/src/surfaces/ProjectEntry.jsx").contains("Restore previous work or choose a new folder.")
+            include_str!("../web-react/src/surfaces/ProjectEntry.jsx").contains("This project is not open")
                 && html.contains("Launch Agent")
                 && html.contains("Connected")
                 && include_str!("../web-react/src/surfaces/ConnectionOverlay.jsx").contains("Reconnecting"),
@@ -2725,14 +2715,14 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
                 "launchWizardStateModel.subscribe(state => state, state => "
             )
             .expect("shared launch wizard state subscription")
-            .contains("if (state) applyLaunchWizardStateEvent(state);"),
+            .contains("applyLaunchWizardStateEvent(state);"),
         "expected launch wizard state events to render through the wizard surface unit",
     );
     assert!(
         wizard_open_error_delegate.is_match(html)
             && html.contains("const launchWizardOpenErrorModel = createUiStateStore(null);")
             && wizard_open_error_subscription
-                .contains("if (error) applyLaunchWizardOpenErrorEvent(error);"),
+                .contains("applyLaunchWizardOpenErrorEvent(error);"),
         "expected launch wizard open errors to render through shared state and the wizard surface unit",
     );
 }
@@ -3059,27 +3049,17 @@ fn embedded_web_existing_modals_compose_with_modal_shell_primitive() {
 }
 
 #[test]
-fn embedded_web_project_picker_exposes_github_clone_action_and_modal() {
+fn embedded_web_project_picker_leads_to_the_screen_that_opens_a_project() {
     let html = index_html();
     let entry = include_str!("../web-react/src/surfaces/ProjectEntry.jsx");
 
     assert!(
-        entry.contains("id=\"picker-open-project\"") && entry.contains("Open Folder…"),
-        "Project Picker must expose the Open Folder action"
+        entry.contains("id=\"picker-open-project\"") && entry.contains("onClick={onAdd}"),
+        "a page without a project must lead to the screen that opens one"
     );
     assert!(
-        entry.contains("id=\"picker-clone-project\"") && entry.contains("Clone from GitHub…"),
-        "Project Picker must expose the GitHub clone action next to Open Folder"
-    );
-    assert!(
-        html.contains("id=\"clone-project-modal\"")
-            && html.contains("aria-labelledby=\"clone-project-modal-title\"")
-            && html.contains("id=\"clone-project-modal-title\""),
-        "Clone Project modal must be present in embedded HTML with dialog labels"
-    );
-    assert!(
-        html.contains("data-clone-mode=\"url\"") && html.contains("data-clone-mode=\"search\""),
-        "Clone Project modal must expose URL and Search modes"
+        !html.contains("clone-project-modal") && !entry.contains("Clone from GitHub"),
+        "folders and clones are chosen on that screen only"
     );
 }
 
@@ -3287,12 +3267,8 @@ fn embedded_web_first_party_assets_carry_no_inspection_concept() {
     // Issue #3410 (AC-2): the observation-only Inspection launch mode is
     // removed as a mechanism. No shipped first-party asset may carry the
     // concept — neither the blocking copy nor the execution-intent value.
-    let sources: [(&str, &str); 3] = [
+    let sources: [(&str, &str); 2] = [
         ("frontend bundle", frontend_bundle_source()),
-        (
-            "workspace-resume-picker-modal.js",
-            workspace_resume_picker_js(),
-        ),
         (
             "styles/components.css",
             include_str!("../web/styles/components.css"),
@@ -3319,14 +3295,8 @@ fn embedded_web_first_party_assets_carry_no_inspection_concept() {
 
 #[test]
 fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
-    let picker = workspace_resume_picker_js();
     let wizard = launch_wizard_surface_js();
 
-    assert!(
-        picker.contains("agent.resume_kind !== \"metadata_only\"")
-            && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\": \"resume\""),
-        "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
-    );
     let start_methods = include_str!("../web-react/src/surfaces/LaunchWizard.jsx");
     assert!(
         wizard.contains("open_session_picker: \"resume\"")
@@ -3335,7 +3305,7 @@ fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
         "expected legacy conversation methods in the Launch Wizard to reopen conversations without an observation-only notice",
     );
     assert!(
-        !picker.contains("kind: \"continue_work\"") && !wizard.contains("kind: \"continue_work\""),
+        !wizard.contains("kind: \"continue_work\""),
         "Resume surfaces must never synthesize the producing Continue work request",
     );
 }
@@ -3397,23 +3367,12 @@ fn embedded_web_issue_related_work_resume_is_correlated_and_recoverable() {
                 .next()
         })
         .expect("bounded workspace Resume error case");
-    let picker = error_case
-        .find("workspaceResumePicker.handleError(event)")
-        .expect("picker error handler");
     let exact_settle = regex::Regex::new(
         r"const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*launchPending\.settleAck\(event\)",
     )
     .expect("exact settle regex")
     .captures(error_case)
     .expect("retained exact-settle result");
-    let settle = exact_settle
-        .get(0)
-        .expect("exact settle expression")
-        .start();
-    assert!(
-        picker < settle,
-        "the shipped picker handler must consume the local error before settlement rerenders it",
-    );
     let settled_name = exact_settle.get(1).expect("exact settle binding").as_str();
     let settled_guard = format!("if ({settled_name})");
     let settled_feedback =

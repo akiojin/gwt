@@ -2,7 +2,7 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 18
+version: 19
 revision: 1
 status: current
 depends_on:
@@ -126,7 +126,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-009**: Status Strip は秒単位で更新されるライブセクションクロック + active / idle / blocked カウンタ + ライブインジケータを表示する。（一部置き換え、2026-12-26 に明記：下の帯はモック v4 の「稼働指標の帯」とする、というオーナー確認（2026-12-13、裁定39）により、時計は置かない。数字とつながりの印は有効。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
 - **FR-010**: Command Palette を ⌘P で開く。プロジェクト切替・サーフェス起動・Agent 起動などのアクションを fuzzy 検索可能に提供する。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（⌘B は廃止済み：掲示板の画面を外したため。2026-12-26）（⌘B、⌘G、⌘L、⌘? の割り当てと一覧は、2026-12-26 に FR-074〜FR-077 が置き換えた）
-- **FR-012**: Branch Cleanup / Migration などの既存モーダルは Drawer pattern (slide-over) に置換される。
+- **FR-012**: Branch Cleanup / Migration などの既存モーダルは Drawer pattern (slide-over) に置換される。（2026-12-26 に置き換え：引き出しは使わず、真ん中のシートにする。後継は gui-full-refresh の FR-014。削除せず明記して残す）
 - **FR-013**: 通常テーマでは xterm.js の本文テーマ (foreground / background / ANSI palette) は Dark Operator palette に固定する。terminal window の chrome（タイトルバー・タブ strip・操作部・外枠 border）は overall theme に追従する。一方、terminal window の body 領域（`.surface-terminal .window-body` および `.terminal-root` の padding を含む xterm 周辺）は xterm の Dark Operator background と連続させるため、Light テーマでも Dark Operator background (`var(--color-canvas-dark)` 相当) に固定する。tabbed window で `.surface-terminal` 以外のサーフェスがアクティブな場合は、その body は通常のテーマ色 (`var(--color-surface)`) を保つ。forced-colors: active では system colors を優先する。
 - **FR-014**: SPEC-2133 で確定した Agent 色トークンの semantic mapping は保持される。Dark/Light で chroma/lightness のみ再調整する。
 - **FR-015**: 全コンポーネントは Dark / Light 両方で WCAG 2.1 AA contrast (normal 4.5:1, large 3:1) を満たす。
@@ -369,6 +369,7 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 
 ## 変更履歴
 
+- v10 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。片付けとフォルダーの形の変更を、引き出しから真ん中のシートへ替えたことを FR-012 に書いた。
 - v1 r4（2026-12-08、#8149）：受け入れ基準のまとめ書き（AC-001〜AC-040、AC-053〜AC-056、AC-057〜AC-061、AC-066〜AC-074、AC-075〜AC-080、AC-083〜AC-087）を、原典（Issue #2356）の受け入れシナリオ・成功基準から書き出した。意味の変更はない。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B16 として、項目133 を統合し、FR-056・AC-092 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B15 として、項目80・110・118・120 を統合し、FR-052〜FR-055・AC-088〜AC-091 を追記した。対応表は specs/MIGRATION.md を参照。
@@ -390,3 +391,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v16 r1（2026-12-26、#7007）：意味変更。札（小さい枠の言葉）の角を、どの画面でも 4px にした（FR-054）。
 - v17 r1（2026-12-26、#7007）：意味変更。ボタンを大きくする幅を、ほかの押せる物と同じ 600px 以下にした（FR-079）。
 - v18 r1（2026-12-26、#7007）：意味変更。キーボードの組み合わせの一覧（FR-076）に、言葉を送るキーと改行のキーの組を足した。
+- v19 r1（2026-12-26、#7007）：意味変更。右から出る引き出し（FR-012）を、真ん中のシートに置き換えたことを明記した。

@@ -59,7 +59,6 @@ const COPY = {
     index: { label: "Search", title: "Search: find tasks, specs, conversations and files in this project" },
     branches: { label: "Branches", title: "Branches: this project's local branches, worktrees and files on this computer" },
     logs: { label: "Logs", title: "Logs: application events and process activity (⌘L)" },
-    profile: { label: "Env vars", title: "Manage environment variable sets" },
     "project-settings": { label: "Settings", title: "Settings of this project" },
   },
   unavailable: {
@@ -100,7 +99,6 @@ const DESTINATIONS = Object.freeze([
   { id: "index", surface: "index", place: "project-more" },
   { id: "branches", surface: "branches", place: "project-more" },
   { id: "logs", surface: "logs", place: "project-more" },
-  { id: "profile", surface: "profile", place: "project-more" },
   { id: "project-settings", surface: "project-settings", rail: "settings", place: "project-more" },
 ]);
 

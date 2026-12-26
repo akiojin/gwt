@@ -853,7 +853,6 @@ test.describe("Home conversation with the Project Manager", () => {
     const open = page.locator("[data-open-project]");
     await expect(open).toBeVisible();
     await expect(open.locator('[data-open-source="url"]')).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator("#clone-project-modal.open")).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 

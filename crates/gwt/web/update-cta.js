@@ -74,9 +74,6 @@ export function updateCheckLabel(payload) {
 export function createUpdateCtaController({
   document,
   send,
-  // Phase 14's window.confirm gating is gone; the modal supersedes it.
-  // The option survives only so existing callers do not break.
-  confirmUpdate: _confirmUpdate,
   setVersionState = () => {},
   // SPEC #2780 — when present, the "View release notes" button in the
   // ready/failed modal calls this with the latest version, letting the

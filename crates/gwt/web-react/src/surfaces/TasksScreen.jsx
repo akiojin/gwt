@@ -16,6 +16,7 @@ const COPY = {
   searchLabel: "Find a task",
   filters: "Filter tasks by state",
   add: "Task",
+  start: "Start by hand",
   views: "Other views",
   split: "Terminals side by side",
   results: "Results",
@@ -298,6 +299,7 @@ function List({ view, selected, actions }) {
           ))}
         </div>
         <span className="task-bar__actions">
+          {actions.startByHand ? <button type="button" className="wizard-button is-compact" data-action="start-by-hand" aria-haspopup="dialog" onClick={() => actions.startByHand()}>{COPY.start}</button> : null}
           <button type="button" className="wizard-button is-compact" data-action="issue-new" aria-haspopup="dialog" onClick={actions.create}>＋ {COPY.add}</button>
           <ViewsMenu capacity={view.run.capacity} reloaded={view.reloaded} reloading={view.reloading} actions={actions} />
         </span>

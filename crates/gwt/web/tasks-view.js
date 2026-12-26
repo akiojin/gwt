@@ -45,6 +45,9 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
   };
 }
 
+// The tasks a person can start by hand, in the order they would start.
+export const startableTasks = tasks => tasks.filter(isWaiting).sort(byRank).slice(0, 60).map(({ number, title }) => ({ number, title }));
+
 // The same words where a task is shown outside the list.
 export function taskState(task) {
   const { mark, help, state, reason, failed } = taskRow(task, {});
@@ -179,7 +182,7 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
   };
 }
 
-// Agents that did not go on after gwt was opened again (FR-076), one line for
+// Agents that did not go on after gwt was opened again (FR-077), one line for
 // each task. A task that is queued, worked on or done goes its own way.
 const GOES_ON = new Set(["active", "queued", "done"]);
 // Its conversation can be opened again, and nothing but a person holds it.

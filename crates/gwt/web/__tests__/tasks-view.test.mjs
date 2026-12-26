@@ -106,7 +106,7 @@ test("work without an issue stands under the whole list: agents by title and too
   for (const options of [{ query: "parser" }, { filter: "waiting" }, { filter: "finished" }]) assert.deepEqual(at(options), { agents: [], terminals: [] });
 });
 
-test("agents that did not go on are one line for each task, with only the ways on that fit (FR-076)", () => {
+test("agents that did not go on are one line for each task, with only the ways on that fit (FR-077)", () => {
   const windows = [1, 2, 3, 4].map(number => ({ id: `w${number}`, session_id: `s${number}`, linked_issue_number: number }));
   windows.push({ id: "alone", session_id: "s5", purpose_title: "Try a font" }, { id: "pm", session_id: "s6", is_pm: true });
   const left = [["s1", "interrupted_repeatedly"], ["s2", "place_missing"], ["s3", "too_old"], ["s4", "too_old"], ["s5", "too_old"], ["s6", "too_old"], ["gone", "too_old"]]
@@ -122,7 +122,7 @@ test("agents that did not go on are one line for each task, with only the ways o
   assert.equal(view({ left: left.slice(0, 1) }).title, "1 task did not go on when gwt was opened again");
 });
 
-test("before the tasks were read, nothing is counted and nothing is called empty (FR-079)", () => {
+test("before the tasks were read, nothing is counted and nothing is called empty (FR-080)", () => {
   const view = tasksView({ tasks: [], themes: [theme(70, [1])], unread: true, ready: false });
   assert.deepEqual(view.filters.map(({ label, count }) => [label, count]), [["All", "—"], ["Active", "—"], ["Queued", "—"], ["Finished", null]]);
   assert.deepEqual([view.list, view.sections, view.empty], [null, [], null]);

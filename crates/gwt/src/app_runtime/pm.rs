@@ -302,6 +302,14 @@ impl std::fmt::Debug for PmWakeDelivery {
     }
 }
 
+/// The Session `agents.json` names as the project's PM.
+pub(super) fn registered_session(project_root: &Path) -> Option<String> {
+    pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
+        .ok()?
+        .registration
+        .map(|registration| registration.session_id)
+}
+
 /// Issue #8526: a row that waits for a decision to start is the PM's own. When
 /// the work fails, the row leaves this state while it runs and returns to it,
 /// so each new wait is a new signal.
@@ -327,6 +335,22 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
             gwt::MonitorInboxState::LaunchFailed | gwt::MonitorInboxState::AgentFailed
         ) {
             signals.insert(format!("failed:{}", item.issue.number));
+        }
+        if item
+            .exclusion_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(gwt::scheduler::ISSUE_ABSENT))
+        {
+            signals.insert(format!("issue_gone:{}", item.issue.number));
+        }
+        // One signal for the tool, however many Issues wait for it.
+        if let Some(tool) = (item.state == gwt::MonitorInboxState::Queued)
+            .then_some(item.error_message.as_deref())
+            .flatten()
+            .and_then(|message| message.strip_prefix(gwt::scheduler::TOOL_SIGN_IN_REFUSAL))
+            .and_then(|message| message.split('\'').nth(1))
+        {
+            signals.insert(format!("tool_sign_in:{tool}"));
         }
         if waits_for_assignment(item) {
             signals.insert(format!("assign:{}", item.issue.number));
@@ -1052,6 +1076,7 @@ impl AppRuntime {
         // below defers itself on every tick until a human closes that window.
         if let Some(state) = self.project_state_mut(context) {
             state.pending_pm_launches.remove(window_id);
+            state.failed_pm_windows.insert(window_id.to_owned());
         }
         let detail = Self::user_facing_launch_error_detail(detail);
         tracing::error!(
@@ -3350,6 +3375,25 @@ impl AppRuntime {
         }
     }
 
+    /// Whether a window holds the project's Project Manager: the running one,
+    /// one that starts or could not start, or the one saved from last time.
+    pub(super) fn window_is_pm(
+        &self,
+        project_root: &Path,
+        id: &str,
+        window: &gwt::PersistedWindowState,
+    ) -> bool {
+        let Some(state) = self.project_state_for_root(project_root) else {
+            return false;
+        };
+        state.pending_pm_launches.contains_key(id)
+            || state.failed_pm_windows.contains(id)
+            || window.session_id.as_ref().is_some_and(|session| {
+                state.pm_sessions.get(project_root) == Some(session)
+                    || state.saved_pm_session.as_ref() == Some(session)
+            })
+    }
+
     pub(super) fn pm_session_for_root(&self, project_root: &Path) -> Option<&String> {
         self.project_state_for_root(project_root)?
             .pm_sessions
@@ -3450,6 +3494,21 @@ impl AppRuntime {
             events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, PmEnsureTrigger::Explicit));
         }
         events
+    }
+
+    /// The next start takes the place of the ones that failed.
+    fn close_failed_pm_windows(&mut self, context: &super::ProjectContext) -> Vec<OutboundEvent> {
+        let Some(state) = self.project_state_mut(context) else {
+            return Vec::new();
+        };
+        let failed = std::mem::take(&mut state.failed_pm_windows)
+            .into_iter()
+            .filter(|id| !state.pending_pm_launches.contains_key(id))
+            .collect::<Vec<_>>();
+        failed
+            .into_iter()
+            .flat_map(|id| self.close_window_events(&id))
+            .collect()
     }
 
     fn pm_window_ids(&self, tab_id: &str) -> HashSet<String> {
@@ -3743,6 +3802,7 @@ impl AppRuntime {
             Ok(spawned) => {
                 self.mark_new_pm_windows(tab_id, &before, project_root);
                 events.extend(spawned);
+                events.extend(self.close_failed_pm_windows(&context));
                 if !carried_on {
                     Self::record_new_conversation(project_root, fallback.or(left_behind));
                 }

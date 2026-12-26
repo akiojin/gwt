@@ -94,10 +94,8 @@ export function createTerminalAttachments({
         return null;
       }
 
-      function showFileDropAlert(message) {
-        if (typeof window.alert === "function") {
-          window.alert(message);
-        }
+      function showFileDropNotice(message) {
+        reportAttachmentNotice?.({ windowId: "files", operationId: "drop", message });
       }
 
       function totalFileBytes(files) {
@@ -439,7 +437,6 @@ export function createTerminalAttachments({
           progress.fail(message);
           send({ kind: "attachment_upload_failed", id: windowId,
             operation_id: progress.operationId, message });
-          showFileDropAlert(message);
         }
       }
 
@@ -648,13 +645,13 @@ export function createTerminalAttachments({
           event.preventDefault();
           event.stopPropagation();
           if (!isAgentWindowPreset(workspaceWindowById(windowId)?.preset)) {
-            showFileDropAlert(FILE_DROP_AGENT_TARGET_MESSAGE);
+            showFileDropNotice(FILE_DROP_AGENT_TARGET_MESSAGE);
             focusTerminal(terminal);
             return;
           }
           const failure = droppedFilesValidationFailure(files);
           if (failure) {
-            showFileDropAlert(failure);
+            showFileDropNotice(failure);
             focusTerminal(terminal);
             return;
           }
@@ -772,7 +769,7 @@ export function createTerminalAttachments({
       async function sendDroppedFileAttachments(windowId, files) {
         const failure = droppedFilesValidationFailure(files);
         if (failure) {
-          showFileDropAlert(failure);
+          showFileDropNotice(failure);
           focusTerminalForWindow(windowId);
           return;
         }
@@ -794,7 +791,6 @@ export function createTerminalAttachments({
         } catch (_error) {
           if (!progress.canUpload()) return;
           progress.fail(FILE_DROP_UPLOAD_FAILURE_MESSAGE);
-          showFileDropAlert(FILE_DROP_UPLOAD_FAILURE_MESSAGE);
         } finally {
           focusTerminalForWindow(windowId);
         }
@@ -826,7 +822,7 @@ export function createTerminalAttachments({
           event.stopPropagation();
           const windowId = agentWindowIdFromDropEvent(event);
           if (!windowId) {
-            showFileDropAlert(FILE_DROP_AGENT_TARGET_MESSAGE);
+            showFileDropNotice(FILE_DROP_AGENT_TARGET_MESSAGE);
             return;
           }
           void sendDroppedFileAttachments(windowId, files);

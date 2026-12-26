@@ -27,7 +27,6 @@ const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="branches"]', /Branches/i],
   ['[data-surface="logs"]', /Logs/i],
   ['[data-surface="index"]', /Search/i],
-  ['[data-surface="profile"]', /Environment variables/i],
 ];
 
 // The PM's entry says how many decisions wait, on every page.

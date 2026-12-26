@@ -1737,7 +1737,7 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   // launch wizard surface, which owns the cancel dispatch.
   assert.match(
     appSource,
-    /if\s*\(handleWizardEscapeKeydown\(event\)\)\s*\{\s*return;\s*\}/,
+    /if\s*\(startByHand\.escape\(event\) \|\| handleWizardEscapeKeydown\(event\)\)\s*\{\s*return;\s*\}/,
     "expected the global Esc handler to delegate the wizard branch into the surface",
   );
   assert.doesNotMatch(appSource, /enterOverview\(/);

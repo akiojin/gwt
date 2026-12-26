@@ -231,6 +231,10 @@ pub struct KnowledgeDetailView {
     /// Its page on GitHub, when the repository's origin is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// How the task is run: its kind, level and reasoning, read when the task
+    /// is opened. `None` where the project's saved settings cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<crate::IssueWorkView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1197,7 +1201,9 @@ fn spec_list_item(
 fn with_github_page(repo_path: &Path, detail: KnowledgeDetailView) -> KnowledgeDetailView {
     let url = crate::scheduler_worker::configured_github_owner_and_repo(repo_path)
         .zip(detail.number)
-        .map(|((owner, repo), number)| format!("https://github.com/{owner}/{repo}/issues/{number}"));
+        .map(|((owner, repo), number)| {
+            format!("https://github.com/{owner}/{repo}/issues/{number}")
+        });
     KnowledgeDetailView { url, ..detail }
 }
 
@@ -1291,6 +1297,7 @@ fn issue_detail_view(
         related_works: Vec::new(),
         subtasks: issue_subtask_section(&entry.snapshot.body).items,
         url: None,
+        work: None,
     }
 }
 
@@ -1341,6 +1348,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         related_works: Vec::new(),
         subtasks: Vec::new(),
         url: None,
+        work: None,
     }
 }
 

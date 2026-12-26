@@ -1,5 +1,4 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { OpenProjectPathForm } from "./OpenProjectPath.jsx";
 
 const selectState = state => state;
 
@@ -22,30 +21,28 @@ const SETUP = {
 };
 
 // What a project's page shows while it has no project to show, and while its
-// folder is not one gwt can work in.
-export function ProjectEntry({ store, onChooseFolder, onClone, onOpen }) {
-  const { shown, error, recent, choosing, setup } = useStoreSelector(store, selectState);
+// folder is not one gwt can work in. Folders and clones are chosen on the one
+// screen that opens a project.
+export function ProjectEntry({ store, onAdd, onOpen }) {
+  const { shown, error, recent, setup } = useStoreSelector(store, selectState);
   const { title, copy } = SETUP[setup?.kind] ?? SETUP.other;
   return (
     <>
       <div className={`project-picker${shown ? " visible" : ""}`} id="project-picker">
         <div className="project-picker-card">
-          <h2 className="project-picker-title">Open a project</h2>
-          <p className="project-picker-copy">Restore previous work or choose a new folder.</p>
+          <h2 className="project-picker-title">This project is not open</h2>
+          <p className="project-picker-copy">Open it from the list, or open another one.</p>
           <div className="project-picker-error" id="project-picker-error" role="alert" hidden={!error}>{error}</div>
-          <button type="button" className="wizard-button primary" id="picker-open-project" aria-busy={choosing} onClick={onChooseFolder}>{choosing ? "Choosing folder…" : "Open Folder…"}</button>
-          <button type="button" className="wizard-button" id="picker-clone-project" onClick={onClone}>Clone from GitHub…</button>
           <div className="picker-section-label">Recent</div>
           <div className="project-recent-list" id="recent-project-list"><Recent projects={recent} onOpen={onOpen} /></div>
-          <OpenProjectPathForm onOpen={onOpen} />
+          <button type="button" className="wizard-button primary" id="picker-open-project" onClick={onAdd}>Open a project…</button>
         </div>
       </div>
       <div className={`project-onboarding${setup ? " visible" : ""}`} id="project-onboarding">
         <div className="project-onboarding-card">
           <h2 className="project-onboarding-title" id="project-onboarding-title">{title}</h2>
           <p className="project-onboarding-copy" id="project-onboarding-copy">{setup ? copy(setup.root) : ""}</p>
-          <button type="button" className="wizard-button primary" id="onboarding-open-project" aria-busy={choosing} onClick={onChooseFolder}>{choosing ? "Choosing folder…" : "Open Another Project…"}</button>
-          <OpenProjectPathForm onOpen={onOpen} />
+          <button type="button" className="wizard-button primary" id="onboarding-open-project" onClick={onAdd}>Open another project…</button>
         </div>
       </div>
     </>

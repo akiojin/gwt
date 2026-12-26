@@ -1270,6 +1270,7 @@ pub(crate) mod pm;
 mod pm_chat;
 mod profile;
 pub(crate) mod project_execution_policy;
+mod start_by_hand;
 mod start_note;
 
 /// Work can start only with a launch list. A project that never saved one gets
@@ -2074,6 +2075,12 @@ pub(crate) struct ProjectRuntimeState {
     /// entry is consumed by native launch completion to project the owner's
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
+    /// Windows of Project Managers that could not start. They show the reason
+    /// until the next start takes their place, and never pass for a task.
+    pub(crate) failed_pm_windows: HashSet<String>,
+    /// The Session registered as the Project Manager when the project was
+    /// opened. Its saved window is known by it before the PM starts again.
+    pub(crate) saved_pm_session: Option<String>,
     /// Restarts after a PM that could not be resumed. The registration, and
     /// the crash count with it, is released on that path (#8121).
     pub(crate) pm_fallback_restarts: pm::PmFallbackRestarts,
@@ -2126,6 +2133,9 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) launch_wizard: Option<LaunchWizardSession>,
 }
 
+const NO_ACCOUNT_FOR_TASKS: &str =
+    "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on.";
+
 pub(crate) fn initial_project_states(
     incarnations: &HashMap<String, ProjectIncarnation>,
 ) -> HashMap<gwt_core::repo_hash::ProjectKey, ProjectRuntimeState> {
@@ -2138,6 +2148,7 @@ pub(crate) fn initial_project_states(
                 generation: identity.generation,
                 project_root: identity.project_root.clone(),
             };
+            let saved_pm_session = pm::registered_session(&context.project_root);
             (
                 context.project_key.clone(),
                 ProjectRuntimeState {
@@ -2154,6 +2165,8 @@ pub(crate) fn initial_project_states(
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    failed_pm_windows: Default::default(),
+                    saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
@@ -2705,6 +2718,8 @@ pub struct AppRuntime {
     /// 30s throttle for tab-change / post-launch triggers.
     pub(crate) last_work_events_ingest: std::cell::RefCell<HashMap<PathBuf, std::time::Instant>>,
     pub(crate) work_events_ingest_queue: Arc<crate::work_events_ingest::WorkEventsIngestQueue>,
+    /// Projects that were opened and whose AI summaries were not asked for yet.
+    pub(crate) work_ai_summaries_due: std::cell::RefCell<HashSet<PathBuf>>,
     /// Issue #3604: last full PR-title enumeration per project. Kept separate
     /// from `last_work_events_ingest` because the local part of that ingest is
     /// cheap while this one costs a repository-wide `gh pr list`.
@@ -2830,7 +2845,7 @@ pub struct AppRuntime {
     /// SPEC-2970: notifies the background usage poller to refresh immediately
     /// (e.g. after the Claude opt-in toggle changes). `None` in unit tests and
     /// before `set_usage_refresh` is called during startup wiring.
-    pub(crate) usage_refresh: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub(crate) usage_refresh: Option<std::sync::Arc<crate::usage_poller::UsageRefresh>>,
     /// SPEC-3064 FR-002: monotonic sequence feeding image paste / attachment
     /// unique tokens (formerly the `IMAGE_PASTE_SEQUENCE` module static in
     /// `attachments.rs`). Per-runtime-instance; `AppRuntime` is constructed
@@ -5324,6 +5339,7 @@ impl AppRuntime {
             state.context.tab_id != tab_id || Some(&state.context) == context.as_ref()
         });
         if let Some(context) = context {
+            let saved_pm_session = pm::registered_session(&context.project_root);
             self.project_states
                 .entry(context.project_key.clone())
                 .or_insert_with(|| ProjectRuntimeState {
@@ -5340,6 +5356,8 @@ impl AppRuntime {
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    failed_pm_windows: Default::default(),
+                    saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
@@ -5425,6 +5443,9 @@ impl AppRuntime {
             .retain(|root, _| !same_worktree_path(root, project_root));
         self.work_ai_summaries
             .retain(|root, _| !same_worktree_path(root, project_root));
+        self.work_ai_summaries_due
+            .borrow_mut()
+            .retain(|root| !same_worktree_path(root, project_root));
         self.last_work_events_ingest
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
@@ -5807,6 +5828,7 @@ impl AppRuntime {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
             window_pty_statuses: HashMap::new(),
@@ -5970,6 +5992,9 @@ impl AppRuntime {
         // summary would actually be noticed, so they reopen the PR-title window
         // that the frequent triggers (tab switch, every launch) must respect.
         if force {
+            self.work_ai_summaries_due
+                .borrow_mut()
+                .insert(project_root.clone());
             self.reopen_work_pr_titles_window(&project_root);
         }
         let Some(context) = self.project_context_for_root(&project_root) else {
@@ -6100,7 +6125,14 @@ impl AppRuntime {
         }
         let scan_pr_titles = self.note_work_pr_titles_scan_attempt(&project_root);
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.clone(), scan_pr_titles);
-        self.spawn_work_ai_summaries_scan(project_root.clone());
+        // The summaries cost a model call: once for each time it is opened.
+        if self
+            .work_ai_summaries_due
+            .borrow_mut()
+            .remove(&project_root)
+        {
+            self.spawn_work_ai_summaries_scan(project_root.clone());
+        }
         if changed {
             self.refresh_active_work_projection_for_project_root(&project_root)
         } else {
@@ -6148,6 +6180,8 @@ impl AppRuntime {
             return;
         }
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.to_path_buf(), false);
+        // A fetch may have brought what other computers wrote in the meantime.
+        self.spawn_work_events_ingest(project_root.to_path_buf(), false);
     }
 
     #[cfg(test)]
@@ -6675,7 +6709,7 @@ impl AppRuntime {
     /// SPEC-2970 FR-022: nudge the background poller to refresh now.
     fn request_usage_refresh_events(&self) -> Vec<OutboundEvent> {
         if let Some(refresh) = &self.usage_refresh {
-            refresh.notify_one();
+            refresh.reread();
         }
         Vec::new()
     }
@@ -12305,6 +12339,8 @@ impl AppRuntime {
             | FrontendEvent::LoadTaskNotes { .. }
             | FrontendEvent::LoadTaskTokens { .. }
             | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadStartByHand { .. }
+            | FrontendEvent::StartByHand { .. }
             | FrontendEvent::LoadStartNote { .. }
             | FrontendEvent::SaveStartNote { .. }
             | FrontendEvent::LoadMergedChecks { .. }
@@ -13089,7 +13125,7 @@ impl AppRuntime {
                 // the next 30s poller tick (otherwise a freshly loaded page
                 // shows an empty usage cell).
                 if let Some(refresh) = &self.usage_refresh {
-                    refresh.notify_one();
+                    refresh.show();
                 }
                 let mut events = self.frontend_project_sync_events(&client_id, context);
                 events.extend(self.project_view_challenge_events(context, &client_id));
@@ -13876,6 +13912,13 @@ impl AppRuntime {
                 note_id,
                 text,
             ),
+            FrontendEvent::LoadStartByHand {
+                request_id,
+                issue_number,
+            } => self.start_by_hand_choices_events(context, client_id, request_id, issue_number),
+            FrontendEvent::StartByHand { ask } => {
+                self.start_by_hand_events(context, &client_id, ask)
+            }
             FrontendEvent::LoadStartNote {
                 request_id,
                 issue_number,
@@ -15165,10 +15208,7 @@ impl AppRuntime {
         }
         match fill_scheduler_launch_profiles(root) {
             Ok(true) => None,
-            Ok(false) => Some(
-                "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on."
-                    .to_string(),
-            ),
+            Ok(false) => Some(NO_ACCOUNT_FOR_TASKS.to_string()),
             Err(error) => Some(format!("The project could not start: {error}")),
         }
     }
@@ -15193,16 +15233,11 @@ impl AppRuntime {
         vec![
             OutboundEvent::reply(
                 client_id,
-                BackendEvent::SchedulerToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "error".to_string(),
+                BackendEvent::ProjectStartRefused {
+                    needs_account: message == NO_ACCOUNT_FOR_TASKS,
                     message,
-                    issue_number: None,
                 },
-            )
-            .with_error_project_root(project_root),
+            ),
             OutboundEvent::reply(
                 client_id,
                 BackendEvent::SchedulerStatus {
@@ -15546,11 +15581,7 @@ impl AppRuntime {
                     // SPEC-3431 FR-020: mark the resident PM window so the
                     // frontend can give it distinct chrome and target it from
                     // the PM launcher.
-                    window.is_pm =
-                        self.pm_session_for_root(&tab.project_root)
-                            .is_some_and(|pm_session| {
-                                window.session_id.as_deref() == Some(pm_session.as_str())
-                            });
+                    window.is_pm = self.window_is_pm(&tab.project_root, &window.id, &window);
                     // SPEC-3885 T-020: the live PTY runtime owns the agent's
                     // start time, so the Issue row's elapsed time survives a
                     // frontend reload. A window with no runtime reports none.

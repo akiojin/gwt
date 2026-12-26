@@ -318,7 +318,7 @@ test.describe("Issue preview placement", () => {
     await menu.locator("summary").click();
     await expect(menu.locator('[data-action="continue-work"]')).toBeVisible();
     await expect(menu.locator('[data-action="continue-work"]')).toBeEnabled();
-    await expect(menu.locator('[data-action="resume-work"]')).toBeEnabled();
+    await expect(menu.locator('[data-action="resume-work"]')).toHaveCount(0);
     // The backend owns cleanup eligibility; a live agent keeps the action off.
     await expect(menu.locator('[data-action="cleanup-work"]')).toBeDisabled();
 

@@ -360,7 +360,7 @@ async function clipboardFixture(windowId, run) {
       terminalRoot.dispatchEvent(event);
       await new Promise(resolve => setImmediate(resolve));
     };
-    await run({ paste, sent, alerts, pane, tokenRequests: () => tokenRequests });
+    await run({ paste, sent, pane, tokenRequests: () => tokenRequests });
   } finally {
     Object.assign(globalThis, previous);
   }
@@ -380,13 +380,12 @@ test('PM and Agent clipboard paste retry a failed token request without reloadin
 });
 
 test('clipboard failure shows and reports the concrete upload cause', async () => {
-  await clipboardFixture('pm', async ({ paste, sent, alerts, pane }) => {
+  await clipboardFixture('pm', async ({ paste, sent, pane }) => {
     await paste();
-    assert.match(alerts[0], /Could not upload pasted image.*token connection interrupted/);
-    assert.match(pane.querySelector('.attachment-progress').textContent, /token connection interrupted/);
+    assert.match(pane.querySelector('.attachment-progress').textContent, /Could not upload pasted image.*token connection interrupted/);
     assert.equal(sent[0].kind, 'attachment_upload_failed');
     assert.equal(sent[0].id, 'pm');
-    assert.equal(sent[0].message, alerts[0]);
+    assert.match(sent[0].message, /token connection interrupted/);
     assert.match(sent[0].operation_id, /^attachment-/);
   });
 });

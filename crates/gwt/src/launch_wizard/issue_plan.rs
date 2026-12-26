@@ -107,6 +107,59 @@ impl LaunchWizardState {
         self.apply_previous_agent_preferences(profile);
     }
 
+    /// Take the whole sheet of a start by hand. What is left is one submit:
+    /// the branch, the tool and the place are what the person chose.
+    pub fn start_in_one_go(
+        &mut self,
+        ask: &crate::start_by_hand::StartByHandAsk,
+        tool: Option<LaunchWizardToolCandidate>,
+    ) {
+        use crate::start_by_hand::StartByHandTarget;
+        self.apply(LaunchWizardAction::UseStartMethod {
+            method: LaunchWizardStartMethodKind::ConfigureAndStart,
+        });
+        if ask.target == StartByHandTarget::Terminal {
+            self.set_launch_target(LaunchTargetKind::Shell);
+        } else if self.issue_plan_enabled() {
+            self.select_issue_tool(ask.tool.as_deref());
+        } else if let Some(profile) = tool.and_then(|candidate| candidate.profile) {
+            if self.agent_id != profile.agent_id {
+                self.set_agent_id(&profile.agent_id);
+            }
+            self.apply_previous_agent_preferences(profile);
+        }
+        if self.error.is_some() {
+            return;
+        }
+        if ask.target == StartByHandTarget::OneOff {
+            self.initial_prompt = ask.request.trim().to_string();
+        }
+        if let Some(branch) = ask.branch.as_deref() {
+            self.select_existing_branch(branch);
+        }
+        self.one_go = Some(if ask.docker {
+            gwt_agent::LaunchRuntimeTarget::Docker
+        } else {
+            gwt_agent::LaunchRuntimeTarget::Host
+        });
+    }
+
+    /// The place was chosen on the sheet, so nothing asks to confirm it.
+    pub(super) fn place_one_go(&mut self) {
+        let Some(target) = self.one_go else { return };
+        if target == gwt_agent::LaunchRuntimeTarget::Docker && !self.has_docker_workflow() {
+            self.error = Some("This branch does not say how to run in Docker.".to_string());
+            return;
+        }
+        self.set_runtime_target(target);
+        self.runtime_confirmed = true;
+    }
+
+    /// A launch that was sent and has not ended yet.
+    pub fn is_starting(&self) -> bool {
+        self.runtime_resolution_pending || self.launch_materialization_pending
+    }
+
     pub(super) fn issue_plan_stage(&self) -> Option<&'static str> {
         if !self.issue_plan_active() {
             return None;
@@ -379,6 +432,133 @@ mod tests {
             .into_iter()
             .map(|step| (step.key, step.label, step.state))
             .collect()
+    }
+
+    use crate::start_by_hand::{StartByHandAsk, StartByHandTarget};
+
+    fn ask(target: StartByHandTarget) -> StartByHandAsk {
+        StartByHandAsk {
+            target,
+            issue_number: None,
+            request: String::new(),
+            tool: None,
+            branch: None,
+            docker: false,
+        }
+    }
+
+    /// One submit reaches the place to run, and the next one launches.
+    fn go(state: &mut LaunchWizardState, docker: bool) -> LaunchWizardLaunchRequest {
+        assert_eq!(state.error, None);
+        state.apply(LaunchWizardAction::Submit);
+        assert!(matches!(
+            state.completion.take(),
+            Some(LaunchWizardCompletion::ResolveRuntime(_))
+        ));
+        state.apply_runtime_context(hydration(docker));
+        assert_eq!(state.error, None);
+        state.apply(LaunchWizardAction::Submit);
+        match state.completion.take() {
+            Some(LaunchWizardCompletion::Launch(request)) => *request,
+            other => panic!("one press launches, not {other:?}: {:?}", state.error),
+        }
+    }
+
+    #[test]
+    fn one_sheet_starts_a_task_without_asking_again() {
+        let mut state = issue_wizard();
+        state.start_in_one_go(
+            &StartByHandAsk {
+                tool: Some("claude".to_string()),
+                docker: true,
+                ..ask(StartByHandTarget::Task)
+            },
+            None,
+        );
+        assert!(state.view().one_go);
+        let LaunchWizardLaunchRequest::Agent(config) = go(&mut state, true) else {
+            panic!("a task starts an agent");
+        };
+        assert_eq!(config.agent_id, gwt_agent::AgentId::ClaudeCode);
+        assert_eq!(config.linked_issue_number, Some(5561));
+        assert_eq!(
+            config.runtime_target,
+            gwt_agent::LaunchRuntimeTarget::Docker
+        );
+        assert_eq!(config.docker_service.as_deref(), Some("app"));
+        assert_eq!(state.issue_plan_place(), Some("place"));
+    }
+
+    #[test]
+    fn one_sheet_says_when_the_chosen_tool_or_place_is_not_there() {
+        let mut state = issue_wizard();
+        state.start_in_one_go(
+            &StartByHandAsk {
+                tool: Some("grok".to_string()),
+                ..ask(StartByHandTarget::Task)
+            },
+            None,
+        );
+        assert!(state.error.is_some());
+
+        let mut state = issue_wizard();
+        state.start_in_one_go(
+            &StartByHandAsk {
+                docker: true,
+                ..ask(StartByHandTarget::Task)
+            },
+            None,
+        );
+        state.apply(LaunchWizardAction::Submit);
+        state.completion.take();
+        state.apply_runtime_context(hydration(false));
+        assert_eq!(
+            state.error.as_deref(),
+            Some("This branch does not say how to run in Docker.")
+        );
+    }
+
+    fn start_work_wizard() -> LaunchWizardState {
+        let mut state = LaunchWizardState::open_start_work_with_previous_profiles(
+            context(branch("develop"), "work/20261226-1200"),
+            "develop".to_string(),
+            sample_agent_options(),
+            Vec::new(),
+            Default::default(),
+        );
+        state.mark_runtime_context_unresolved();
+        state
+    }
+
+    #[test]
+    fn one_sheet_starts_one_off_work_with_its_words() {
+        let mut state = start_work_wizard();
+        state.start_in_one_go(
+            &StartByHandAsk {
+                request: " Look at the updates ".to_string(),
+                branch: Some("feature/kept".to_string()),
+                ..ask(StartByHandTarget::OneOff)
+            },
+            candidates().into_iter().nth(1),
+        );
+        assert_eq!(state.branch_name, "feature/kept");
+        assert_eq!(state.initial_prompt, "Look at the updates");
+        let LaunchWizardLaunchRequest::Agent(config) = go(&mut state, false) else {
+            panic!("one-off work starts an agent");
+        };
+        assert_eq!(config.agent_id, gwt_agent::AgentId::ClaudeCode);
+        assert_eq!(config.linked_issue_number, None);
+        assert_eq!(config.runtime_target, gwt_agent::LaunchRuntimeTarget::Host);
+    }
+
+    #[test]
+    fn one_sheet_opens_a_terminal_without_an_agent() {
+        let mut state = start_work_wizard();
+        state.start_in_one_go(&ask(StartByHandTarget::Terminal), None);
+        assert!(matches!(
+            go(&mut state, false),
+            LaunchWizardLaunchRequest::Shell(_)
+        ));
     }
 
     #[test]

@@ -157,19 +157,24 @@ test("a task that was started again after a stop says nothing more of the stop",
 
 test("a session says what it used and what keeps its work open", () => {
   const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_base: 2, base_branch: "main", input_tokens: 12_300, output_tokens: 40,
-    tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
+    tokens_per_minute: [0, 5, 0, 0], last_action: "status · 2020-01-02T03:04:00.123456789+00:00" } } } }),
     works: [{ managed_hook_health: { status: "ready" }, progress_summary: "The parser reads both forms.", next_action: "Run the import tests", works: [{ agents: [{ session_id: "s-a" }],
-      execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer"],
+      execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer", "pr"],
         available_recoveries: ["verify.plan", "verify.run", "execution.reopen", "workspace.update"] } }] }],
     status: { autonomous_issues: [{ issue_number: 7, attempts: 2, gate_hold: { reason: "Checks are running" } }] } };
   const [session] = taskOf(7, given).sessions, facts = Object.fromEntries(session.facts);
   assert.deepEqual([facts.Kind, facts.Branch, facts.Tokens, facts.Activity, facts["Last action"]],
-    ["Bug fix", "work/7 · 2 ahead of main", "12.3K in · 40 out", "Active 2 minutes ago", "status"]);
+    ["Bug fix", "work/7 · 2 ahead of main", "12.3K in · 40 out", "Active 2 minutes ago", facts["Last action"]]);
+  assert.match(facts["Last action"], /^Status at 2020-01-0\d \d\d:\d4$/);
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
-    ["Still open", "User answer"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
+    ["Still open", "User answer, Pull request"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
   assert.deepEqual(session.progress, [["Now", "The parser reads both forms."], ["Next", "Run the import tests"]]);
   const filled = { ...given, works: [{ ...given.works[0], progress_summary: "- Claude Code is running", next_action: "Check Board for latest updates" }] };
   assert.deepEqual(taskOf(7, filled).sessions[0].progress, [], "what gwt fills in is not what the agent said");
+  filled.works[0].progress_summary = "- Claude Code is running\n- Claude Code started work on Issue #7 Import (work/issue-7)\n- Claude Code is ready for the next instruction on Issue #7 Import (work/issue-7)";
+  assert.deepEqual(taskOf(7, filled).sessions[0].progress, []);
+  filled.works[0].progress_summary = "- ... 2 earlier updates omitted\n- Claude Code started work on Issue #7 Import (work/issue-7)\n- The parser reads one form.\n- The parser reads both forms.\n- Claude Code is ready for the next instruction on Issue #7 Import (work/issue-7)";
+  assert.deepEqual(taskOf(7, filled).sessions[0].progress, [["Now", "The parser reads both forms."]]);
   given.works[0].works[0].execution_diagnosis.blocked_reason = null;
   assert.equal(taskOf(7, given).sessions[0].open.some(([label]) => label === "What fixes it"), false, "nothing is broken, so nothing is to be fixed");
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);
@@ -186,6 +191,9 @@ test("an agent says why its check waits, since when, and how the last one ended"
   const waiting_since = "2020-01-02T03:04:00Z", at = /2020-01-0\d \d\d:\d4/, [fact, open] = said({ state: "waiting", waiting_since, wait_reason: "host_admission", limit_seconds: 300 });
   assert.match(fact, new RegExp(`^Waiting for its turn since ${at.source}$`));
   assert.match(open, new RegExp(`^Waits for its turn since ${at.source}: every check slot of this computer is taken\\. It waits up to 5 minutes\\.$`));
+  assert.match(said({ state: "waiting", waiting_since, wait_reason: "disk_space" })[1], /: this computer has too little free disk space for it\.$/);
+  const [asked] = taskOf(7, sources({ windows: [window("a")], agents: [{ window_id: "a", session_id: "s-a", issue_number: 7, verification: { state: "waiting" } }] })).sessions;
+  assert.deepEqual(asked.progress, [["Checks", "Waits for its turn."]], "the task itself says that it waits");
   assert.deepEqual(said({ state: "waiting" }), ["Waiting for its turn", "Waits for its turn."], "a wait that just began has no reason yet");
   assert.match(said({ state: "deferred", waiting_since, wait_reason: "worktree_claim", limit_seconds: 60 })[1],
     /^Its turn did not come within 1 minute, waiting since .*: another check runs in the same folder\. It has to run again\.$/);

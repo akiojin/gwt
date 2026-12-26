@@ -578,7 +578,6 @@ test.describe("Project Hub and routes", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
     await expect(page.locator('[data-open-source="github"]')).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("[data-open-input]")).toBeVisible();
-    await expect(page.locator("#clone-project-modal.open")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("tray-clone.png") });
     expect(errors).toEqual([]);
   });

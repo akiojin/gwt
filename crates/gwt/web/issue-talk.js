@@ -1,7 +1,7 @@
 // What a person does about a task on its Issue and beside its terminal, besides
 // changing the Issue: stopping it, with the same choice as on its conversation
 // (task-conversation-screen FR-017), and, while nobody worked on it yet, what
-// is on record about it and the question that waits (FR-075).
+// is on record about it and the question that waits (FR-076).
 import { createTaskAnswers } from "./task-answers.js";
 import { notesOf, questionFrom } from "./task-sessions.js";
 

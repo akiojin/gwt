@@ -7,7 +7,7 @@ import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { useFileDrop } from "../hosts/useFileDrop.js";
-import { restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
+import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
 
@@ -420,6 +420,8 @@ export function HomeConversation({ store, actions, drafts }) {
       scrollToEnd(logRef.current);
     }
   }, [timelineKey, view.initialMessage, sought]);
+
+  useLayoutEffect(() => followEnd(logRef.current, () => following.current), [timelineKey]);
 
   function rememberScrollAnchor(log, loadingOlder = false) {
     const top = log.getBoundingClientRect().top;

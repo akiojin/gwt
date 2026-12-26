@@ -5,7 +5,7 @@ import { loadProfileWindowSurface, typeInto as type } from "./profile-window-fix
 
 const { createProfileWindowSurface } = await loadProfileWindowSurface();
 
-async function mountProfile(t, envVars, disabledEnv = [], osEnv = []) {
+async function mountProfile(t, envVars, disabledEnv = [], osEnv = [], deps = {}) {
   const { document, window } = parseHTML(
     '<html><body><div class="pane"><div class="window-body"></div></div></body></html>',
   );
@@ -16,7 +16,7 @@ async function mountProfile(t, envVars, disabledEnv = [], osEnv = []) {
   const surface = createProfileWindowSurface({
     send: (event) => sends.push(event),
     focusWindowLocally() {},
-    sendWindowFocus() {},
+    sendWindowFocus() {}, ...deps,
   });
   t.after(() => {
     surface.disposeProfileWindow("profile");
@@ -205,7 +205,8 @@ test("Issue #5531: a resync reloads a lost read and keeps the draft and its pend
 });
 
 test("a set names the projects that use it, in the list and before it is deleted", async (t) => {
-  const { pane, surface, sends } = await mountProfile(t, [API]);
+  const asked = [];
+  const { pane, surface, sends } = await mountProfile(t, [API], [], [], { confirm: async text => { asked.push(text); return false; } });
   const show = (names, count) => surface.applyProfileReceiveEvent({ kind: "profile_snapshot", id: "profile", snapshot: {
     active_profile: "default", selected_profile: "review", os_env: [], profiles: [
       { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
@@ -223,8 +224,6 @@ test("a set names the projects that use it, in the list and before it is deleted
   show(["A", "B", "C", "D", "E"], 5);
   assert.match(line("review"), /Assigned to A, B, C and 2 more$/);
 
-  const asked = [];
-  window.confirm = text => { asked.push(text); return false; };
   show(["Atelier", "Shop"], 3);
   const before = sends.length;
   pane.querySelector('[data-profile="review"] [data-action="delete-profile"]').click();
