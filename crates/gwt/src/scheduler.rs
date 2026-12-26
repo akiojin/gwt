@@ -4929,6 +4929,10 @@ pub struct SchedulerAgentStatus {
     /// Issue #7845 AC-3: open sub-issues the inbox did not admit, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub_issue_exclusions: Vec<SchedulerSubIssueExclusion>,
+    /// Issue #9044: rows that left the inbox and that the next scan asks
+    /// GitHub about. Nothing says yet that anything is wrong with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_departures: Vec<u64>,
     /// Issue #4413 AC-1: where these numbers came from. See
     /// [`SchedulerStatusSource`]; absent in pre-#4413 publications, which
     /// only a live monitor could have written.
@@ -6155,6 +6159,9 @@ pub struct SchedulerState {
     /// Issue #7845 AC-3: open sub-issues the last scan left out of the inbox.
     #[serde(skip)]
     sub_issue_exclusions: Vec<SchedulerSubIssueExclusion>,
+    /// Issue #9044: rows that left the inbox before GitHub could be asked why.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unconfirmed_departures: BTreeMap<u64, SchedulerIssue>,
     pub config: SchedulerConfig,
     #[serde(default)]
     max_active_agents_mode: SchedulerMaxActiveMode,
@@ -9954,6 +9961,7 @@ impl SchedulerState {
             label_excluded_issues: BTreeSet::new(),
             issue_parents: BTreeMap::new(),
             sub_issue_exclusions: Vec::new(),
+            unconfirmed_departures: BTreeMap::new(),
             priority_order: Vec::new(),
             priority_launch_now: None,
             priority_reason_note: None,
@@ -18158,6 +18166,7 @@ impl SchedulerState {
             verification_capacity: None,
             max_active_agents_scope: machine_max_active_scope(),
             sub_issue_exclusions: self.sub_issue_exclusions.clone(),
+            unconfirmed_departures: self.unconfirmed_departures.keys().copied().collect(),
             // Issue #4413: this is the live driver talking about itself. Only
             // a reader that failed to reach one may downgrade the provenance.
             source: SchedulerStatusSource::Daemon,
@@ -31594,7 +31603,7 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
     expected_project_tab_id: Option<&str>,
     now: &str,
 ) -> SchedulerScanSummary {
-    let mut previous_inbox = monitor
+    let previous_inbox = monitor
         .inbox
         .iter()
         .map(|item| (item.issue.number, item.issue.clone()))
@@ -31692,25 +31701,40 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
     if let Some(diagnosis) = drive_diagnosis {
         monitor.last_error = Some(diagnosis);
     }
-    if monitor.inbox.len() >= previous_inbox.len() {
+    let shrank = monitor.inbox.len() < previous_inbox.len();
+    // Rows that an earlier scan could not ask about. One that is listed again
+    // is accounted for.
+    let mut departed = std::mem::take(&mut monitor.unconfirmed_departures);
+    departed.retain(|number, _| {
+        monitor.inbox_item(*number).is_none() && !issues.iter().any(|issue| issue.number == *number)
+    });
+    if !shrank && departed.is_empty() {
         return summary;
     }
     let previous_count = previous_inbox.len();
+    let previous_numbers = previous_inbox.keys().copied().collect::<Vec<_>>();
+    let waiting = departed.keys().copied().collect::<BTreeSet<_>>();
+    if shrank {
+        departed.extend(
+            previous_inbox
+                .into_iter()
+                .filter(|(number, _)| monitor.inbox_item(*number).is_none()),
+        );
+    }
     // Identify the observation before filtering expected removals. Proposal and
     // commit scans (including different drivers and times) share this ID.
     let identity = serde_json::json!([
         scheduler_prefs_path_for_repo_path(project_root)
             .display()
             .to_string(),
-        previous_inbox.keys().collect::<Vec<_>>(),
+        previous_numbers,
         monitor
             .inbox
             .iter()
             .map(|item| item.issue.number)
             .collect::<BTreeSet<_>>(),
-        previous_inbox
+        departed
             .iter()
-            .filter(|(number, _)| monitor.inbox_item(**number).is_none())
             .map(|(number, issue)| (number, &issue.updated_at))
             .collect::<Vec<_>>()
     ]);
@@ -31719,28 +31743,37 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
         Sha256::digest(identity.to_string())
     );
     // Live absence retires membership, but is not proof of GitHub Closed for
-    // fault classification. Confirm missing rows with the existing bounded
-    // readback; unreadable/Open rows remain faults rather than disappearing.
+    // fault classification. Ask GitHub about the missing rows, as many as one
+    // scan may. Issue #9044: a row nobody could ask about yet waits for the
+    // next scan; an unreadable row and one that is Open for no known reason
+    // stay faults rather than disappearing.
     let mut remote = None;
     let mut probes = 0;
+    let mut removed = Vec::new();
     crate::scheduler_worker::time_candidate_reconciliation_step("missing-requery", || {
-        previous_inbox.retain(|number, issue| {
-            if monitor.inbox_item(*number).is_some() {
-                return true;
-            }
-            if monitor.label_excluded_issues.contains(number)
-                || delabelled_observations.contains(number)
+        for (number, issue) in departed {
+            if monitor.label_excluded_issues.contains(&number)
+                || delabelled_observations.contains(&number)
                 || issues.iter().any(|observed| {
-                    observed.number == *number && observed.state == SchedulerIssueState::Closed
+                    observed.number == number && observed.state == SchedulerIssueState::Closed
                 })
             {
-                return false;
+                continue;
             }
-            if source != SchedulerCandidateSource::Live
-                || probes >= crate::scheduler_worker::SCHEDULER_TARGETED_REFRESH_LIMIT
+            if source != SchedulerCandidateSource::Live {
+                // Only a complete list is followed up.
+                if waiting.contains(&number) {
+                    monitor.unconfirmed_departures.insert(number, issue);
+                } else {
+                    removed.push(number);
+                }
+                continue;
+            }
+            if probes >= crate::scheduler_worker::SCHEDULER_TARGETED_REFRESH_LIMIT
                 || !crate::scheduler_worker::readback_fan_out_has_budget()
             {
-                return true;
+                monitor.unconfirmed_departures.insert(number, issue);
+                continue;
             }
             probes += 1;
             let Some((owner, repo)) = remote
@@ -31749,28 +31782,44 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
                 })
                 .as_ref()
             else {
-                return true;
+                removed.push(number);
+                continue;
             };
             // Issue #8651 (FR-8651-1): each re-query has its own bounded budget
             // and leaves the launch reserve, like every other scan readback.
-            !crate::scheduler_worker::run_budgeted_readback_stage(
+            let answer = crate::scheduler_worker::run_budgeted_readback_stage(
                 crate::scheduler_worker::SchedulerScanStage::CandidateReconciliation,
                 || {
                     crate::scheduler_worker::try_refresh_scheduler_candidate(
                         project_root,
                         owner,
                         repo,
-                        issue,
+                        &issue,
                     )
                 },
             )
-            .is_ok_and(|refreshed| refreshed.state == SchedulerIssueState::Closed)
-        });
+            .map_err(|error| error.to_string());
+            match answer {
+                Ok(seen) if seen.state == SchedulerIssueState::Closed => {}
+                // It stood here for its queue label, and that is gone.
+                Ok(seen)
+                    if has_queue_label(&issue)
+                        && !has_queue_label(&seen)
+                        && !monitor.terminal_queue_contains(number) => {}
+                Err(error) if crate::issue_cache::is_pull_request_refusal(&error) => {}
+                Err(error) if crate::scheduler_worker::is_readback_budget_deferral(&error) => {
+                    monitor.unconfirmed_departures.insert(number, issue);
+                }
+                _ => removed.push(number),
+            }
+        }
     });
-    let removed = previous_inbox
-        .into_keys()
-        .filter(|number| monitor.inbox_item(*number).is_none())
-        .collect::<Vec<_>>();
+    if !monitor.unconfirmed_departures.is_empty() {
+        tracing::info!(
+            unconfirmed = ?monitor.unconfirmed_departures.keys().collect::<Vec<_>>(),
+            "Issues that left the inbox are unconfirmed; the next scan asks about them"
+        );
+    }
     if !removed.is_empty() {
         let message = format!(
             "Issues inbox population shrank: {} -> {}; removed issues: {removed:?}; source: {source:?}",
@@ -33428,6 +33477,7 @@ mod tests {
                 assignment_waits: Vec::new(),
                 max_active_agents_scope: machine_max_active_scope(),
                 sub_issue_exclusions: Vec::new(),
+                unconfirmed_departures: Vec::new(),
                 source: SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
                 queue: Vec::new(),

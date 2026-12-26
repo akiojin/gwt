@@ -1217,7 +1217,27 @@ fn fetch_issue_list_snapshots(
 }
 
 fn fetch_issue_snapshot(repo_path: &Path, number: IssueNumber) -> Result<IssueSnapshot, String> {
-    parse_issue_snapshot(&fetch_issue_json(repo_path, number)?, number)
+    let json = fetch_issue_json(repo_path, number)?;
+    refuse_pull_request(&json, number)?;
+    parse_issue_snapshot(&json, number)
+}
+
+const IS_A_PULL_REQUEST: &str = "is a pull request, not an Issue";
+
+/// Issues and pull requests share their numbers, and `gh issue view` answers
+/// for both.
+fn refuse_pull_request(json: &str, number: IssueNumber) -> Result<(), String> {
+    let fields: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+    match fields["url"].as_str() {
+        Some(url) if url.contains(&format!("/pull/{}", number.0)) => {
+            Err(format!("#{} {IS_A_PULL_REQUEST}", number.0))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn is_pull_request_refusal(message: &str) -> bool {
+    message.contains(IS_A_PULL_REQUEST)
 }
 
 pub(crate) fn fetch_monitor_snapshot(
@@ -1246,7 +1266,7 @@ fn fetch_issue_json(repo_path: &Path, number: IssueNumber) -> Result<String, Str
             "view",
             &number.0.to_string(),
             "--json",
-            "number,title,body,labels,state,updatedAt,author,comments",
+            "number,title,body,labels,state,updatedAt,author,comments,url",
         ],
         &format!("gh issue view #{number}", number = number.0),
     )
@@ -3956,7 +3976,7 @@ exit 1\n",
         );
         assert_eq!(
             fs::read_to_string(&invocation_log).expect("read invocation log"),
-            "issue view 42 --json number,title,body,labels,state,updatedAt,author,comments\n"
+            "issue view 42 --json number,title,body,labels,state,updatedAt,author,comments,url\n"
         );
         let entry = Cache::new(cache_root)
             .load_entry(IssueNumber(42))
