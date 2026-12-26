@@ -395,6 +395,11 @@ test.describe("Project Hub and routes", () => {
     await say({ kind: "today", request_id: 1, finished: { count: 5, unread_projects: 0 }, landed: { count: 4, unread_projects: 1 } });
     await say({ kind: "update_state", state: "available", current: "9.9.9", latest: "9.9.10" });
     await expect(view.locator("[data-today]")).toHaveText(["5 tasks finished", "4+ pull requests landed"]);
+    await expect(view.locator("[data-hours]")).toHaveCount(0);
+    await say({ kind: "provider_usage", accounts: [], consumption: [{ provider: "codex", today: { input: 1_500, output: 0, cached: 0 },
+      today_hours: Array.from({ length: 24 }, (_, hour) => hour === 8 ? 300 : hour === 9 ? 1_200 : 0) }] });
+    await expect(view.locator("[data-hours]")).toHaveAccessibleName("Tokens by hour. Most were used from 09:00 to 10:00.");
+    await expect(view.locator("[data-hours] i")).toHaveCount(24);
     await expect(view.locator("[data-at-once]")).toContainText("3 more can start");
     const next = view.locator('[data-hub-list="next"] a');
     await expect(next).toHaveCount(3);

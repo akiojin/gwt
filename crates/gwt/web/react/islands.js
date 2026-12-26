@@ -8217,7 +8217,7 @@ function HubNotices({ store }) {
   ] });
 }
 function Now({ store, canChange, onChange }) {
-  const { today, atOnce } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const { today, hours, atOnce } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   if (!today.length && !atOnce) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__now", "data-hub-now": "", children: [
     today.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__today", children: [
@@ -8226,7 +8226,8 @@ function Now({ store, canChange, onChange }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: value }),
         " ",
         label
-      ] }, kind))
+      ] }, kind)),
+      hours ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__hours", role: "img", "aria-label": hours.label, "data-hours": "", children: hours.bars.map(({ share, label }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { title: label, "data-used": share ? "" : void 0, style: { height: `${share ? Math.max(12, share) : 4}%` } }, label)) }) : null
     ] }) : null,
     atOnce ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__at-once", "data-at-once": "", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tasks at once" }),
