@@ -19,7 +19,7 @@ export function WindowHeader({ view, onHome, onRestart, onOpenIssue, onPress }) 
       </div>
       <div className="window-actions">
         <button type="button" className="icon-button" data-action="restart" aria-label="Restart agent" title="Restart agent" hidden={!restart} onClick={pressed(onRestart)}>↻</button>
-        <button type="button" className="icon-button" data-action="open-issue" aria-label="Open Issue" title="Open Issue" hidden={!issue} onClick={pressed(onOpenIssue)}>⧉</button>
+        <button type="button" className="icon-button" data-action="open-issue" aria-label="Open the task" title="Open the task" hidden={!issue} onClick={pressed(onOpenIssue)}>⧉</button>
       </div>
     </div>
     {reason ? <p className="window-reason">{reason}</p> : null}

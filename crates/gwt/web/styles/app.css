@@ -1445,6 +1445,7 @@ body {
   font-size: var(--type-sm);
 }
 .issue-place :is(h4, p, ol) { margin: 0; }
+.issue-place__help { justify-self: start; }
 .issue-detail-wait { display: grid; gap: var(--space-1); }
 .issue-place h4 { color: var(--color-text-strong); font: inherit; font-weight: 600; }
 .issue-place .text-button { font-size: inherit; }
@@ -1772,65 +1773,6 @@ body {
   font-family: var(--font-body);
   font-size: var(--type-sm);
   color: var(--color-text-muted);
-}
-
-/* SPEC-3671 FR-007: the Issue window's read-only agent mirror. It sits above the
- * Issue detail so an auto-launched agent is visible without opening a window. */
-.issue-preview {
-  display: grid;
-  grid-template-rows: auto minmax(160px, 1fr);
-  min-height: 0;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
-}
-
-.issue-preview-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.issue-preview-title-wrap {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.issue-preview-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--type-sm);
-  font-weight: 600;
-  color: var(--color-text);
-}
-
-.issue-preview-meta {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: 0;
-  color: var(--color-text-muted);
-}
-
-.issue-preview-terminal {
-  position: relative;
-  min-height: 160px;
-  height: clamp(160px, 32vh, 340px);
-  overflow: hidden;
-}
-
-.issue-preview-terminal .terminal-root {
-  position: absolute;
-  inset: 0;
 }
 
 /* SPEC #3885 Phase 2b (T-018 / T-005 / FR-014): the split view. Each running
@@ -2314,6 +2256,31 @@ body {
   font-size: var(--type-xs);
 }
 
+/* On a narrow screen the question goes below its switch, across the row. */
+@media (max-width: 720px) {
+  .settings-row:has(> .settings-row-text > .settings-ask) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-0-5) var(--space-4);
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text {
+    display: contents;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > :not(.settings-ask) {
+    grid-column: 1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > .settings-ask {
+    grid-column: 1 / -1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-control {
+    grid-area: 1 / 2 / span 2;
+  }
+}
+
 /* FR-040: a new instruction, under the ones there are. */
 .settings-card > .settings-help,
 .settings-card > .settings-status,
@@ -2362,6 +2329,10 @@ body {
   overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--type-xs);
+}
+
+.settings-root .settings-help a {
+  color: var(--color-link);
 }
 
 .settings-root :is(.settings-scope, .settings-help) .text-button {
@@ -2505,7 +2476,7 @@ body {
 }
 
 /* SPEC request-task-sharing: a repository address is long, and is read whole. */
-.own-computers-connect {
+:is(.own-computers-connect, .team-offer) {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
@@ -2517,8 +2488,50 @@ body {
   min-width: 0;
 }
 
+.team-offer .settings-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.team-offer .settings-help {
+  flex: 1 1 100%;
+}
+
 .own-computers .settings-row-title {
   overflow-wrap: anywhere;
+}
+
+.own-computers-contents {
+  margin-top: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.own-computers-contents > summary {
+  width: fit-content;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.own-computers-contents > ul {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.own-computers-contents li {
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.own-computers-line {
+  display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+}
+
+.own-computers-line > :last-child {
+  flex: none;
+  color: var(--color-text-muted);
 }
 
 /* SPEC developer-mode: everything a saved capture will hold. */
@@ -2544,6 +2557,12 @@ body {
   flex-direction: column;
   align-items: flex-start;
 }
+
+/* The switch stands beside its words, and what the project does now below both. */
+[data-settings-launch-action="project-autonomy"] { flex-wrap: wrap; }
+[data-settings-launch-action="project-autonomy"] :is(.settings-row-control, .react-island) { display: contents; }
+[data-settings-launch-action="project-autonomy"] .settings-row-text { flex-basis: 0; min-width: 12rem; }
+[data-settings-launch-action="project-autonomy"] [data-project-execution-status] { flex: 1 0 100%; }
 
 .settings-card-error {
   padding: var(--space-2) var(--space-4);
@@ -2613,6 +2632,38 @@ body {
   background: none;
   font-size: var(--type-md);
   line-height: 1;
+}
+
+.settings-mark-choice img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 3px;
+  box-sizing: border-box;
+  border-radius: inherit;
+  /* Between the themes, so that black and white drawings both show. */
+  background: color-mix(in srgb, var(--color-text-strong) 45%, var(--color-canvas));
+  object-fit: contain;
+}
+
+.settings-mark-pictures {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.settings-mark-pictures .settings-mark-choices {
+  align-items: center;
+}
+
+.settings-mark-pictures [role="status"]:empty {
+  display: none;
+}
+
+.settings-mark-chosen {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
 }
 
 .settings-mark-choice[aria-pressed="true"] {
@@ -3987,6 +4038,14 @@ summary.profile-group-title:focus-visible {
 .logs-choice button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .logs-count { font-family: var(--font-mono); font-weight: 400; color: var(--color-text-muted); }
 .logs-process-kind-select { min-width: 0; }
+.logs-project-select { min-width: 0; max-width: 220px; }
+.logs-export { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
+.logs-export p { max-width: 90ch; margin: 0 0 var(--space-2); }
+.logs-export__actions { display: flex; align-items: center; gap: var(--space-3); }
+.logs-export__contents { margin-top: var(--space-2); }
+.logs-export__contents summary { cursor: pointer; color: var(--color-text-muted); }
+.logs-export__contents pre { max-height: 40vh; margin: var(--space-2) 0 0; overflow: auto; }
+.logs-more-toggle { display: none; }
 .logs-search-input {
   flex: 1 1 200px;
   min-width: 0;
@@ -4097,10 +4156,11 @@ summary.profile-group-title:focus-visible {
 @container (max-width: 700px) {
   .logs-filter-bar { padding: var(--space-2) var(--space-3); }
   .logs-scope { flex: 1 0 100%; }
-  .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
+  .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .logs-level button { flex: none; }
   /* The search has a row of its own, so neither it nor the process cuts its text. */
   .logs-process-kind-select { flex: 1 1 auto; }
+  .logs-project-select { flex: 1 0 100%; max-width: none; }
   .logs-search-input { order: 1; flex: 1 1 100%; max-width: none; }
   .logs-entry-main { grid-template-columns: auto auto minmax(0, 1fr); padding-inline: var(--space-3); }
   .logs-entry-source { text-align: right; }
@@ -4116,8 +4176,15 @@ summary.profile-group-title:focus-visible {
   .logs-copy-button,
   .logs-open-task,
   .logs-process-kind-select,
+  .logs-project-select,
+  .logs-export :is(.wizard-button, .text-button, summary),
   .logs-search-input { min-width: 44px; min-height: 44px; }
   .logs-entry-main { min-height: 44px; }
+  /* The records come first: source and level stay, the rest opens with "More". */
+  .logs-more-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 56px; min-height: 44px; }
+  .logs-scope { flex: 1 1 0; }
+  .logs-filter-bar[data-more="false"] .logs-extra { display: none; }
+  .logs-filter-bar[data-more="false"] .logs-tools { display: contents; }
   /* On a short phone the controls would take the whole screen: the messages
      keep room for a few lines, and the screen scrolls to reach them. */
   .logs-root { overflow-y: auto; }
@@ -4413,11 +4480,13 @@ summary.profile-group-title:focus-visible {
   border-left: 3px solid var(--agent-claude);
   padding: 8px 12px;
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
   color: var(--agent-claude);
   margin: 0 0 12px;
+}
+#migration-modal .wizard-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 .migration-modal-phase-label {
   font-family: var(--font-display);
@@ -4522,6 +4591,12 @@ summary.profile-group-title:focus-visible {
   justify-content: flex-end;
   gap: var(--space-3);
   margin-top: 10px;
+}
+#migration-modal .modal-footer {
+  flex-wrap: wrap;
+}
+#migration-modal .modal-footer .wizard-button {
+  white-space: nowrap;
 }
 
 /* SPEC #6476 T-005lw/T-005md: every modal kept its 19-38px desktop control
@@ -5925,7 +6000,9 @@ body.route-body {
 }
 
 .gwt-hub__next-place {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 50%;
+  overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--type-caption);
 }
@@ -5943,6 +6020,7 @@ body.route-body {
 
   .gwt-hub__next-place {
     flex-basis: 100%;
+    max-width: 100%;
     padding-inline-start: 22px;
   }
 }
@@ -6144,6 +6222,29 @@ a.gwt-hub__project:hover,
 .route-not-found__copy {
   margin: var(--space-3) 0 var(--space-4);
   color: var(--color-text-muted);
+}
+
+.route-not-found__path {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.route-not-found__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.route-not-found__actions .wizard-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+@media (max-width: 860px) {
+  .route-not-found__actions .wizard-button { min-height: 44px; }
 }
 
 .route-not-found__home {
@@ -7032,6 +7133,93 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   font-size: var(--type-xs);
 }
 
+.gwt-home__terminal { margin-inline-start: auto; }
+
+.pm-present {
+  flex-shrink: 0;
+  max-height: 40%;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--type-sm);
+}
+
+.pm-present > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-height: 2rem;
+  padding: var(--space-2) 0;
+  cursor: pointer;
+}
+
+.pm-present > summary::before {
+  content: "\25B8";
+  color: var(--color-text-muted);
+}
+
+.pm-present[open] > summary::before { content: "\25BE"; }
+
+.pm-present b {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+
+.pm-present__line {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-present[open] .pm-present__line {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.pm-present:not([open]) .pm-present__line time,
+.pm-present[open] .pm-present__more { display: none; }
+
+.pm-present__more,
+.pm-present__stale {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.pm-present__stale,
+.pm-present__ask b { color: var(--color-state-needs-input); }
+
+.pm-present__ask {
+  flex-basis: 100%;
+  padding-inline-start: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.pm-present dl {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 0 var(--space-3) var(--space-4);
+}
+
+.pm-present dt {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.pm-present dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pm-present time {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
 .gwt-home__waitjump {
   padding: 0;
   border: 0;
@@ -7157,6 +7345,32 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   color: var(--color-text);
   font: inherit;
   cursor: pointer;
+}
+
+/* What a written reply answers, above its words. */
+.gwt-home__msg .gwt-home__quote {
+  display: flex;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-inline-start: 2px solid var(--color-border-strong);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  text-align: start;
+  white-space: nowrap;
+}
+
+button.gwt-home__quote { cursor: pointer; }
+button.gwt-home__quote:hover { color: var(--color-text); }
+
+.gwt-home__quote > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gwt-home__options,
@@ -7368,6 +7582,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   text-align: start;
   cursor: pointer;
 }
+
+.gwt-home__replychip-target > span { flex-shrink: 0; }
 
 .gwt-home__replychip-target b {
   overflow: hidden;
@@ -7829,13 +8045,16 @@ button.gwt-updates__waiting-row:focus-visible { outline-offset: -2px; }
 .gwt-updates__detail { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4) 42px; }
 .gwt-updates__detail h3 { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 .gwt-updates__detail ul { padding-left: var(--space-5); list-style: disc; }
+.gwt-updates__builders { align-self: stretch; }
+.gwt-updates__builders > summary { width: fit-content; min-height: 32px; padding: var(--space-2) 0; color: var(--color-text-muted); cursor: pointer; }
+.gwt-updates__builders > section { margin-top: var(--space-3); }
 /* This screen shows the same state and actions as the floating notices. */
 body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-detail) { display: none; }
 @media (max-width: 760px) {
   .gwt-updates__page { gap: var(--space-5); padding: var(--space-4) var(--space-3) var(--space-10); }
   .gwt-updates__facts { flex-basis: calc(100% - 52px); }
   .gwt-updates__actions { width: 100%; }
-  .gwt-updates__button { min-height: 44px; }
+  .gwt-updates__button, .gwt-updates__builders > summary { min-height: 44px; }
   .gwt-updates__release-date { margin-left: auto; }
   .gwt-updates__release-counts { order: 1; flex: 1 0 100%; padding-left: 26px; white-space: normal; }
 }

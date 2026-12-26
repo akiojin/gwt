@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { pythonText } from "./setup-python.js";
 
 // The first setup on one screen in two parts (first-run-setup FR-036 to
 // FR-043), for a machine that uses the overall Project Manager. Rendered by
@@ -20,6 +21,8 @@ const COPY = {
   folder: { title: "Where projects go", hint: "You can start without changing this" },
   tools: "Tools",
   toolsHint: "At least one. You can add more later in Settings",
+  search: "For searching",
+  searchHint: "You can start without it",
   again: "Check again",
   copy: "Copy",
   addAccount: "Add account",
@@ -41,10 +44,10 @@ const COPY = {
   offline: "The connection to gwt was lost. It continues when the connection is back.",
 };
 
-const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git" };
+const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git", python: "Python" };
 
 const toolName = id => NAMES[id] || id;
-const isTool = id => id !== "github" && id !== "git";
+const isTool = id => !["github", "git", "python"].includes(id);
 
 // What installing does, said before the person agrees to it.
 export function planText(plan) {
@@ -134,6 +137,11 @@ function rowOf(state, check) {
       row.command = plan.command;
       act("install", "Install now");
     }
+  } else if (id === "python") {
+    const { needs, next, command } = pythonText(check);
+    row.detail = needs;
+    row.command = command;
+    row.help = next;
   } else if (reason === "not_installed") {
     row.detail = id === "github" ? "Used for issues and for merging changes. GitHub CLI (gh) is not installed."
       : "Used to record changes. Not installed.";
@@ -205,6 +213,7 @@ function setupView(state) {
     } : null,
     folder: state.checks ? COPY.folder : null,
     tools: state.checks ? { title: COPY.tools, hint: COPY.toolsHint, rows: checks.filter(check => isTool(check.id)).map(check => rowOf(state, check)) } : null,
+    optional: by("python") ? { title: COPY.search, hint: COPY.searchHint, rows: [rowOf(state, by("python"))] } : null,
     again: COPY.again,
     checking: state.checking,
     checkingLabel: "Checking…",

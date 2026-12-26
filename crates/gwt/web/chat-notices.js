@@ -6,6 +6,17 @@ import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
 // (pm-conversation-home FR-035). It is one line per cause that changes in
 // place; when the cause is gone, a line of the past stays in the chat.
 const LONG_OUTAGE_MS = 60_000;
+
+// provider-rate-limit-reset FR-011. Only a wait of a day or more is worth it,
+// like in what the Project Manager reads (`provider.reset.proposals`).
+const WORTH_A_RESET_MS = 24 * 60 * 60 * 1000;
+export function freeResetHint({ provider, until, now = Date.now() }) {
+  if (provider !== "codex") return "";
+  const at = typeof until === "number" ? until : Date.parse(until);
+  if (at - now < WORTH_A_RESET_MS) return "";
+  return " Codex sometimes gives a free reset. Ask the Project Manager to look for one.";
+}
+
 const PAST_KEPT = 5;
 
 const COPY = {
@@ -15,8 +26,8 @@ const COPY = {
   back: "Connected again. This page shows the current state.",
   limit: until => ({ title: `GitHub's request limit is reached. New tasks start from ${until}`, text: "The running tasks go on.", steps: [] }),
   limitOver: "GitHub's request limit is over. New tasks can start.",
-  accountsFull: until => ({ title: "Every chosen account is at its limit", steps: [],
-    text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}`,
+  accountsFull: (until, hint) => ({ title: "Every chosen account is at its limit", steps: [],
+    text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}${hint}`,
     action: { id: "choose-accounts", label: "Choose again" } }),
   accountsUnusable: { title: "The chosen accounts cannot be used now", steps: [],
     text: "This project uses only the ones chosen for it. It goes on when you choose again, or when one of them can be used.",
@@ -71,11 +82,11 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
     },
     // `accountsWaiting` of the project on this page (tools-and-accounts FR-033).
     setAccounts(waiting) {
-      const next = waiting ? `${waiting.reason}:${waiting.until || ""}` : null;
+      const next = waiting ? `${waiting.reason}:${waiting.until || ""}:${waiting.provider || ""}` : null;
       if (next === accounts) return;
       accounts = next;
       if (!waiting) settle("accounts", COPY.accountsBack);
-      else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clock(waiting.until)));
+      else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clock(waiting.until), freeResetHint({ ...waiting, now: now() })));
       else show("accounts", "error", COPY.accountsUnusable);
     },
     // `github_limit` of every catalog; the same limit adds nothing.

@@ -420,6 +420,10 @@ pub struct Settings {
     /// Where this computer puts new projects. None follows the project used
     /// last. A project that is already here never moves.
     pub projects_folder: Option<PathBuf>,
+    /// Tell the person once a day when this computer used this many million
+    /// tokens. `None` tells nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_tokens_millions: Option<u32>,
     /// What gwt shows when it is opened.
     pub open_screen: OpenScreen,
     /// Branches that cannot be deleted.
@@ -459,6 +463,10 @@ pub struct Settings {
     /// without one gets its mark from its name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub project_marks: BTreeMap<String, String>,
+    /// The picture a person chose in its place: the name of gwt's own copy,
+    /// by project key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_pictures: BTreeMap<String, String>,
     /// Workflow filenames allowed for `actions.dispatch`, keyed by `owner/repository`.
     /// An empty map denies every workflow (SPEC #4249 FR-006).
     pub allowed_workflows: BTreeMap<String, Vec<String>>,
@@ -491,6 +499,7 @@ impl Default for Settings {
             update_channel: None,
             update_hours: None,
             projects_folder: None,
+            daily_tokens_millions: None,
             open_screen: OpenScreen::Home,
             protected_branches: vec![
                 "main".to_string(),
@@ -512,6 +521,7 @@ impl Default for Settings {
             server: ServerConfig::default(),
             github_budget: crate::GitHubBudgetConfig::default(),
             project_marks: BTreeMap::new(),
+            project_pictures: BTreeMap::new(),
             allowed_workflows: BTreeMap::new(),
             pr_inventory: PrInventoryConfig::default(),
             build_artifact_gc: crate::BuildArtifactGcConfig::default(),

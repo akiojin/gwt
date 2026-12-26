@@ -207,6 +207,7 @@ fn run_with(ops: &mut impl UpdateCliOps, cmd: UpdateRunMode) -> RunOutcome {
                 attempt: 1,
                 helper_pid: Some(old_pid),
                 target_exe: update::update_resume_target(),
+                os_restart_required: false,
             };
             if let Err(error) = update::persist_update_resume_marker(&marker) {
                 ops.write_stderr(&format!("Failed to apply update: {error}\n"));
@@ -275,6 +276,13 @@ pub fn run(cmd: UpdateRunMode) -> i32 {
                     1
                 }
             };
+        }
+        if let Some(waiting) = update::update_awaiting_os_restart() {
+            ops.write_stdout(&format!(
+                "{}\n",
+                update::os_restart_notice(&waiting.to_version)
+            ));
+            return 0;
         }
         if update::update_awaits_restart(UtcTimestamp::now()) {
             ops.write_stderr(UPDATE_AWAITING_RESTART);
