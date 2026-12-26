@@ -2528,6 +2528,8 @@ pub struct AppRuntime {
     /// Issue #7664: tabs whose PM launch was refused for a transient machine
     /// capacity reason. The scheduled tick re-runs their automatic ensure.
     pub(crate) pending_pm_launch_retry_tabs: Vec<String>,
+    /// Projects whose PM did not start because its tool is not installed.
+    pub(crate) pm_tabs_without_a_tool: Vec<String>,
     /// Issue #7702: FrontendReady owner snapshots that did not fit in this
     /// event-loop slice. A fresh budget emits them on `GuiSliceContinue`.
     pub(crate) pending_frontend_ready_snapshots: Vec<gui_slice::PendingFrontendSnapshots>,
@@ -5693,6 +5695,7 @@ impl AppRuntime {
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
+            pm_tabs_without_a_tool: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -18009,6 +18012,14 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
+        // Without its tool a new PM never ran: its pane holds nothing to keep,
+        // and one more would stay after every start of gwt
+        // (clean-environment-bootstrap AC-004).
+        let pm_that_never_ran = (pm_failure
+            .is_some_and(|detail| Self::missing_tool(detail).is_some())
+            && restore_feedback.is_none()
+            && !pending_pm_restart_resume)
+            .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
@@ -18020,7 +18031,7 @@ impl AppRuntime {
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume {
+            } else if pending_pm_restart_resume && Self::missing_tool(detail).is_none() {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
@@ -18478,6 +18489,9 @@ impl AppRuntime {
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
         } else if pm_launch {
+            if let Some(window_id) = pm_that_never_ran {
+                wizard_events.extend(self.close_window_events(&window_id));
+            }
             // Publish the final state after pane installation as well as on
             // failure. A pending status reply must not outlive this launch.
             wizard_events.extend(self.pm_status_broadcast_events(&context));
