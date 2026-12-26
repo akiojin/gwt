@@ -111,6 +111,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadHomeSessions` | 読み取り | — | 開いている全プロジェクトの、Issue ごとのセッションの一覧をホームへ返す。 |
 | `HomeAnswerDecision` | 対応 | `decision.answer` | ホームからプロジェクトを指定して、そのプロジェクトの判断キューの判断へ回答する。PM が動いていなくても記録され、gwtd が待機セッションへ配送する。 |
 | `HomeDeferDecision` | 対応 | `decision.defer` | ホームから、判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
+| `ReopenDecision` | 人だけ | — | プロジェクトの画面から同じことをする。 |
+| `HomeReopenDecision` | 人だけ | — | 自分の答えを取り消すか、PM が取り下げた問いを自分で決め直す。問いは同じ番号のまま判断待ちに戻り、待っていたセッションへ知らせる。 |
 | `AnswerDecision` | 対応 | `decision.answer` | 判断キューの判断へ回答する。GUI は操作者として、envelope は正規 PM または利用者の直接呼び出しとして記録し、どちらも gwtd が待機セッションへ配送する。 |
 | `DeferDecision` | 対応 | `decision.defer` | 判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `PaneSendInput` | 対応 | `pane.send` | agent transport で呼び出し元自身のペインに入力を送る。 |

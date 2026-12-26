@@ -278,7 +278,7 @@ impl AppRuntime {
         project_key: &str,
         request_id: u64,
         decision_id: String,
-        answer: Option<String>,
+        request: super::pm_chat::DecisionRequest,
     ) -> Vec<OutboundEvent> {
         let root = self.tabs.iter().find_map(|tab| {
             (self.project_key_for_tab(&tab.id)?.as_str() == project_key)
@@ -291,7 +291,7 @@ impl AppRuntime {
                     id: project_key.to_owned(),
                     request_id,
                     decision_id,
-                    action: if answer.is_some() { "answer" } else { "defer" }.to_owned(),
+                    action: request.action().to_owned(),
                     ok: false,
                     error: Some(NOT_OPEN.to_owned()),
                     decisions: None,
@@ -307,7 +307,7 @@ impl AppRuntime {
             project_key,
             request_id,
             decision_id,
-            answer,
+            request,
         )
     }
 
