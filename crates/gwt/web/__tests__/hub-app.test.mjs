@@ -332,6 +332,23 @@ test("a disconnected force stop is reported and never replayed on reconnect", as
   assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
 });
 
+// issue-monitor-autonomous-mode AC-080.
+test("a Start pressed on a lost connection is told and never sent by the next one", async () => {
+  const { app, document, sockets, timers } = fixture();
+  app.showView("projects");
+  const [socket] = sockets;
+  socket.open();
+  socket.deliver(hubState([{ ...projectA, autonomy: { monitor_enabled: false, pm_paused: true, active_agents: 0 } }]));
+  socket.readyState = 3;
+  document.querySelector('[data-project-autonomy-action="start"]').click();
+  await Promise.resolve();
+  assert.match(document.querySelector(".gwt-hub__error").textContent, /not connected, so nothing changed/);
+  socket.handlers.close();
+  timers.at(-1)();
+  sockets[1].open();
+  assert.deepEqual(sockets[1].sent.filter(message => message.kind === "set_project_autonomy"), []);
+});
+
 const chosen = document => document.querySelector('[data-open-source][aria-pressed="true"]').dataset.openSource;
 const dialogs = socket => socket.sent.filter(({ kind }) => kind === "select_clone_project_parent").length;
 

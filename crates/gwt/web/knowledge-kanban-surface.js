@@ -2543,12 +2543,16 @@ export function createKnowledgeKanbanSurface({
         ) {
           return false;
         }
-        send({
+        const sent = send({
           kind: "resume_workspace_agent",
           operation_id: operationId,
           session_id: sessionId,
           agent_session_id: session?.agent_session_id || null,
         });
+        if (sent === "unavailable") {
+          launchPending?.release(knowledgeRelatedWorkPendingKey(sessionId));
+          return false;
+        }
         return true;
       }
 

@@ -559,6 +559,7 @@ impl AppRuntime {
             (self.runtimes.contains_key(id) || session_id.is_some())
                 .then_some(PeerPaneCloseReply { client_id })
         });
+        let closed = self.closed_window(id);
         if !close_window_from_workspace(
             &mut self.tabs,
             &mut self.window_lookup,
@@ -588,6 +589,7 @@ impl AppRuntime {
             notify_scheduler,
             self_close_ticket,
             peer_reply,
+            closed,
         );
         // Issue #4234 AC-3: the finalizer above takes the runtime, the session
         // and the capability token because it needs their values. Everything
@@ -612,6 +614,32 @@ impl AppRuntime {
         }
     }
 
+    fn closed_window(&self, id: &str) -> super::ClosedWindow {
+        let window = self
+            .window_lookup
+            .get(id)
+            .and_then(|address| self.addressed_window(address));
+        super::ClosedWindow {
+            title: window
+                .map(|window| {
+                    window
+                        .purpose_title
+                        .clone()
+                        .unwrap_or_else(|| window.title.clone())
+                })
+                .unwrap_or_default(),
+            issue_number: window.and_then(|window| window.linked_issue_number),
+            had_ended: matches!(
+                self.window_status(id),
+                Some(
+                    WindowProcessStatus::Stopped
+                        | WindowProcessStatus::Error
+                        | WindowProcessStatus::Interrupted
+                )
+            ),
+        }
+    }
+
     /// Move an already-accepted window lifecycle into its detached finalizer.
     /// Callers must first remove the window from the visible workspace, but
     /// must leave runtime/session ownership intact for this method to capture.
@@ -622,6 +650,7 @@ impl AppRuntime {
         _notify_scheduler: bool,
         _self_close_ticket: Option<crate::AgentSelfCloseCapabilityTicket>,
         peer_reply: Option<PeerPaneCloseReply>,
+        closed: super::ClosedWindow,
     ) {
         self.invalidate_launch_delivery_ack(id);
         // SPEC-3431 FR-013: snapshot the closing window's session while the
@@ -665,6 +694,7 @@ impl AppRuntime {
             closing_pm_session,
             closing_window_generation,
             peer_reply,
+            closed,
         );
         self.profile_selections.remove(id);
     }

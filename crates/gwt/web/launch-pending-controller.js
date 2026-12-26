@@ -112,6 +112,17 @@ export function createLaunchPendingController({
     return true;
   }
 
+  /// The request never left this page: the button is free again, and a
+  /// correlated operation keeps its id for the next press.
+  function release(key) {
+    const entry = pending.get(key);
+    if (!entry) return;
+    pending.delete(key);
+    clearTimeoutFn(entry.timer);
+    entry.timer = null;
+    notify();
+  }
+
   /// Settle from a backend ack/error payload carrying `session_id` and/or
   /// `branch` — clears both key namespaces in one call.
   function settleAck(event) {
@@ -204,6 +215,7 @@ export function createLaunchPendingController({
   return {
     begin,
     beginCorrelated,
+    release,
     settle,
     settleAck,
     settleCorrelated,
@@ -313,11 +325,15 @@ export function createContinueWorkDispatcher({
     if (!armed) {
       return false;
     }
-    send({
+    const sent = send({
       kind: "continue_work",
       operation_id: operationId,
       work_id: workId,
     });
+    if (sent === "unavailable") {
+      launchPending.release(key);
+      return false;
+    }
     return true;
   }
 
