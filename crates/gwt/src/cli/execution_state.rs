@@ -1190,15 +1190,7 @@ fn classify_session_runtime(
     matches_holder: impl Fn(&gwt_agent::SessionExecutionIdentity) -> bool,
 ) -> io::Result<ExactSessionRuntimeDisposition> {
     gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
-    let runtime_root = sessions_dir.join("runtime");
-    let entries = match fs::read_dir(&runtime_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
-            return Ok(ExactSessionRuntimeDisposition::Absent);
-        }
-        Err(error) => return Err(error),
-    };
+    let sidecars = gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, session_id)?;
     let mut terminal = None;
     let mut defunct = None;
     let mut saw_unknown = false;
@@ -1210,23 +1202,18 @@ fn classify_session_runtime(
     // separate fact that survives the proof becoming ambiguous.
     let mut conflicting_proof = false;
     let mut saw_reachable_proof = false;
-    for namespace in entries {
+    for sidecar in sidecars {
         gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
-        let namespace = namespace?;
-        let Some(host_pid) = namespace
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
+        let Some(host_pid) = sidecar.host_pid else {
             continue;
         };
-        let sidecar = namespace.path().join(format!("{session_id}.json"));
-        match sidecar.try_exists() {
-            Ok(false) => continue,
-            Ok(true) => saw_sidecar = true,
-            Err(error) => return Err(error),
+        let runtime = gwt_agent::SessionRuntimeState::load(&sidecar.path);
+        // Its Host may have taken it back since the directory was read.
+        if matches!(&runtime, Err(error) if error.kind() == ErrorKind::NotFound) {
+            continue;
         }
-        let runtime = match gwt_agent::SessionRuntimeState::load(&sidecar) {
+        saw_sidecar = true;
+        let runtime = match runtime {
             Ok(runtime) => runtime,
             Err(_) => {
                 // Issue #3934: an unreadable sidecar is ambiguous only while
@@ -7175,22 +7162,11 @@ fn exact_session_runtime_fences_active_launch(
     sessions_dir: &Path,
     expected: &gwt_agent::SessionExecutionIdentity,
 ) -> io::Result<bool> {
-    let runtime_root = sessions_dir.join("runtime");
-    let entries = match fs::read_dir(&runtime_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    for namespace in entries {
-        let namespace = namespace?;
-        let host_pid = namespace
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok());
-        let sidecar = namespace
-            .path()
-            .join(format!("{}.json", expected.session_id));
-        let runtime = match gwt_agent::SessionRuntimeState::load(&sidecar) {
+    for sidecar in
+        gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, &expected.session_id)?
+    {
+        let host_pid = sidecar.host_pid;
+        let runtime = match gwt_agent::SessionRuntimeState::load(&sidecar.path) {
             Ok(runtime) => runtime,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => {

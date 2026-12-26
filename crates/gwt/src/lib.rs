@@ -72,6 +72,7 @@ pub mod machine_memory_guard;
 pub mod machine_settings;
 pub mod managed_assets;
 pub mod memory_pressure;
+pub mod merged_checks;
 pub mod migration;
 pub mod mobile_connection;
 pub mod mobile_coordinator;
@@ -101,6 +102,7 @@ pub mod process;
 pub mod profile_dispatch;
 pub mod project_execution_policy;
 pub mod project_inspection;
+pub mod project_memory;
 pub mod project_notifications;
 pub mod project_open_control;
 pub mod project_runtime;
@@ -133,6 +135,7 @@ pub mod setup_checks;
 pub mod spec_assignments;
 pub mod spec_tasks;
 pub mod spotlight;
+pub mod standing_instructions;
 pub mod start_work;
 pub mod system_settings;
 pub mod terminal_gwtd;
@@ -290,11 +293,12 @@ pub use protocol::{
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
     ManagedHookSlowHandlerView, PmAgentOption, ProfileEntryView, ProfileEnvEntryView,
     ProfileSnapshotView, ProjectAutonomyView, ProjectTabView, RecentProjectView,
-    RunningAgentSummary, SideProjectView, SideTaskState, SideTaskView, UiTraceEntry,
-    UiTracePayload, WorkAgentView, WorkEventView, WorkItemView, WorkspaceExecutionContainerView,
-    WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
-    WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
-    WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
+    RunningAgentSummary, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
+    UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
+    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
+    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
+    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
+    WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,

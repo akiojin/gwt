@@ -14,7 +14,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { agentTerminal, openAgent } from "./_helpers/agent-entry";
-import { chooseInViewsMenu } from "./_helpers/tasks-screen";
+import { chooseInViewsMenu, openTaskIssue } from "./_helpers/tasks-screen";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const liveUrl = configuredUrl
@@ -50,7 +50,7 @@ test.describe("Issue preview placement", () => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page);
     await page.goto(liveUrl || APP_URL);
-    await page.locator(".surface-knowledge [data-issue-number='3671'] .knowledge-row-select").click();
+    await openTaskIssue(page.locator(".surface-knowledge"), 3671);
     await page.locator("[data-issue-detail-view='issue']").click();
     await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Aster (Codex)");
     const screenshot = info.outputPath("issue-assigned-agent.png");
@@ -186,9 +186,7 @@ test.describe("Issue preview placement", () => {
       "tab-issue::agent-preview",
     );
 
-    await page
-      .locator(".surface-knowledge .knowledge-row[data-issue-number='3672'] .knowledge-row-select")
-      .click();
+    await openTaskIssue(page.locator(".surface-knowledge"), 3672);
     await expect(page.getByRole("button", {name:"Output",exact:true})).toHaveAttribute("aria-pressed", "true");
 
     await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(1);
@@ -221,7 +219,7 @@ test.describe("Issue preview placement", () => {
 
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
     await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
-    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await openIssueOutput(page);
     const detail = page.locator(".knowledge-detail-pane");
     await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in its own window. Use Focus window to view the agent output.");
     await detail.locator('[data-action="focus-surface-window"]').click();
@@ -249,6 +247,7 @@ test.describe("Issue preview placement", () => {
     await page.screenshot({ path: info.outputPath("issue-4804-existing-window.png") });
 
     for (let repeat = 0; repeat < 2; repeat += 1) {
+      if (repeat) await openIssueOutput(page);
       await detail.locator('[data-action="focus-surface-window"]').click();
       await expect(agentTerminal(page, "tab-issue::agent-preview-2").locator(".xterm")).toBeVisible();
       await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
@@ -408,7 +407,7 @@ test.describe("Issue preview placement", () => {
     // An Issue with no correlated Work row has no PR and no Work actions.
     const other = page.locator(".surface-knowledge .knowledge-row[data-issue-number='3672']");
     await expect(other.locator(".task-pill")).toHaveCount(0);
-    await other.locator(".knowledge-row-select").click();
+    await openTaskIssue(page.locator(".surface-knowledge"), 3672);
     await expect(detail).toContainText("#3672");
     await expect(detail.locator('[data-action="continue-work"]')).toHaveCount(0);
   });
@@ -448,7 +447,7 @@ test.describe("Issue preview placement", () => {
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(inline).toHaveText("2 in Issues");
-    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await openIssueOutput(page);
 
     // SPEC #3885 T-005 / FR-012: the task keeps the link to its agent with no
     // second input face for the PTY.
@@ -552,6 +551,7 @@ test.describe("Issue preview placement", () => {
     // Back to the list: the read-only mirror and the selection.
     await page.locator(".surface-knowledge [data-issue-view='list']").click();
     await expect(root).toHaveAttribute("data-view-mode", "list");
+    await openIssueOutput(page);
     await expect(page.locator(".surface-knowledge .issue-split-pair")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .knowledge-row[data-selected]")).toHaveAttribute(
       "data-issue-number",
@@ -635,7 +635,7 @@ async function openIssueOutput(page: Page) {
   await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
   // #5321: the read-only mirror opens only after an explicit card selection.
   if (!await page.locator(".surface-knowledge .knowledge-detail-pane").isVisible()) {
-    await page.locator(".surface-knowledge .knowledge-row[data-issue-number='3671'] .knowledge-row-select").click();
+    await openTaskIssue(page.locator(".surface-knowledge"), 3671);
   }
   await page.getByRole("button", { name: "Output", exact: true }).click();
 }
