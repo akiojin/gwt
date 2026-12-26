@@ -151,6 +151,24 @@ test("AC-039: the detail names the state like the list, with the cause beside it
   assert.deepEqual(status(failed), ["Error", "Launch failed"]);
 });
 
+test("the Tasks screen says how many tasks wait for the PM's decision and since when (launch-resolver FR-006)", async t => {
+  let pmKind = "running";
+  const page = await mount({ surface: { projectAutonomy: () => ({ pmKind, autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 0 } }) } });
+  t.after(page.close);
+  const show = decision_waits => page.surface.applySchedulerStatus({ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, decision_waits });
+  const note = () => page.body.querySelector('[data-role="decision-waits"]');
+  show(undefined);
+  page.show([issue(5, "queued", { queue_position: 1 })]);
+  assert.equal(note(), null);
+  show({ count: 2, since: "2026-12-25T14:00:00Z" });
+  assert.match(note().textContent, /^2 tasks wait for the Project Manager's decision, the first one since .+\.$/);
+  assert.equal(note().hasAttribute("data-stopped"), false);
+  pmKind = "stopped";
+  show({ count: 2, since: "2026-12-25T14:00:00Z", unread: 1 });
+  assert.match(note().textContent, /The Project Manager is not running, so they do not start\.$/);
+  assert.equal(note().getAttribute("data-stopped"), "true");
+});
+
 test("AC-049: an issue in the queue says why it does not start, and says nothing when nothing holds it", async t => {
   let started = true;
   const page = await mount({ surface: { projectAutonomy: () => ({ autonomy: { monitor_enabled: started, pm_paused: !started, active_agents: 0 } }), formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });

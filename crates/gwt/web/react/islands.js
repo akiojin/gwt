@@ -96,6 +96,7 @@ define("../web/project-page-metadata.js", (module, require) => {
 var project_page_metadata_exports = {};
 __export(project_page_metadata_exports, {
   createProjectPageMetadata: () => createProjectPageMetadata,
+  decisionWaitsView: () => decisionWaitsView,
   monitorPresentation: () => monitorPresentation,
   projectAgentSummary: () => projectAgentSummary,
   projectDisplayName: () => projectDisplayName,
@@ -103,6 +104,7 @@ __export(project_page_metadata_exports, {
 });
 module.exports = __toCommonJS(project_page_metadata_exports);
 var import_ui_state_store = require("../web/ui-state-store.js");
+var import_time_format = require("../web/time-format.js");
 function projectDisplayName(project, fallback = "Untitled project") {
   const title = project?.title?.trim();
   return title && title !== project.project_key && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(title) ? title : fallback;
@@ -194,6 +196,18 @@ function projectOperationStatus(pm, paused, monitor, execution) {
   const detail = pm.kind === "loading" ? "" : [`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
   return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
 }
+function decisionWaitsView(waits, pmKind, options) {
+  if (!waits?.count) return null;
+  const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
+  const one = waits.count === 1, at = (0, import_time_format.formatClockTime)(waits.since, options);
+  const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
+  return {
+    count: waits.count,
+    since: waits.since,
+    stopped,
+    text: `${one ? "1 task waits" : `${waits.count} tasks wait`} for the Project Manager's decision${since}.${stopped ? ` The Project Manager is not running, so ${one ? "it does" : "they do"} not start.` : ""}`
+  };
+}
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
 const text = (value) => typeof value === "string" ? value : "";
 function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, stuck = "" } = {}) {
@@ -211,7 +225,8 @@ function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, 
       state: status.state ?? null,
       quota_hold: status.quota_hold ?? null,
       last_error: status.last_error ?? null,
-      needs_human_count: status.needs_human_count ?? null
+      needs_human_count: status.needs_human_count ?? null,
+      ...status.decision_waits && { decision_waits: Object.freeze({ ...status.decision_waits }) }
     }),
     awaitingDecision: Object.freeze({
       count: Number.isInteger(decision?.count) && decision.count >= 0 ? decision.count : null,
@@ -340,6 +355,66 @@ function createProjectPageMetadata({
     acknowledge();
   });
   return { setProjectName, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
+}
+});
+
+define("../web/time-format.js", (module, require) => {
+var time_format_exports = {};
+__export(time_format_exports, {
+  formatClockTime: () => formatClockTime,
+  formatElapsed: () => formatElapsed,
+  formatObservedTime: () => formatObservedTime,
+  shortIdentifier: () => shortIdentifier
+});
+module.exports = __toCommonJS(time_format_exports);
+const MINUTE = 6e4, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+function parts(date, timeZone) {
+  const values = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  return values;
+}
+function dayKey(values) {
+  return `${values.year}-${values.month}-${values.day}`;
+}
+function formatObservedTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return { text: "Not observed", title: "" };
+  const date = new Date(time), elapsed = Math.max(0, now.getTime() - time);
+  const relative = elapsed < MINUTE ? "just now" : elapsed < HOUR ? `${Math.floor(elapsed / MINUTE)} min ago` : elapsed < DAY ? `${Math.floor(elapsed / HOUR)} h ago` : `${Math.floor(elapsed / DAY)} days ago`;
+  return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
+}
+function localTime(date, now, timeZone) {
+  const at = parts(date, timeZone), today = parts(now, timeZone);
+  const day = (offset) => dayKey(parts(new Date(now.getTime() + offset), timeZone));
+  const clock = `${at.hour}:${at.minute}`;
+  return dayKey(at) === dayKey(today) ? `today ${clock}` : dayKey(at) === day(-DAY) ? `yesterday ${clock}` : dayKey(at) === day(DAY) ? `tomorrow ${clock}` : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
+}
+function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "";
+  const elapsed = Math.max(0, now.getTime() - time);
+  if (elapsed < MINUTE) return "under 1 min";
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} min`;
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} h`;
+  const days = Math.floor(elapsed / DAY);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+function formatClockTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
+  return { text: localTime(new Date(time), now, timeZone), title: value };
+}
+function shortIdentifier(value) {
+  const full = String(value ?? "");
+  const body = full.includes(":") ? full.slice(full.lastIndexOf(":") + 1) : full;
+  return { text: body.length > 8 ? body.slice(0, 8) : body, title: full };
 }
 });
 
@@ -2452,7 +2527,7 @@ __export(useClock_exports, {
 });
 module.exports = __toCommonJS(useClock_exports);
 var import_react = require("react");
-function useClock(view) {
+function useClock(view, every = 1e3) {
   const [time, setTime] = (0, import_react.useState)(null);
   (0, import_react.useLayoutEffect)(() => {
     const { document } = view;
@@ -2463,7 +2538,7 @@ function useClock(view) {
       if (document.hidden) return;
       const now = new view.Date();
       setTime([now.getHours(), now.getMinutes(), now.getSeconds()]);
-      timer = view.setTimeout(tick, 1e3 - now.getMilliseconds());
+      timer = view.setTimeout(tick, every - now.getTime() % every);
     };
     document.addEventListener("visibilitychange", tick);
     tick();
@@ -2471,7 +2546,7 @@ function useClock(view) {
       document.removeEventListener("visibilitychange", tick);
       if (timer !== null) view.clearTimeout(timer);
     };
-  }, [view]);
+  }, [view, every]);
   return time;
 }
 });
@@ -9941,6 +10016,10 @@ __export(MessageStorage_exports, {
 });
 module.exports = __toCommonJS(MessageStorage_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_SettingsControls = require("src/components/SettingsControls.jsx");
+var import_SettingsRow = require("src/components/SettingsRow.jsx");
+var import_useNativeChange = require("src/hosts/useNativeChange.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const RETIRED_PLACES = { slack: "Slack", teams: "Teams" };
 const COPY_PROBLEMS = {
@@ -9951,7 +10030,19 @@ const COPY_PROBLEMS = {
   network: () => "GitHub could not be reached. gwt tries again later.",
   other: () => "Some messages were not copied."
 };
+const SHARING_PROBLEMS = {
+  offline: () => "GitHub could not be reached.",
+  signed_out: () => "gwt is not signed in to GitHub. Run gh auth login, then try again.",
+  rate_limited: () => "GitHub's request limit is used up, or kept for starting tasks.",
+  no_permission: ({ repository }) => `This GitHub account cannot write Discussions in ${repository}. Ask the repository owner for access, then try again.`,
+  discussions_disabled: ({ repository }) => `Discussions are off in ${repository}. Turn them on in the repository settings on GitHub, then try again.`,
+  category_missing: ({ repository, category }) => `${repository} has no Discussions category named ${category}. Add it on GitHub, or choose another one below.`,
+  remote_error: () => "GitHub answered something unexpected.",
+  local_error: () => "This computer could not save what it sent or received. Check that the disk has room, then try again."
+};
 const selectPlaces = (state) => state;
+const messages = (count) => `${count} message${count === 1 ? "" : "s"}`;
+const time = (value) => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 function DiscussionCopy({ discussion: { repository, problem, detail } }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-help", children: [
@@ -9966,18 +10057,117 @@ function DiscussionCopy({ discussion: { repository, problem, detail } }) {
     ] })
   ] });
 }
-function MessageStorage({ store, root, onKeepHere }) {
+function whoReads({ repository, visibility }) {
+  if (!repository) return "This project has no GitHub repository, so its messages stay on this computer.";
+  if (visibility === "PUBLIC") return `${repository} is public: everybody on the internet can read them.`;
+  if (visibility) return `Everybody who can open ${repository} can read them.`;
+  return `Everybody who can open ${repository} can read them. If it is public, that is everybody on the internet.`;
+}
+function BeforeSharing({ sharing, onShare, onCancel }) {
+  const title = "Other people will be able to read these messages";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-ask", role: "group", "aria-label": title, "data-share-ask": true, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { role: "alert", children: title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: whoReads(sharing) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "It is turned on for every project on this computer. The messages of each project go to its own repository, and in a public repository everybody on the internet can read them." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+      "Decisions, blockers, handoffs and closed questions are shared from now on. Keys, mail addresses and personal folder names are hidden first, names of other projects are not. Messages written before stay here.",
+      sharing.unsent > 0 ? ` ${messages(sharing.unsent)} from the last time this was on also ${sharing.unsent === 1 ? "goes" : "go"} out.` : ""
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "What is on GitHub stays there when you turn this off." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-link-row", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { onClick: onCancel, children: "Do not share" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "share-messages", onClick: onShare, children: "Share them" })
+    ] })
+  ] });
+}
+function ShareSwitch({ sharing, busy, onShare }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  const answer = (share) => {
+    setAsking(false);
+    if (share) onShare(true);
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: "Share on GitHub Discussions",
+      "data-share-messages": true,
+      help: "Agents and people on other computers can then read them. Applies to every project on this computer.",
+      details: asking && !sharing.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BeforeSharing, { sharing, onShare: () => answer(true), onCancel: () => answer(false) }) : null,
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsControls.SettingsSwitch,
+        {
+          "aria-label": "Share on GitHub Discussions",
+          checked: sharing.enabled,
+          disabled: busy,
+          onSwitch: (on) => on ? setAsking(true) : onShare(false)
+        }
+      )
+    }
+  );
+}
+function Problem({ sharing }) {
+  const { problem, detail, retry_at: retryAt } = sharing;
+  const known = SHARING_PROBLEMS[problem];
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-status error", role: "alert", title: detail, children: [
+    known ? known(sharing) : "Some messages could not be sent.",
+    retryAt ? ` gwt tries again at ${time(retryAt)}.` : ""
+  ] });
+}
+function Shared({ sharing }) {
+  const { repository, url, problem, unsent, refused, last_checked: checked } = sharing;
+  if (!repository) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: whoReads(sharing) });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+      "Shared in the ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", { href: url, target: "_blank", rel: "noopener noreferrer", children: [
+        "Discussions of ",
+        repository
+      ] }),
+      ". ",
+      whoReads(sharing)
+    ] }),
+    problem ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Problem, { sharing }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: checked ? `Last checked ${time(checked)}.` : "GitHub was not asked yet. That happens with the next message, or within some minutes." }),
+    unsent > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: `${messages(unsent)} not on GitHub yet.` }) : null,
+    refused > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", className: "settings-help settings-row-attention", children: `${messages(refused)} could not be sent, and ${refused === 1 ? "stays" : "stay"} on this computer. Try again sends ${refused === 1 ? "it" : "them"} once more.` }) : null
+  ] });
+}
+function Category({ sharing, busy, onCategory }) {
+  const [draft, setDraft] = (0, import_react.useState)(null);
+  const input = (0, import_useNativeChange.useNativeChange)((text) => {
+    setDraft(null);
+    onCategory(text);
+  });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Category", help: "The Discussions category the messages go to, in every project. Empty means General.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    "input",
+    {
+      ref: input,
+      type: "text",
+      className: "settings-input",
+      "aria-label": "Discussions category",
+      disabled: busy,
+      value: draft ?? sharing.category,
+      onChange: (event) => setDraft(event.target.value),
+      onBlur: () => setDraft(null)
+    }
+  ) });
+}
+function MessageStorage({ store, root, actions }) {
   const config = (0, import_useStoreSelector.useStoreSelector)(store, selectPlaces)[root];
   if (!config) return null;
+  const { sharing, busy } = config;
   const retired = RETIRED_PLACES[config.resolvedProvider];
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row", "data-project-messages": true, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row-text", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-row-title", children: "This project" }),
-      retired ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: `The messages are still kept in ${retired}, which gwt no longer offers. The saved ${retired} settings stay as they are.` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: "Kept on this computer." }),
-      config.discussion && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DiscussionCopy, { discussion: config.discussion }),
-      config.message && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", role: "status", children: config.message })
+  const canRetry = sharing.enabled && sharing.repository && sharing.problem !== "rate_limited" && (sharing.problem || sharing.refused > 0 || sharing.unsent > 0);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShareSwitch, { sharing, busy: Boolean(busy), onShare: actions.share }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "This project", "data-project-messages": true, details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      retired ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `The messages are still kept in ${retired}, which gwt no longer offers. The saved ${retired} settings stay as they are.` }) : sharing.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shared, { sharing }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Kept on this computer." }),
+      config.discussion && !sharing.enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DiscussionCopy, { discussion: config.discussion }),
+      config.message && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: config.message })
+    ] }), children: [
+      retired ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "project-messages-keep-here", onClick: actions.keepHere, children: "Keep them on this computer" }) : null,
+      canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "share-again", disabled: Boolean(busy), onClick: actions.tryAgain, children: busy === "retry" ? "Trying…" : "Try again" }) : null
     ] }),
-    retired && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-row-control", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "wizard-button", type: "button", "data-action": "project-messages-keep-here", onClick: onKeepHere, children: "Keep them on this computer" }) })
+    sharing.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Category, { sharing, busy: Boolean(busy), onCategory: actions.setCategory }) : null
   ] });
 }
 });
@@ -15145,7 +15335,7 @@ function SettingsWork({ id, project, stores, actions }) {
 }
 function MessagePlace({ store, onKeepHere }) {
   const remote = { slack: "Slack", teams: "Teams" }[(0, import_useStoreSelector.useStoreSelector)(store, selectState).boardProvider];
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Stored in", help: remote ? `The messages are still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "The messages are kept on this computer.", children: remote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "board-keep-here", onClick: onKeepHere, children: "Keep them on this computer" }) : null });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Stored in", help: remote ? `The messages are still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "All messages are kept on this computer. Sharing adds a copy on GitHub.", children: remote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "board-keep-here", onClick: onKeepHere, children: "Keep them on this computer" }) : null });
 }
 function SettingsBoard({ active, stores, actions, mounts }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -15813,7 +16003,12 @@ function Counts({ store }) {
     ] })
   ] });
 }
-function AutoRun({ store, onOpen }) {
+function DecisionWaits({ waits, view, formatElapsed }) {
+  (0, import_useClock.useClock)(view, 6e4);
+  const lasted = formatElapsed(waits.since, new view.Date());
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-decision-waits", "aria-hidden": "true", children: [`${waits.count} ${waits.count === 1 ? "waits" : "wait"} for the PM`, lasted].filter(Boolean).join(" · ") });
+}
+function AutoRun({ store, view, formatElapsed, onOpen }) {
   const monitor = (0, import_useStoreSelector.useStoreSelector)(store, selectMonitor);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "button",
@@ -15828,7 +16023,8 @@ function AutoRun({ store, onOpen }) {
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Auto-run" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-issue-monitor-value", "aria-label": "Auto-run status", children: monitor.value }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-needs-human", hidden: !monitor.needsHuman, children: monitor.needsHuman })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-needs-human", hidden: !monitor.needsHuman, children: monitor.needsHuman }),
+        monitor.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DecisionWaits, { waits: monitor.waits, view, formatElapsed }) : null
       ]
     }
   );
@@ -15953,7 +16149,7 @@ function Clock({ view }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: seconds })
   ] });
 }
-function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
+function StatusStrip({ store, view, formatElapsed, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
   const connected = (0, import_useStoreSelector.useStoreSelector)(store, selectConnected);
   const { body } = view.document;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `op-status-strip${connected ? "" : " op-status-strip--offline"}`, id: "op-status-strip", role: "status", "aria-live": "polite", "aria-label": "Operator status strip", children: [
@@ -15963,7 +16159,7 @@ function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow, onAskR
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Owner, { store, body, onAsk: onAskRestart, onCancel: onCancelRestart, onConfirm: onConfirmRestart }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Counts, { store }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoRun, { store, onOpen: onOpenAutoRun }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoRun, { store, view, formatElapsed, onOpen: onOpenAutoRun }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Load, { store, body, onSort, onFocus: onFocusWindow }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cell, { kinds: ["secondary"], "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { view }) })
   ] });
@@ -16156,7 +16352,8 @@ function Note({ note, actions }) {
     [note, ...note.replies || []].map((part, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__reply", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__who", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: part.author }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: part.at })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: part.at }),
+        part.unsent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-unsent": "", children: part.unsent }) : null
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Words, { message: part })
     ] }, index)),
@@ -16602,6 +16799,7 @@ function RunBar({ run, autonomy, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", "data-role": "run-note", "data-held": run.held || void 0, children: run.note }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.KeepRunning, { ...autonomy })
       ] }),
+      run.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__waits", role: "status", "data-role": "decision-waits", "data-stopped": run.waits.stopped || void 0, children: run.waits.text }) : null,
       run.setup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__setup", role: "status", children: run.setup }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__counts", children: [
@@ -17045,10 +17243,10 @@ function People({ team }) {
   });
 }
 function questionsHelp(view) {
-  if (!view.board_shared) return "Questions travel with the Board, and the Board is not shared on GitHub Discussions. gwt's README shows how to turn that on.";
+  if (!view.board_shared) return "The questions travel through GitHub Discussions, and the messages between agents are not shared there.";
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
-function View({ view, pending, actions }) {
+function View({ view, pending, actions, openSharing }) {
   const [title, help] = connection(view);
   const { team, questions } = view;
   const stale = team?.not_fresh ?? [];
@@ -17080,7 +17278,10 @@ function View({ view, pending, actions }) {
         {
           title: "Stop the questions",
           help: questionsHelp(view),
-          details: view.questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart." }) : null,
+          details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            !view.board_shared && openSharing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openSharing, children: "Choose whether to share them" }) : null,
+            view.questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart." }) : null
+          ] }),
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop the questions", checked: view.questions_stopped, disabled: !!pending, onChange: actions.stopQuestions })
         }
       ),
@@ -17088,11 +17289,11 @@ function View({ view, pending, actions }) {
     ] })
   ] });
 }
-function TeamSettings({ store, actions }) {
+function TeamSettings({ store, actions, openSharing }) {
   const { view, error, pending } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "team-settings", children: [
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attention, { children: error }) : null,
-    view ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(View, { view, pending, actions }) : error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.refresh, children: "Try again" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Asking GitHub…" })
+    view ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(View, { view, pending, actions, openSharing }) : error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.refresh, children: "Try again" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Asking GitHub…" })
   ] });
 }
 });

@@ -48,6 +48,7 @@ function RunBar({ run, autonomy, actions }) {
           <span role="status" data-role="run-note" data-held={run.held || undefined}>{run.note}</span>
           <KeepRunning {...autonomy} />
         </div>
+        {run.waits ? <span className="task-run__waits" role="status" data-role="decision-waits" data-stopped={run.waits.stopped || undefined}>{run.waits.text}</span> : null}
         {run.setup ? <span className="task-run__setup" role="status">{run.setup}</span> : null}
       </div>
       <div className="task-run__counts">

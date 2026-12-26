@@ -93,10 +93,12 @@ test("what agents put on record about the task stands in its conversation, and i
   at.screen.receive({ kind: "task_notes_changed" });
   const unowned = { related_owners: [] };
   at.screen.receive({ kind: "task_notes", request_id: 3, issue_number: 7, error: "The questions could not be read.",
+    unsent: [{ entry_id: "named", state: "queued" }],
     entries: [post("plain", 1, unowned), post("named", 2, { parent_id: "plain" }), post("untagged", 3, { ...unowned, parent_id: "plain" }), post("other", 4, unowned)] });
   assert.deepEqual(shown(), ["plain"], "what could be read is shown");
   at.click('[data-note="plain"] button');
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...at.host.querySelectorAll('[data-note="plain"] [data-unsent]')].map(node => node.textContent), ["Not on GitHub yet"]);
   assert.match(at.host.querySelector('[data-note="plain"]').textContent, /about plain.*about named.*about untagged/s, "a thread that names the task once is whole");
   at.screen.open(8);
   assert.equal(asked().at(-1).issue_number, 8);

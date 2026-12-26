@@ -250,36 +250,6 @@ impl AppRuntime {
         }
     }
 
-    pub(crate) fn retry_board_sharing_events(
-        &mut self,
-        client_id: &str,
-        id: &str,
-    ) -> Vec<OutboundEvent> {
-        let tab_id = match self.board_surface_context(id) {
-            Ok(tab_id) => tab_id,
-            Err(message) => return board_error(client_id, id, message),
-        };
-        let Some(project_root) = self.tab(&tab_id).map(|tab| tab.project_root.clone()) else {
-            return board_error(client_id, id, "Project tab not found");
-        };
-        let started = self.blocking_tasks.try_spawn(move || {
-            // Only gwtd can write with the App.
-            if gwt::github_apps::identity::writer_for(&project_root, true)
-                .map_or(true, |writer| writer.is_some())
-            {
-                gwt::board_discussions::retry_in_gwtd(&project_root);
-                return;
-            }
-            if let Some(report) = gwt::board_discussions::sync_now(&project_root, true) {
-                publish_board_change(&project_root, report.received);
-            }
-        });
-        match started {
-            Ok(()) => Vec::new(),
-            Err(error) => board_error(client_id, id, error.to_string()),
-        }
-    }
-
     pub(crate) fn open_board_origin_agent_events(
         &mut self,
         client_id: &str,

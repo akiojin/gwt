@@ -94,6 +94,14 @@ pub struct AgentAssignmentWait {
     pub failure: Option<String>,
 }
 
+/// How many queued Issues wait for the PM's decision, and since when the
+/// longest one does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionWaits {
+    pub count: usize,
+    pub since: String,
+}
+
 /// Prefix of the exclusion reason of a row that waits for a decision.
 pub const ASSIGNMENT_REQUIRED: &str = "assignment_required";
 
@@ -1175,6 +1183,20 @@ impl SchedulerState {
             .collect()
     }
 
+    /// The same waits as one count, for the strip and the Tasks screen.
+    pub(super) fn decision_waits(&self) -> Option<DecisionWaits> {
+        let waits = self.assignment_waits();
+        let since = waits
+            .iter()
+            .map(|wait| &wait.since)
+            .min_by_key(|since| parse_rfc3339_utc(since))?
+            .clone();
+        Some(DecisionWaits {
+            count: waits.len(),
+            since,
+        })
+    }
+
     /// Why nobody's decision lets this queued Issue start, or `None` when one
     /// does or the project has no slots of its own.
     pub fn assignment_wait(&self, number: u64) -> Option<AgentAssignmentWait> {
@@ -1877,6 +1899,13 @@ mod tests {
                 .map(|wait| (wait.issue_number, wait.cause))
                 .collect::<Vec<_>>(),
             [41, 42, 43].map(|number| (number, AgentAssignmentWaitCause::Undecided))
+        );
+        assert_eq!(
+            monitor.status_view().decision_waits,
+            Some(DecisionWaits {
+                count: 3,
+                since: "2026-10-25T00:00:00Z".into()
+            })
         );
 
         pm_queues(&root, &[42]);

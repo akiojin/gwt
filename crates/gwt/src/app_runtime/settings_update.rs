@@ -27,8 +27,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    save_ui_trace_to_log_dir, AppRuntime, BackendEvent, ClientId, OutboundEvent, UiTracePayload,
-    UserEvent,
+    save_ui_trace_to_log_dir, AppRuntime, BackendEvent, ClientId, OutboundEvent, ProjectContext,
+    UiTracePayload, UserEvent,
 };
 
 fn restart_impact_lease_ids(
@@ -437,7 +437,7 @@ impl AppRuntime {
         client_id: ClientId,
         project_root: String,
     ) -> Vec<OutboundEvent> {
-        let event = self.project_board_config_event(&project_root, None);
+        let event = project_board_config_event(Path::new(&project_root), None);
         vec![OutboundEvent::reply(client_id, event)]
     }
 
@@ -459,7 +459,7 @@ impl AppRuntime {
             .filter(|raw| !raw.trim().is_empty() && raw.trim() != "inherit")
             .map(gwt::system_settings::validate_board_provider)
         {
-            let event = self.project_board_config_event(&project_root, Some(error.to_string()));
+            let event = project_board_config_event(path, Some(error.to_string()));
             return vec![OutboundEvent::reply(client_id, event)];
         }
         let provider_arg = provider.map(|raw| match raw.trim().to_ascii_lowercase().as_str() {
@@ -478,33 +478,8 @@ impl AppRuntime {
                 "Failed to save project Board configuration: {error}"
             )),
         };
-        let event = self.project_board_config_event(&project_root, message);
+        let event = project_board_config_event(path, message);
         vec![OutboundEvent::reply(client_id, event)]
-    }
-
-    /// Build a [`BackendEvent::ProjectBoardConfig`] from a repo's `board.toml`
-    /// override and its resolved routing.
-    fn project_board_config_event(
-        &self,
-        project_root: &str,
-        message: Option<String>,
-    ) -> BackendEvent {
-        let path = std::path::Path::new(project_root);
-        let work_dir = gwt_core::paths::gwt_repo_local_work_dir(path);
-        let project = gwt_config::ProjectBoardConfig::load_from_work_dir(&work_dir);
-        let routing = gwt::board_provider::routing_for(path);
-        BackendEvent::ProjectBoardConfig {
-            project_root: project_root.to_string(),
-            provider: project.provider.map(|kind| kind.as_str().to_string()),
-            channel: project.channel,
-            tenant: project.tenant,
-            resolved_provider: routing.provider,
-            resolved_source: routing.provider_source.to_string(),
-            resolved_channel: None,
-            signed_in: false,
-            message,
-            discussion: gwt::board_discussion_sync::view(path),
-        }
     }
 
     /// SPEC-2963 FR-005: persist the fixed OAuth callback port, then reply with
@@ -530,24 +505,53 @@ impl AppRuntime {
         self.board_auth_status_events(client_id, message)
     }
 
-    /// Save the canonical Board's switch and category, then reply with the
-    /// refreshed view.
+    /// Save the canonical Board's switch and category, then reply with what it
+    /// means for the project the settings were opened in.
     pub(super) fn board_discussions_update_events(
         &self,
         client_id: ClientId,
+        project_root: Option<&Path>,
         enabled: Option<bool>,
         category: Option<String>,
     ) -> Vec<OutboundEvent> {
-        let message = match gwt_config::Settings::global_config_path() {
-            None => "unable to resolve home directory (`~/.gwt/config.toml`)".to_string(),
-            Some(path) => {
-                match gwt::system_settings::write_board_discussions(&path, enabled, category) {
-                    Ok(()) => "Saved Board sharing settings.".to_string(),
-                    Err(error) => format!("Failed to save Board sharing settings: {error}"),
-                }
-            }
+        let failed = match gwt_config::Settings::global_config_path() {
+            None => Some("the home folder is unknown".to_string()),
+            Some(path) => gwt::system_settings::write_board_discussions(&path, enabled, category)
+                .err()
+                .map(|error| error.to_string()),
+        }
+        .map(|error| format!("The setting was not saved: {error}"));
+        let Some(root) = project_root else {
+            return self.board_auth_status_events(client_id, failed);
         };
-        self.board_auth_status_events(client_id, Some(message))
+        let event = project_board_config_event(root, failed);
+        vec![OutboundEvent::reply(client_id, event)]
+    }
+
+    /// Ask GitHub again now (board-remote-discussion-sync FR-027). The answer
+    /// follows when the round has ended.
+    pub(super) fn retry_board_sharing_events(
+        &self,
+        client_id: ClientId,
+        context: &ProjectContext,
+    ) -> Vec<OutboundEvent> {
+        let root = context.project_root.clone();
+        self.answer_off_the_loop(
+            client_id,
+            context,
+            |root| {
+                // Only gwtd can write with the App.
+                if gwt::github_apps::identity::writer_for(root, true)
+                    .map_or(true, |writer| writer.is_some())
+                {
+                    gwt::board_discussions::retry_in_gwtd(root);
+                } else if let Some(report) = gwt::board_discussions::sync_now(root, true) {
+                    super::board::publish_board_change(root, report.received);
+                }
+                project_board_config_event(root, None)
+            },
+            |error| project_board_config_event(&root, Some(error)),
+        )
     }
 
     /// board-remote-discussion-sync FR-018: Slack and Teams are no longer Board
@@ -1541,6 +1545,27 @@ impl AppRuntime {
             }
         }
         vec![]
+    }
+}
+
+/// A repo's `board.toml` override, its resolved routing, and how its Board is
+/// shared.
+fn project_board_config_event(root: &Path, message: Option<String>) -> BackendEvent {
+    let work_dir = gwt_core::paths::gwt_repo_local_work_dir(root);
+    let project = gwt_config::ProjectBoardConfig::load_from_work_dir(&work_dir);
+    let routing = gwt::board_provider::routing_for(root);
+    BackendEvent::ProjectBoardConfig {
+        project_root: root.to_string_lossy().into_owned(),
+        provider: project.provider.map(|kind| kind.as_str().to_string()),
+        channel: project.channel,
+        tenant: project.tenant,
+        resolved_provider: routing.provider,
+        resolved_source: routing.provider_source.to_string(),
+        resolved_channel: None,
+        signed_in: false,
+        message,
+        discussion: gwt::board_discussion_sync::view(root),
+        sharing: gwt::board_discussions::settings_view(root),
     }
 }
 

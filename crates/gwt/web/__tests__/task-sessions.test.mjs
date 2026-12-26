@@ -131,4 +131,9 @@ test("what was put on record about a task is one line each, with its replies and
   assert.deepEqual(notes.map(note => [note.id, note.kind, note.replies.map(reply => reply.text)]),
     [["choice", "decision", []], ["ask", "withdrawn", ["about reply", "about end"]], ["pass", "handover", []]]);
   assert.deepEqual([notes[0].title, notes[0].author], ["Keep the tabs", "Mika"]);
+  // board-remote-discussion-sync FR-013: what GitHub does not hold yet says so.
+  const [note] = notesOf(7, [post("ask", "question", 1), post("one", "status", 2, { parent_id: "ask" }), post("two", "status", 3, { parent_id: "ask" }), post("three", "status", 4, { parent_id: "ask" })], [],
+    [{ entry_id: "ask", state: "held" }, { entry_id: "one", state: "queued" }, { entry_id: "two", state: "failed", error: "too_long" }]);
+  assert.deepEqual([note, ...note.replies].map(part => part.unsent),
+    ["Goes to GitHub once it is settled", "Not on GitHub yet", "GitHub did not take it", undefined]);
 });
