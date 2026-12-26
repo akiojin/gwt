@@ -314,7 +314,7 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 `gwt — 3 running · 1 blocked — gwt`）と状態別 favicon を表示します。Blocked は
 待機・停止・エラーを含み、シェルは集計しません。ステータスバー（Running / Idle /
 Blocked / Errors）は、タブタイトルと同じ件数を表示します。
-ステータスバーの Auto-run 欄は `Running · 9 queued · 3 of 6 active` のように表示します。
+ステータスバーの **Run automatically** 欄は `Running · 9 queued · 3 of 6 active` のように表示します。
 未読マーカーは、そのタブが可視かつフォーカスされたときに消えます。
 Hub のタイトルと favicon は固定です。
 
@@ -1028,11 +1028,11 @@ signal で停止できます。
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
-  Autonomous、開始と停止、許可ラベル、使うアカウント、環境変数を編集できます。
+  **Run automatically**、**Work without asking**、使うアカウント、環境変数を編集できます。
   次に進める作業は PM が決め、ツールと、枠に余裕のあるアカウントは gwt が選びます。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
-  いるプロジェクトの少なくとも1つで Autonomous が有効なときに適用します。
+  いるプロジェクトの少なくとも1つで **Work without asking** がオンのときに適用します。
   旧プロジェクトの値は一度だけ移行し、どれか1つが ON なら全体を ON にします。
   System には保存値・有効値と、更新の保留理由も表示します。GUI で変更するか、
   PM に `update.settings.set` の `auto_apply_updates` で変更を依頼できます。
@@ -1131,12 +1131,12 @@ Monitor はキュー内の位置を維持し、**Blocked by dependency** と未�
 過去の活動は **Recorded work**、別の担当者の claim は **Claimed elsewhere** と表示し、
 いずれもローカルで動くエージェントには数えません。
 
-検索と Kanban / Split の切り替えは同じ行に並びます。その上の行には、Autonomous、
+検索と Kanban / Split の切り替えは同じ行に並びます。その上の行には、**Run automatically**、
 **Issues settings**、順番の課題を割り当てているか、最後の走査の時刻、容量通知へのリンクを置きます。
 状態、順番の件数、エージェントの枠は下の帯に、新しい作業が止まっている理由は Monitor に出ます。
 スイッチの On / Off はサーバーで確定した状態を示します。今の障害がある時だけ **Issues details** が出て、
 通知センターの詳細を開きます。**Issues settings** から **Settings → Project → This project** を開き、
-**How work runs** で、開始と停止、Autonomous を設定します。次に進める作業は PM が決めます。
+**How work runs** で、**Run automatically** と **Work without asking** を設定します。次に進める作業は PM が決めます。
 Issues と Settings は独立した面で、行き来しても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 Project settings では、同時に進める数を変えません。端末に 1 つの数で、**Settings → Work** にあります。
@@ -1427,9 +1427,11 @@ Windows では対象窓を起動する前に `CODEX_HOME` を明示してくだ�
 Autonomous モードはループ全体を無人で実行します: 適格 Issue → 自動起動 → 実装 →
 独立レビュー → 強い自動ゲート → 自動マージ。次の 2 つで使えます:
 
-1. プロジェクトの **Start** を押す。最初の 1 回は、`Autonomous` もオンになることを
-   gwt が知らせ、やめると何も始めません。一度設定したプロジェクトでは、Start は
-   この設定を変えません。Project Settings の `Autonomous` トグルで変えられます。
+1. プロジェクトの **Run automatically** をオンにする。最初の 1 回は、担当が確認を
+   取らずに進むことも gwt が知らせ、やめると何も始めません。起動の設定が無い
+   プロジェクトは、**Tools and accounts** のアカウントの順で始まります。確認を
+   取らずに進むかを一度設定したプロジェクトでは、その設定を変えません。Project
+   Settings の **Work without asking** で変えられます。
 2. 自律処理したい各 Issue を、自分で、または Project Manager に頼んで、キューに
    入れる。どの Issue を始めるかは、ラベルでは決まりません。
 
@@ -1440,7 +1442,7 @@ Autonomous モードはループ全体を無人で実行します: 適格 Issue 
 
 安全モデルを一行で: マージ判断を実装エージェント自身には決して委ねません —
 独立レビューと強い自動ゲートの通過が必須で、失敗は可視の `NeedsHuman` 状態に
-エスカレーションし、`Autonomous` トグルは monitor が arm した auto-merge を
+エスカレーションし、**Work without asking** のスイッチは monitor が arm した auto-merge を
 能動的に解除する kill switch として機能します。ゲート設計と脅威モデルの全体は
 SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してください。
 
@@ -1501,7 +1503,7 @@ Autonomous が off の場合は `merge 済み・未達 AC あり` とコメン�
 従来どおり `NeedsHuman` にします。`gwt-spec` Issue は
 全 Phase の tasks が完了したときだけ close します。残りの基準を別 Issue に
 委譲しても、未チェックの項目があれば close しません。auto-close は既定で
-`Autonomous` トグルに連動し、`scheduler.config.set` の
+**Work without asking** に連動し、`scheduler.config.set` の
 `auto_close_merged_issues=true|false` で上書きできます（off のときは
 `merge 済み・close 待ち` コメントの記録のみ）。人間が reopen した Issue を同じ
 merge で再度 close することはありません。
@@ -2108,7 +2110,7 @@ Bundled workflow skills は active worktree の `.claude/skills`、
 最初の 1 つは PM に頼むか、`design.catalog.starter` から作れます。ファイルが無い
 プロジェクトは、今までどおりに動きます。
 
-Project Settings の **Autonomous ON** では、`feedback.create` は即座に返り、
+Project Settings の **Work without asking** がオンの時は、`feedback.create` は即座に返り、
 hidden worker が安全な構造化報告を `akiojin/gwt` へ送信します。同意・preview・
 認証・失敗 dialog/browser/worker console は開きません。既存設定を使用し、
 追加 opt-in は不要です。容量計算の Auto とは別です。保存・送信する情報は固定
@@ -2579,7 +2581,7 @@ Workspace Overview は List + Detail の作業サーフェス、Release Notes �
 test で検証されます。
 左の案内の **Report a gwt bug** では、gwt の不具合を自分で報告できます。`akiojin/gwt` に
 載る題名と本文を、伏せ字にした後の形でそのまま見せ、**Send this report** を押すまで
-何も送りません（Autonomous がオンでも同じです）。**History** には、自分・担当・自動の
+何も送りません（**Work without asking** がオンでも同じです）。**History** には、自分・担当・自動の
 報告が並びます。届いたか分からない報告は、送り直す前に GitHub で確かめられます。
 `prefers-reduced-motion: reduce` を有効にすると Living Telemetry
 の pulse rim・Status Strip の ticking が静止表現に縮退します。

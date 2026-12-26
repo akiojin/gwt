@@ -2264,7 +2264,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   }
 }
 
-/* Share the available width even when Auto-run has an attention count. */
+/* Share the available width even when Run automatically has an attention count. */
 @container status-strip (max-width: 899px) {
   .app-foot .op-status-strip__cell {
     gap: var(--space-0-5);
