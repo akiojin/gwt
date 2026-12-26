@@ -1815,6 +1815,11 @@ drive them.
   receipt log. Use it to nudge an idle pane, announce a Board handoff,
   or tell an agent to stop what it is doing; never to smuggle
   instructions past the Monitor's launch path.
+- To speak to whoever works on an Issue, use `params.issue` instead of
+  `params.id`. A live agent gets it at once. When none is live, gwt keeps it and
+  gives it to that Issue's next agent once, with its first input. Keeping a
+  message starts nobody: queue or resume the task yourself when it must move. A
+  kept message of an Issue that closes is recorded as `not_needed`.
 - When you need to know what the agent did with a message, send it with
   `params.reply_required:true` (a reply within 15 minutes) or your own
   `params.reply_timeout_seconds`. The agent answers `accepted`, `refused` with a

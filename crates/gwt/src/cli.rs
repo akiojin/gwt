@@ -331,6 +331,15 @@ pub enum PaneCommand {
         reply_timeout_secs: Option<u64>,
         replaces: Option<String>,
     },
+    /// `pm.message.send` with `issue` (Issue #9163): to the agent at work on
+    /// that Issue, or kept for its next one.
+    PmSendToIssue {
+        issue: u64,
+        text: String,
+        operation_id: Option<String>,
+        reply_timeout_secs: Option<u64>,
+        replaces: Option<String>,
+    },
 }
 /// Sub-action for `plan.*` / `build.*` (SPEC-1935 FR-014q/r).
 #[derive(Debug, Clone, PartialEq, Eq)]

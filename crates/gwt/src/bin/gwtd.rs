@@ -1000,6 +1000,8 @@ fn format_pm_help() -> String {
         "  pm.message.send Deliver text to an authorized live agent pane in this project.",
         "               PM principal only. Params: id, text (operation_id to replay a delivery).",
         "               Use it instead of pane.send, which is self-only.",
+        "               issue=<number> instead of id reaches the agent at work on that Issue,",
+        "               or is kept for its next one and handed over once. It starts nobody.",
         "               reply_required=true asks the agent to answer within 15 minutes;",
         "               reply_timeout_seconds (60..86400) sets another limit.",
         "               replaces=<operation_id> withdraws that undelivered message first.",
