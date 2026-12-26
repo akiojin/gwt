@@ -12362,7 +12362,7 @@ function SetList({ state, actions }) {
   const { snapshot, loading, saving, selectedProfile, newSetName } = state;
   const profiles = snapshot?.profiles || [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "profile-card profile-list-pane", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "profile-group-help", children: "Group variables under a name and pass them to agents. Each project can use its own set. One of them is for this computer's own work: checking, installing and updating the tools." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "profile-group-help", children: "Group variables under a name and pass them to agents. Each project can use its own set. One of them is for this computer's own work: the Project Managers, and checking, installing and updating the tools." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "profile-list", children: [
       !loading && !profiles.length && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "profile-empty-copy", children: "No environment variable sets yet. Name one below to start." }),
       profiles.map((profile) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -16752,7 +16752,7 @@ function EnvironmentVariables({ id, store, project, actions }) {
       {
         title: "Environment variable set",
         labelFor: id,
-        help: 'Agents that start in this project get these. With "Pass nothing" they get none. The Project Manager always gets the set "default".',
+        help: 'Agents that start in this project get these. With "Pass nothing" they get none. The Project Managers get the set that this computer uses for its own work.',
         details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-project-environment-set-status": "", role: "status", children: loading ? "Loading environment variable sets…" : event.error || "" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [

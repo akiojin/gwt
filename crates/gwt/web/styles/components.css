@@ -6196,7 +6196,7 @@ button.workspace-board-ref:focus-visible {
 
 .tool-navigation__count {
   margin-left: var(--space-1);
-  color: var(--color-danger);
+  color: var(--color-state-blocked);
   font-weight: 600;
 }
 

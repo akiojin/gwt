@@ -181,7 +181,7 @@ function EnvironmentVariables({ id, store, project, actions }) {
     <h3 className="settings-card-title">Environment variables</h3>
     <div className="settings-card">
       <SettingsRow title="Environment variable set" labelFor={id}
-        help={'Agents that start in this project get these. With "Pass nothing" they get none. The Project Managers get the set for this computer's own work.'}
+        help={'Agents that start in this project get these. With "Pass nothing" they get none. The Project Managers get the set that this computer uses for its own work.'}
         details={<>
           <Help data-project-environment-set-status="" role="status">{loading ? "Loading environment variable sets…" : event.error || ""}</Help>
           <Help>Sets are made and changed in <SettingsLink section="environment" actions={actions}>gwt settings</SettingsLink>.</Help>

@@ -589,7 +589,7 @@ test.describe("Machine settings", () => {
     await openSettingsTab(page, "work");
     const panel = page.locator('[data-settings-panel="work"]'), scroller = page.locator(".settings-body");
     const tasks = panel.getByRole("spinbutton", { name: "Tasks at once", exact: true });
-    const preset = panel.getByLabel("Resource preset", { exact: true });
+    const preset = panel.getByLabel("How tasks share this computer", { exact: true });
     await expect(tasks).toHaveValue("3");
     await tasks.selectText();
     await tasks.pressSequentially("12");
@@ -611,7 +611,7 @@ test.describe("Machine settings", () => {
     await expect(tasks).toHaveValue("12");
     expect(await kept(tasks), "the field stays, with the keyboard in it").toBe(true);
     expect(await scroller.evaluate(node => node.scrollTop)).toBe(scrolled);
-    await expect(panel.getByRole("switch", { name: "Trust gwt-managed Codex hooks", exact: true })).not.toBeChecked();
+    await expect(panel.getByRole("switch", { name: "Let Codex run gwt's checks", exact: true })).not.toBeChecked();
     await tasks.press("Enter");
     await expect.poll(() => sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worker_count: 12 }]);
     await expect(tasks).toHaveValue("12");

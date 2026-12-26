@@ -178,7 +178,7 @@ test.describe("Environment variable sets", () => {
   test("keeps a row added while the previous value is being saved", async ({ page }) => {
     const profile = await openHeldProfile(page);
     await page.evaluate(() => (window as any).__profileFixtureDeactivate());
-    const useAsDefault = profile.getByRole("button", { name: "Use default as device default" });
+    const useAsDefault = profile.getByRole("button", { name: "Use default for this computer's own work" });
     await expect(useAsDefault).toBeEnabled();
     await setComputerValue(profile, "PATH");
     await page.keyboard.insertText("/a");
@@ -710,7 +710,7 @@ async function setComputerValue(profile, key: string) {
 }
 
 async function waitForProfileIdle(profile) {
-  await expect(profile.locator(".profile-status")).toContainText(/^Device default:/);
+  await expect(profile.locator(".profile-status")).toContainText(/^For this computer's own work:/);
 }
 
 async function openHeldProfile(page) {
@@ -737,7 +737,7 @@ async function openWithOverlappingSaves(page) {
 async function openWithRenameHeld(page) {
   const profile = await openHeldProfile(page);
   await page.evaluate(() => (window as any).__profileFixtureAddSet("work"));
-  await profile.locator(".profile-row", { hasText: "work" }).locator(".profile-row-select").click();
+  await profile.locator('.profile-row[data-profile="work"]').locator(".profile-row-select").click();
   const name = profile.locator(".profile-field input").first();
   await expect(name).toHaveValue("work");
   await name.fill("renamed");
