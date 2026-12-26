@@ -24236,7 +24236,7 @@ command = "my-agent-cli"
         // A SPEC Issue goes under its theme too, and is never doubled.
         let spec = || IssueCommand::SpecCreateBody {
             title: "SPEC: Search".into(),
-            body: "# Search\n".into(),
+            body: crate::cli::issue_spec::complete_spec("SPEC: Search"),
             labels: Vec::new(),
             theme_check: serde_json::from_value(in_theme()).unwrap(),
         };

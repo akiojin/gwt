@@ -1278,9 +1278,10 @@ You own the backlog for its whole life, not just at creation.
   criteria as `- [ ]` checkboxes. Use the host's launch queue for unattended
   work. With autonomous mode ON, manual insertion is an owner GUI action.
   Never add an `auto-merge` label to authorize work or merging.
-- Use `issue.create` for plain Issues; use `issue.spec.create` +
-  `issue.spec.edit` for design-required Issues, then fill `plan` and
-  `tasks` sections to readiness before queueing them. Decide between
+- Use `issue.create` for plain Issues; use `issue.spec.create` with the
+  whole spec body for design-required Issues (an incomplete one creates
+  nothing and lists what is missing), then fill `plan` and `tasks` with
+  `issue.spec.edit` to readiness before queueing them. Decide between
   the two with the rule in "Plain Issue or design-required" below.
 - `issue.spec.create` takes `params.title` and `params.body`. A body
   with `<!-- artifact:NAME BEGIN -->` / `<!-- artifact:NAME END -->`

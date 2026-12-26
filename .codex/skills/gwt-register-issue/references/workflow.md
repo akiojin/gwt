@@ -40,9 +40,11 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 7. When `gwt-discussion` returns a Register Spec action bundle with a title and body file, pick the project's `SPEC store` (below) first. For the file store, follow [spec file registration](spec-file.md) and skip the rest of this step. For the Issue store, create the design-required Work Item from this skill:
    - check the supplied body against the canonical sections in the
      [SPEC body template](body-template.md)
-   - call JSON operation `issue.spec.create`
-   - inject the `spec` body with JSON operation `issue.spec.edit` (a section
-     that already has text needs `expected_sha256`, the `data.sha256` of its
+   - call JSON operation `issue.spec.create` with the whole `spec` body. gwt
+     creates no Issue from an incomplete SPEC and lists everything that is
+     missing: put it right and send the whole body again
+   - change it later with JSON operation `issue.spec.edit` (a section that
+     already has text needs `expected_sha256`, the `data.sha256` of its
      `issue.spec.section` read)
    - perform a roundtrip read with JSON operation `issue.spec.section`
    - return the Issue number and next step
@@ -64,7 +66,7 @@ not from the request:
   Follow [spec file registration](spec-file.md). Do not create a SPEC
   Issue for the same design.
 - **Issue store**: every other project. A new spec is a SPEC Issue
-  created with `issue.spec.create` -> `issue.spec.edit` -> roundtrip read.
+  created with `issue.spec.create` (the whole body) -> roundtrip read.
 
 Duplicate search, the `Spec Status` contract, and the one-owner rule apply to
 both stores. In the file store an existing owner is a spec file: update that
@@ -88,7 +90,7 @@ If duplicate search finds an existing owner SPEC, treat that SPEC as the decisio
 - Do not create both a plain Issue and a design-required Work Item for the same request.
 - Plain Issue creation is valid only for `ALIGNED` or `IMPLEMENTATION-GAP`.
 - `SPEC-GAP` and `SPEC-AMBIGUOUS` are stop rules until `gwt-discussion` produces a complete design or existing owner update path.
-- Issue-store design-required registration must write the SPEC body header using `issue.spec.create`, `issue.spec.edit`, and a roundtrip `issue.spec.section` read.
+- Issue-store design-required registration must write the SPEC body header using `issue.spec.create` with the whole body, and a roundtrip `issue.spec.section` read.
 - For file-store registration, pass the checks in [spec file registration](spec-file.md) before opening a pull request. In `akiojin/gwt`, spec PRs covered by repository automation merge as soon as all required CI checks pass. Follow step 6 of that reference to confirm coverage. In other repositories, follow the project's approval and auto-merge rules.
 - Do not register the same design in both stores.
 

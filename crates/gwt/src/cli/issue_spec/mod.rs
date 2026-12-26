@@ -7,8 +7,8 @@
 mod structured;
 
 use gwt_github::{
-    client::ApiError, Cache, IssueClient, IssueNumber, SectionName, SpecListFilter, SpecOps,
-    SpecOpsError,
+    client::ApiError, spec_validate, Cache, IssueClient, IssueNumber, SectionName, SpecListFilter,
+    SpecOps, SpecOpsError,
 };
 
 use crate::cli::{CliEnv, CliParseError, ClientRef, IssueCommand};
@@ -1092,14 +1092,6 @@ fn create_spec_from_markdown<E: CliEnv>(
     labels: Vec<String>,
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
-    let theme = spec_registration_theme(env, &title, theme_check.as_ref())?;
-    let cache = Cache::new(env.cache_root());
-    let ops = SpecOps::new(
-        ClientRef {
-            inner: env.client(),
-        },
-        cache,
-    );
     let parsed = gwt_github::extract_sections(raw)
         .map_err(|err| SpecOpsError::from(gwt_github::body::ParseError::Section(err)))?;
     let mut sections: BTreeMap<SectionName, String> = parsed
@@ -1111,6 +1103,31 @@ fn create_spec_from_markdown<E: CliEnv>(
     if sections.is_empty() && !raw.trim().is_empty() {
         sections.insert(SectionName(SPEC_SECTION_NAME.to_string()), raw.to_string());
     }
+    let spec = sections
+        .get(&SectionName(SPEC_SECTION_NAME.to_string()))
+        .map_or("", String::as_str);
+    spec_validate::refuse_incomplete_spec(spec, &title, &spec_validate::default_rules())
+        .map_err(SpecOpsError::Validation)?;
+    create_checked_spec(env, out, title, sections, labels, theme_check)
+}
+
+/// Create the Issue of a SPEC that was found complete.
+fn create_checked_spec<E: CliEnv>(
+    env: &mut E,
+    out: &mut String,
+    title: String,
+    sections: BTreeMap<SectionName, String>,
+    labels: Vec<String>,
+    theme_check: Option<crate::themes::IssueThemeCheck>,
+) -> Result<i32, SpecOpsError> {
+    let theme = spec_registration_theme(env, &title, theme_check.as_ref())?;
+    let cache = Cache::new(env.cache_root());
+    let ops = SpecOps::new(
+        ClientRef {
+            inner: env.client(),
+        },
+        cache,
+    );
     let receipts = render_create_receipts(&sections);
     let snapshot = ops.create_spec(&title, sections, &labels)?;
     super::intake_outcome::auto_record_issue_operation(
@@ -1161,36 +1178,23 @@ fn create_spec_from_structured_json<E: CliEnv>(
     labels: Vec<String>,
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
-    let theme = spec_registration_theme(env, &title, theme_check.as_ref())?;
-    let cache = Cache::new(env.cache_root());
-    let ops = SpecOps::new(
-        ClientRef {
-            inner: env.client(),
-        },
-        cache,
-    );
     let structured = parse_structured_spec_json(raw_json)?;
     let spec = render_structured_spec(&normalize_spec_heading_from_title(&title), &structured);
+    spec_validate::refuse_incomplete_spec(&spec, &title, &spec_validate::structured_rules())
+        .map_err(SpecOpsError::Validation)?;
     let sections = BTreeMap::from([(SectionName(SPEC_SECTION_NAME.to_string()), spec)]);
-    let receipts = render_create_receipts(&sections);
-    let snapshot = ops.create_spec(&title, sections, &labels)?;
-    super::intake_outcome::auto_record_issue_operation(
-        env.repo_path(),
-        "issue.spec.create",
-        super::intake_outcome::IntakeOutcomeKind::SpecCreated,
-        snapshot.number.0,
-    );
-    out.push_str(&format!(
-        "created issue #{} with labels {:?}\n",
-        snapshot.number.0, snapshot.labels
-    ));
-    out.push_str(&receipts);
-    Ok(super::issue::place_registered_issue(
-        env,
-        theme,
-        snapshot.number.0,
-        out,
-    ))
+    create_checked_spec(env, out, title, sections, labels, theme_check)
+}
+
+/// A SPEC body with every section the registration asks for.
+#[cfg(test)]
+pub(super) fn complete_spec(title: &str) -> String {
+    format!(
+        "# {title}\n\n## 背景\n\nWhy.\n\n## ユビキタス言語\n\n- **Term**: meaning\n\n\
+         ## ユーザーシナリオと受け入れシナリオ\n\nA story.\n\n## 機能要件\n\n- **FR-001**: first\n\n\
+         ## 成功基準\n\n- It works.\n\n## 受け入れ基準\n\n- [ ] AC-1: it works\n\n\
+         ## Out of Scope\n\n- nothing\n\n## Related Artifacts\n\n- none\n"
+    )
 }
 
 #[cfg(test)]

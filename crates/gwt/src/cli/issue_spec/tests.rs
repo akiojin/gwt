@@ -484,7 +484,10 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
 
     env.files.insert(
         "legacy.md".to_string(),
-        issue_body("created spec", "created tasks"),
+        issue_body(
+            &complete_spec("SPEC: Created from markdown"),
+            "created tasks",
+        ),
     );
     out.clear();
     assert_eq!(
@@ -504,6 +507,8 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
 
     env.stdin = serde_json::json!({
         "background": "Created from json",
+        "user_stories": [{"title": "Launch", "statement": "As a user, I launch an agent."}],
+        "functional_requirements": ["Launch from the CLI"],
         "success_criteria": ["Agents launch from CLI"]
     })
     .to_string();
@@ -767,32 +772,68 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
 fn issue_8630_spec_creation_ignores_legacy_label() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
-    let mut out = String::new();
     let code = run(
         &mut env,
         IssueCommand::SpecCreateBody {
             title: "SPEC: Demo".to_string(),
-            body: "# SPEC: Demo\n\n## 成功基準\n\n- [ ] AC-1: misplaced\n".to_string(),
+            body: complete_spec("SPEC: Demo"),
             labels: vec!["auto-merge".to_string()],
             theme_check: None,
         },
-        &mut out,
+        &mut String::new(),
     )
-    .unwrap();
+    .expect("a complete SPEC is accepted");
     assert_eq!(code, 0);
-    out.clear();
-    let code = run(
-        &mut env,
-        IssueCommand::SpecCreateBody {
-            title: "SPEC: Demo".to_string(),
-            body: "# SPEC: Demo\n\n## 受け入れ基準\n\n- [ ] AC-1: readable\n".to_string(),
-            labels: vec!["auto-merge".to_string()],
+}
+
+/// spec-registration-skill AC-002 / AC-003: an incomplete SPEC makes no Issue,
+/// and the refusal names everything that is missing.
+#[test]
+fn an_incomplete_spec_creates_no_issue() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut env = TestEnv::new(temp.path().to_path_buf());
+    let title = "SPEC: Demo";
+    let gap =
+        complete_spec(title).replace("- **FR-001**: first", "- **FR-001**: a\n- **FR-003**: b");
+    let open = complete_spec(title).replace("Why.", "[NEEDS CLARIFICATION]");
+    for (title, body, missing) in [
+        (title, String::new(), "## 背景"),
+        (
+            title,
+            complete_spec(title).replace("## 受け入れ基準", "## Notes"),
+            "## 受け入れ基準",
+        ),
+        (title, complete_spec("SPEC: Other"), "h1"),
+        (title, gap, "## 機能要件"),
+        (title, open, "body"),
+        ("Demo", complete_spec("Demo"), "title"),
+    ] {
+        let command = IssueCommand::SpecCreateBody {
+            title: title.to_string(),
+            body,
+            labels: Vec::new(),
             theme_check: None,
-        },
-        &mut out,
-    )
-    .expect("readable AC block is accepted");
-    assert_eq!(code, 0);
+        };
+        let refusal = run(&mut env, command, &mut String::new())
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains(&format!("\n- {missing}:")), "{refusal}");
+    }
+    let structured = IssueCommand::SpecCreateJsonBody {
+        title: title.to_string(),
+        body: r#"{"background": "Why."}"#.to_string(),
+        labels: Vec::new(),
+        theme_check: None,
+    };
+    let refusal = run(&mut env, structured, &mut String::new())
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("## 成功基準"), "{refusal}");
+    assert!(!env
+        .client
+        .call_log()
+        .iter()
+        .any(|call| call.starts_with("create_issue")));
 }
 
 #[test]
@@ -1176,7 +1217,7 @@ fn spec_inspection_complete_blocks_when_the_artifact_moved_under_the_snapshot() 
 fn spec_create_plain_body_is_stored_as_spec_section_with_receipt() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
-    let body = "# SPEC: Plain\n\n## 背景\n\nplain body without markers\n";
+    let body = complete_spec("SPEC: Plain").replace("Why.", "plain body without markers");
     let mut out = String::new();
     let code = run(
         &mut env,
