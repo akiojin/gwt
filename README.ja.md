@@ -44,8 +44,8 @@ Agent workspace を materialize するために worktree を使いますが、�
   作られます。Hermes Agent / OpenClaw / OpenCode 経由で使う組は追加で登録できます。
   実行環境の編集では、実行先（ホストまたは Docker）と Windows shell を設定できます。実行中のセッションには影響しません。この 2 つが効くのは、Issues が始める
   起動だけで、Launch Agent の選択は変わりません。Docker の設定が
-  無いプロジェクトでは、ホストで動きます。Docker の設定があるプロジェクトでは、Available execution environments の
-  行ごとに Docker の service と lifecycle を選べます。効くのは、Issues がそのプロジェクトで始める Docker の起動だけです。
+  無いプロジェクトでは、ホストで動きます。Docker の設定があるプロジェクトでは、Settings → This project で、
+  ツールごとに Docker の service と lifecycle を選べます。効くのは、Issues がそのプロジェクトで始める Docker の起動だけです。
   速さは Settings → Work で、端末に 1 つだけ設定します。以前に実行環境へ保存したモデルは、
   解除するまで、gwt が選ぶモデルの代わりに使います。効くのは、Issues がその実行環境で始める起動と、
   Launch Agent で Issue を始める起動だけです。実行環境の編集で解除できます。未配送の Issue の作業を新しいセッションで
@@ -54,9 +54,9 @@ Agent workspace を materialize するために worktree を使いますが、�
   自分で配送済みの Issue を開くとき、セッションを再開・継続するとき、Issue なしで起動するときは拒否せず、
   ツール自身の権限確認が残ります。配送済みとは、Issue が閉じていて、未配送の変更が見つからない状態です。
   変更がすべて merge 済みでも、Issue が開いたままなら配送済みではありません。自身の設定ファイルを読むツールの値は読み取り専用で
-  表示します。Settings → This project と、プロジェクトを開いた状態の
-  Environments 画面の **Available execution environments** には、プロジェクトが使う実行環境をスイッチで選びます。試す順は、このコンピューターの順です。セッションは
-  使える最初の実行環境で始まり、制限で保留中のものや未サインインのものは飛ばします。
+  表示します。Settings → This project の **Accounts this project uses** では、プロジェクトで使うアカウントを、
+  このコンピューターと同じ（後から足したものも使う）か、選んだものだけかから選びます。使う順は、いつもこのコンピューターの順です。
+  選んでいないアカウントでは始まりません。選んだものが全部上限の時は、戻るまで待ちます。
   Accounts はサインイン済みの既定アカウントを取り込みます。**Add account** を選ぶと、
   Claude Code、Codex、Grok Build の追加アカウント用にログインターミナルが開きます。
   macOS で GitHub Copilot を追加する場合は、GitHub ログイン名と Copilot Requests 権限付きの
@@ -1028,7 +1028,7 @@ signal で停止できます。
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
-  Autonomous、開始と停止、許可ラベル、使う実行環境、環境変数を編集できます。
+  Autonomous、開始と停止、許可ラベル、使うアカウント、環境変数を編集できます。
   次に進める作業は PM が決め、ツールと、枠に余裕のあるアカウントは gwt が選びます。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて

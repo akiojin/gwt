@@ -296,7 +296,7 @@ test.describe("Issue #5322 Settings", () => {
 
         // Issue #4777 AC-CAND1: neither project offers launch candidates here.
         for (const execution of [issues, issuesB]) {
-          await expect(execution.locator("[data-settings-environments]")).toContainText("Available execution environments");
+          await expect(execution.locator("[data-settings-environments]")).toContainText("Accounts this project uses");
           await expect(execution).not.toContainText(/candidate|Prefer for/i);
           await expect(execution.locator("[data-profile-field]")).toHaveCount(0);
         }
