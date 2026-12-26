@@ -21,6 +21,22 @@ const REMOTE_HEAD_REF: &str = "refs/remotes/origin/HEAD";
 /// Read only when `origin/HEAD` was never recorded in this clone.
 const CONVENTIONAL_DEFAULTS: [&str; 2] = ["refs/remotes/origin/main", "refs/remotes/origin/master"];
 
+/// The `git` arguments whose output [`integration_base_from_refs`] reads, for a
+/// caller that has to bound or observe the call itself.
+pub const INTEGRATION_BASE_REFS: [&str; 6] = [
+    "for-each-ref",
+    "--format=%(refname) %(symref)",
+    DEVELOP_REF,
+    REMOTE_HEAD_REF,
+    CONVENTIONAL_DEFAULTS[0],
+    CONVENTIONAL_DEFAULTS[1],
+];
+
+/// [`integration_base_branch`] from the output of [`INTEGRATION_BASE_REFS`].
+pub fn integration_base_from_refs(for_each_ref_stdout: &str) -> String {
+    parse_integration_base(for_each_ref_stdout).unwrap_or_else(|| FALLBACK_BRANCH.to_string())
+}
+
 /// The integration branch name (without `origin/`), or `None` when the refs on
 /// disk do not say. Reads local refs only; it never fetches.
 ///
@@ -45,6 +61,12 @@ pub fn choose_base_branch(repo_path: &Path, branch: Option<&str>) -> Result<()> 
         .ok_or_else(|| GwtError::Other("This project has no Git repository.".into()))?;
     let chosen = match branch.map(str::trim) {
         Some(branch) => {
+            // gwt deletes these once they are delivered.
+            if !offered_as_base(branch) {
+                return Err(GwtError::Other(format!(
+                    "Work cannot start from {branch}. Choose another branch."
+                )));
+            }
             let root = crate::worktree::main_worktree_root(repo_path)?;
             crate::WorktreeManager::new(&root).fetch_base_branch(branch)?;
             (automatic_base_branch(repo_path).as_deref() != Some(branch)).then_some(branch)
@@ -109,18 +131,7 @@ pub fn offered_as_base(branch: &str) -> bool {
 /// What gwt takes by itself, without a choice.
 pub fn automatic_base_branch(repo_path: &Path) -> Option<String> {
     let root = crate::worktree::main_worktree_root(repo_path).ok()?;
-    let output = gwt_core::process::run_git_logged(
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(symref)",
-            DEVELOP_REF,
-            REMOTE_HEAD_REF,
-            CONVENTIONAL_DEFAULTS[0],
-            CONVENTIONAL_DEFAULTS[1],
-        ],
-        Some(&root),
-    )
-    .ok()?;
+    let output = gwt_core::process::run_git_logged(&INTEGRATION_BASE_REFS, Some(&root)).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -203,6 +214,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(known_integration_base_branch(temp.path()), None);
         assert_eq!(integration_base_ref(temp.path()), "origin/develop");
+        assert_eq!(integration_base_from_refs(""), "develop");
     }
 
     // workspace-initialization FR-070 and AC-055.
@@ -259,7 +271,7 @@ mod tests {
         assert_eq!(prepare().unwrap(), "origin/release/next");
 
         // A name `origin` does not have changes nothing.
-        for name in ["missing", "", "--upload-pack=x", "a..b"] {
+        for name in ["missing", "", "--upload-pack=x", "a..b", "work/issue-1"] {
             assert!(choose_base_branch(&repo, Some(name)).is_err(), "{name}");
         }
         assert_eq!(chosen_base_branch(&repo).as_deref(), Some("release/next"));
