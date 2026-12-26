@@ -6,7 +6,7 @@ import { parseHTML } from "linkedom";
 import { bindControlExplanations, setControlExplanation } from "../control-explanations.js";
 import { createProjectAutonomyControl } from "../project-autonomy.js";
 import { createProjectExecutionPolicyModel, projectExecutionStatus } from "../project-execution-policy-model.js";
-import { choose, createSettings, flip, openTab, panel, rowTitles } from "./settings-harness.mjs";
+import { choose, createSettings, flip, openTab, panel, rowTitles, settle } from "./settings-harness.mjs";
 
 const autonomous = body => body.querySelector('[aria-label="Autonomous"]');
 
@@ -58,6 +58,56 @@ test("Settings beside the Project Manager is its own window and scrolls its own 
   assert.equal(scroller.scrollTop, 100);
 });
 
+// FR-038.
+test("this computer and this project have a screen each, and a link leads to the other", () => {
+  const { document, surface, body, show, open } = createSettings();
+  surface.chooseSettingsScreen("project");
+  show(body);
+  const at = () => [body.querySelector(".settings-root").dataset.settingsScreen, body.querySelector(".settings-root").dataset.settingsSection];
+  const tabs = () => [...body.querySelectorAll(".settings-tab-group")].filter(group => !group.hasAttribute("hidden"))
+    .flatMap(group => [...group.querySelectorAll('[role="tab"]')]).map(tab => tab.dataset.settingsTab);
+  assert.deepEqual([at(), tabs()], [["project", "issues"], ["issues", "team"]]);
+  assert.match(body.querySelector(".settings-toolbar").textContent, /^Project settingsThese apply only to Project A\./);
+  assert.ok(!panel(body, "issues").hasAttribute("tabindex"), "the navigation leaves the keyboard where it is");
+  const selected = [];
+  document.addEventListener("settings:section-changed", event => selected.push(event.detail.section));
+  body.querySelector("[data-settings-switch]").click();
+  assert.deepEqual(at(), ["machine", "general"]);
+  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends", "usage"]);
+  assert.match(body.querySelector(".settings-toolbar").textContent, /^gwt settingsThese apply to every project on this computer\. Project settings$/);
+  openTab(body, "metrics");
+  open({ section: "team" });
+  assert.deepEqual(at(), ["project", "team"], "a link opens the screen its section is on");
+  surface.chooseSettingsScreen("machine");
+  assert.deepEqual(at(), ["machine", "metrics"], "each screen opens where it was left");
+  body.querySelector('[data-settings-panel="general"] [data-settings-link="issues"]').click();
+  assert.deepEqual(at(), ["project", "issues"]);
+  assert.deepEqual(selected, ["general", "metrics", "team", "metrics", "issues"]);
+  for (const link of ["general", "environment"]) {
+    panel(body, "issues").querySelector(`[data-settings-link="${link}"]`).click();
+    assert.deepEqual(at(), ["machine", link]);
+  }
+});
+
+test("without a project there is no way to project settings", () => {
+  const { body, show } = createSettings({ project: null });
+  show(body);
+  assert.equal(body.querySelector('[data-settings-switch], [data-settings-link="issues"], [data-settings-place]'), null);
+});
+
+test("the folder of the project is copied whole, and the button says whether it was", async () => {
+  const copied = [], answers = [true, false];
+  const { body, show } = createSettings({ copyText: async text => { copied.push(text); return answers.shift(); } });
+  show(body);
+  const copy = body.querySelector('[aria-label="Copy the folder of this project"]');
+  for (const said of ["Copied", "Not copied"]) {
+    copy.click();
+    await settle();
+    assert.equal(copy.textContent, said);
+  }
+  assert.deepEqual(copied, ["/projects/A", "/projects/A"]);
+});
+
 test("the tools have a screen of their own", () => {
   let opened = 0;
   const { body, show, open } = createSettings({ onOpenTools: () => { opened += 1; } });
@@ -94,8 +144,8 @@ test("this project starts, stops and runs Autonomous, and never writes a capacit
   } });
   show(body);
   const project = panel(body, "issues"), [control] = controls;
-  assert.match(project.textContent, /^Project settings · Project A\/projects\/AHow work runs/);
-  assert.deepEqual(rowTitles(project).slice(0, 3), ["Project", "Autonomous", "At the same time"]);
+  assert.match(project.textContent, /^PlaceFolder of this project\/projects\/A.*How work runs/);
+  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Project", "Autonomous", "At the same time"]);
   assert.ok(project.contains(control.element));
   assert.equal(control.projectTitle(), "Project A");
   assert.deepEqual(control.shown, [null]);

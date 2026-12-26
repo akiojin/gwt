@@ -28,7 +28,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
     ["Custom Agents", "Agent Backends", "Usage & Limits"],
     ["This project", "Team"],
   ]);
-  assert.match(body.querySelector('[data-settings-scope="project"]').textContent, /Project settings · Project A/);
+  assert.deepEqual([...body.querySelectorAll(".settings-tab-group[hidden]")].map(group => group.dataset.settingsScope), ["project"]);
   const shown = () => [...body.querySelectorAll('[role="tabpanel"]')]
     .filter(section => !section.classList.contains("hidden")).map(section => section.dataset.settingsPanel);
   const selected = () => [...body.querySelectorAll('[role="tab"][aria-selected="true"]')].map(tab => tab.dataset.settingsTab);

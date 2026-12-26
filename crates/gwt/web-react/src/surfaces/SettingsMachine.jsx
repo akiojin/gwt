@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { SettingsButton, SettingsNumber, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
+import { SettingsButton, SettingsCopy, SettingsNumber, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -27,11 +26,8 @@ function WorkerNote({ machine, issues, projectRoot }) {
   return <p className="settings-help settings-row-reason" data-machine-setting="workers-note" hidden={!note}>{note}</p>;
 }
 
-function EarlierText({ name, text, onCopy }) {
-  const [label, setLabel] = useState("Copy");
-  return <li><b>{name}</b><p>{text}</p>
-    <SettingsButton aria-label={`Copy the text of ${name}`} onClick={() => onCopy(text)?.then(() => setLabel("Copied"), () => setLabel("Not copied"))}>{label}</SettingsButton></li>;
-}
+const EarlierText = ({ name, text, onCopy }) => <li><b>{name}</b><p>{text}</p>
+  <SettingsCopy text={text} onCopy={onCopy} aria-label={`Copy the text of ${name}`} /></li>;
 
 function Slots({ stores, project, save }) {
   const state = useStoreSelector(stores.machine, selectState);

@@ -15,7 +15,7 @@ const MIN_LOOP_INTERVAL_SECS = 10;
 const MAX_U64 = 18446744073709551615n;
 // Issue #7728: the patrol has no switch of its own; it follows the project stop/start.
 const PATROL_HELP =
-  "The Project Manager patrol follows the project stop/start in Settings > Issues and the project list. The conversation stays available while the project is stopped.";
+  "The Project Manager patrol follows the project stop/start in Project settings and the project list. The conversation stays available while the project is stopped.";
 const AUTO_START_HELP =
   "Start the Project Manager automatically when a project opens. This applies to all projects.";
 const LOOP_INTERVAL_HELP =

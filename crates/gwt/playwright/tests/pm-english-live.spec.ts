@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { startExactRelaunchFixture } from './_helpers/exact-relaunch';
 import { gotoLiveGwt } from './_helpers/live-gwt';
 import { clearNotifications } from './_helpers/notifications';
+import { openSettingsTab } from "./_helpers/settings";
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
@@ -60,10 +61,10 @@ test.describe('English application UI', () => {
       await expect(issuesSettings.getByLabel('Autonomous', { exact: true })).toBeVisible();
       expect(await issuesSettings.innerText()).not.toMatch(CJK);
       for (const tab of ['work', 'board', 'metrics', 'system']) {
-        await settings.locator(`[data-settings-tab="${tab}"]`).click();
+        await openSettingsTab(settings, tab);
         expect(await settings.locator(`[data-settings-panel="${tab}"]`).innerText()).not.toMatch(CJK);
       }
-      await settings.locator('[data-settings-tab="general"]').click();
+      await openSettingsTab(settings, "general");
       const system = settings.locator('[data-settings-panel="general"]');
       await expect(system).toBeVisible();
       await expect(system.getByLabel('Output Language', { exact: true })).toBeVisible();
