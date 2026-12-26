@@ -592,6 +592,7 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
             parent_path: "".to_string(),
             accounts: None,
             base_branch: None,
+            stopped: false,
         },
     );
 

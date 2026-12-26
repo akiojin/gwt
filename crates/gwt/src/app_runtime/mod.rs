@@ -12579,7 +12579,6 @@ impl AppRuntime {
                 repository,
                 path,
                 base_branch,
-                stopped,
             } => self.project_inspection_events(
                 client_id,
                 request_id,
@@ -13420,6 +13419,7 @@ impl AppRuntime {
                 request_id,
                 accounts,
                 base_branch,
+                stopped,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
