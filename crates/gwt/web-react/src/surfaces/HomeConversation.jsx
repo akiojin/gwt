@@ -405,7 +405,7 @@ export function HomeConversation({ store, actions, drafts }) {
         </div>
         {view.channel ? <>
           <a className="text-button" data-home-project-link href={view.channel.url}>Open project</a>
-          <a className="text-button" data-home-settings-link href={`${view.channel.url}?view=settings`}>Settings</a>
+          <a className="text-button" data-home-settings-link href={`${view.channel.url}?view=project-settings`}>Settings</a>
         </> : null}
         {!view.inProject ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
       </header>

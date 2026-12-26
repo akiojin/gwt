@@ -535,7 +535,7 @@ export function createExecutionEnvironments({
       toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? tools.maintenanceByAgent[""].message : "",
       laterProjects: (definitions?.later_projects || []).map(project => ({
         id: project.project_key, title: project.title, signInsOnly: Boolean(project.sign_ins_only),
-        url: projectUrl ? `${projectUrl(project.project_key)}?view=settings` : null,
+        url: projectUrl ? `${projectUrl(project.project_key)}?view=project-settings` : null,
       })),
       activeSessions: definitions?.active_sessions || [],
       providerUsage: providerRows(snapshot),

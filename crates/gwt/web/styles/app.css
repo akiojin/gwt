@@ -2294,6 +2294,8 @@ body {
 
 :root[data-theme] .settings-body > .settings-panel {
   max-width: 880px;
+  /* A section that opens shows its start, space above included. */
+  scroll-margin-top: var(--space-5);
 }
 
 .settings-card {
