@@ -278,6 +278,14 @@ settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
 is reported as `stalled`: register a decision instead of arguing on.
 `board.show` with `{"discussion":true,"owner":"2338"}` lists both.
 
+To call one agent into the discussion, mention its `session:<id>` or
+`branch:<name>` in the post that opens the thread or in a reply. It is told
+during its turn, interrupts its implementation, answers under `params.parent`
+and goes back to its work; `awaiting` names whoever has not answered yet.
+`agent:<id>` only notifies and interrupts nobody. Call an agent only when your
+work needs its word. When you are called yourself, answer first and leave your
+uncommitted work as it is.
+
 ### Decisions: register them in the gwtd decision queue
 
 When the work needs a decision you cannot make yourself, register it in
@@ -882,6 +890,14 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 `settled` / `withdrawn` / `escalated`）。新しい根拠の無い往復が 2 回続くと
 `stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
 `board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
+
+特定の担当を議論に呼ぶときは、開く投稿か返信で、その担当の
+`session:<id>` か `branch:<name>` を mention します。呼ばれた担当は作業の
+途中で知らされ、実装を中断し、`params.parent` でスレッドに答えてから元の
+作業へ戻ります。まだ答えていない担当は `awaiting` に出ます。`agent:<id>`
+は知らせるだけで、だれの作業も中断しません。呼ぶのは、その担当の答えが
+要るときだけにします。自分が呼ばれたら、未コミットの変更はそのままにして、
+先に答えます。
 
 ### 判断: gwtd の判断キューへ登録する
 

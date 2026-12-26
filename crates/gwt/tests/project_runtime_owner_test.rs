@@ -853,7 +853,11 @@ impl HostedAgent {
                     incarnation: self.incarnation,
                 })
                 .await
-                .unwrap();
+                .unwrap_or_else(|error| {
+                    // Why the owner no longer has the seat is in its own log.
+                    let log = fs::read_to_string(fixture.home.join("daemon.stderr"));
+                    panic!("{error}: {log:?}")
+                });
             if snapshot["screen"].as_str().unwrap().contains(text) {
                 break;
             }
