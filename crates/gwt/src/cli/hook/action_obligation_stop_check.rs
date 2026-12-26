@@ -106,7 +106,8 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     // automatic-prompt classifier so notifications never arm even IssueUpdate.
     if super::is_resident_pm_worktree(worktree)
         && (crate::pm_conversation::internal_prompt(&prompt)
-            || kind != Some(ObligationKind::IssueUpdate))
+            || (kind != Some(ObligationKind::IssueUpdate)
+                && action_obligation::withdrawal(&prompt).is_none()))
     {
         return;
     }

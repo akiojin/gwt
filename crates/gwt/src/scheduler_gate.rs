@@ -168,7 +168,76 @@ pub struct AcceptanceSnapshot {
     pub visual_surface: bool,
 }
 
+/// managed-hooks-v2 FR-061: how the criteria of a running task differ from the
+/// ones it was started with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CriteriaChange {
+    /// When gwt saw it.
+    pub noticed_at: String,
+    /// Names the criteria as they are now, so a second change is told too.
+    pub revision: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reworded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+impl CriteriaChange {
+    /// Only ids: the text is the Issue's, and is read there.
+    pub fn describe(&self) -> String {
+        [
+            ("added", &self.added),
+            ("reworded", &self.reworded),
+            ("removed", &self.removed),
+        ]
+        .into_iter()
+        .filter(|(_, ids)| !ids.is_empty())
+        .map(|(what, ids)| format!("{what}: {}", ids.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+    }
+}
+
 impl AcceptanceSnapshot {
+    /// What is different in `current`. `None` when nothing is, or when this
+    /// snapshot is too old to tell: only a snapshot with texts can say so.
+    pub fn change_to(&self, current: &AcceptanceCriteria, now: &str) -> Option<CriteriaChange> {
+        let before = self.criterion_texts.as_ref()?;
+        let text = |texts: &[(String, String)], id: &str| {
+            texts
+                .iter()
+                .find(|(known, _)| known == id)
+                .map(|(_, text)| text.clone())
+        };
+        let mut texts = current.criterion_texts.clone();
+        texts.sort();
+        let mut change = CriteriaChange {
+            noticed_at: now.to_string(),
+            revision: format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(format!("{texts:?}"))
+            ),
+            added: Vec::new(),
+            reworded: Vec::new(),
+            removed: Vec::new(),
+        };
+        for (id, words) in &current.criterion_texts {
+            match text(before, id) {
+                None => change.added.push(id.clone()),
+                Some(earlier) if earlier != *words => change.reworded.push(id.clone()),
+                Some(_) => {}
+            }
+        }
+        for (id, _) in before {
+            if text(&current.criterion_texts, id).is_none() {
+                change.removed.push(id.clone());
+            }
+        }
+        (!change.describe().is_empty()).then_some(change)
+    }
+
     /// The snapshot of an Issue whose criteria read `texts`.
     pub(crate) fn of(texts: &[(String, String)]) -> Self {
         Self {

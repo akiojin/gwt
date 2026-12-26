@@ -1068,7 +1068,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )
             .map_err(|error| {
                 CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence, owner_approval?, handed_to?}}: {error}"
+                    "criteria must be a list of {{id, met, evidence, owner_approval?, measured_by?, handed_to?}}: {error}"
                 ))
             })?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
@@ -8943,6 +8943,7 @@ mod tests {
                     met: true,
                     evidence: "CI".into(),
                     owner_approval: None,
+                    measured_by: None,
                     handed_to: None,
                 }],
                 confirm_delivered: false,

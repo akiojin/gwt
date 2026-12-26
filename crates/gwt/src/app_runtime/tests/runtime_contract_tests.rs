@@ -1470,7 +1470,7 @@ fn app_runtime_rejects_removed_legacy_memo_window_creation() {
 }
 
 #[test]
-fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
+fn app_runtime_legacy_issue_create_routes_to_issues_and_opens_a_screen_once() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -1515,8 +1515,8 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
             .persisted()
             .windows
             .len(),
-        before + 2,
-        "split views may create distinct Settings windows"
+        before + 1,
+        "a screen that is open is shown again, not opened twice"
     );
 }
 

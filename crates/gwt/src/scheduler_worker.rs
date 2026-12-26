@@ -4426,6 +4426,10 @@ pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
     );
     let open_prs = open_prs.map(|inventory| inventory.numbers_by_branch);
     for issue_number in in_flight {
+        if let Some(issue) = issues.iter().find(|issue| issue.number == issue_number) {
+            let body = issue.body.as_deref().unwrap_or_default();
+            monitor.note_criteria_change(issue_number, body, now);
+        }
         // The branch this candidate's readbacks are about, named up front so a
         // failure can say which one went unknown even when it failed before the
         // phase arm resolved it (Issue #3933 AC-4).
@@ -7582,6 +7586,7 @@ pub(crate) mod tests {
         monitor.inbox.push(crate::SchedulerInboxItem {
             stuck: None,
             own_checks: 0,
+            criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: issue(42),
