@@ -604,10 +604,7 @@ fn live_session_holding_worktree(sessions_dir: &Path, worktree: &Path) -> Option
 }
 
 fn session_runtime_host_is_alive(sessions_dir: &Path, session_id: &str) -> bool {
-    let Ok(sidecars) = gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, session_id)
-    else {
-        return false;
-    };
+    let (sidecars, all) = gwt_agent::runtime_sidecars::sidecars_found(sessions_dir, session_id);
     for sidecar in sidecars {
         let Some(host_pid) = sidecar.host_pid else {
             continue;
@@ -630,7 +627,8 @@ fn session_runtime_host_is_alive(sessions_dir: &Path, session_id: &str) -> bool 
             return true;
         }
     }
-    false
+    // A sidecar that could not be looked for may be the one of a live agent.
+    !all
 }
 
 fn is_start_work_branch_name(branch_name: &str) -> bool {
@@ -2389,6 +2387,18 @@ mod tests {
         runtime.save(&runtime_path).unwrap();
 
         assert!(session_runtime_host_is_alive(temp.path(), "live-child"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_holder_is_not_ended_by_a_runtime_directory_that_cannot_be_read() {
+        let temp = tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let runtime = temp.path().join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        assert!(!session_runtime_host_is_alive(temp.path(), "unknown"));
+        std::os::unix::fs::symlink(runtime.join("1"), runtime.join("1")).unwrap();
+        assert!(session_runtime_host_is_alive(temp.path(), "unknown"));
     }
 
     /// same-worktree-cohabitation AC-001: a second agent starts in the worktree

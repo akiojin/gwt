@@ -529,18 +529,20 @@ impl StoredPolicy {
         };
         // Choosing a number on the screen is always the last change, and going
         // back to Auto by the older control keeps the fixed number before it.
-        let chosen_on_screen = count <= crate::machine_settings::MAX_WORKERS
-            && self
-                .policy
-                .last_change
-                .as_ref()
-                .is_some_and(|change| change.source == SchedulerMaxActiveChangeSource::Gui);
+        let chosen_on_screen = |policy: &Policy| {
+            policy.worker_count == Some(count)
+                && count <= crate::machine_settings::MAX_WORKERS
+                && policy
+                    .last_change
+                    .as_ref()
+                    .is_some_and(|change| change.source == SchedulerMaxActiveChangeSource::Gui)
+        };
         self.policy.lowers_when_busy()
-            && !chosen_on_screen
-            && !self
-                .applied_controls
-                .values()
-                .any(|applied| applied.change.max_active_agents_override == Some(count))
+            && !chosen_on_screen(&self.policy)
+            && !self.applied_controls.values().any(|applied| {
+                applied.change.max_active_agents_override == Some(count)
+                    || chosen_on_screen(&applied.previous_policy)
+            })
     }
 }
 
@@ -1076,6 +1078,10 @@ mod tests {
             let _home = fresh_home();
             shared_projects(&[true, true], 9, 4);
             set_workers(Some(12), None, "1").unwrap();
+            earlier(12);
+            assert_eq!(settled(), Some(12));
+            // Asking for Auto afterwards keeps the number that was chosen.
+            set_with_control_id(None, source, "2", "auto").unwrap();
             earlier(12);
             assert_eq!(settled(), Some(12));
         }
