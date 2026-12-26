@@ -11,6 +11,8 @@ const RETRY_MS = [0, 2_000, 5_000];
 
 let attempt = null;
 let session = null;
+// What the person typed and has not sent, for as long as the page is open.
+let kept = null;
 
 function element(name, properties = {}, ...children) {
   const node = Object.assign(document.createElement(name), properties);
@@ -64,7 +66,8 @@ function stop() {
   if (session) {
     session.connection.onEnd = () => {};
     session.connection.close();
-    session.view?.dispose();
+    session.asks.end();
+    session.view.dispose();
     session = null;
   }
 }
@@ -247,18 +250,34 @@ function rest() {
 }
 
 async function enter(computer, connection) {
-  const { TerminalScreen } = await import("./terminal.js");
-  const view = new TerminalScreen(root, connection, element);
-  session = { connection, view };
+  const [{ TerminalScreen }, { Asks, ProjectScreen, keptWords }] = await Promise.all([
+    import("./terminal.js"),
+    import("./project.js"),
+  ]);
+  if (kept?.computer !== computer.hostId) kept = { computer: computer.hostId, words: keptWords() };
+  const asks = new Asks(frame => connection.send(frame));
+  let view;
+  const project = new ProjectScreen(element, {
+    ask: ask => asks.ask(ask),
+    openTerminal: window => (window ? view?.show(window) : view?.resize()),
+    kept: kept.words,
+  });
+  root.replaceChildren(project.node);
+  view = new TerminalScreen(project.terminal, connection, element);
+  session = { connection, asks, view };
   connection.onEvent = event => {
+    if (event.kind === "mobile_project") return project.receive(event);
+    if (event.kind === "mobile_ask_result") return asks.receive(event);
     view.receive(event);
     const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
+    if (title) project.title.textContent = title;
     if (title && title !== computer.title) {
       computer.title = title;
       saveComputer(computer).catch(() => {});
     }
   };
   connection.onEnd = () => {
+    asks.end();
     view.dispose();
     session = null;
     // A phone in a pocket reconnects when it is looked at again.
@@ -266,6 +285,7 @@ async function enter(computer, connection) {
     else rest();
   };
   connection.start();
+  connection.send({ type: "project_open" });
 }
 
 const FAILURES = {

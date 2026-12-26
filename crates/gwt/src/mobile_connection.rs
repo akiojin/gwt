@@ -509,6 +509,11 @@ impl MobileConnection {
         Ok((session, authority))
     }
 
+    /// Runtime provenance only; it grants nothing.
+    pub(crate) fn belongs_to(&self, authority: &Arc<RwLock<MobileAuthorization>>) -> bool {
+        Arc::ptr_eq(&self.authorization, authority)
+    }
+
     /// Authorize a peer-bound read without consuming an input sequence.
     /// Session and authority locks cover the synchronous effect, just as for
     /// input. Registered mode checks its lease under the same fence. The adapter
@@ -694,7 +699,7 @@ impl MobileInputRequest {
     /// Check runtime provenance only; final effects still require the existing
     /// session, registration, Project, sequence and revocation checks.
     pub fn belongs_to_host(&self, authority: &Arc<RwLock<MobileAuthorization>>) -> bool {
-        Arc::ptr_eq(&self.connection.authorization, authority)
+        self.connection.belongs_to(authority)
     }
 
     #[doc(hidden)]

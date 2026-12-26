@@ -1,0 +1,483 @@
+//! What a paired phone sees of its one project besides the terminals: the
+//! talk with the project's PM, the questions that wait for the person, and the
+//! tasks (Issue #6476, FR-001, FR-013).
+//!
+//! These values belong to the phone's page alone. The page is served apart
+//! from gwt and may be older or newer than this gwt, so it gets no type of the
+//! PC's own screens. Nothing here grants access: the caller names the project
+//! that the phone's session is authorized for.
+
+use std::sync::{Arc, RwLock};
+
+use gwt_core::{
+    decision_queue::{DecisionItem, FEEDBACK_TARGET_PREFIX},
+    repo_hash::ProjectKey,
+    timestamp::UtcTimestamp,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+use crate::{
+    mobile_connection::{MobileAuthorization, MobileConnection, PeerBinding},
+    pm_conversation::{PmConversationMessage, PmConversationRole},
+    HomeProjectConversationView, SideTaskState, SideTaskView,
+};
+
+/// The newest messages a phone gets, and the longest part of each.
+const MESSAGES: usize = 50;
+const TEXT_CHARS: usize = 8_000;
+/// The longest message or answer a phone may send.
+const SENT_CHARS: usize = 8_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename = "mobile_project")]
+pub struct MobileProjectView {
+    pub pm: MobilePm,
+    pub messages: Vec<MobileMessage>,
+    pub questions: Vec<MobileQuestion>,
+    /// Why the questions could not be read; then the list may be incomplete.
+    pub problem: Option<String>,
+    pub tasks: Vec<MobileTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MobilePm {
+    Ready,
+    /// The provider's limit is reached. It may not say until when.
+    Limit {
+        until: Option<UtcTimestamp>,
+    },
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobileMessage {
+    pub id: String,
+    /// The PM wrote it, not the person.
+    pub pm: bool,
+    pub text: String,
+    pub at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobileQuestion {
+    pub id: String,
+    pub question: String,
+    pub why: String,
+    pub issue: Option<u64>,
+    pub at: UtcTimestamp,
+    pub options: Vec<MobileOption>,
+    pub later: bool,
+    /// It lets gwt carry something out or publish something, so it is
+    /// answered on the computer.
+    pub on_computer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobileOption {
+    pub label: String,
+    pub effect: String,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobileTask {
+    pub issue: Option<u64>,
+    pub title: String,
+    pub state: SideTaskState,
+    /// The terminal to open, while the task has one.
+    pub window: Option<String>,
+}
+
+/// What a phone asks of its project. It names no project: that is the
+/// session's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MobileAsk {
+    Tell { text: String },
+    Choose { question: String, option: usize },
+    Answer { question: String, text: String },
+    Later { question: String },
+}
+
+/// What gwt does for an admitted ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MobileDeed {
+    Tell(String),
+    Answer { question: String, text: String },
+    Later { question: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MobileRefusal {
+    #[error("This question no longer waits for an answer.")]
+    Gone,
+    #[error("Answer this one on your computer.")]
+    OnComputer,
+    #[error("Write something first.")]
+    Empty,
+    #[error("This is too long to send from a phone.")]
+    TooLong,
+}
+
+/// A session's request to the runtime, for the project it is authorized for.
+#[derive(Clone)]
+pub enum MobileProjectRequest {
+    /// Dropped unanswered when the project is not open any more.
+    View {
+        project: ProjectKey,
+        reply: mpsc::Sender<MobileProjectView>,
+    },
+    Ask(MobileAskRequest),
+}
+
+impl std::fmt::Debug for MobileProjectRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MobileProjectRequest")
+            .finish_non_exhaustive()
+    }
+}
+
+/// One ask on its way to its effect. The phone hears of the outcome through
+/// its own client queue, under `id`.
+#[derive(Clone)]
+pub struct MobileAskRequest {
+    pub access: MobileAccess,
+    pub client_id: String,
+    pub id: u64,
+    pub ask: MobileAsk,
+}
+
+/// The session behind an ask and the one project it may touch.
+#[derive(Clone)]
+pub struct MobileAccess {
+    pub(crate) connection: Arc<MobileConnection>,
+    pub(crate) peer: PeerBinding,
+    pub(crate) project: ProjectKey,
+}
+
+impl MobileAccess {
+    pub fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    /// Repeat right before the effect: access may have ended on the way.
+    pub fn is_open(&self, authority: &Arc<RwLock<MobileAuthorization>>, now: u64) -> bool {
+        self.connection.belongs_to(authority)
+            && self
+                .connection
+                .with_authorized_read(&self.project, &self.peer, || now, || Ok(()))
+                .is_ok()
+    }
+}
+
+/// Questions whose answer makes gwt act or publish.
+fn on_computer(item: &DecisionItem) -> bool {
+    item.confirms.is_some()
+        || item.target.starts_with("pm-operation:")
+        || item.target.starts_with(FEEDBACK_TARGET_PREFIX)
+}
+
+fn shortened(text: &str) -> String {
+    match text.char_indices().nth(TEXT_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn message(message: &PmConversationMessage) -> MobileMessage {
+    MobileMessage {
+        id: message.id.clone(),
+        pm: message.role == PmConversationRole::Assistant,
+        text: shortened(&message.text),
+        at: message.timestamp.clone(),
+    }
+}
+
+/// gwt's own cards carry the effect in the option: "Keep — ratify it".
+fn options(item: &DecisionItem) -> Vec<MobileOption> {
+    let recommended = item.recommendation.as_deref();
+    item.options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let named = item
+                .option_effects
+                .get(index)
+                .filter(|effect| !effect.is_empty());
+            let (label, effect) = match (named, option.split_once(" — ")) {
+                (Some(effect), _) => (option.as_str(), effect.as_str()),
+                (None, Some((label, effect))) => (label, effect),
+                (None, None) => (option.as_str(), ""),
+            };
+            MobileOption {
+                label: label.to_owned(),
+                effect: effect.to_owned(),
+                recommended: recommended == Some(option.as_str()),
+            }
+        })
+        .collect()
+}
+
+fn question(item: &DecisionItem) -> MobileQuestion {
+    let why = [&item.detail_text, &item.reason]
+        .into_iter()
+        .flatten()
+        .find(|text| !text.is_empty())
+        .unwrap_or(&item.materials);
+    MobileQuestion {
+        id: item.id.clone(),
+        question: item.question.clone(),
+        why: if *why == item.question {
+            String::new()
+        } else {
+            shortened(why)
+        },
+        issue: item.issue,
+        at: item.created_at,
+        options: options(item),
+        later: item.deferred_seq.is_some(),
+        on_computer: on_computer(item),
+    }
+}
+
+impl MobileProjectView {
+    /// `None` when `view` is another project's than the phone's.
+    pub fn new(
+        project: &ProjectKey,
+        view: &HomeProjectConversationView,
+        tasks: &[SideTaskView],
+    ) -> Option<Self> {
+        if view.project_key != project.as_str() {
+            return None;
+        }
+        let messages: Vec<_> = view
+            .conversation
+            .iter()
+            .flat_map(|page| page.older_messages.iter().chain(&page.latest.messages))
+            .collect();
+        Some(Self {
+            pm: match &view.pm_limit {
+                Some(limit) => MobilePm::Limit {
+                    until: limit.returns_at,
+                },
+                None if view.pm_window_id.is_some() => MobilePm::Ready,
+                None => MobilePm::Stopped,
+            },
+            messages: messages[messages.len().saturating_sub(MESSAGES)..]
+                .iter()
+                .map(|said| message(said))
+                .collect(),
+            questions: view.decisions.iter().map(question).collect(),
+            problem: view.error.clone(),
+            tasks: tasks
+                .iter()
+                .filter(|task| task.project_key == project.as_str())
+                .map(|task| MobileTask {
+                    issue: task.issue_number,
+                    title: task.title.clone(),
+                    state: task.state,
+                    window: task.window_id.clone(),
+                })
+                .collect(),
+        })
+    }
+}
+
+impl MobileAsk {
+    /// Check an ask against the questions that wait in the phone's project.
+    pub fn admit(self, waiting: &[DecisionItem]) -> Result<MobileDeed, MobileRefusal> {
+        let find = |id: &str| {
+            let item = waiting
+                .iter()
+                .find(|item| item.id == id)
+                .ok_or(MobileRefusal::Gone)?;
+            if on_computer(item) {
+                return Err(MobileRefusal::OnComputer);
+            }
+            Ok(item)
+        };
+        // Words only: a key press goes to a terminal, as its own command.
+        let written = |text: String| {
+            let words: String = text
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                .collect();
+            match words.trim() {
+                "" => Err(MobileRefusal::Empty),
+                words if words.chars().count() > SENT_CHARS => Err(MobileRefusal::TooLong),
+                words => Ok(words.to_owned()),
+            }
+        };
+        Ok(match self {
+            Self::Tell { text } => MobileDeed::Tell(written(text)?),
+            Self::Choose { question, option } => {
+                let item = find(&question)?;
+                let picked = item.options.get(option).ok_or(MobileRefusal::Gone)?;
+                // As the PC's screens send a pressed option.
+                let text = format!("{}. {picked}", option + 1);
+                MobileDeed::Answer { question, text }
+            }
+            Self::Answer { question, text } => {
+                find(&question)?;
+                let text = written(text)?;
+                MobileDeed::Answer { question, text }
+            }
+            Self::Later { question } => {
+                find(&question)?;
+                MobileDeed::Later { question }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gwt_core::decision_queue::QueueSnapshot;
+    use serde_json::json;
+
+    const PROJECT: &str = "0123456789abcdef";
+
+    fn item(id: &str, change: serde_json::Value) -> DecisionItem {
+        let mut item = json!({
+            "id": id, "issue": 19, "kind": "product", "target": id,
+            "question": "Which name?", "materials": "Both fit.",
+            "options": ["Keep — nothing changes", "Rename"],
+            "recommendation": "Rename", "reason": "It is clearer.",
+            "status": "open", "created_at": "2026-12-26T06:00:00Z",
+        });
+        item.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        serde_json::from_value(item).unwrap()
+    }
+
+    fn view(items: Vec<DecisionItem>) -> HomeProjectConversationView {
+        let queue = QueueSnapshot {
+            waiting_count: items.len(),
+            items,
+            ..QueueSnapshot::default()
+        };
+        HomeProjectConversationView::from_queue(PROJECT.into(), "gwt".into(), true, Ok(queue))
+    }
+
+    fn task(project: &str, number: u64) -> SideTaskView {
+        SideTaskView {
+            id: format!("{project}:{number}"),
+            project_key: project.into(),
+            issue_number: Some(number),
+            title: format!("Task {number}"),
+            state: SideTaskState::Waiting,
+            started_at_ms: None,
+            window_id: None,
+        }
+    }
+
+    #[test]
+    fn a_phone_sees_only_its_own_project() {
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let other = ProjectKey::parse("fedcba9876543210").unwrap();
+        let tasks = [task(PROJECT, 1), task(other.as_str(), 2)];
+        assert!(MobileProjectView::new(&other, &view(Vec::new()), &tasks).is_none());
+        let seen = MobileProjectView::new(&project, &view(Vec::new()), &tasks).unwrap();
+        assert_eq!(seen.pm, MobilePm::Stopped);
+        assert_eq!(seen.tasks.len(), 1);
+        assert_eq!(seen.tasks[0].issue, Some(1));
+    }
+
+    #[test]
+    fn a_question_shows_its_options_and_where_it_is_answered() {
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let items = vec![
+            item("name", json!({})),
+            item("send", json!({"target": "feedback:1"})),
+            item(
+                "settings",
+                json!({"target": "pm-operation:update.settings.set"}),
+            ),
+        ];
+        let seen = MobileProjectView::new(&project, &view(items), &[]).unwrap();
+        let sent = serde_json::to_value(&seen).unwrap();
+        assert_eq!(sent["kind"], "mobile_project");
+        assert_eq!(
+            sent["questions"][0]["options"],
+            json!([
+                {"label": "Keep", "effect": "nothing changes", "recommended": false},
+                {"label": "Rename", "effect": "", "recommended": true},
+            ])
+        );
+        assert_eq!(sent["questions"][0]["why"], "It is clearer.");
+        let places: Vec<_> = seen.questions.iter().map(|item| item.on_computer).collect();
+        assert_eq!(places, [false, true, true]);
+    }
+
+    #[test]
+    fn an_ask_is_checked_against_what_waits() {
+        let waiting = [
+            item("name", json!({})),
+            item("send", json!({"target": "feedback:1"})),
+        ];
+        let ask = |value| {
+            serde_json::from_value::<MobileAsk>(value)
+                .unwrap()
+                .admit(&waiting)
+        };
+        assert_eq!(
+            ask(json!({"ask": "choose", "question": "name", "option": 1})),
+            Ok(MobileDeed::Answer {
+                question: "name".into(),
+                text: "2. Rename".into()
+            })
+        );
+        assert_eq!(
+            ask(json!({"ask": "tell", "text": "  How far\u{1b}\r are we? "})),
+            Ok(MobileDeed::Tell("How far are we?".into()))
+        );
+        assert_eq!(
+            ask(json!({"ask": "later", "question": "name"})),
+            Ok(MobileDeed::Later {
+                question: "name".into()
+            })
+        );
+        for (value, refusal) in [
+            (
+                json!({"ask": "choose", "question": "name", "option": 2}),
+                MobileRefusal::Gone,
+            ),
+            (
+                json!({"ask": "choose", "question": "old", "option": 0}),
+                MobileRefusal::Gone,
+            ),
+            (
+                json!({"ask": "choose", "question": "send", "option": 0}),
+                MobileRefusal::OnComputer,
+            ),
+            (
+                json!({"ask": "answer", "question": "send", "text": "Yes"}),
+                MobileRefusal::OnComputer,
+            ),
+            (
+                json!({"ask": "later", "question": "send"}),
+                MobileRefusal::OnComputer,
+            ),
+            (
+                json!({"ask": "answer", "question": "name", "text": " "}),
+                MobileRefusal::Empty,
+            ),
+            (
+                json!({"ask": "tell", "text": "x".repeat(SENT_CHARS + 1)}),
+                MobileRefusal::TooLong,
+            ),
+        ] {
+            assert_eq!(ask(value.clone()), Err(refusal), "{value}");
+        }
+        for wrong in [
+            json!({"ask": "tell", "text": "Hi", "project": "fedcba9876543210"}),
+            json!({"ask": "approve", "question": "send"}),
+        ] {
+            assert!(serde_json::from_value::<MobileAsk>(wrong).is_err());
+        }
+    }
+}

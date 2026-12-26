@@ -39,6 +39,9 @@ use crate::{
         transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
         MobileHost, MobileHostConfig,
     },
+    mobile_project::{
+        MobileAccess, MobileAsk, MobileAskRequest, MobileProjectRequest, MobileProjectView,
+    },
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
@@ -218,7 +221,7 @@ pub fn encode_mobile_snapshot(
 }
 
 fn encode_snapshot_chunks(
-    event: &BackendEvent,
+    event: &impl Serialize,
     snapshot_id: &str,
 ) -> Result<Vec<String>, MobileSnapshotError> {
     if snapshot_id.is_empty()
@@ -517,8 +520,15 @@ pub struct MobileReadPump {
     pending: Option<(MobileReadDelivery, usize)>,
     /// The newest Project projection, sent before anything queued.
     projection: Option<MobileReadDelivery>,
-    /// Pane sizes, sent before the output drawn at them.
+    /// Pane sizes, sent before the output drawn at them, and outcomes of asks.
     grids: Vec<MobileReadDelivery>,
+    /// The newest talk, questions and tasks, when they changed.
+    view: Option<MobileReadDelivery>,
+    sent_view: Option<MobileProjectView>,
+    /// The asks whose outcome the phone still waits for.
+    asks: HashMap<u64, Instant>,
+    /// An ask came to its end, so the view is probably old.
+    asked: bool,
     /// The panes of the newest projection and the size last sent for each.
     sized: HashMap<String, Option<(u16, u16)>>,
     next_snapshot: u64,
@@ -533,6 +543,10 @@ impl MobileReadPump {
             pending: None,
             projection: None,
             grids: Vec::new(),
+            view: None,
+            sent_view: None,
+            asks: HashMap::new(),
+            asked: false,
             sized: HashMap::new(),
             next_snapshot: 0,
             repair_panes: Vec::new(),
@@ -577,7 +591,8 @@ impl MobileReadPump {
                 }
                 continue;
             }
-            if let Some(first) = self.projection.take().or_else(|| self.grids.pop()) {
+            let first = self.projection.take().or_else(|| self.grids.pop());
+            if let Some(first) = first.or_else(|| self.view.take()) {
                 self.pending = Some((first, 0));
                 continue;
             }
@@ -595,6 +610,9 @@ impl MobileReadPump {
                 if allows_pane(&pane) && !self.repair_panes.contains(&pane) {
                     self.repair_panes.push(pane);
                 }
+            }
+            if self.take_outcome(&payload) {
+                continue;
             }
             let snapshot_id = format!("queue-{}", self.next_snapshot);
             self.next_snapshot += 1;
@@ -630,6 +648,74 @@ impl MobileReadPump {
                 .retain(|pane, _| delivery.pane_ids.contains(pane));
             self.projection = Some(delivery);
         }
+    }
+
+    /// Replace the waiting view, unless the phone has the same one.
+    fn push_view(&mut self, view: MobileProjectView) {
+        if self.sent_view.as_ref() == Some(&view) {
+            return;
+        }
+        let snapshot_id = format!("view-{}", self.next_snapshot);
+        self.next_snapshot += 1;
+        if let Ok(frames) = encode_snapshot_chunks(&view, &snapshot_id) {
+            self.view = Some(MobileReadDelivery {
+                project: self.project.clone(),
+                pane_ids: Vec::new(),
+                frames,
+            });
+            self.sent_view = Some(view);
+        }
+    }
+
+    /// Whether this ask may start. It is refused while too many wait.
+    fn start_ask(&mut self, id: u64) -> bool {
+        self.asks.retain(|_, since| since.elapsed() < ASK_LIFETIME);
+        if self.asks.contains_key(&id) {
+            return false;
+        }
+        if self.asks.len() >= MAX_WAITING_ASKS {
+            self.push_outcome(id, Some("Wait until your last messages arrived."));
+            return false;
+        }
+        self.asks.insert(id, Instant::now());
+        true
+    }
+
+    fn push_outcome(&mut self, id: u64, error: Option<&str>) {
+        let result = AskResult {
+            kind: "mobile_ask_result",
+            id,
+            error,
+        };
+        if let Ok(frame) = encode_text_frame(&result) {
+            self.grids.push(MobileReadDelivery {
+                project: self.project.clone(),
+                pane_ids: Vec::new(),
+                frames: vec![frame],
+            });
+        }
+    }
+
+    /// Take a reply to one of this session's own asks out of its queue.
+    fn take_outcome(&mut self, payload: &str) -> bool {
+        if self.asks.is_empty() || !payload.starts_with('{') {
+            return false;
+        }
+        let Ok(QueuedOutcome::PaneSendResult {
+            ok,
+            request_id: Some(id),
+            error,
+        }) = serde_json::from_str(payload)
+        else {
+            return false;
+        };
+        if self.asks.remove(&id).is_none() {
+            return false;
+        }
+        let error = (!ok).then(|| error.unwrap_or_else(|| "gwt could not do this.".into()));
+        self.push_outcome(id, error.as_deref());
+        self.asked = true;
+        true
     }
 
     /// Queue the size of every projected pane whose size changed.
@@ -674,10 +760,36 @@ enum QueuedTerminalEvent {
     Preview { id: String, text: String },
 }
 
+/// The outcome of an ask, among the replies to this session's own client.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum QueuedOutcome {
+    #[serde(alias = "decision_result")]
+    PaneSendResult {
+        ok: bool,
+        request_id: Option<u64>,
+        error: Option<String>,
+    },
+}
+
+#[derive(Serialize)]
+struct AskResult<'a> {
+    kind: &'static str,
+    id: u64,
+    /// `None`: it was done.
+    error: Option<&'a str>,
+}
+
 /// Decoded payload. The caller supplies the authenticated session and Project
 /// and authorizes the command before processing it.
 pub enum MobileCommand {
     SnapshotResync,
+    /// The phone's page shows the project's talk, questions and tasks.
+    ProjectOpen,
+    ProjectAsk {
+        id: u64,
+        ask: MobileAsk,
+    },
     TerminalInput {
         window: String,
         data: String,
@@ -698,6 +810,11 @@ pub struct InvalidMobileCommand;
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum WireCommand {
     SnapshotResync {},
+    ProjectOpen {},
+    ProjectAsk {
+        id: u64,
+        ask: MobileAsk,
+    },
     TerminalInput {
         window: String,
         data: String,
@@ -726,6 +843,8 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
 
     match serde_json::from_slice(frame).map_err(|_| InvalidMobileCommand)? {
         WireCommand::SnapshotResync {} => Ok(MobileCommand::SnapshotResync),
+        WireCommand::ProjectOpen {} => Ok(MobileCommand::ProjectOpen),
+        WireCommand::ProjectAsk { id, ask } => Ok(MobileCommand::ProjectAsk { id, ask }),
         WireCommand::TerminalInput {
             window,
             data,
@@ -757,6 +876,10 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
 pub enum MobileInbound {
     /// Send the authorized Project snapshot again.
     SnapshotResync,
+    /// Send the Project's talk, questions and tasks from now on.
+    ProjectOpen,
+    /// Hand to the runtime, which repeats the authorization check.
+    ProjectAsk(MobileAskRequest),
     /// Queue for the Host input path. Its sequence is consumed only by the
     /// final dispatch, which repeats every authorization check.
     TerminalInput(MobileInputRequest),
@@ -800,6 +923,19 @@ pub fn admit_command(
         .with_authorized_read(project, &binding, now, || {
             Ok(client.while_current(project, || match command {
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
+                MobileCommand::ProjectOpen => Some(MobileInbound::ProjectOpen),
+                MobileCommand::ProjectAsk { id, ask } => {
+                    Some(MobileInbound::ProjectAsk(MobileAskRequest {
+                        access: MobileAccess {
+                            connection: connection.clone(),
+                            peer: binding.clone(),
+                            project: project.clone(),
+                        },
+                        client_id: client_id.to_owned(),
+                        id,
+                        ask,
+                    }))
+                }
                 MobileCommand::AuthProof {
                     challenge_id,
                     signature,
@@ -842,6 +978,12 @@ const INPUTS_AT_ONCE: usize = 16;
 const MAX_WAITING_INPUT_BYTES: usize = 1024 * 1024;
 /// What a waiting key press counts for besides its text.
 const INPUT_OVERHEAD_BYTES: usize = 256;
+
+/// How often a phone that shows its project gets the changes.
+const VIEW_INTERVAL: Duration = Duration::from_secs(3);
+const MAX_WAITING_ASKS: usize = 8;
+/// An ask without an outcome by then has none to wait for.
+const ASK_LIFETIME: Duration = Duration::from_secs(60);
 
 /// Larger than any datagram str0m sends or accepts.
 pub(crate) const DATAGRAM_BYTES: usize = 2048;
@@ -888,13 +1030,16 @@ pub struct MobileResync {
 /// to the data channel through `MobileReadPump`, and admitted terminal input
 /// goes to `submit_input`. Every turn first rechecks the read authorization.
 /// `request_resync` is called once at the start, whenever the phone asks, and
-/// when dropped output must be repaired. On return the client is unregistered
+/// when dropped output must be repaired. `request_project` is called for each
+/// admitted ask, and every few seconds for the Project's talk, questions and
+/// tasks once the phone asked for them. On return the client is unregistered
 /// and the peer closed.
 pub async fn drive_peer(
     session: MobileSession,
     hub: ClientHub,
     submit_input: impl FnMut(Arc<MobileInputRequest>),
     request_resync: impl FnMut(MobileResync),
+    request_project: impl FnMut(MobileProjectRequest),
     allows_pane: impl Fn(&str) -> bool,
     now: impl FnMut() -> u64,
     stop: watch::Receiver<bool>,
@@ -920,6 +1065,7 @@ pub async fn drive_peer(
                 &project,
                 submit_input,
                 request_resync,
+                request_project,
                 allows_pane,
                 now,
                 stop,
@@ -1084,11 +1230,13 @@ impl MobileSessionLauncher {
         allows_pane: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> tokio::task::JoinHandle<MobileSessionEnd> {
         let (transport, resync) = (self.transport.clone(), self.transport.clone());
+        let project = self.transport.clone();
         self.runtime.spawn(drive_peer(
             session,
             self.clients.clone(),
             move |request| transport.send_mobile_input(request),
             move |request| resync.send_mobile_resync(request),
+            move |request| project.send_mobile_project(request),
             allows_pane,
             self.now,
             self.stop.clone(),
@@ -1415,6 +1563,7 @@ async fn run_session(
     project: &ProjectKey,
     mut submit_input: impl FnMut(Arc<MobileInputRequest>),
     mut request_resync: impl FnMut(MobileResync),
+    mut request_project: impl FnMut(MobileProjectRequest),
     allows_pane: impl Fn(&str) -> bool,
     mut now: impl FnMut() -> u64,
     mut stop: watch::Receiver<bool>,
@@ -1428,6 +1577,9 @@ async fn run_session(
     let places = Arc::new(Semaphore::new(INPUTS_AT_ONCE));
     let mut waiting: VecDeque<MobileInputRequest> = VecDeque::new();
     let mut waiting_bytes = 0;
+    let mut project_open = false;
+    let mut viewed_at = None;
+    let mut view: Option<mpsc::Receiver<MobileProjectView>> = None;
     loop {
         if *stop.borrow_and_update() {
             return MobileSessionEnd::Stopped;
@@ -1465,6 +1617,16 @@ async fn run_session(
                 client_id: client_id.to_owned(),
                 project: project.clone(),
                 reply: tabs.clone(),
+            });
+        }
+        let old = viewed_at.is_none_or(|at: Instant| at.elapsed() >= VIEW_INTERVAL);
+        if project_open && view.is_none() && (old || std::mem::take(&mut pump.asked)) {
+            viewed_at = Some(Instant::now());
+            let (reply, received) = mpsc::channel(1);
+            view = Some(received);
+            request_project(MobileProjectRequest::View {
+                project: project.clone(),
+                reply,
             });
         }
         match pump.pump(queue, peer, connection, client, &mut now, &allows_pane) {
@@ -1505,6 +1667,12 @@ async fn run_session(
                             waiting.push_back(request);
                         }
                         Ok(MobileInbound::SnapshotResync) => resync = true,
+                        Ok(MobileInbound::ProjectOpen) => project_open = true,
+                        Ok(MobileInbound::ProjectAsk(request)) => {
+                            if pump.start_ask(request.id) {
+                                request_project(MobileProjectRequest::Ask(request));
+                            }
+                        }
                         Ok(MobileInbound::AuthProof {
                             challenge_id,
                             signature,
@@ -1572,6 +1740,12 @@ async fn run_session(
             }
             _ = queue.wait_ready() => {}
             Some(tab) = projected.recv() => pump.push_projection(&tab, &allows_pane),
+            received = async { view.as_mut().expect("a view is awaited").recv().await }, if view.is_some() => {
+                view = None;
+                if let Some(received) = received {
+                    pump.push_view(received);
+                }
+            }
         }
     }
 }

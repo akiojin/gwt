@@ -1,0 +1,46 @@
+/* The PM, Needs you and Tasks screens of the phone. */
+.project { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.pane { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.pane[hidden], .project [hidden] { display: none; }
+.pane:not(:has(.terminal)) { width: 100%; max-width: 640px; margin: 0 auto; }
+.pane > :is(.list, .tasks) { flex: 1; overflow-y: auto; }
+
+.tabs { display: flex; border-top: 1px solid var(--color-border); background: var(--color-surface); }
+.tabs button { display: flex; flex: 1 1 auto; gap: var(--space-1); align-items: center; justify-content: center; min-height: 52px; padding: 0 var(--space-1); border: 0; border-top: 2px solid transparent; border-radius: 0; background: none; color: var(--color-text-muted); font-size: 13px; white-space: nowrap; }
+.tabs [aria-current] { border-top-color: var(--color-state-active); color: var(--color-text-strong); }
+.tabs button:focus-visible { outline-offset: -3px; }
+.count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--color-state-needs-input); color: var(--color-surface); font-size: 12px; line-height: 20px; text-align: center; }
+
+.talk { display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; padding: var(--space-4); outline: none; }
+.said { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; max-width: 86%; }
+.said.mine { align-items: flex-end; align-self: flex-end; }
+.words { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-surface); color: var(--color-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.mine .words { border-color: var(--color-focus-ring); border-radius: var(--radius-lg) var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-accent-soft); color: var(--color-text-strong); }
+.said time { padding: 0 var(--space-1); font-size: 12px; }
+.who { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+.note { font-size: 14px; }
+.note.bad { color: var(--color-warning); }
+.typing textarea { font-family: inherit; }
+
+.list { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); }
+.card { display: flex; flex: none; flex-direction: column; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); overflow-wrap: anywhere; }
+.card h2 { font-size: 16px; line-height: 1.45; }
+.card p { white-space: pre-wrap; }
+.card[aria-busy="true"] { opacity: 0.6; }
+.choices { display: flex; flex-direction: column; gap: var(--space-2); }
+.choice { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); align-items: center; padding: var(--space-2) var(--space-3); font-weight: 400; text-align: left; }
+.choice small { flex-basis: 100%; color: var(--color-text-muted); }
+.pill { padding: 0 var(--space-2); border-radius: 10px; background: var(--color-accent-soft); color: var(--color-state-active); font-size: 12px; line-height: 20px; }
+.others { display: flex; flex-wrap: wrap; }
+.others button { min-height: 44px; padding: 0 var(--space-3) 0 0; font-size: 14px; }
+
+.tasks { padding: 0; list-style: none; }
+.tasks li + li { border-top: 1px solid var(--color-border); }
+.task { display: grid; grid-template-columns: 20px 1fr; gap: 0 var(--space-3); align-items: center; width: 100%; min-height: 60px; padding: var(--space-3) var(--space-4); border: 0; border-radius: 0; background: none; text-align: left; }
+.task b { color: var(--color-text); font-weight: 600; overflow-wrap: anywhere; }
+.task small { grid-column: 2; color: var(--color-text-muted); font-weight: 400; }
+.state { color: var(--color-state-idle); font-style: normal; font-weight: 700; text-align: center; }
+.state.waiting { color: var(--color-state-needs-input); }
+.state.error { color: var(--color-state-blocked); }
+.state.running { color: var(--color-state-active); }
+.empty { margin: auto; padding: var(--space-8) var(--space-5); text-align: center; }

@@ -178,6 +178,16 @@ impl AppRuntime {
         OutboundEvent::reply(client_id, list.whole())
     }
 
+    /// The tasks of one open project, for its phone.
+    pub(super) fn project_tasks(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+    ) -> Vec<SideTaskView> {
+        let mut tasks = self.side_list().tasks;
+        tasks.retain(|task| task.project_key == project.as_str());
+        tasks
+    }
+
     fn side_list(&self) -> SideList {
         let mut list = SideList::default();
         let marks = self.project_marks();

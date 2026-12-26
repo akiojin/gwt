@@ -1598,6 +1598,7 @@ mod tests {
                 let _ = inputs.send(request);
             },
             |_| {},
+            |_| {},
             |id: &str| id == LIVE_PANE,
             || LIVE_NOW,
             stop_rx,
@@ -1662,6 +1663,122 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_that_shows_its_project_gets_it_and_hears_of_its_asks() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use serde_json::{json, Value};
+
+        use crate::{
+            mobile_project::{MobileAsk, MobilePm, MobileProjectRequest, MobileProjectView},
+            mobile_transport::drive_peer,
+            project_transport::OutboundEvent,
+            protocol::BackendEvent,
+        };
+
+        let LiveSession {
+            project,
+            hub,
+            authorization,
+            device_id,
+            session,
+            browser,
+            mut browser_events,
+            _dir,
+        } = live_session().await;
+        let (requests, mut requested) = tokio::sync::mpsc::unbounded_channel();
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            session,
+            hub.clone(),
+            |_| panic!("no key was pressed"),
+            |_| {},
+            move |request| {
+                let _ = requests.send(request);
+            },
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&hub).await;
+        let write = |frame: Value| {
+            browser
+                .send(BrowserCommand::Write(frame.to_string()))
+                .unwrap()
+        };
+        let mut next = async || loop {
+            match browser_events.recv().await {
+                Some(BrowserEvent::Data(data)) => {
+                    break serde_json::from_slice::<Value>(&data).unwrap()
+                }
+                Some(BrowserEvent::Open) => {}
+                None => panic!("the session ended"),
+            }
+        };
+
+        write(json!({"type": "project_open"}));
+        let Some(MobileProjectRequest::View {
+            project: asked,
+            reply,
+        }) = requested.recv().await
+        else {
+            panic!("no view was asked for");
+        };
+        assert_eq!(asked, project);
+        let view = MobileProjectView {
+            pm: MobilePm::Ready,
+            messages: Vec::new(),
+            questions: Vec::new(),
+            problem: None,
+            tasks: Vec::new(),
+        };
+        reply.try_send(view.clone()).unwrap();
+        let frame = next().await;
+        assert_eq!(frame["type"], "snapshot_chunk");
+        let sent = STANDARD
+            .decode(frame["data_base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sent).unwrap(),
+            serde_json::to_value(&view).unwrap()
+        );
+
+        write(json!({"type": "project_ask", "id": 7, "ask": {"ask": "tell", "text": "Hi"}}));
+        let request = loop {
+            match requested.recv().await.unwrap() {
+                MobileProjectRequest::Ask(request) => break request,
+                // The same view again is not sent again.
+                MobileProjectRequest::View { reply, .. } => {
+                    reply.try_send(view.clone()).unwrap();
+                }
+            }
+        };
+        assert_eq!((request.id, request.client_id.as_str()), (7, "phone"));
+        assert_eq!(request.ask, MobileAsk::Tell { text: "Hi".into() });
+        assert!(request.access.is_open(&authorization, LIVE_NOW));
+        let result = |request_id| {
+            OutboundEvent::reply(
+                "phone",
+                BackendEvent::PaneSendResult {
+                    ok: false,
+                    window_id: None,
+                    error: Some("No PM".into()),
+                    request_id: Some(request_id),
+                    message_id: None,
+                },
+            )
+        };
+        // Only the outcome of the phone's own ask is passed on.
+        hub.dispatch(vec![result(8), result(7)]);
+        assert_eq!(
+            next().await,
+            json!({"kind": "mobile_ask_result", "id": 7, "error": "No PM"})
+        );
+
+        authorization.write().unwrap().revoke(&device_id).unwrap();
+        assert!(!request.access.is_open(&authorization, LIVE_NOW));
+        driver.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_request_ends_the_session_and_unregisters_its_client() {
         use crate::mobile_transport::{drive_peer, MobileSessionEnd};
 
@@ -1672,6 +1789,7 @@ mod tests {
             live.session,
             hub.clone(),
             |_| panic!("no input was sent"),
+            |_| {},
             |_| {},
             |id: &str| id == LIVE_PANE,
             || LIVE_NOW,

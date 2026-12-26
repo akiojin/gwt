@@ -326,6 +326,11 @@ impl TransportState {
     pub fn send_mobile_resync(&self, request: crate::mobile_transport::MobileResync) {
         self.send(TransportEvent::MobileResync(request));
     }
+
+    /// Host-only: a mobile session reads or asks something of its Project.
+    pub fn send_mobile_project(&self, request: crate::mobile_project::MobileProjectRequest) {
+        self.send(TransportEvent::MobileProject(request));
+    }
 }
 pub enum TransportEvent {
     BrowserDisconnected {
@@ -333,6 +338,7 @@ pub enum TransportEvent {
     },
     MobileInput(Arc<crate::mobile_connection::MobileInputRequest>),
     MobileResync(crate::mobile_transport::MobileResync),
+    MobileProject(crate::mobile_project::MobileProjectRequest),
     FreshExecutionReadyResend {
         grant: AgentCapabilityGrant,
         request: crate::AgentExecutionContinuationRequest,
