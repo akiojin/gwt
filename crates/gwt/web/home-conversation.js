@@ -109,7 +109,7 @@ function splitAttachments(text) {
   if (!line) return { text: body };
   try {
     const attachments = JSON.parse(written ? `[${written}]` : listed)
-      .map((path, id) => ({ id, name: /[\\/]drop-files[\\/](?:[0-9a-f]{32}-)?([^\\/]+)$/.exec(path)?.[1] }));
+      .map((path, id) => ({ id, name: /(?:^|[\\/])\.gwt[\\/]drop-files[\\/](?:[0-9a-f]{32}|\d+-\d+)-([^\\/]+)$/.exec(path)?.[1] }));
     return attachments.every(({ name }) => name) ? { text: body.slice(0, -line.length), attachments } : { text: body };
   } catch {
     return { text: body };

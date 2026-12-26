@@ -234,11 +234,13 @@ test("AC-025: the names of sent files stay after a reload", async () => {
   const channel = fixture();
   await channel.load([projectView(ALPHA, "Alpha", [], [
     { id: "m1", role: "user", text: `Follow these\n\n${files}`, timestamp: at(4) },
-    { id: "m2", role: "user", text: 'Read this\n\nFile: "/etc/hosts"', timestamp: at(3) }])], undefined);
-  const [sent, typed] = channel.messages();
+    { id: "m2", role: "user", text: 'Read this\n\nFile: "/etc/hosts"', timestamp: at(3) },
+    { id: "m3", role: "user", text: 'Read this\n\nFile: "/tmp/drop-files/config.json"', timestamp: at(2) }])], undefined);
+  const [sent, typed, near] = channel.messages();
   assert.equal(sent.querySelector("p:not(.gwt-home__meta)").textContent, "Follow these");
   assert.deepEqual(names(sent), ["plan.pdf", 'a "b".png']);
   assert.match(typed.textContent, /\/etc\/hosts/, "a path that gwt did not store stays as it was written");
+  assert.match(near.textContent, /\/tmp\/drop-files\/config\.json/);
 
   const all = fixture();
   await all.load([projectView(ALPHA, "Alpha")], overall([owner("5", 3, "Follow these", { attachments: [{ name: "plan.pdf" }] })]));
