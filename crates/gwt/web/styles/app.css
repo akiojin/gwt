@@ -5991,6 +5991,12 @@ a.gwt-hub__project:hover,
   .issue-bridge-root[data-view-mode="split"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
   .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; z-index: 1; }
   .issue-bridge-root[data-preview-hidden="true"] .knowledge-detail-pane { display: none; }
+  /* The title, the buttons and the criteria take most of a phone, so the whole
+     Issue scrolls under its tabs, not the body alone. */
+  .issue-bridge-root .issue-preview-shell:has(> .issue-detail-body) { overflow: hidden auto; }
+  .issue-preview-shell:has(> .issue-detail-body) > * { flex: none; }
+  .issue-preview-shell > .issue-detail-tabs { position: sticky; top: 0; z-index: 1; }
+  .issue-preview-shell > .issue-detail-body { overflow: visible; }
 }
 /* /Issue #5321 */
 /* FR-049 / FR-050: failure, agents and ways out of one Issue's detail. */
