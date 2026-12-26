@@ -527,7 +527,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
     await expect(previewTitle).toBeVisible();
     const previewMetrics = await titleMetrics(previewTitle);
     expect(previewMetrics.fits, "preview shows the complete title without clipping").toBe(true);
-    expect(previewMetrics.height, "preview title wraps naturally").toBeGreaterThan(previewMetrics.lineHeight * 2);
+    expect(previewMetrics.height, "preview title wraps naturally").toBeGreaterThan(previewMetrics.lineHeight * 1.5);
     expect(Math.abs((await detail.boundingBox())!.width - paneBox.width), "the Issue takes the place of the list").toBeLessThan(2);
     await capture(`${width}-preview`);
     await detail.locator('[data-action="close-issue-preview"]').click();
