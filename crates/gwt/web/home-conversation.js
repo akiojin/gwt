@@ -568,7 +568,7 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
   onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
 }) {
   const query = new URL(win.location.href).searchParams;
@@ -663,6 +663,7 @@ export function createHomeConversation({
   }
 
   const actions = {
+    noticeAction: onNoticeAction,
     loadOlder() {
       if (historyRequest) return false;
       const { all, channel, place, projects } = state.read();

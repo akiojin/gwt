@@ -854,10 +854,34 @@ impl IssueMonitorState {
     }
 
     /// Replace what the project uses of this computer. Its Docker values stay.
+    /// A tool that waits for its limit goes on once the project uses another
+    /// account of it (tools-and-accounts FR-031).
     pub fn set_environment_choice(&mut self, choice: ProjectEnvironmentChoice) {
+        let store = (!self.provider_quota_holds.is_empty())
+            .then(execution_environments::load)
+            .and_then(Result::ok);
+        let used = |monitor: &Self| {
+            store.as_ref().map_or_else(Vec::new, |store| {
+                store.accounts_of_project(&monitor.prefs())
+            })
+        };
+        let before = used(self);
         self.environments_off = choice.off;
         self.sign_ins_off = choice.sign_ins_off;
         self.environments_known = choice.known;
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
+        for id in used(self) {
+            let account = store.as_ref().and_then(|store| store.account(&id));
+            let Some(tool) = account
+                .filter(|_| !before.contains(&id))
+                .map(|account| account.tool.clone())
+            else {
+                continue;
+            };
+            if self.provider_quota_holds.contains_key(&tool) {
+                self.clear_provider_quota_hold(&tool, "The project uses another account", &now);
+            }
+        }
     }
 }
 
@@ -1574,7 +1598,17 @@ mod tests {
         let choose = |monitor: &mut IssueMonitorState, chosen: Option<&[&str]>| {
             monitor.set_environment_choice(ProjectEnvironmentChoice::of_accounts(chosen.map(ids)));
         };
+        // A tool that waits for its limit goes on with another account of it.
+        choose(&mut monitor, Some(&["claude", "codex"]));
+        for tool in ["claude", "codex"] {
+            monitor
+                .provider_quota_holds
+                .insert(tool.into(), LATER.into());
+        }
+        choose(&mut monitor, Some(&["codex"]));
+        assert_eq!(monitor.provider_quota_holds.len(), 2);
         choose(&mut monitor, Some(&["claude", &second]));
+        assert!(monitor.provider_quota_holds.is_empty());
         register("gh");
         assert_eq!(tools(&monitor), ["codex", "claude"]);
         let prefs = monitor.prefs();

@@ -1,4 +1,4 @@
-import { accountColumn, accountPools, connectionRows, environmentRows } from "./execution-environments.js";
+import { accountColumn, accountPools, accountRows, connectionRows, environmentRows } from "./execution-environments.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
 
@@ -41,6 +41,21 @@ export function accountChoice(view, chosen, before = null) {
       : on.length ? "None of the chosen accounts can be used now. Until one can, the Project Manager and the tasks do not run."
         : "The chosen accounts are gone. Until you choose again, the Project Manager and the tasks do not run.",
   };
+}
+
+// Why nothing can start in the page's project now: every account chosen for it
+// is at its limit, or none can be used (tools-and-accounts FR-033). `usage` is
+// the provider usage snapshot. A project that uses the same accounts as this
+// computer is told of its limits elsewhere.
+export function accountsWaiting(view, usage) {
+  const project = view?.project;
+  if (!project || project.same) return null;
+  const connections = connectionRows(view, accountPools(view, accountRows(usage)), environmentRows(view, usage, null));
+  const usable = accountColumn(view, connections).filter(row => project.accounts.includes(row.id) && row.on && !NOT_NOW.has(row.state.kind));
+  if (!usable.length) return { reason: "unusable" };
+  if (usable.some(row => row.state.kind !== "limit")) return null;
+  const resets = usable.map(row => Date.parse(row.usage?.lastLimit?.resetsAt || row.usage?.resetsAt)).filter(at => at > Date.now());
+  return { reason: "limit", until: resets.length === usable.length ? Math.min(...resets) : null };
 }
 
 // The Docker values of the project's environments (runtime-environment-model

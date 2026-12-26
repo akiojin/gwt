@@ -87,7 +87,7 @@ function Lines({ lines }) {
 
 // What is wrong with gwt right now, as one small line in the chat. It asks for
 // nothing the person does not have to do.
-function Notice({ notice }) {
+function Notice({ notice, onAction }) {
   return (
     <div className="chat-notice" data-chat-notice={notice.id} data-tone={notice.tone} role="status">
       <TaskMark state={notice.tone === "error" ? "error" : "queued"} />
@@ -95,6 +95,7 @@ function Notice({ notice }) {
         <b>{notice.title}</b>
         <span>{notice.text}</span>
         {notice.steps.length ? <ul>{notice.steps.map(step => <li key={step}>{step}</li>)}</ul> : null}
+        {notice.action ? <button type="button" className="wizard-button" data-notice-action={notice.action.id} onClick={() => onAction(notice.action.id)}>{notice.action.label}</button> : null}
       </div>
     </div>
   );
@@ -545,7 +546,7 @@ export function HomeConversation({ store, actions, drafts }) {
             {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
           </article>
         ))}
-        {view.notes.map(notice => <Notice key={notice.id} notice={notice} />)}
+        {view.notes.map(notice => <Notice key={notice.id} notice={notice} onAction={actions.noticeAction} />)}
       </div>
 
       <form className="gwt-home__composer" aria-label={COPY.draft} onSubmit={submit}>

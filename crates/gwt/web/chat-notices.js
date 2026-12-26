@@ -15,6 +15,13 @@ const COPY = {
   back: "Connected again. This page shows the current state.",
   limit: until => ({ title: `GitHub's request limit is reached. New tasks start from ${until}`, text: "The running tasks go on.", steps: [] }),
   limitOver: "GitHub's request limit is over. New tasks can start.",
+  accountsFull: until => ({ title: "Every chosen account is at its limit", steps: [],
+    text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}`,
+    action: { id: "choose-accounts", label: "Choose again" } }),
+  accountsUnusable: { title: "The chosen accounts cannot be used now", steps: [],
+    text: "This project uses only the ones chosen for it. It goes on when you choose again, or when one of them can be used.",
+    action: { id: "choose-accounts", label: "Choose again" } },
+  accountsBack: "This project has an account it can use again.",
 };
 
 const clock = at => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -25,6 +32,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   let lostTimer = null;
   let limitUntil = null;
   let limitTimer = null;
+  let accounts = null;
 
   const show = (id, tone, copy) => store.update(state => ({
     ...state, live: [...state.live.filter(notice => notice.id !== id), { id, tone, ...copy }],
@@ -60,6 +68,15 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
           }, LONG_OUTAGE_MS);
         }, CONNECTION_OVERLAY_GRACE_MS);
       }
+    },
+    // `accountsWaiting` of the project on this page (tools-and-accounts FR-033).
+    setAccounts(waiting) {
+      const next = waiting ? `${waiting.reason}:${waiting.until || ""}` : null;
+      if (next === accounts) return;
+      accounts = next;
+      if (!waiting) settle("accounts", COPY.accountsBack);
+      else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clock(waiting.until)));
+      else show("accounts", "error", COPY.accountsUnusable);
     },
     // `github_limit` of every catalog; the same limit adds nothing.
     setGithubLimit(limit) {

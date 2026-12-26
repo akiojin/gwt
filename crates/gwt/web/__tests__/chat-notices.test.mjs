@@ -6,6 +6,7 @@ import { parseHTML } from "linkedom";
 
 import { createChatNotices, noticeMark } from "../chat-notices.js";
 import { createProjectChat } from "../project-chat.js";
+import { accountsWaiting } from "../project-execution-environments.js";
 
 const START = Date.parse("2026-12-25T10:00:00Z");
 
@@ -107,4 +108,49 @@ test("the chat holds the notice at its end, then the past one where it happened,
   const at = text => lines.findIndex(line => line.includes(text));
   assert.ok(at("Message before") < at("Connected again") && at("Connected again") < at("Message after"), lines.join(" | "));
   assert.equal(document.querySelector('[data-chat-notice="connection"]'), null);
+});
+
+// tools-and-accounts FR-033
+test("a project whose chosen accounts cannot start anything says why, and offers to choose again", () => {
+  const time = clock();
+  const notices = createChatNotices(time.options);
+  const live = () => notices.store.read().live;
+  notices.setAccounts(null);
+  assert.deepEqual(live(), []);
+  notices.setAccounts({ reason: "limit", until: START + 3_600_000 });
+  notices.setAccounts({ reason: "limit", until: START + 3_600_000 });
+  assert.equal(live().length, 1);
+  assert.match(live()[0].text, /does not switch to another account\. It goes on by itself when the first one has room again at \d/);
+  assert.equal(live()[0].action.id, "choose-accounts");
+  notices.setAccounts({ reason: "limit", until: null });
+  assert.match(live()[0].text, /when one of them has room again/);
+  notices.setAccounts({ reason: "unusable" });
+  assert.equal(live().length, 1);
+  assert.equal(live()[0].tone, "error");
+  notices.setAccounts(null);
+  assert.deepEqual(live(), []);
+  assert.match(notices.store.read().past.at(-1).text, /can use again/);
+});
+
+test("the chosen accounts wait only when every one of them does", () => {
+  const environment = id => ({ id, name: id, kind: "set", account_id: id, via_tool: id, via_tool_name: id, tool_installed: true });
+  const account = (id, tool, sign_in = "signed_in") => ({ id, tool, tool_name: tool, name: id, sign_in });
+  const view = (accounts, same = false) => ({
+    accounts: [account("claude", "claude"), account("claude-2", "claude"), account("codex", "codex", "signed_out")],
+    environments: [environment("claude"), environment("codex")],
+    pm: { entries: [{ environment_id: "claude" }, { environment_id: "codex" }] }, project: { same, accounts },
+  });
+  const at = hours => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const row = (pool_account_id, used_percent, hours) => ({ provider: "claude_code", pool_account_id, state: { kind: "ok" },
+    limit_reached: used_percent === 100, windows: [{ kind: "five_hour", used_percent, resets_at: at(hours) }] });
+  const usage = (...accounts) => ({ providers: [{ provider: "claude_code", display_name: "Claude Code", default_account_id: "claude" }], accounts });
+  const full = usage(row("claude", 100, 3), row("claude-2", 100, 1));
+  const waiting = accountsWaiting(view(["claude", "claude-2", "codex"]), full);
+  assert.equal(waiting.reason, "limit");
+  assert.ok(Math.abs(waiting.until - Date.parse(at(1))) < 5000, "the first one that is back");
+  assert.equal(accountsWaiting(view(["claude", "claude-2"], true), full), null);
+  assert.equal(accountsWaiting(view(["claude", "claude-2"]), usage(row("claude", 100, 3), row("claude-2", 40, 1))), null);
+  assert.deepEqual(accountsWaiting(view(["codex"]), full), { reason: "unusable" });
+  assert.deepEqual(accountsWaiting(view([]), full), { reason: "unusable" });
+  assert.equal(accountsWaiting(null, full), null);
 });
