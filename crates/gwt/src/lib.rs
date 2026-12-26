@@ -103,6 +103,7 @@ pub mod pm_hold;
 pub mod pm_limit;
 pub mod pm_planning;
 pub mod pm_policy;
+pub mod pm_quiet;
 pub mod pm_registry;
 pub mod pm_report_board;
 pub mod preset;
