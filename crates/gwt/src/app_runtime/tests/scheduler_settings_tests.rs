@@ -1575,17 +1575,12 @@ fn app_runtime_scheduler_start_without_an_account_says_so_and_changes_nothing() 
         "missing saved profile must not spawn an agent window"
     );
     let after_start = gwt::load_scheduler_prefs(&prefs_path).expect("reload saved monitor");
-    assert_eq!(
-        after_start.agent_roster.as_ref().unwrap().enabled_count(),
-        before_start.max_active_agents
-    );
     let mut expected = before_start;
-    expected.agent_roster = after_start.agent_roster.clone();
-    expected.schema_version = 2;
+    expected.schema_version = after_start.schema_version;
     assert_eq!(
         serde_json::to_value(&after_start).unwrap(),
         serde_json::to_value(&expected).unwrap(),
-        "a refused start only registers people; queue, profiles, claims and deliveries are unchanged"
+        "a refused start leaves the queue, the profiles and the people as they were"
     );
 }
 
@@ -3282,10 +3277,10 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     assert!(!paused(&roots[1]), "project start resumes the PM patrol");
 }
 
-/// Issue #7728: a start that cannot assign work yet (no launch profile) opens
-/// the profile setup and keeps the PM patrol stopped (fail closed).
+/// Issue #7728 and first-run-setup FR-041: a start that cannot assign work yet
+/// (no account) says so and keeps the PM patrol stopped (fail closed).
 #[test]
-fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
+fn app_runtime_project_autonomy_start_without_an_account_keeps_pm_stopped() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3314,7 +3309,7 @@ fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::SchedulerToast { message, .. } if message == "Issues settings opened"
+        BackendEvent::SchedulerToast { message, .. } if message.starts_with("No account on this computer")
     )));
     assert!(
         gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(&repo))
