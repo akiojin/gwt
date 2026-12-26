@@ -169,6 +169,16 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(agreed.locator("[data-checks]")).toContainText("Checked by Claude Code");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-progress");
+      // task-conversation-screen FR-063.
+      await page.evaluate(() => {
+        (window as any).__taskScreenNotes.paused = [{ session_id: "session-mika", asked_by: "Codex", about: "Does closing a tab stop its command?" }];
+        (window as any).__taskScreenEmit({ kind: "task_notes_changed" });
+      });
+      const paused = screen.locator("[data-paused]");
+      await expect(paused).toContainText("Paused to answer Codex: “Does closing a tab stop its command?”");
+      await expect(paused).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-paused");
     });
 
     test("is stopped after its work is saved, or now, and says who stopped it", async ({ page }, info) => {

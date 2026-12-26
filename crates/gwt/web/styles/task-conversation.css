@@ -82,7 +82,8 @@
 }
 .task-talk__glance .text-button { max-width: 100%; overflow: hidden; font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .task-talk__checks { margin: var(--space-1) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
-.task-talk__stalled { flex: none; margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); color: var(--color-state-blocked); overflow-wrap: anywhere; }
+:is(.task-talk__stalled, .task-talk__paused) { flex: none; margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); color: var(--color-state-blocked); overflow-wrap: anywhere; }
+.task-talk__paused { color: var(--color-text); }
 .task-talk__progress { display: grid; flex: none; gap: var(--space-0-5); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
 .task-talk__progress > div { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: var(--space-2); }
 .task-talk__progress dt { color: var(--color-text-muted); }
@@ -104,7 +105,7 @@
 .task-talk__stop label { display: flex; gap: var(--space-2); cursor: pointer; }
 .task-talk__stop input[type="radio"] { flex: none; margin: var(--space-1) 0 0; }
 .task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 36px; padding: 0 var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-canvas); font: inherit; }
-:is(.task-talk__stop, .task-talk__stalled, .task-talk__stopped, .task-talk__answered, .task-talk__composer) small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
+:is(.task-talk__stop, .task-talk__stalled, .task-talk__paused, .task-talk__stopped, .task-talk__answered, .task-talk__composer) small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stopped,
 .task-talk__answered { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .task-talk__stopped { padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }

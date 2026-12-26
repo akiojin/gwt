@@ -748,6 +748,11 @@ impl BoardDiscussionStore {
         heard
     }
 
+    pub fn awaits_anyone(&self) -> bool {
+        self.questions.iter().any(|it| !it.awaiting.is_empty())
+            || self.disagreements.iter().any(|it| !it.awaiting.is_empty())
+    }
+
     /// The open threads that wait for the agent of `session_id` on `branch`,
     /// each with the post that called it.
     pub fn calls_for<'a>(

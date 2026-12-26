@@ -25,24 +25,32 @@ impl AppRuntime {
         request_id: u64,
         issue_number: u64,
     ) -> Vec<OutboundEvent> {
-        let reply = move |entries, question, (disagreements, conclusions), unsent, error| {
-            OutboundEvent::reply(
-                &client_id,
-                BackendEvent::TaskNotes {
-                    request_id,
-                    issue_number,
-                    entries,
-                    question,
-                    disagreements,
-                    conclusions,
-                    unsent,
-                    error,
-                },
-            )
-        };
+        let reply =
+            move |entries, question, (disagreements, conclusions, paused), unsent, error| {
+                OutboundEvent::reply(
+                    &client_id,
+                    BackendEvent::TaskNotes {
+                        request_id,
+                        issue_number,
+                        entries,
+                        question,
+                        disagreements,
+                        conclusions,
+                        paused,
+                        unsent,
+                        error,
+                    },
+                )
+            };
         let worker_reply = reply.clone();
         let project_root = context.project_root.clone();
         let proxy = self.proxy.for_project(context.clone());
+        let sessions: Vec<String> = self
+            .active_agent_sessions
+            .values()
+            .filter(|session| session.tab_id == context.tab_id)
+            .map(|session| session.session_id.clone())
+            .collect();
         let spawn = self.blocking_tasks.try_spawn(move || {
             // Each is shown as far as it can be read; `error` says that what is
             // missing is not known to be gone.
@@ -66,6 +74,7 @@ impl AppRuntime {
                 Ok(store) => (
                     open_disagreements(&store, &entries),
                     conclusions(&store, &entries),
+                    gwt::discussion_call::paused(&project_root, &sessions),
                 ),
                 Err(failed) => {
                     error.get_or_insert_with(|| failed.to_string());
