@@ -634,7 +634,7 @@ pub enum FrontendEvent {
         parent_path: String,
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        environments: Option<OpeningEnvironments>,
+        accounts: Option<Vec<String>>,
     },
     ReopenRecentProject {
         path: String,
@@ -642,7 +642,7 @@ pub enum FrontendEvent {
         request_id: Option<String>,
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        environments: Option<OpeningEnvironments>,
+        accounts: Option<Vec<String>>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -1550,24 +1550,11 @@ pub enum FrontendEvent {
     DeleteExecutionEnvironment {
         environment_id: String,
     },
-    /// Replace the current project's available execution environments. The
-    /// order is the priority.
-    SetProjectExecutionEnvironments {
-        environment_ids: Vec<String>,
-    },
-    /// Use every execution environment and sign-in of this computer in the
-    /// project, also ones added later.
-    UseComputerEnvironments,
-    /// Take what is added to this computer later in the project too, or not
-    /// (runtime-environment-model FR-015).
-    SetProjectTakesLater {
-        on: bool,
-    },
-    /// Use one sign-in of this computer in the project, or stop using it there
-    /// (runtime-environment-model FR-020).
-    SetProjectSignIn {
-        account_id: String,
-        on: bool,
+    /// The accounts the current project uses (tools-and-accounts FR-031):
+    /// only the ones named, or the same as this computer without a list.
+    SetProjectAccounts {
+        #[serde(default)]
+        account_ids: Option<Vec<String>>,
     },
     /// Issue #4777: set the Docker service and lifecycle one entry of the
     /// current project's list starts its agents with. `null` clears a value;
@@ -3432,22 +3419,17 @@ pub struct ProjectExecutionEnvironmentView {
     pub docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
 }
 
-/// What a project uses of this computer, chosen on the screen that opens it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpeningEnvironments {
-    #[serde(default)]
-    pub environments_off: std::collections::BTreeSet<String>,
-    #[serde(default)]
-    pub sign_ins_off: std::collections::BTreeSet<String>,
-    /// Also use what is added to this computer later.
-    pub later: bool,
-}
-
-/// A project that uses what is added to this computer from now on.
+/// Which accounts a known project uses (tools-and-accounts FR-031, FR-032).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LaterEnvironmentProjectView {
+pub struct ProjectAccountsView {
     pub project_key: String,
     pub title: String,
+    /// It uses this computer's accounts as they are.
+    pub same: bool,
+    /// The accounts it uses, in this computer's order.
+    pub accounts: Vec<String>,
+    /// It uses accounts that are added to this computer later.
+    pub takes_later: bool,
     /// The project keeps its own environments, so only another sign-in of one
     /// it has is used there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3461,9 +3443,12 @@ pub struct ProjectExecutionEnvironmentsView {
     /// `false` while the list is still the one derived from the project's
     /// launch candidates and has never been saved.
     pub saved: bool,
-    /// The project uses this computer's environments, also ones added later.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub follows: bool,
+    /// The project uses this computer's accounts as they are. Otherwise it
+    /// uses only `accounts`.
+    pub same: bool,
+    /// The accounts the project uses, in this computer's order, also ones
+    /// that cannot be used now.
+    pub accounts: Vec<String>,
     /// What is added to this computer later is used here too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_later: bool,
@@ -3471,9 +3456,6 @@ pub struct ProjectExecutionEnvironmentsView {
     /// The services of the project's Docker setup, or none without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docker_services: Vec<String>,
-    /// Sign-ins of this computer the project does not use.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sign_ins_off: Vec<String>,
 }
 
 /// Issue #7732 (SPEC #7007 item 194): this machine's Project Manager
@@ -3511,7 +3493,7 @@ pub struct ExecutionEnvironmentsView {
     pub project: Option<ProjectExecutionEnvironmentsView>,
     /// Projects that use what is added to this computer from now on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub later_projects: Vec<LaterEnvironmentProjectView>,
+    pub project_accounts: Vec<ProjectAccountsView>,
 }
 
 #[derive(Debug, Clone, Serialize)]

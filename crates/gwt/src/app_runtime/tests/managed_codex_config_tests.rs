@@ -589,7 +589,7 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
         FrontendEvent::CloneProjectStart {
             url: "".to_string(),
             parent_path: "".to_string(),
-            environments: None,
+            accounts: None,
         },
     );
 
