@@ -2090,6 +2090,7 @@ fn sample_runtime_with_events(
         project_aggregates: HashMap::new(),
         sent_side_list: None,
         notices: Default::default(),
+        board_copies_looked_at: Default::default(),
         next_project_aggregate_revision: 0,
         notification_coordinator: Default::default(),
         project_tab_incarnations,

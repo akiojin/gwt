@@ -1728,8 +1728,10 @@ share_progress = true
 申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
 Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
 
-掲示板を GitHub Discussions で共有している間（`[board.discussions] enabled = true`）は、
-別の人の PM に相談できます。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
+担当どうしの連絡を GitHub Discussions で共有している間は、別の人の PM に相談できます。
+共有は、設定の「Notifications & messages」で入れます（初めは切）。入れる前に、だれが
+読めるようになるかを出して、もう一度確かめます。このパソコンの全プロジェクトに効きます
+（`~/.gwt/config.toml` の `[board.discussions] enabled`）。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
 （`{"action":{"kind":"ask","to":"<GitHub のアカウント>","text":"...","issue":123}}`）で聞き、
 答え、閉じます。文はリポジトリの Discussions に残るので、公開リポジトリではだれでも読めます。
 人が書かないままエージェントの投稿が 6 つ続くと、次の投稿は断られます。人がその Discussion に
@@ -2351,6 +2353,9 @@ archive を上書きしません。
 
 Board は、既定ではこのマシンに留まります。各リポジトリの Discussions を Board の共有の
 置き場にすると、別のマシンや人と同じ投稿を読めます。
+設定の「Notifications & messages」で有効にすると、このマシンの全プロジェクトに効きます。
+同じ画面に、だれが読めるか、まだ送っていない件数と理由が出て、すぐに試し直せます。
+設定はこのマシンの `~/.gwt/config.toml` に残ります。
 
 ```toml
 [board.discussions]

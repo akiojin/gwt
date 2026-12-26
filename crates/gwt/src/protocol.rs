@@ -1227,9 +1227,13 @@ pub enum FrontendEvent {
         discussion: Option<gwt_core::coordination::BoardDiscussionAct>,
     },
     /// Try GitHub again right away, after the user fixed what stopped the
-    /// Board. The result arrives as [`BackendEvent::BoardDiscussionState`].
+    /// Board. [`BackendEvent::ProjectBoardConfig`] follows once GitHub answered.
     RetryBoardSharing {
-        id: String,
+        project_root: String,
+        /// `owner/name` of a repository that became public, once the person
+        /// agreed that this project's messages go there.
+        #[serde(default)]
+        allow_public: Option<String>,
     },
     OpenBoardOriginAgent {
         id: String,
@@ -1580,7 +1584,8 @@ pub enum FrontendEvent {
         tool: String,
         key: SecretInput,
     },
-    /// Look at, add or change a local model. A look answers with
+    /// Look at, add or change a local model or a key of another
+    /// company. A look answers with
     /// [`BackendEvent::ModelServerLook`], a change with the list of accounts.
     ModelServer {
         action: ModelServerAction,
@@ -1956,8 +1961,8 @@ pub enum FrontendEvent {
         port: u16,
     },
     /// Turn the canonical Board on GitHub Discussions on or off, or change its
-    /// category. `None` leaves a field unchanged. Replies like
-    /// [`Self::UpdateBoardOauthPort`] and takes effect with the next post.
+    /// category. `None` leaves a field unchanged. Replies with
+    /// [`BackendEvent::ProjectBoardConfig`] and takes effect with the next post.
     UpdateBoardDiscussions {
         #[serde(default)]
         enabled: Option<bool>,
@@ -2261,6 +2266,9 @@ pub struct ProfileEntryView {
     pub is_active: bool,
     #[serde(default)]
     pub assigned_project_count: usize,
+    /// Names of those projects, as far as gwt still lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assigned_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2481,6 +2489,9 @@ pub struct HomeProjectConversationView {
     /// Why the PM does not answer, when it is not the quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_hold: Option<crate::pm_hold::PmHold>,
+    /// When the PM went on without its earlier conversation, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new_conversations: Vec<crate::pm_registry::PmNewConversation>,
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
@@ -2526,6 +2537,7 @@ impl HomeProjectConversationView {
             pm_interrupted: false,
             pm_limit: None,
             pm_hold: None,
+            new_conversations: Vec::new(),
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
@@ -3455,12 +3467,34 @@ pub struct ModelServerToolView {
     pub installed: bool,
 }
 
-/// A local model among the accounts (tools-and-accounts FR-015 to FR-018).
+/// A company whose API key gwt can use in place of a tool's own maker
+/// (tools-and-accounts FR-034).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OtherCompanyView {
+    pub id: String,
+    /// Who gives out the keys and bills their use.
+    pub name: String,
+    /// What its models are called.
+    pub product: String,
+    pub tools: Vec<ModelServerToolView>,
+    /// Why no key can be added on this computer, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// A local model or a key of another company among the accounts
+/// (tools-and-accounts FR-015 to FR-018 and FR-034).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelServerView {
     pub id: String,
     pub name: String,
+    /// Empty for a company, whose address the person never needs.
     pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company: Option<OtherCompanyView>,
+    /// The name the person gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
     /// The end of its key, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_end: Option<String>,
@@ -3488,14 +3522,21 @@ pub struct ModelServerLookView {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ModelServerAction {
-    /// Ask a server what it offers. Nothing is saved.
+    /// Ask a server or a company what it offers. Nothing is saved.
     Look {
+        #[serde(default)]
         address: String,
+        /// The id of an [`OtherCompanyView`], in place of the address.
+        #[serde(default)]
+        company: Option<String>,
         #[serde(default)]
         key: Option<SecretInput>,
     },
     Add {
+        #[serde(default)]
         address: String,
+        #[serde(default)]
+        company: Option<String>,
         #[serde(default)]
         name: String,
         #[serde(default)]
@@ -3650,6 +3691,8 @@ pub struct ExecutionEnvironmentsView {
     pub accounts_off: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
+    /// The companies whose keys can be added beside the makers of the tools.
+    pub other_companies: Vec<OtherCompanyView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
     pub via_options: Vec<ExecutionEnvironmentViaOptionView>,
@@ -4262,6 +4305,8 @@ pub enum BackendEvent {
     /// What a look at a local model's server found, or why there is nothing.
     ModelServerLook {
         address: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        company: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         look: Option<ModelServerLookView>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -5048,6 +5093,9 @@ pub enum BackendEvent {
         signed_in: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// Sharing the Board of every project on GitHub Discussions, and what
+        /// it means for this one.
+        sharing: crate::board_discussions::BoardSharingSettings,
     },
     /// SPEC-1933 US-4: confirmation that
     /// [`FrontendEvent::UpdateSystemSettings`] persisted successfully.
@@ -9177,6 +9225,7 @@ mod tests {
                     is_default: true,
                     is_active: true,
                     assigned_project_count: 0,
+                    assigned_projects: Vec::new(),
                 }],
                 os_env: vec![ProfileEnvEntryView {
                     key: "PATH".to_string(),
@@ -9531,10 +9580,11 @@ mod tests {
             resolved_channel: Some("C-A".to_string()),
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
-            discussion: None,
+            sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "project_board_config");
+        assert_eq!(value["sharing"]["enabled"], false);
         assert_eq!(value["project_root"], "/repo/a");
         assert_eq!(value["provider"], "slack");
         assert_eq!(value["channel"], "C-A");

@@ -1639,6 +1639,14 @@ impl AppRuntime {
     /// affordance and its in-pane launcher — is descriptor-driven.
     fn apply_agent_configuration_state(wizard: &mut gwt::LaunchWizardState) {
         wizard.set_hermes_launch_choices(gwt_skills::hermes_launch_choices_global());
+        // Accounts that cannot be read leave the choice out: gwt picks then.
+        let accounts = gwt::execution_environments::model_servers::launch_accounts(
+            &wizard.context.quick_start_root,
+        );
+        wizard.set_accounts(accounts.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the accounts to choose at a launch could not be read");
+            Vec::new()
+        }));
         wizard.set_agent_needs_configuration("hermes", !gwt_skills::hermes_is_configured_global());
         wizard.set_agent_needs_configuration(
             "opencode",
@@ -1694,7 +1702,7 @@ impl AppRuntime {
                         Some(self.agent_settings_sets_view(&sets, &session.wizard));
                 }
             }
-        } else if view.selected_launch_target == "agent" {
+        } else if view.selected_launch_target == "agent" && view.selected_account.is_empty() {
             // Issue #7652: a launch that starts an agent names the execution
             // environment it runs on. Definitions or settings that cannot be
             // read leave the row out, so they never stop a launch.

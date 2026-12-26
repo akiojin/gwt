@@ -516,7 +516,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     (
         "ModelServer",
-        "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
+        "Add or change a local model or a key of another company on gwt's Accounts screen. The user chooses where the work is sent.",
     ),
     (
         "OwnMachines",
@@ -597,7 +597,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateAgentBackend", ENTER_KEY),
     (
         "UpdateBoardDiscussions",
-        "The user turns this on in ~/.gwt/config.toml; gwt's README shows how. In a public repository it makes Board posts public.",
+        "The user turns this on in gwt's Settings, under Notifications & messages. In a public repository it makes Board posts public.",
     ),
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),

@@ -1,10 +1,10 @@
 //! What is left of the older copy of Board posts to GitHub Discussions
 //! (board-remote-discussion-sync FR-038): the word that it ended, and the
 //! child process that the Board's own sharing runs its rounds in.
-use std::{io::ErrorKind, path::Path};
-
-#[cfg(not(test))]
-use std::io::Write;
+use std::{
+    io::{ErrorKind, Write},
+    path::Path,
+};
 
 use gwt_config::ProjectBoardConfig;
 use gwt_core::coordination;
@@ -43,32 +43,36 @@ pub fn take_ended_notice(root: &Path) -> Option<String> {
 }
 
 /// Run `board.sync` in a short-lived child that owns its own lock and timeouts.
-pub(crate) fn spawn_sync(root: &Path, retry: bool) {
-    let Some(bin) = std::env::current_exe()
+pub(crate) fn start_sync(root: &Path, retry: bool) -> Option<std::process::Child> {
+    let bin = std::env::current_exe()
         .ok()
         .map(|p| crate::cli::gwtd_resolver::gwtd_companion_path(&p))
         .filter(|p| p.is_file())
-        .or_else(crate::cli::gwtd_resolver::resolve_gwtd_path)
-    else {
-        return;
-    };
+        .or_else(crate::cli::gwtd_resolver::resolve_gwtd_path)?;
     use std::process::Stdio;
     let mut command = gwt_core::process::hidden_command(bin);
-    let child = command
+    let mut child = command
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
-    if let Ok(mut child) = child {
-        if let Some(mut stdin) = child.stdin.take() {
-            let request = serde_json::json!({
-                "schema_version": 1,
-                "operation": "board.sync",
-                "params": if retry { serde_json::json!({ "retry": true }) } else { serde_json::json!({}) },
-            });
-            let _ = writeln!(stdin, "{request}");
-        }
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let request = serde_json::json!({
+            "schema_version": 1,
+            "operation": "board.sync",
+            "params": if retry { serde_json::json!({ "retry": true }) } else { serde_json::json!({}) },
+        });
+        let _ = writeln!(stdin, "{request}");
+    }
+    Some(child)
+}
+
+/// [`start_sync`] for callers that do not wait for the round.
+#[cfg(not(test))]
+pub(crate) fn spawn_sync(root: &Path, retry: bool) {
+    if let Some(mut child) = start_sync(root, retry) {
         // Start the child before returning from a short-lived CLI process.
         // Only reaping is delegated to a thread; it never holds up the caller.
         let _ = std::thread::Builder::new()

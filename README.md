@@ -1912,8 +1912,11 @@ For 24 hours, or until that person declines, nobody else can start the Issue.
 They take it by starting the Issue the usual way. `withdraw` takes the offer
 back, and `decline` answers no.
 
-The PMs of two people can also ask each other questions while the Board is
-shared on GitHub Discussions (`[board.discussions] enabled = true`).
+The PMs of two people can also ask each other questions while the messages
+between agents are shared on GitHub Discussions. Turn that on in Settings >
+Notifications & messages; it is off at first. gwt says who will be able to read
+the messages and asks once more before it starts. The switch applies to every
+project on this computer (`[board.discussions] enabled` in `~/.gwt/config.toml`).
 `pm.team_question` lists the open ones, and `pm.team_question.change` asks
 (`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
 answers or closes one. The text stays in the repository's Discussions, so in a
@@ -2593,7 +2596,10 @@ terminal state and source files, and refuses ambiguous or missing provenance.
 
 By default the Board stays on this machine. You can make each repository's
 Discussions the shared home of its Board, so that other machines and people see
-the same posts:
+the same posts. Turn it on in Settings > Notifications & messages, for every project
+on this machine. There gwt also says who can read the messages, what waits to be
+sent and why, and lets you try again. The switch is kept in this machine's
+`~/.gwt/config.toml`:
 
 ```toml
 [board.discussions]

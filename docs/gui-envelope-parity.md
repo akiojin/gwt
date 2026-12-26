@@ -150,7 +150,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RebuildIndexCell` | 対応 | `index.rebuild` | インデックスの対象スコープを指定して再構築する。 |
 | `RefreshIndexStatus` | 対応 | `index.status` | 現在のインデックスの健全性と進捗を確認する。 |
 | `PostBoardEntry` | 対応 | `board.post` | 認証された投稿者と指定した宛先の権限で Board に投稿する。 |
-| `RetryBoardSharing` | 対応 | `board.sync` | `retry: true` と同じく、送れなかった投稿を戻して GitHub Discussions との同期をすぐに試す。 |
+| `RetryBoardSharing` | 対応 | `board.sync` | `allow_public`（公開に変わったリポジトリへ送ってよいという答え）は、人だけの操作なので画面にだけ置く。`retry: true` と同じく、送れなかった投稿を戻して GitHub Discussions との同期をすぐに試す。 |
 | `OpenBoardOriginAgent` | GUI 内部 | — | Board 投稿の送信元ペインを GUI で開く。 |
 | `SelectProfile` | GUI 内部 | — | プロファイル編集ウィンドウ内で表示対象を変更する。 |
 | `CreateProfile` | 対応 | `settings.environment_set.create` | ホストに永続化される環境変数プロファイルを新規作成する。空の組を作る。 |
@@ -201,7 +201,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
 | `SaveApiKeyAccount` | 人だけ | — | Anthropic か OpenAI の API キーを確かめ、OS のキーチェーンに保存してアカウントを足す。使った分の支払いに本人が同意する操作なので、人の画面操作に限る。入力値は操作ログから除外する。 |
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
-| `ModelServer` | 人だけ | — | 手元のモデルの接続先を確かめ、足し、モデルとキーを選び、外す。作業の送り先を決める操作なので、人の画面操作に限る。キーは OS のキーチェーンに保存し、操作ログから除外する。 |
+| `ModelServer` | 人だけ | — | 手元のモデルの接続先と、ほかの会社の API キーを確かめ、足し、モデルとキーを選び、外す。作業の送り先を決める操作なので、人の画面操作に限る。キーは OS のキーチェーンに保存し、操作ログから除外する。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
 | `SetAccountOrder` | 人だけ | — | この端末のアカウントを使う順を、保存した手元のモデルも含めた 1 列で保存する。どの契約を先に使うかが変わるため、人の画面操作に限る。 |
@@ -270,9 +270,9 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `BoardProviderSignIn` | 人だけ | — | OS ブラウザで利用者の OAuth 同意を取り、ホストへ認証を戻す。 |
 | `BoardProviderSignOut` | 人だけ | — | ホストのセキュアストアに保存された Board プロバイダー認証を消去する。 |
 | `UpdateBoardProviderConfig` | 人だけ | — | ホスト設定とセキュアストアを使い、Board プロバイダーの接続設定を更新する。 |
-| `UpdateBoardDiscussions` | 人だけ | — | Board の正本を GitHub Discussions に置くか、そのカテゴリーをホスト設定で変更する。公開リポジトリでは投稿が公開される。 |
+| `UpdateBoardDiscussions` | 人だけ | — | 設定の「Notifications & messages」で、Board の正本を GitHub Discussions に置くか、そのカテゴリーを変更する。このパソコンの全プロジェクトに効く。公開リポジトリでは投稿が公開されるので、入れる前に画面で確かめる。 |
 | `UpdateBoardOauthPort` | 人だけ | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
-| `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
+| `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティング、GitHub Discussions で共有しているかと送れない理由を確認する。 |
 | `UpdateProjectBoardConfig` | 人だけ | — | プロジェクト個別に保存した Board の置き場を変更する。 |
 | `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |

@@ -121,8 +121,13 @@ impl AppRuntime {
                                 .and_then(|prefs| prefs.start_block.clone())
                                 .map(Into::into);
                         }
+                        let registration = prefs.map(|prefs| {
+                            let registration = prefs.registration.clone();
+                            project.new_conversations = prefs.conversation_breaks();
+                            registration
+                        });
                         let conversation = reader.and_then(|reader| {
-                            let registration = prefs?.registration?;
+                            let registration = registration??;
                             let id = registration.session_id;
                             let session =
                                 gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml")))

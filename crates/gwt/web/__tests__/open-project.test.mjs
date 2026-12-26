@@ -60,6 +60,8 @@ test("a repository is searched, looked into, copied and opened", () => {
   answer(found, { clone_parent: "/home/dev/Workspace" });
   assert.match(find('[data-open-row="base"]').textContent, /main/);
   assert.match(find('[data-open-row="place"]').textContent, /\/home\/dev\/Workspace\/library-desk/);
+  // bug-report-sheet FR-014: automatic work also publishes gwt's own reports.
+  assert.match(find('[data-open-row="auto"]').textContent, /merged after the Project Manager confirms them.*reports about problems in gwt itself are sent .* without asking you\. Anyone can read them/);
   assert.match(open().textContent, /2 issues by people who cannot write to the repository/);
   press("[data-open-start]");
   assert.deepEqual(last("clone_project_start"), { kind: "clone_project_start", url: "https://github.com/example/library-desk", parent_path: "/home/dev/Workspace" });
@@ -91,6 +93,7 @@ test("a repository without write access opens for talking only", () => {
   answer({ ...found, repository: "example/tide-clock", can_write: false }, { clone_parent: "/w" });
   assert.match(open().textContent, /can be opened to talk about it/);
   assert.match(find('[data-open-row="auto"]').textContent, /Not available/);
+  assert.doesNotMatch(open().textContent, /reports about problems/, "nothing is sent where nothing runs by itself");
   assert.equal(find("[data-open-start]").disabled, false);
 });
 

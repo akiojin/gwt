@@ -2314,6 +2314,31 @@ body {
   font-size: var(--type-xs);
 }
 
+/* On a narrow screen the question goes below its switch, across the row. */
+@media (max-width: 720px) {
+  .settings-row:has(> .settings-row-text > .settings-ask) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-0-5) var(--space-4);
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text {
+    display: contents;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > :not(.settings-ask) {
+    grid-column: 1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > .settings-ask {
+    grid-column: 1 / -1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-control {
+    grid-area: 1 / 2 / span 2;
+  }
+}
+
 /* FR-040: a new instruction, under the ones there are. */
 .settings-card > .settings-help,
 .settings-card > .settings-status,
@@ -2362,6 +2387,10 @@ body {
   overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--type-xs);
+}
+
+.settings-root .settings-help a {
+  color: var(--color-link);
 }
 
 .settings-root :is(.settings-scope, .settings-help) .text-button {
@@ -2519,6 +2548,39 @@ body {
 
 .own-computers .settings-row-title {
   overflow-wrap: anywhere;
+}
+
+.own-computers-contents {
+  margin-top: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.own-computers-contents > summary {
+  width: fit-content;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.own-computers-contents > ul {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.own-computers-contents li {
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.own-computers-line {
+  display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+}
+
+.own-computers-line > :last-child {
+  flex: none;
+  color: var(--color-text-muted);
 }
 
 /* SPEC developer-mode: everything a saved capture will hold. */
@@ -7032,6 +7094,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   font-size: var(--type-xs);
 }
 
+.gwt-home__terminal { margin-inline-start: auto; }
+
 .gwt-home__waitjump {
   padding: 0;
   border: 0;
@@ -7157,6 +7221,32 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   color: var(--color-text);
   font: inherit;
   cursor: pointer;
+}
+
+/* What a written reply answers, above its words. */
+.gwt-home__msg .gwt-home__quote {
+  display: flex;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-inline-start: 2px solid var(--color-border-strong);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  text-align: start;
+  white-space: nowrap;
+}
+
+button.gwt-home__quote { cursor: pointer; }
+button.gwt-home__quote:hover { color: var(--color-text); }
+
+.gwt-home__quote > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gwt-home__options,
@@ -7368,6 +7458,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   text-align: start;
   cursor: pointer;
 }
+
+.gwt-home__replychip-target > span { flex-shrink: 0; }
 
 .gwt-home__replychip-target b {
   overflow: hidden;
