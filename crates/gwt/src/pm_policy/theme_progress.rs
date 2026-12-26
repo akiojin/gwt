@@ -127,7 +127,14 @@ impl PlanThemes {
         state
     }
 
-    fn standing(&self, issue: u64) -> Option<IssueStanding> {
+    /// Whether `issue` is one of the Issues of `theme`.
+    pub(super) fn holds(&self, theme: Option<u64>, issue: u64) -> bool {
+        theme
+            .and_then(|theme| self.themes.get(&theme))
+            .is_some_and(|members| members.issues.contains_key(&issue))
+    }
+
+    pub(super) fn standing(&self, issue: u64) -> Option<IssueStanding> {
         self.themes
             .values()
             .find_map(|members| members.issues.get(&issue).copied())
@@ -370,7 +377,7 @@ impl RecordProgress {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gwt_github::{
         client::{fake::FakeIssueClient, ThemeIssue},
         IssueNumber,
@@ -378,7 +385,11 @@ mod tests {
 
     use super::*;
 
-    fn sub_issue(number: u64, state: IssueState, cancelled: bool) -> ThemeSubIssue {
+    pub(in crate::pm_policy) fn sub_issue(
+        number: u64,
+        state: IssueState,
+        cancelled: bool,
+    ) -> ThemeSubIssue {
         ThemeSubIssue {
             number: IssueNumber(number),
             title: format!("Issue {number}"),
@@ -389,7 +400,7 @@ mod tests {
         }
     }
 
-    fn client(sub_issues: Vec<ThemeSubIssue>) -> FakeIssueClient {
+    pub(in crate::pm_policy) fn client(sub_issues: Vec<ThemeSubIssue>) -> FakeIssueClient {
         let client = FakeIssueClient::new();
         client.seed_themes(vec![ThemeIssue {
             number: IssueNumber(7),
