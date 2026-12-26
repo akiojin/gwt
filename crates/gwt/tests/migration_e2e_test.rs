@@ -1,10 +1,13 @@
 //! End-to-end tests for the SPEC-1934 US-6 migration orchestrator.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use gwt::migration::execute_migration;
+use gwt::migration::{execute_migration, keep_aside, undo_interrupted};
 use gwt_core::config::BareProjectConfig;
-use gwt_core::migration::{MigrationOptions, MigrationPhase, RecoveryState};
+use gwt_core::migration::backup::{is_own_entry, BACKUP_DIR_NAME};
+use gwt_core::migration::journal::leftover;
+use gwt_core::migration::{Leftover, MigrationOptions, MigrationPhase, RecoveryState};
 
 fn run_git(dir: &Path, args: &[&str]) {
     let output = gwt_core::process::hidden_command("git")
@@ -684,4 +687,213 @@ fn t100_e2e_progress_callback_walks_phases() {
             "progress callback missing phase {required:?}, saw {seen:?}"
         );
     }
+}
+
+/// A project with work that is in no commit, and a linked worktree elsewhere.
+fn unsaved_work_fixture(sandbox: &Path) -> (PathBuf, PathBuf) {
+    let project = sandbox.join("repo");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    init_repo_with_commit(&project);
+    std::fs::write(project.join("src/lib.rs"), "pub fn saved() {}\n").unwrap();
+    // A folder of the project itself may carry the name gwt once used inside
+    // its backup.
+    std::fs::create_dir_all(project.join("evacuation")).unwrap();
+    std::fs::write(project.join("evacuation/plan.md"), "mine\n").unwrap();
+    run_git(&project, &["add", "."]);
+    run_git(&project, &["commit", "-m", "source"]);
+    let linked = sandbox.join("linked");
+    run_git(
+        &project,
+        &["worktree", "add", "-b", "side", linked.to_str().unwrap()],
+    );
+    std::fs::write(project.join("README.md"), "# not committed\n").unwrap();
+    std::fs::write(project.join("src/new.rs"), "// untracked\n").unwrap();
+    std::fs::write(linked.join("README.md"), "# linked, not committed\n").unwrap();
+    std::fs::write(linked.join("scratch.txt"), "linked untracked\n").unwrap();
+    (project, linked)
+}
+
+/// Every file outside `.git`, with its content.
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            if name == ".git" || (folder == root && is_own_entry(&name)) {
+                continue;
+            }
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            } else {
+                let path = entry.path();
+                let bytes = std::fs::read(&path).unwrap();
+                found.insert(path.strip_prefix(root).unwrap().to_path_buf(), bytes);
+            }
+        }
+    }
+    found
+}
+
+/// Run the change, and stop at its `stop`-th step as gwt does when it is
+/// killed: nothing after that point runs, the rollback included.
+fn stop_at(project: &Path, stop: usize) -> Option<(MigrationPhase, u8)> {
+    let mut step = 0;
+    let mut reached = None;
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        execute_migration(project, MigrationOptions::default(), |phase, percent| {
+            if step == stop {
+                reached = Some((phase, percent));
+                std::panic::resume_unwind(Box::new("gwt stopped"));
+            }
+            step += 1;
+        })
+        .expect("the change itself does not fail");
+    }));
+    assert_eq!(ended.is_err(), reached.is_some());
+    reached
+}
+
+#[test]
+fn a_change_that_stops_at_any_step_is_found_and_put_back() {
+    let mut steps = Vec::new();
+    for stop in 0.. {
+        let sandbox = tempfile::tempdir().unwrap();
+        let (project, linked) = unsaved_work_fixture(sandbox.path());
+        let before = (files(&project), files(&linked));
+        let status = |dir: &Path| git_stdout(dir, &["status", "--short"]);
+        let status_before = (status(&project), status(&linked));
+
+        let Some((phase, percent)) = stop_at(&project, stop) else {
+            break;
+        };
+        steps.push((phase, percent));
+        let at = format!("stopped at {phase} {percent}");
+
+        let changing = !matches!(phase, MigrationPhase::Validate | MigrationPhase::Backup);
+        match leftover(&project) {
+            // Before the change the project is whole, and after it as well.
+            Leftover::None => assert!(!changing || phase == MigrationPhase::Done, "{at}"),
+            Leftover::Interrupted(_) => {
+                assert!(changing, "{at}");
+                // Something may have been written since.
+                std::fs::write(project.join("later.txt"), "written later\n").unwrap();
+                let aside = undo_interrupted(&project).expect(&at);
+                assert_eq!(
+                    std::fs::read_to_string(aside.join("later.txt")).unwrap(),
+                    "written later\n",
+                    "{at}"
+                );
+            }
+            Leftover::ByHand(_) => panic!("{at}: gwt lost track of its own change"),
+        }
+        if phase == MigrationPhase::Done {
+            continue;
+        }
+        assert_eq!(leftover(&project), Leftover::None, "{at}");
+        assert_eq!((files(&project), files(&linked)), before, "{at}");
+        assert_eq!((status(&project), status(&linked)), status_before, "{at}");
+
+        // The next try starts afresh, and what was set aside stays where it is.
+        let outcome = execute_migration(&project, MigrationOptions::default(), |_, _| {})
+            .unwrap_or_else(|error| panic!("{at}: {error}"));
+        assert_eq!(
+            std::fs::read_to_string(outcome.branch_worktree_path.join("README.md")).unwrap(),
+            "# not committed\n",
+            "{at}"
+        );
+        assert!(!outcome.branch_worktree_path.join("later.txt").exists());
+        assert_eq!(leftover(&project), Leftover::None, "{at}");
+    }
+    for phase in [
+        MigrationPhase::Backup,
+        MigrationPhase::Bareify,
+        MigrationPhase::Worktrees,
+        MigrationPhase::Submodules,
+        MigrationPhase::Tracking,
+        MigrationPhase::Cleanup,
+        MigrationPhase::Done,
+    ] {
+        assert!(
+            steps.iter().any(|step| step.0 == phase),
+            "{phase} was not tried: {steps:?}"
+        );
+    }
+    // With the files of a folder moved out, and with the old `.git` gone.
+    assert!(
+        steps.contains(&(MigrationPhase::Worktrees, 25)),
+        "{steps:?}"
+    );
+    assert!(steps.contains(&(MigrationPhase::Cleanup, 50)), "{steps:?}");
+}
+
+#[test]
+fn putting_back_that_stops_half_way_is_done_again() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (project, linked) = unsaved_work_fixture(sandbox.path());
+    let before = (files(&project), files(&linked));
+    while stop_at(&project, 4).is_none() {}
+    // The first try got as far as moving things aside and part of the copy.
+    let Leftover::Interrupted(snapshot) = leftover(&project) else {
+        panic!("the change is not found");
+    };
+    gwt_core::migration::journal::record(
+        &snapshot,
+        gwt_core::migration::journal::JournalStage::Restoring,
+    )
+    .unwrap();
+    for entry in std::fs::read_dir(&project).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() && !is_own_entry(path.file_name().unwrap()) {
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+    undo_interrupted(&project).expect("the second try");
+    assert_eq!((files(&project), files(&linked)), before);
+}
+
+#[test]
+fn leaving_the_folder_as_it_is_keeps_the_copy() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (project, _) = unsaved_work_fixture(sandbox.path());
+    stop_at(&project, 4).expect("stopped");
+    let aside = keep_aside(&project).expect("set aside");
+    assert_eq!(leftover(&project), Leftover::None);
+    assert_eq!(
+        std::fs::read_to_string(aside.join("README.md")).unwrap(),
+        "# not committed\n"
+    );
+}
+
+#[test]
+fn a_backup_from_before_the_journal_is_told_from_one_that_was_put_back() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let project = sandbox.path().join("repo");
+    std::fs::create_dir_all(&project).unwrap();
+    init_repo_with_commit(&project);
+    std::fs::write(project.join("README.md"), "# not committed\n").unwrap();
+    let before = files(&project);
+    stop_at(&project, 3).expect("stopped");
+    let backup = project.join(BACKUP_DIR_NAME);
+    std::fs::remove_dir_all(backup.join(".gwt-migration")).unwrap();
+    assert!(matches!(leftover(&project), Leftover::Interrupted(_)));
+    undo_interrupted(&project).expect("put back");
+    assert_eq!(files(&project), before);
+
+    // Earlier versions left the backup behind after they had put it back.
+    std::fs::create_dir_all(backup.join(".git")).unwrap();
+    assert_eq!(leftover(&project), Leftover::None);
+    execute_migration(&project, MigrationOptions::default(), |_, _| {}).expect("a new try");
+}
+
+#[test]
+fn a_change_does_not_start_over_the_only_good_copy() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (project, _) = unsaved_work_fixture(sandbox.path());
+    stop_at(&project, 4).expect("stopped");
+    let error = execute_migration(&project, MigrationOptions::default(), |_, _| {})
+        .expect_err("the copy is still needed");
+    assert_eq!(error.phase, MigrationPhase::Backup);
+    assert!(matches!(leftover(&project), Leftover::Interrupted(_)));
 }

@@ -1569,7 +1569,10 @@ body cannot hold `plan` / `tasks` sections.
 - `scheduler.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
   them OFF; enabling either requires the GUI. `max_active` changes are allowed
-  for everyone.
+  for everyone. What a person turned off on the screen is listed in
+  `person_stops` of `scheduler.status`: `project` for the project, `automatic`
+  for automatic work. Only a person turns those on again; ON is refused with
+  `person_stopped`.
   For `scheduler.config.set`, read a fresh status and decide from its
   `saved_config` observation. Pass that same response's
   `config_token` as `expected_config_token`. Config conflicts leave preferences unchanged
@@ -2391,6 +2394,9 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   registered-PM authority and `expected_config_token` rules, then read back
   status before attempting a launch. Respect an explicit instruction to keep
   the Monitor off; the standing mandate does not override it.
+  When `person_stops` in the same status names the setting, a person turned it
+  off: do not try to turn it on. If work should go on, tell them once why, and
+  that Start on the project starts it again.
   A launch-storm shutdown stays off until its cause is resolved, the affected Issue is explicitly
   requeued, and the five-minute window expires; do not auto-enable it for other work.
   Config success alone is not proof of launch availability or launch success.

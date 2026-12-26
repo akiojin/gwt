@@ -113,8 +113,8 @@ pub mod project_lanes;
 pub mod project_memory;
 pub mod project_notifications;
 pub mod project_open_control;
-pub mod project_runtime;
 pub mod project_pictures;
+pub mod project_runtime;
 pub mod project_specs;
 pub mod project_store_maintenance;
 pub mod project_transport;
@@ -298,17 +298,17 @@ pub use protocol::{
     ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
     FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
     HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
-    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LocalAgentActivityAgentView,
-    LocalAgentActivityView, LogMessageView, LogScopeSelection, ManagedHookHealthView,
-    ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
-    PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
-    ProjectFolderState, ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary,
-    SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
-    UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
-    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
-    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
-    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
-    WorkspaceStateNoticeView, WorkspaceView,
+    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
+    LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
+    ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
+    ManagedHookSlowHandlerView, PmAgentOption, ProfileEntryView, ProfileEnvEntryView,
+    ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState, ProjectFolderView,
+    ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView, SidePmState,
+    SideProjectView, SideTaskState, SideTaskView, TaskDisagreement, UiTraceEntry, UiTracePayload,
+    WorkAgentView, WorkEventView, WorkItemView, WorkspaceExecutionContainerView,
+    WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
+    WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
+    WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,
