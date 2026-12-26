@@ -1661,6 +1661,7 @@ dependencies = [
  "gwt-docker",
  "gwt-git",
  "gwt-github",
+ "gwt-lanes",
  "gwt-skills",
  "gwt-terminal",
  "hex",

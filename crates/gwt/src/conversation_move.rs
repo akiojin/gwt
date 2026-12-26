@@ -216,23 +216,35 @@ pub fn may_end(session_id: &str, now: UtcTimestamp) -> bool {
         .is_err()
 }
 
+/// How a conversation writes down what the next one has to know.
+const HOW_TO_WRITE_NOTES: &str = "run `handover.save` once with `params.decisions` (what \
+     was decided and why), `params.disputes` (what was disputed and how it was settled), \
+     `params.state` (where things stand) and `params.unfinished` (what is open and what comes \
+     next). Write for someone who has not seen this conversation, name Issues, branches and \
+     files, and leave out credentials. gwt adds the waiting decisions, the unanswered messages \
+     and the last exchange itself. Do not start new work for this.";
+
+/// What a conversation is told once it gets full, while it can still go on.
+pub(crate) fn ask_a_full_conversation(used_pct: u8, ends_at_pct: u8) -> String {
+    format!(
+        "# This conversation is getting full\n\n\
+         It has used {used_pct}% of its room. From {ends_at_pct}% on, gwt goes on with this work in \
+         a new conversation as soon as a turn ends. When you finish the piece of work you are on, \
+         {HOW_TO_WRITE_NOTES}"
+    )
+}
+
 /// What a conversation is told with its turn while it is asked for its notes.
 pub(crate) fn ask_for_notes(session_id: &str, now: UtcTimestamp) -> Option<String> {
     read_record(session_id)
         .ok()
         .flatten()
         .filter(|record| record.written_at.is_none() && now - record.asked_at < NOTES_WAIT)?;
-    Some(
+    Some(format!(
         "# This conversation ends soon\n\n\
          The usage limit here is running low, so gwt goes on in a new conversation after this turn. \
-         Finish the turn as usual, and in it run `handover.save` once with `params.decisions` (what \
-         was decided and why), `params.disputes` (what was disputed and how it was settled), \
-         `params.state` (where things stand) and `params.unfinished` (what is open and what comes \
-         next). Write for someone who has not seen this conversation, name Issues, branches and \
-         files, and leave out credentials. gwt adds the waiting decisions, the unanswered messages \
-         and the last exchange itself. Do not start new work for this."
-            .into(),
-    )
+         Finish the turn as usual, and in it {HOW_TO_WRITE_NOTES}"
+    ))
 }
 
 /// Keep what the conversation of `session_id` wrote for the next one.

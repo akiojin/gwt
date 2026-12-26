@@ -298,7 +298,7 @@ fn may_run(comment: &CommentSnapshot, now: UtcTimestamp) -> bool {
 }
 
 /// The machine's name out of `host:user:pid`.
-fn machine_of(owner: &str) -> String {
+pub(crate) fn machine_of(owner: &str) -> String {
     owner
         .split(':')
         .next()

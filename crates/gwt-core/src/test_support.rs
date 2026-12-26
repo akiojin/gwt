@@ -276,6 +276,17 @@ pub use gwt_config::home::{gwt_home_override, ScopedGwtHome};
 // code reads it through `gwt_core::env::var` / `var_os`.
 pub use gwt_config::env::ScopedEnvOverride;
 
+/// Makes a named pipe: a file whose reader waits until somebody writes to it.
+/// It stands for a disk that does not answer.
+#[cfg(unix)]
+pub fn make_fifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path without NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives through the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+}
+
 /// RAII guard that sets or removes one environment variable and restores the
 /// previous value on drop. Hold the [`env_lock`] mutex for the guard's whole
 /// lifetime; the guard itself does not lock.

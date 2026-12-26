@@ -35,7 +35,8 @@ pub fn handle() -> Result<HookOutput, HookError> {
 /// Issue #3465: `current_session_id` keeps the gate inside the session that
 /// opened the discussion. The canonical log is project-scoped, so without it
 /// any session's active proposal blocks every other session of the same
-/// project, and the only offered exits rewrite the owner's state.
+/// project, and the only offered exits rewrite the owner's state. The CLI's
+/// conversation ID in `input` does the same where no gwt session exists.
 pub fn handle_with_input(
     worktree: &Path,
     input: &str,
@@ -44,7 +45,10 @@ pub fn handle_with_input(
     if stop_hook_active_from(input) {
         return HookOutput::Silent;
     }
-    let pending = match discussion_stop_blocker(worktree, current_session_id) {
+    let caller = super::state_file_stop_check::StopCaller::new(input, current_session_id);
+    let pending = match discussion_stop_blocker(worktree, |session, conversation| {
+        caller.started(session, conversation)
+    }) {
         Ok(Some(pending)) => pending,
         Ok(None) => return HookOutput::Silent,
         Err(error) => {
@@ -139,7 +143,15 @@ mod tests {
 - Next Question: Should SessionStart surface the proposal?\n\
 ";
 
+    /// The entry of the session that stops in these tests.
     fn write_discussion(dir: &Path, body: &str) {
+        write_canonical_discussion(
+            dir,
+            &format!("# Discussions\n\n## 2026-06-17 — Managed Hooks\n\nStatus: active\nOrigin Session: sess-1\n\n{body}"),
+        );
+    }
+
+    fn write_legacy_discussion(dir: &Path, body: &str) {
         let path = dir.join(".gwt/discussion.md");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
@@ -169,7 +181,7 @@ mod tests {
     fn blocks_when_active_proposal_has_non_empty_next_question() {
         let dir = tempfile::tempdir().unwrap();
         write_discussion(dir.path(), ACTIVE_WITH_QUESTION);
-        let output = handle_with_input(dir.path(), "{}", None);
+        let output = handle_with_input(dir.path(), "{}", Some("sess-1"));
         assert_stop_block(
             output,
             &[
@@ -181,25 +193,21 @@ mod tests {
         );
     }
 
+    // hook-registration-ownership AC-034/AC-035, in a conversation that was
+    // started without gwt.
     #[test]
-    fn blocks_when_active_proposal_is_in_canonical_discussions_md() {
+    fn a_conversation_started_by_hand_is_held_by_its_own_entry_only() {
         let dir = tempfile::tempdir().unwrap();
-        write_canonical_discussion(
-            dir.path(),
-            &format!(
-                "# Discussions\n\n## 2026-06-17 — Managed Hooks\n\nStatus: active\n\n{}",
-                ACTIVE_WITH_QUESTION
-            ),
-        );
-
-        assert_stop_block(
-            handle_with_input(dir.path(), "{}", None),
-            &[
-                "Hook-driven resume",
-                "Should SessionStart or UserPromptSubmit surface the resume proposal?",
-                "Proposal A",
-            ],
-        );
+        let entry = |origin: &str| {
+            format!("# Discussions\n\n## 2026-06-17 — Managed Hooks\n\nStatus: active\n{origin}\n{ACTIVE_WITH_QUESTION}")
+        };
+        write_canonical_discussion(dir.path(), &entry("Origin Conversation: talk-1\n"));
+        let stop = |input: &str| handle_with_input(dir.path(), input, None);
+        assert_stop_block(stop(r#"{"session_id":"talk-1"}"#), &["Hook-driven resume"]);
+        assert_eq!(stop(r#"{"session_id":"talk-2"}"#), HookOutput::Silent);
+        assert_eq!(stop("{}"), HookOutput::Silent);
+        write_canonical_discussion(dir.path(), &entry(""));
+        assert_eq!(stop(r#"{"session_id":"talk-1"}"#), HookOutput::Silent);
     }
 
     #[test]
@@ -209,7 +217,7 @@ mod tests {
         // tool call does not split on whitespace.
         let dir = tempfile::tempdir().unwrap();
         write_discussion(dir.path(), ACTIVE_WITH_QUESTION);
-        match handle_with_input(dir.path(), "{}", None) {
+        match handle_with_input(dir.path(), "{}", Some("sess-1")) {
             HookOutput::StopBlock { reason } => {
                 assert!(
                     reason.contains("params.proposal:\"Proposal A\""),
@@ -252,7 +260,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_discussion(dir.path(), ACTIVE_WITH_QUESTION);
         assert_eq!(
-            handle_with_input(dir.path(), r#"{"stop_hook_active":true}"#, None),
+            handle_with_input(dir.path(), r#"{"stop_hook_active":true}"#, Some("sess-1")),
             HookOutput::Silent
         );
     }
@@ -261,7 +269,7 @@ mod tests {
     fn silent_when_discussion_file_is_absent() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            handle_with_input(dir.path(), "{}", None),
+            handle_with_input(dir.path(), "{}", Some("sess-1")),
             HookOutput::Silent
         );
     }
@@ -271,7 +279,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_discussion(dir.path(), ACTIVE_WITHOUT_QUESTION);
         assert_eq!(
-            handle_with_input(dir.path(), "{}", None),
+            handle_with_input(dir.path(), "{}", Some("sess-1")),
             HookOutput::Silent
         );
     }
@@ -281,7 +289,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_discussion(dir.path(), ACTIVE_WITH_EXIT_BLOCKER_WITHOUT_QUESTION);
         assert_stop_block(
-            handle_with_input(dir.path(), "{}", None),
+            handle_with_input(dir.path(), "{}", Some("sess-1")),
             &[
                 "Evidence gate",
                 "Exit Blockers remain unresolved",
@@ -295,7 +303,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_discussion(dir.path(), ACTIVE_WITH_DEPTH_BLOCKER_WITHOUT_QUESTION);
         assert_stop_block(
-            handle_with_input(dir.path(), "{}", None),
+            handle_with_input(dir.path(), "{}", Some("sess-1")),
             &[
                 "Depth gate",
                 "Depth Gate is not complete",
@@ -309,7 +317,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_discussion(dir.path(), ALL_RESOLVED);
         assert_eq!(
-            handle_with_input(dir.path(), "{}", None),
+            handle_with_input(dir.path(), "{}", Some("sess-1")),
             HookOutput::Silent
         );
     }
@@ -333,12 +341,12 @@ mod tests {
         .map(ScopedEnvVar::unset);
         let dir = tempfile::tempdir().unwrap();
         // Tolerant Markdown parsing still treats an unrecognized header as absent.
-        write_discussion(
+        write_legacy_discussion(
             dir.path(),
             "### Proposal ??? broken header without status label\n",
         );
         assert_eq!(
-            handle_with_input(dir.path(), "{}", None),
+            handle_with_input(dir.path(), "{}", Some("sess-1")),
             HookOutput::Silent
         );
 
@@ -346,7 +354,7 @@ mod tests {
         let unreadable = b"\xff\xfe";
         fs::write(&path, unreadable).unwrap();
         assert_eq!(
-            discussion_stop_blocker(dir.path(), Some("sess-1"))
+            discussion_stop_blocker(dir.path(), |_, _| true)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData

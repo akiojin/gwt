@@ -67,6 +67,61 @@ pub struct DockerLaunchPlan {
     pub container_cwd: String,
 }
 
+/// One Compose service of a working folder, for a change that starts no agent.
+pub(crate) struct ComposeTarget {
+    compose_files: Vec<PathBuf>,
+    service: String,
+}
+
+impl ComposeTarget {
+    /// Refuses a service that the folder's Compose files do not name.
+    pub(crate) fn resolve(worktree: &Path, service: &str) -> Result<Self, String> {
+        let files = gwt_docker::detect_docker_files(worktree);
+        let mut compose_files = docker_compose_files_for_launch(worktree, &files)?;
+        if !load_compose_services(&compose_files)?
+            .iter()
+            .any(|known| known.name == service)
+        {
+            return Err("This folder's Compose file has no such service.".to_string());
+        }
+        add_override_files(&mut compose_files, &override_files(worktree));
+        Ok(Self {
+            compose_files,
+            service: service.to_string(),
+        })
+    }
+
+    pub(crate) fn run(&self, action: crate::containers::ContainerAction) -> Result<(), String> {
+        use crate::containers::ContainerAction;
+        let (files, service) = (&self.compose_files, self.service.as_str());
+        match action {
+            ContainerAction::Start => gwt_docker::compose_up_with_files(files, service),
+            ContainerAction::Stop => gwt_docker::compose_stop_with_files(files, service),
+            ContainerAction::Restart => gwt_docker::compose_restart_with_files(files, service),
+            ContainerAction::Recreate => {
+                gwt_docker::compose_up_force_recreate_with_files(files, service)
+            }
+        }
+        .map_err(|error| error.to_string())
+    }
+}
+
+/// The person's own override file and the one gwt writes, in that order.
+fn override_files(worktree: &Path) -> [PathBuf; 2] {
+    [
+        worktree.join("docker-compose.override.yml"),
+        worktree.join(DOCKER_GWT_OVERRIDE_FILE_NAME),
+    ]
+}
+
+fn add_override_files(compose_files: &mut Vec<PathBuf>, overrides: &[PathBuf; 2]) {
+    for file in overrides {
+        if file.exists() && !compose_files.contains(file) {
+            compose_files.push(file.clone());
+        }
+    }
+}
+
 /// Immutable Docker identity resolved for one launch. Every operation that
 /// belongs to the launch contract (trust preflight and final process wrapping)
 /// consumes this value instead of re-reading Compose configuration or ambient
@@ -139,11 +194,13 @@ pub struct DevContainerLaunchDefaults {
 impl DockerLaunchPlan {
     pub(crate) fn compose_files_for_runtime(&self) -> Vec<PathBuf> {
         let mut compose_files = self.compose_files.clone();
-        for override_file in [&self.user_override_file, &self.managed_override_file] {
-            if override_file.exists() && !compose_files.iter().any(|file| file == override_file) {
-                compose_files.push(override_file.clone());
-            }
-        }
+        add_override_files(
+            &mut compose_files,
+            &[
+                self.user_override_file.clone(),
+                self.managed_override_file.clone(),
+            ],
+        );
         compose_files
     }
 }
@@ -974,11 +1031,12 @@ pub fn resolve_docker_launch_plan(
         })?;
     gwt_agent::validate_docker_runtime_worktree_path(Path::new(&container_cwd))?;
 
+    let [user_override_file, managed_override_file] = override_files(worktree);
     Ok(DockerLaunchPlan {
         compose_files,
         compose_file,
-        user_override_file: worktree.join("docker-compose.override.yml"),
-        managed_override_file: worktree.join(DOCKER_GWT_OVERRIDE_FILE_NAME),
+        user_override_file,
+        managed_override_file,
         service: service.name.clone(),
         service_platform: service.platform.clone(),
         container_cwd,

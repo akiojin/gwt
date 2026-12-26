@@ -628,11 +628,12 @@ fn is_windows_store_python_alias(path: &Path) -> bool {
 fn python_version(
     path: &Path,
     prefix_args: &[&str],
-) -> std::result::Result<(u32, u32, String), String> {
+) -> std::result::Result<(u32, u32, String), PythonProbeError> {
     let mut args = os_args(prefix_args);
     args.extend([OsString::from("-c"), OsString::from(PYTHON_VERSION_SNIPPET)]);
-    let output = run_silent(path, &args, "python version probe")
-        .map_err(|error| format!("failed to execute version probe: {error}"))?;
+    let output = run_silent(path, &args, "python version probe").map_err(|error| {
+        PythonProbeError::NotAsked(format!("failed to execute version probe: {error}"))
+    })?;
 
     if !output.success() {
         let stderr = output.stderr.trim().to_string();
@@ -645,23 +646,57 @@ fn python_version(
         };
 
         if detail.is_empty() {
-            return Err(format!(
+            return Err(PythonProbeError::Unusable(format!(
                 "version probe exited with {}",
                 display_exit_code(output.exit_code)
-            ));
+            )));
         }
 
-        return Err(format!(
+        return Err(PythonProbeError::Unusable(format!(
             "version probe exited with {}: {detail}",
             display_exit_code(output.exit_code)
-        ));
+        )));
     }
 
-    parse_python_probe(&output.stdout)
+    parse_python_probe(&output.stdout).map_err(PythonProbeError::Unusable)
 }
 
-fn project_index_python_install_guidance() -> String {
-    format!("Project index runtime requires {SUPPORTED_PYTHON_VERSIONS} on PATH. Install one of them and ensure `python` or `py -3` works before reopening gwt.")
+/// How a person installs a Python the search can use, in a terminal. Linux
+/// distributions differ, so there is no one command there. The version is
+/// named: a package manager's newest one may be past the supported range.
+fn python_install_command(os: &str) -> Option<&'static str> {
+    match os {
+        "macos" => Some("brew install python@3.13"),
+        "windows" => Some("winget install --id Python.Python.3.13"),
+        _ => None,
+    }
+}
+
+/// What to say when this machine has no Python for the search
+/// (setup-prerequisites-discoverability FR-005): what is needed, how to get it
+/// and what comes next. `found` lists what is there and cannot be used.
+fn project_index_python_install_guidance(os: &str, found: &[String]) -> String {
+    let install = match python_install_command(os) {
+        Some(command) => format!("Install it with `{command}`"),
+        None => "Install one of them with your system's package manager".to_string(),
+    };
+    let found = if found.is_empty() {
+        String::new()
+    } else {
+        format!(" Found, but not usable: {}.", found.join("; "))
+    };
+    format!(
+        "Search needs {SUPPORTED_PYTHON_VERSIONS}. {install}, then search again. If gwt still does not find it, quit gwt and open it again.{found}"
+    )
+}
+
+/// Why a Python on PATH was passed over.
+enum PythonProbeError {
+    /// It ran and cannot be used.
+    Unusable(String),
+    /// It could not be asked, for instance because the time was up. This says
+    /// nothing about what is installed.
+    NotAsked(String),
 }
 
 fn find_bootstrap_python() -> std::result::Result<BootstrapPython, String> {
@@ -674,20 +709,25 @@ fn find_bootstrap_python_with<Resolve, Probe>(
 ) -> std::result::Result<BootstrapPython, String>
 where
     Resolve: Fn(&str) -> Option<PathBuf>,
-    Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), String>,
+    Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), PythonProbeError>,
 {
-    let mut saw_candidate = false;
+    let mut all_asked = true;
     let mut issues: Vec<String> = Vec::new();
 
     for candidate in system_python_candidates() {
         let Some(path) = resolve(candidate.executable.as_str()) else {
             continue;
         };
-        saw_candidate = true;
-
         let (major, minor, version) = match probe(&path, candidate.prefix_args) {
             Ok(version) => version,
             Err(error) => {
+                let error = match error {
+                    PythonProbeError::Unusable(error) => error,
+                    PythonProbeError::NotAsked(error) => {
+                        all_asked = false;
+                        error
+                    }
+                };
                 let alias_note = if is_windows_store_python_alias(&path) {
                     " (launcher entrypoint)"
                 } else {
@@ -710,16 +750,13 @@ where
                 prefix_args: candidate.prefix_args,
             });
         }
-        issues.push(format!(
-            "{} reported Python {version}; project index requires {SUPPORTED_PYTHON_VERSIONS}",
-            path.display()
-        ));
+        issues.push(format!("{} is Python {version}", path.display()));
     }
 
-    if !saw_candidate {
+    if all_asked {
         return Err(tag_project_index_runtime_error(
             ProjectIndexRuntimeErrorKind::PythonInstallRequired,
-            project_index_python_install_guidance(),
+            project_index_python_install_guidance(std::env::consts::OS, &issues),
         ));
     }
 
@@ -749,6 +786,12 @@ pub fn project_index_runtime_error_detail(detail: &str) -> &str {
         .or_else(|| detail.strip_prefix(PROJECT_INDEX_RUNTIME_ERROR_PREFIX))
         .unwrap_or(detail)
         .trim_start()
+}
+
+/// What a person or an agent reads of a runtime error: without the marker that
+/// [`project_index_runtime_error_kind`] goes by.
+pub fn project_index_runtime_error_text(error: &GwtError) -> String {
+    project_index_runtime_error_detail(&error.to_string()).to_owned()
 }
 
 fn tag_project_index_runtime_error(
@@ -1195,7 +1238,7 @@ mod tests {
             },
             |path, _| {
                 if path == windows_store_alias.as_path() {
-                    Err("windows store alias".into())
+                    Err(PythonProbeError::Unusable("windows store alias".into()))
                 } else {
                     Ok((3, 12, "3.12".into()))
                 }
@@ -1277,7 +1320,7 @@ mod tests {
         )
         .expect_err("an unsupported Python must not make a venv");
         let detail = project_index_runtime_error_detail(&error);
-        assert!(detail.contains("reported Python 3.15"), "{detail}");
+        assert!(detail.contains("is Python 3.15"), "{detail}");
         assert!(detail.contains("Python 3.10 to 3.14"), "{detail}");
     }
 
@@ -1292,7 +1335,7 @@ mod tests {
             },
             |path, _| {
                 if path == Path::new("/tmp/replaced-python") {
-                    parse_python_probe("")
+                    parse_python_probe("").map_err(PythonProbeError::Unusable)
                 } else {
                     Ok((3, 9, "3.9".into()))
                 }
@@ -1335,19 +1378,64 @@ mod tests {
         );
         let detail = project_index_runtime_error_detail(&error);
         assert!(detail.contains("Python 3.10 to 3.14"));
-        assert!(detail.contains("py -3"));
-        assert!(detail.contains("python"));
+        assert!(detail.contains("then search again"));
+        assert!(!detail.contains("Found, but"));
+    }
+
+    /// setup-prerequisites-discoverability AC-005.
+    #[test]
+    fn the_python_guidance_names_the_versions_and_one_way_to_install() {
+        let mac = project_index_python_install_guidance("macos", &[]);
+        assert!(mac.contains("Python 3.10 to 3.14"), "{mac}");
+        assert!(mac.contains("`brew install python@3.13`"), "{mac}");
+        let windows = project_index_python_install_guidance("windows", &[]);
+        assert!(
+            windows.contains("`winget install --id Python.Python.3.13`"),
+            "{windows}"
+        );
+        // No one command fits every distribution, so none is made up.
+        let linux = project_index_python_install_guidance("linux", &[]);
+        assert!(linux.contains("package manager"), "{linux}");
+        assert!(!linux.contains('`'), "{linux}");
+        for os in ["macos", "windows"] {
+            let command = python_install_command(os).unwrap();
+            let minor = command.rsplit('.').next().unwrap().parse().unwrap();
+            assert!(supported_project_index_python_version(3, minor));
+        }
+    }
+
+    /// setup-prerequisites-discoverability AC-006: a Python that ran and cannot
+    /// be used is as good as none, for instance the macOS stand-in.
+    #[test]
+    fn find_bootstrap_python_with_asks_to_install_when_the_only_python_does_not_work() {
+        let error = find_bootstrap_python_with(
+            |name| (name == "python3").then(|| PathBuf::from("/usr/bin/python3")),
+            |_, _| {
+                Err(PythonProbeError::Unusable(
+                    "version probe exited with 1: no developer tools were found".into(),
+                ))
+            },
+        )
+        .expect_err("a stand-in should fail");
+
+        assert_eq!(
+            project_index_runtime_error_kind(&error),
+            Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
+        );
+        let detail = project_index_runtime_error_detail(&error);
+        assert!(detail.contains("/usr/bin/python3"), "{detail}");
+        assert!(detail.contains("no developer tools"), "{detail}");
     }
 
     #[test]
-    fn find_bootstrap_python_with_reports_unusable_candidates_without_install_guidance() {
+    fn find_bootstrap_python_with_asks_for_no_install_when_a_candidate_was_not_asked() {
         let broken_python = PathBuf::from("/tmp/python3");
         let error = find_bootstrap_python_with(
             |name| match name {
                 "python3.13" => Some(broken_python.clone()),
                 _ => None,
             },
-            |_path, _| Err("launcher failure".into()),
+            |_path, _| Err(PythonProbeError::NotAsked("launcher failure".into())),
         )
         .expect_err("broken candidate should fail");
 
@@ -1357,7 +1445,7 @@ mod tests {
         );
         let detail = project_index_runtime_error_detail(&error);
         assert!(detail.contains("launcher failure"));
-        assert!(!detail.contains("Install Python"));
+        assert!(!detail.contains("Install it"), "{detail}");
     }
 
     #[test]
@@ -1410,7 +1498,7 @@ mod tests {
     fn wrap_project_index_runtime_error_preserves_existing_python_install_marker() {
         let error = GwtError::Other(tag_project_index_runtime_error(
             ProjectIndexRuntimeErrorKind::PythonInstallRequired,
-            project_index_python_install_guidance(),
+            project_index_python_install_guidance("macos", &[]),
         ));
 
         let wrapped = wrap_project_index_runtime_error(error);
@@ -1451,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    fn find_bootstrap_python_with_returns_runtime_unavailable_for_too_old_python_only() {
+    fn find_bootstrap_python_with_asks_to_install_for_too_old_python_only() {
         let python39 = PathBuf::from("/tmp/python3.9");
         let error = find_bootstrap_python_with(
             |name| match name {
@@ -1464,10 +1552,10 @@ mod tests {
 
         assert_eq!(
             project_index_runtime_error_kind(&error),
-            Some(ProjectIndexRuntimeErrorKind::RuntimeUnavailable)
+            Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
         );
         let detail = project_index_runtime_error_detail(&error);
-        assert!(detail.contains("3.9"));
+        assert!(detail.contains("/tmp/python3.9 is Python 3.9"), "{detail}");
     }
 
     #[test]
@@ -1511,6 +1599,10 @@ mod tests {
             Some(ProjectIndexRuntimeErrorKind::RuntimeUnavailable)
         );
         assert_eq!(project_index_runtime_error_detail(&wrapped), "boom");
+        assert_eq!(
+            project_index_runtime_error_text(&GwtError::Other(wrapped)),
+            "boom"
+        );
     }
 
     #[test]

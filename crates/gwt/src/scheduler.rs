@@ -90,6 +90,8 @@ pub(crate) mod closed_history;
 mod retention;
 use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
+mod delivery_limits;
+pub mod queue_places;
 mod start_wait;
 mod stuck;
 mod tiers;
@@ -97,6 +99,7 @@ pub use bundle::{
     append_scheduler_delivery_notes, scheduler_launch_delivery_notes,
     scheduler_pending_launch_bundle, SchedulerLaunchDeliveryNotes,
 };
+pub use delivery_limits::{DeliveryLimits, DeliveryLimitsChange, DeliveryLimitsView};
 mod start_gate;
 pub use start_gate::{
     ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
@@ -301,6 +304,23 @@ pub struct AutonomousTuning {
     /// Elapsing never kills an agent; the drain keeps waiting.
     #[serde(default = "default_update_drain_notify_after_secs")]
     pub update_drain_notify_after_secs: u64,
+    /// agent-seat-and-conversation FR-006: how full a conversation is, in
+    /// percent, when its agent writes down what the next one has to know. A
+    /// first value; measure before changing it. Above 100 it is never asked.
+    #[serde(default = "default_conversation_notes_pct")]
+    pub conversation_notes_pct: u8,
+    /// How full it is when the work goes on in a new conversation, once the
+    /// agent ends its turn. Above 100 it never does.
+    #[serde(default = "default_conversation_renewal_pct")]
+    pub conversation_renewal_pct: u8,
+}
+
+fn default_conversation_notes_pct() -> u8 {
+    70
+}
+
+fn default_conversation_renewal_pct() -> u8 {
+    85
 }
 
 fn default_update_drain_notify_after_secs() -> u64 {
@@ -319,6 +339,8 @@ impl Default for AutonomousTuning {
             retry_backoff_cap_secs: 1800,
             review_model: None,
             update_drain_notify_after_secs: default_update_drain_notify_after_secs(),
+            conversation_notes_pct: default_conversation_notes_pct(),
+            conversation_renewal_pct: default_conversation_renewal_pct(),
         }
     }
 }
@@ -4688,8 +4710,15 @@ pub struct SchedulerStatusView {
     pub terminal_queue: Vec<SchedulerTerminalQueueEntry>,
     #[serde(default)]
     pub unqueued_open_count: usize,
+    /// FR-166: the Issues other machines have in their queues.
     #[serde(default)]
     pub other_terminal_queue_count: usize,
+    /// How long a merge may take and how often gwt corrects a pull request.
+    /// Missing on older publishers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_limits: Option<DeliveryLimitsView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_elsewhere: Vec<queue_places::QueuedElsewhere>,
     pub active_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain: Option<ProjectDrain>,
@@ -6115,6 +6144,9 @@ pub struct SchedulerState {
     /// Machine observations are refreshed separately and never stored in prefs.
     #[serde(skip)]
     agent_capacity: AgentCapacity,
+    /// Issues other machines have, as the last scan knew it.
+    #[serde(skip)]
+    queued_elsewhere: Vec<queue_places::QueuedElsewhere>,
     /// Live worktree Sessions (including uncertain inventory); never persisted.
     #[serde(skip)]
     process_held_issues: BTreeSet<u64>,
@@ -7070,6 +7102,8 @@ pub enum DeliveringExit {
     ClosedUnmerged,
     /// GitHub will not merge the PR as it stands (conflicting / behind).
     Unmergeable(&'static str),
+    /// A reviewer asked for changes on GitHub.
+    ChangesRequested,
     /// The PR stayed unmerged past `merge_watch_timeout_secs`.
     MergeWatchTimeout,
 }
@@ -7081,7 +7115,9 @@ impl DeliveringExit {
         if readback.closed_unmerged() {
             return Some(Self::ClosedUnmerged);
         }
-        crate::scheduler_gate::unmergeable_reason(readback.mergeability).map(Self::Unmergeable)
+        crate::scheduler_gate::unmergeable_reason(readback.mergeability)
+            .map(Self::Unmergeable)
+            .or_else(|| readback.changes_requested.then_some(Self::ChangesRequested))
     }
 
     /// The exit for one Delivering scan of an unmerged PR. A known cause from
@@ -7471,6 +7507,10 @@ pub struct AutonomousReviewDispatch {
     /// only required criterion; parent SPEC acceptance does not judge it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<crate::scheduler_review::SliceReviewScope>,
+    /// The design rules this review also judges by. Its criterion is one of
+    /// `required_criteria`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<crate::design_catalog::DesignBrief>,
 }
 
 impl AutonomousReviewDispatch {
@@ -8055,12 +8095,15 @@ struct CachedSchedulerPrefs {
     prefs: SchedulerPrefs,
 }
 
-fn scheduler_prefs_cache(
-) -> &'static std::sync::Mutex<BTreeMap<std::path::PathBuf, CachedSchedulerPrefs>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<BTreeMap<std::path::PathBuf, CachedSchedulerPrefs>>,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(Default::default)
+/// One place per file. A read holds only the place of its own file, so a file
+/// that does not answer holds up no other project of this process.
+type SchedulerPrefsCache = std::sync::Mutex<
+    BTreeMap<std::path::PathBuf, std::sync::Arc<std::sync::Mutex<Option<CachedSchedulerPrefs>>>>,
+>;
+
+fn scheduler_prefs_cache() -> &'static SchedulerPrefsCache {
+    static CACHE: SchedulerPrefsCache = std::sync::Mutex::new(BTreeMap::new());
+    &CACHE
 }
 
 fn load_scheduler_prefs_unlocked(path: &Path) -> io::Result<SchedulerPrefs> {
@@ -8213,37 +8256,63 @@ fn load_scheduler_prefs_raw(path: &Path) -> io::Result<SchedulerPrefs> {
 
 fn load_scheduler_prefs_raw_with_cache(
     path: &Path,
-    cache: &std::sync::Mutex<BTreeMap<std::path::PathBuf, CachedSchedulerPrefs>>,
+    cache: &SchedulerPrefsCache,
 ) -> io::Result<SchedulerPrefs> {
     let key = std::path::absolute(path)?;
+    let places = || {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let place = {
+        let mut places = places();
+        // Bound retention when a long-running GUI opens many repositories.
+        if places.len() >= 32 && !places.contains_key(&key) {
+            places.pop_first();
+        }
+        std::sync::Arc::clone(places.entry(key.clone()).or_default())
+    };
     // Serialize misses as well as hits so concurrent readers parse a generation once.
     // The cross-process sibling writer lock still owns every mutation transaction.
-    let mut cache = cache
+    let mut kept = place
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut file = match fs::File::open(&key) {
-        Ok(file) => file,
-        Err(error) => {
-            cache.remove(&key);
-            return if error.kind() == io::ErrorKind::NotFound {
-                Ok(SchedulerPrefs::default())
-            } else {
-                Err(error)
-            };
+    let result = read_scheduler_prefs(&key, &mut kept);
+    if kept.is_none() {
+        let mut places = places();
+        // A save may have put a new place there meanwhile.
+        if places
+            .get(&key)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &place))
+        {
+            places.remove(&key);
         }
+    }
+    result
+}
+
+fn read_scheduler_prefs(
+    path: &Path,
+    kept: &mut Option<CachedSchedulerPrefs>,
+) -> io::Result<SchedulerPrefs> {
+    // Never retain an old value on any read/decode error.
+    let previous = kept.take();
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(SchedulerPrefs::default())
+        }
+        Err(error) => return Err(error),
     };
     // Stamp the opened file, not a path that an atomic rename could replace
-    // between stat and read. Never retain an old value on any read/decode error.
-    let previous = cache.remove(&key);
+    // between stat and read.
     let metadata = file.metadata()?;
     let modified = metadata.modified()?;
     let size = metadata.len();
-    if let Some(previous) = previous {
-        if previous.modified == modified && previous.size == size {
-            let prefs = previous.prefs.clone();
-            cache.insert(key, previous);
-            return Ok(prefs);
-        }
+    if let Some(previous) =
+        previous.filter(|previous| previous.modified == modified && previous.size == size)
+    {
+        return Ok(kept.insert(previous).prefs.clone());
     }
     let mut content = String::new();
     file.read_to_string(&mut content)?;
@@ -8265,18 +8334,11 @@ fn load_scheduler_prefs_raw_with_cache(
     }
     let after = file.metadata()?;
     if after.len() == size && after.modified()? == modified {
-        // Bound retention when a long-running GUI opens many repositories.
-        if cache.len() >= 32 {
-            cache.pop_first();
-        }
-        cache.insert(
-            key,
-            CachedSchedulerPrefs {
-                modified,
-                size,
-                prefs: prefs.clone(),
-            },
-        );
+        *kept = Some(CachedSchedulerPrefs {
+            modified,
+            size,
+            prefs: prefs.clone(),
+        });
     }
     Ok(prefs)
 }
@@ -9832,6 +9894,7 @@ impl SchedulerState {
             max_active_agents_mode: SchedulerMaxActiveMode::Manual,
             max_active_last_change: None,
             agent_capacity: AgentCapacity::default(),
+            queued_elsewhere: Vec::new(),
             gui_connected: false,
             gui_window_open: false,
             inbox: Vec::new(),
@@ -12275,6 +12338,27 @@ impl SchedulerState {
     pub fn clear_gate_hold(&mut self, issue_number: u64) {
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
             record.gate_hold = None;
+        }
+    }
+
+    /// pr-management FR-006: while GitHub has not said whether a delivered PR
+    /// can merge, the record says so instead of passing for ready. It is
+    /// GitHub's to finish: no notice, no count towards a human.
+    pub fn note_merge_check(
+        &mut self,
+        issue_number: u64,
+        mergeability: gwt_git::pr_status::PrMergeability,
+        now: &str,
+    ) {
+        let record = self.autonomous_record_mut(issue_number);
+        if mergeability != gwt_git::pr_status::PrMergeability::Unknown {
+            record.gate_hold = None;
+        } else if record.gate_hold.is_none() {
+            record.gate_hold = Some(AutonomousGateHold {
+                reason: "checking: GitHub has not said whether the PR can merge".to_string(),
+                since: now.to_string(),
+                scans: 0,
+            });
         }
     }
 
@@ -17589,8 +17673,10 @@ impl SchedulerState {
             .terminal_queues
             .iter()
             .filter(|(terminal, _)| *terminal != &host)
-            .map(|(_, queue)| queue.entries.len())
-            .sum();
+            .flat_map(|(_, queue)| queue.entries.iter().map(|entry| entry.number))
+            .chain(self.queued_elsewhere.iter().map(|held| held.issue_number))
+            .collect::<BTreeSet<_>>()
+            .len();
         SchedulerStatusView {
             verification_capacity: None,
             agent_roster_capacity: self
@@ -17633,6 +17719,8 @@ impl SchedulerState {
             terminal_queue: self.urgent_queue_projection(&host).entries,
             unqueued_open_count,
             other_terminal_queue_count,
+            delivery_limits: Some(self.delivery_limits()),
+            queued_elsewhere: self.queued_elsewhere.clone(),
             active_count: self.active_count(),
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
@@ -20425,9 +20513,10 @@ impl SchedulerState {
         // any new agent output. Leave unrelated PM requests intact.
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
             if record.pr_number == Some(pr_number)
-                && record.steering.as_ref().is_some_and(|request| {
-                    request.reason == crate::scheduler_gate::FAILED_CHECK_STEERING
-                })
+                && record
+                    .steering
+                    .as_ref()
+                    .is_some_and(|request| crate::scheduler_gate::is_gate_steering(&request.reason))
             {
                 record.steering = None;
             }
@@ -21258,9 +21347,7 @@ impl SchedulerState {
         self.begin_review(issue_number, pr_number, dispatch.reviewed_sha.clone());
         let record = self.autonomous_record_mut(issue_number);
         record.review_dispatch_hold = None;
-        record.review_criteria = dispatch
-            .slice
-            .is_some()
+        record.review_criteria = (dispatch.slice.is_some() || dispatch.design.is_some())
             .then(|| dispatch.required_criteria.clone());
         // Issue #4815 AC-2: the ladder belongs to one SHA; a dispatch for a
         // new head starts clean.
@@ -21708,6 +21795,20 @@ impl SchedulerState {
         } else {
             crate::scheduler_review::failed_review_details(verdict_raw)
         };
+        // design-phase-agent FR-014. A verdict sent again for the same head is
+        // one review.
+        if record.review_passed.is_none() {
+            if let Some(root) = self.wait_project_root() {
+                if let Err(error) = crate::design_catalog::results::record(
+                    root,
+                    &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                    passed,
+                    verdict_raw,
+                ) {
+                    tracing::warn!(issue_number, %error, "the review was not counted");
+                }
+            }
+        }
         let findings_only =
             defer_external && outcome == crate::scheduler_review::ReviewGateOutcome::Findings;
         self.record_review_verdict_with_failures(
@@ -21747,13 +21848,15 @@ impl SchedulerState {
     }
 
     /// Issue #4726 AC-2..AC-4: take a `Delivering` record off the merge-watch.
-    /// Every exit releases the launch slot:
+    /// Every exit but a reviewer's releases the launch slot:
     ///
     /// - closed unmerged ⇒ `NeedsHuman` — a person stopped the work, and a
     ///   relaunch would silently undo that;
     /// - conflicting / behind ⇒ disarm the auto-merge and requeue a bounded
     ///   attempt that updates the branch (the disarm keeps the armed merge
     ///   from landing whatever the relaunched agent pushes before re-review);
+    /// - returned by a reviewer ⇒ disarm, and back to `Reviewing`, whose gate
+    ///   stays closed and asks the PM until the reviewer agrees;
     /// - merge-watch timeout ⇒ the same disarm + requeue, plus a steering
     ///   request so the PM sees that a delivery stalled for an unknown reason.
     pub fn exit_delivering(
@@ -21777,6 +21880,7 @@ impl SchedulerState {
             DeliveringExit::Unmergeable(reason) => {
                 format!("PR #{pr_number}: {reason}; auto-merge disarmed, relaunching to update the branch")
             }
+            DeliveringExit::ChangesRequested => String::new(),
             DeliveringExit::MergeWatchTimeout => format!(
                 "merge-watch timeout: PR #{pr_number} stayed unmerged past merge_watch_timeout_secs ({}s); auto-merge disarmed, relaunching",
                 self.autonomous_tuning.merge_watch_timeout_secs
@@ -21789,6 +21893,12 @@ impl SchedulerState {
             issue_number,
             pr_number,
         );
+        if exit == DeliveringExit::ChangesRequested {
+            // The PR and its review stand; only the merge waits. The slot is
+            // the reviewing one, as for every PR the gate holds.
+            self.set_autonomous_phase(issue_number, AutonomousPhase::Reviewing);
+            return;
+        }
         self.record_classified_autonomous_failure(
             issue_number,
             reason.clone(),
@@ -21829,7 +21939,7 @@ impl SchedulerState {
         ci_rollup_json: &str,
         current_head_sha: &str,
         current_issue_body: &str,
-        mergeability: gwt_git::pr_status::PrMergeability,
+        merge: &gwt_git::pr_status::PrMergeReadback,
     ) -> Option<crate::scheduler_gate::AutonomousGateInputs> {
         use crate::scheduler_gate::{classify_acceptance_criteria, classify_ci_rollup};
         use crate::scheduler_review::ReviewGateOutcome;
@@ -21863,7 +21973,8 @@ impl SchedulerState {
             acceptance_unchanged,
             reviewed_sha,
             head_sha: current_head_sha.to_string(),
-            mergeability,
+            mergeability: merge.mergeability,
+            changes_requested: merge.changes_requested,
         })
     }
 
@@ -32955,6 +33066,7 @@ mod tests {
                 merged_evidence: None,
                 linked_issue_kind: LinkedIssueKind::Issue,
                 slice: None,
+                design: None,
             });
             assert!(
                 monitor.take_pending_review_dispatches().is_empty(),
@@ -35792,6 +35904,7 @@ mod tests {
             merged_evidence: None,
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         });
         let disk = SchedulerPrefs {
             enabled: true,
@@ -40374,7 +40487,7 @@ mod tests {
                     r#"[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]"#,
                     head,
                     body,
-                    gwt_git::pr_status::PrMergeability::Mergeable,
+                    &mergeable_pr(),
                 )
                 .unwrap();
             let GateAction::Remediate(reason) = route_autonomous_gate(&inputs) else {
@@ -40503,7 +40616,7 @@ mod tests {
                     r#"[{"name":"ci","status":"COMPLETED","conclusion":"FAILURE"}]"#,
                     "reviewed-head",
                     current_body,
-                    gwt_git::pr_status::PrMergeability::Mergeable,
+                    &mergeable_pr(),
                 )
                 .unwrap();
             let action = crate::scheduler_gate::route_autonomous_gate(&inputs);
@@ -52751,7 +52864,7 @@ mod tests {
     fn prefs_cache_reuses_snapshots_and_invalidates_on_file_changes() {
         // Parallel tests may legitimately evict entries from the global cache.
         // Exercise the same reader with an isolated retention map.
-        let cache = std::sync::Mutex::new(BTreeMap::new());
+        let cache = SchedulerPrefsCache::default();
         let load_scheduler_prefs = |path: &Path| load_scheduler_prefs_raw_with_cache(path, &cache);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("issue-monitor.json");
@@ -52807,6 +52920,40 @@ mod tests {
         );
         fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert_eq!(load_scheduler_prefs(&path).unwrap(), prefs);
+    }
+
+    /// Issue #9051: a file that does not answer must not hold up the others.
+    #[cfg(unix)]
+    #[test]
+    fn a_prefs_file_that_does_not_answer_holds_up_no_other_project() {
+        let cache = SchedulerPrefsCache::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (stuck, other) = (dir.path().join("stuck"), dir.path().join("other"));
+        // Opening a named pipe waits until somebody writes to it.
+        gwt_core::test_support::make_fifo(&stuck);
+        fs::write(
+            &other,
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| load_scheduler_prefs_raw_with_cache(&stuck, &cache));
+            while cache
+                .lock()
+                .unwrap()
+                .get(&stuck)
+                .is_none_or(|place| place.try_lock().is_ok())
+            {
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                load_scheduler_prefs_raw_with_cache(&other, &cache).unwrap(),
+                SchedulerPrefs::default()
+            );
+            fs::write(&stuck, b"").unwrap();
+            assert!(reader.join().unwrap().is_err(), "an empty file is refused");
+        });
+        assert!(!cache.lock().unwrap().contains_key(&stuck));
     }
 
     #[test]
@@ -57189,6 +57336,14 @@ mod tests {
         }
     }
 
+    fn mergeable_pr() -> gwt_git::pr_status::PrMergeReadback {
+        gwt_git::pr_status::PrMergeReadback {
+            state: "OPEN".to_string(),
+            mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
+            changes_requested: false,
+        }
+    }
+
     fn delivering_monitor() -> SchedulerState {
         let mut monitor = launched_monitor(7, "tab-1::agent-7");
         monitor.set_autonomous_mode(true);
@@ -57224,6 +57379,7 @@ mod tests {
         let readback = |state: &str, mergeability| PrMergeReadback {
             state: state.to_string(),
             mergeability,
+            changes_requested: false,
         };
         assert_eq!(
             DeliveringExit::from_readback(&readback("CLOSED", PrMergeability::Unknown)),
@@ -57242,6 +57398,67 @@ mod tests {
                 "{mergeability:?} keeps watching the merge"
             );
         }
+        let returned = PrMergeReadback {
+            changes_requested: true,
+            ..readback("OPEN", PrMergeability::Mergeable)
+        };
+        assert_eq!(
+            DeliveringExit::from_readback(&returned),
+            Some(DeliveringExit::ChangesRequested)
+        );
+    }
+
+    /// pr-management AC-008: a reviewer returned a PR that already waited for
+    /// GitHub to merge it. The merge is called off and the PR goes back to the
+    /// gate with its review; no attempt is spent.
+    #[test]
+    fn a_delivered_pr_returned_by_a_reviewer_goes_back_to_the_gate() {
+        let mut monitor = delivering_monitor();
+        let before = monitor.autonomous_record(7).cloned().unwrap();
+        monitor.exit_delivering(
+            7,
+            99,
+            DeliveringExit::ChangesRequested,
+            "2026-07-02T01:00:00Z",
+        );
+        let after = monitor.autonomous_record(7).cloned().unwrap();
+        assert_eq!(after.phase, AutonomousPhase::Reviewing);
+        assert_eq!(after.attempts, before.attempts);
+        assert_eq!(after.pr_number, before.pr_number);
+        assert_eq!(after.reviewed_sha, before.reviewed_sha);
+        assert_eq!(after.review_passed, before.review_passed);
+        assert!(monitor.pending_effects().iter().any(|effect| matches!(
+            effect.payload,
+            SchedulerEffectPayload::DisarmAutoMerge {
+                issue_number: 7,
+                pr_number: 99,
+                ..
+            }
+        )));
+    }
+
+    /// pr-management AC-009: "ready" is not said of a PR GitHub is still
+    /// looking at, and nobody is called for it.
+    #[test]
+    fn a_delivered_pr_says_that_github_is_still_checking_it() {
+        use gwt_git::pr_status::PrMergeability;
+        let mut monitor = delivering_monitor();
+        let hold = |monitor: &SchedulerState| {
+            monitor
+                .autonomous_record(7)
+                .and_then(|record| record.gate_hold.clone())
+        };
+        for now in ["2026-07-02T01:00:00Z", "2026-07-02T01:05:00Z"] {
+            monitor.note_merge_check(7, PrMergeability::Unknown, now);
+        }
+        let noted = hold(&monitor).unwrap();
+        assert!(noted.reason.starts_with("checking: "), "{}", noted.reason);
+        assert_eq!(
+            (noted.since.as_str(), noted.scans),
+            ("2026-07-02T01:00:00Z", 0)
+        );
+        monitor.note_merge_check(7, PrMergeability::Mergeable, "2026-07-02T01:10:00Z");
+        assert_eq!(hold(&monitor), None);
     }
 
     #[test]
@@ -57371,6 +57588,7 @@ mod tests {
         let conflicting = PrMergeReadback {
             state: "OPEN".to_string(),
             mergeability: PrMergeability::Conflicting,
+            changes_requested: false,
         };
         assert!(
             matches!(
@@ -58185,14 +58403,7 @@ mod tests {
 
         // All conditions hold at the reviewed SHA ⇒ gate Pass.
         let inputs = monitor
-            .autonomous_gate_inputs(
-                7,
-                bp.clone(),
-                rollup,
-                "abc123",
-                body,
-                gwt_git::pr_status::PrMergeability::Mergeable,
-            )
+            .autonomous_gate_inputs(7, bp.clone(), rollup, "abc123", body, &mergeable_pr())
             .expect("gate ready");
         assert_eq!(evaluate_autonomous_gate(&inputs), GateDecision::Pass);
 
@@ -58204,7 +58415,7 @@ mod tests {
                 rollup,
                 "abc123",
                 "## Acceptance Criteria\n- [ ] AC-2: new\n",
-                gwt_git::pr_status::PrMergeability::Mergeable,
+                &mergeable_pr(),
             )
             .expect("gate ready");
         assert!(matches!(
@@ -58214,14 +58425,7 @@ mod tests {
 
         // HEAD advanced past reviewed SHA ⇒ TOCTOU ⇒ gate Fail.
         let advanced = monitor
-            .autonomous_gate_inputs(
-                7,
-                bp,
-                rollup,
-                "def456",
-                body,
-                gwt_git::pr_status::PrMergeability::Mergeable,
-            )
+            .autonomous_gate_inputs(7, bp, rollup, "def456", body, &mergeable_pr())
             .expect("gate ready");
         assert!(matches!(
             evaluate_autonomous_gate(&advanced),
@@ -58309,14 +58513,7 @@ mod tests {
         };
         assert!(
             monitor
-                .autonomous_gate_inputs(
-                    7,
-                    bp,
-                    "[]",
-                    "abc123",
-                    "body",
-                    gwt_git::pr_status::PrMergeability::Mergeable
-                )
+                .autonomous_gate_inputs(7, bp, "[]", "abc123", "body", &mergeable_pr())
                 .is_none(),
             "gate not ready while review is in flight",
         );
@@ -65029,6 +65226,7 @@ mod tests {
             merged_evidence: None,
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         }
     }
 

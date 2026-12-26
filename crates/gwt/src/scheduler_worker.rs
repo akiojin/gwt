@@ -4771,7 +4771,7 @@ fn advance_one_autonomous_issue(
                     } else {
                         None
                     };
-                    let (required_criteria, criterion_texts) = match &slice {
+                    let (mut required_criteria, mut criterion_texts) = match &slice {
                         Some(scope) => (vec![scope.slice_id.clone()], Vec::new()),
                         None => {
                             // Issue #8912 AC-4: a review of no criteria can only
@@ -4789,6 +4789,29 @@ fn advance_one_autonomous_issue(
                             )
                         }
                     };
+                    // design-phase-agent FR-013: a project with a design catalog
+                    // has every review judge the change by it.
+                    let design = match gwt_git::known_integration_base_branch(repo_path) {
+                        Some(base) => crate::design_catalog::brief_for_issues(
+                            repo_path,
+                            &base,
+                            &crate::issue_cache::issue_cache_root_for_repo_path_or_detached(
+                                repo_path,
+                            ),
+                            &[issue_number],
+                        )
+                        .map_err(|error| {
+                            SchedulerScanFailure::new(SchedulerScanStage::CandidateLoad, error)
+                        })?,
+                        None => None,
+                    };
+                    if design.is_some() {
+                        required_criteria.push(crate::design_catalog::REVIEW_CRITERION.into());
+                        criterion_texts.push((
+                            crate::design_catalog::REVIEW_CRITERION.into(),
+                            crate::design_catalog::review_criterion_text(),
+                        ));
+                    }
                     // Issue #4117: `dispatch_review` binds the PR (`begin_review`),
                     // enters the review window into its own ledger, and queues
                     // the GUI spawn — or refuses and records why.
@@ -4803,6 +4826,7 @@ fn advance_one_autonomous_issue(
                             merged_evidence: None,
                             linked_issue_kind,
                             slice,
+                            design,
                         },
                         now,
                     ) {
@@ -4851,7 +4875,7 @@ fn advance_one_autonomous_issue(
                 })?;
             let rollup = gate_readback.status_check_rollup;
             let head = gate_readback.head_sha.unwrap_or_default();
-            let mergeability = gate_readback.merge.mergeability;
+            let merge = gate_readback.merge;
             let body = autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?
                 .body
                 .unwrap_or_default();
@@ -4861,7 +4885,7 @@ fn advance_one_autonomous_issue(
                 &rollup,
                 &head,
                 &body,
-                mergeability,
+                &merge,
             ) else {
                 return Ok(()); // verdict not back yet → wait
             };
@@ -4883,6 +4907,7 @@ fn advance_one_autonomous_issue(
             if matches!(routed, crate::scheduler_gate::GateAction::Hold(_))
                 && matches!(inputs.ci, crate::scheduler_gate::CiOutcome::Failed)
                 && inputs.review == crate::scheduler_review::ReviewGateOutcome::Pass
+                && !inputs.changes_requested
                 && inputs.acceptance_unchanged
                 && !inputs.reviewed_sha.is_empty()
                 && inputs.reviewed_sha == inputs.head_sha
@@ -5035,6 +5060,8 @@ fn advance_one_autonomous_issue(
                         "Issues: delivery left the merge-watch unmerged"
                     );
                     monitor.exit_delivering(issue_number, pr, exit, now);
+                } else if let Ok(readback) = &readback {
+                    monitor.note_merge_check(issue_number, readback.mergeability, now);
                 }
                 readback?;
             }
@@ -11590,6 +11617,39 @@ exit 1
     /// a bare repository (`HEAD` + `objects/` + `refs/` sit directly in the
     /// cwd). A container root holds none of those, so this is exactly the
     /// failure Issue #3348 observed in production.
+    /// Put a design catalog on `origin/develop` of `bare_repo`.
+    fn publish_design_catalog(temp: &Path, bare_repo: &Path) {
+        let source = temp.join("catalog-source");
+        std::fs::create_dir_all(source.join("docs")).unwrap();
+        std::fs::write(
+            source.join(crate::design_catalog::CATALOG_PATH),
+            "### UI-1: One state model\n\nA screen draws from one model.\n",
+        )
+        .unwrap();
+        let bare = bare_repo.display().to_string();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-qm",
+                "rules",
+            ],
+            &["push", "-q", &bare, "HEAD:refs/remotes/origin/develop"],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&source)
+                .status()
+                .unwrap()
+                .success());
+        }
+    }
+
     fn write_bare_repo_bound_fake_gh(bin_dir: &Path, call_log: &Path) -> PathBuf {
         std::fs::create_dir_all(bin_dir).expect("create fake gh bin dir");
         let pulls_response = bin_dir.join("open-pulls.txt");
@@ -12016,7 +12076,10 @@ exit 0
             ..issue(42)
         };
         let snapshot = crate::scheduler_gate::classify_acceptance_criteria(body).snapshot();
-        for recorded in [true, false] {
+        for (recorded, designed) in [(true, false), (false, false), (true, true)] {
+            if designed {
+                publish_design_catalog(tmp.path(), &bare_repo);
+            }
             let _ = std::fs::remove_file(&view);
             let mut monitor = test_monitor_with_prefs(
                 SchedulerConfig::default(),
@@ -12093,12 +12156,41 @@ exit 0
                 .take_pending_review_dispatches()
                 .pop()
                 .expect("review dispatched");
-            assert_eq!(dispatch.required_criteria, ["AC-1", "AC-2"]);
-            assert_eq!(
-                dispatch.criterion_texts,
-                snapshot.criterion_texts.clone().unwrap()
-            );
             assert_eq!(dispatch.slice, None);
+            // design-phase-agent FR-013: only a project with a design catalog
+            // has the review judge by it, and the verdict must cover it.
+            assert_eq!(dispatch.design.is_some(), designed);
+            let mut required = vec!["AC-1", "AC-2"];
+            let mut texts = snapshot.criterion_texts.clone().unwrap();
+            if designed {
+                required.push(crate::design_catalog::REVIEW_CRITERION);
+                texts.push((
+                    crate::design_catalog::REVIEW_CRITERION.into(),
+                    crate::design_catalog::review_criterion_text(),
+                ));
+                let verdict = |design: &str| {
+                    format!(
+                        "{{\"schema\":\"gwt-autonomous-review/v1\",\"overall\":\"pass\",\"criteria\":[\
+                         {{\"id\":\"AC-1\",\"verdict\":\"pass\"}},{{\"id\":\"AC-2\",\"verdict\":\"pass\"}}{design}]}}"
+                    )
+                };
+                for (verdict, passed) in [
+                    (verdict(""), false),
+                    (
+                        verdict(",{\"id\":\"design-catalog\",\"verdict\":\"pass\"}"),
+                        true,
+                    ),
+                ] {
+                    let mut judged = monitor.clone();
+                    judged.apply_review_verdict(42, &dispatch.reviewed_sha, &verdict);
+                    assert_eq!(
+                        judged.autonomous_record(42).unwrap().review_passed,
+                        Some(passed)
+                    );
+                }
+            }
+            assert_eq!(dispatch.required_criteria, required);
+            assert_eq!(dispatch.criterion_texts, texts);
             assert_eq!(
                 monitor
                     .autonomous_record(42)
@@ -12213,7 +12305,7 @@ exit 0
 case "$*" in
   *repos/owner/repo/branches/develop/protection)
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
-  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName')
+  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision')
     printf '%s\n' '{"statusCheckRollup":[{"name":"Rust","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/owner/repo/actions/runs/90/job/10"}],"headRefOid":"abc123","state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}' ;;
   'api /repos/owner/repo/actions/runs/90')
     cat "$GWT_TEST_CI_RERUN_FIXTURES/run.json" ;;
@@ -12375,7 +12467,7 @@ case "$*" in
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust","check-source-branch"]},"allow_force_pushes":{"enabled":false}}' ;;
   *repos/owner/repo/branches/develop/protection)
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
-  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName')
+  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
   issue\ view\ 42\ *)
     cat "$GWT_TEST_GATE_FIXTURES/issue.json" ;;
@@ -12503,6 +12595,39 @@ esac
             .find(|summary| summary.issue_number == 42)
             .expect("status row");
         assert_eq!(summary.gate_hold, Some(hold));
+
+        // pr-management AC-008: a reviewer returned the PR on GitHub. Green
+        // checks and gwt's own review do not deliver it, no attempt is spent,
+        // and the approval that follows opens the gate.
+        let decide = |decision: &str| {
+            let path = temp.path().join("pr.json");
+            pr_base("develop");
+            let mut pr: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            pr["reviewDecision"] = decision.into();
+            std::fs::write(path, pr.to_string()).unwrap();
+        };
+        let mut monitor = reviewed.clone();
+        decide("CHANGES_REQUESTED");
+        scan(&mut monitor);
+        let record = monitor.autonomous_record(42).unwrap();
+        assert_eq!(record.phase, crate::AutonomousPhase::Reviewing);
+        assert_eq!(
+            record.attempts,
+            reviewed.autonomous_record(42).unwrap().attempts
+        );
+        assert!(record
+            .gate_hold
+            .as_ref()
+            .unwrap()
+            .reason
+            .contains("review: changes requested on GitHub"));
+        assert!(record.steering.is_some(), "the PM is asked to steer");
+        decide("APPROVED");
+        scan(&mut monitor);
+        let record = monitor.autonomous_record(42).unwrap();
+        assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
+        assert_eq!((&record.gate_hold, &record.steering), (&None, &None));
     }
 
     /// Issue #8912: a scan that did not read the Issue's criteria says nothing

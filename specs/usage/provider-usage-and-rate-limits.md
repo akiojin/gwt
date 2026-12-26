@@ -2,7 +2,7 @@
 id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on:
@@ -170,7 +170,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ### 消費（日・週、Consumption）
 
-- **FR-024**: gwt はローカル session 履歴（Codex rollout の `token_count.last_token_usage`、Claude transcript の assistant `message.usage`）からイベント timestamp の **local 日付**で消費トークンを集計し、`input(uncached)` / `output` / `cached` の内訳で保持する（Codex: input=input−cached, cached=cached_input_tokens / Claude: input=input_tokens, cached=cache_read+cache_creation）。
+- **FR-024**: gwt はローカル session 履歴（Codex rollout の `token_count.last_token_usage`、Claude transcript の assistant `message.usage`）からイベント timestamp の **local 日付**で消費トークンを集計し、`input(uncached)` / `output` / `cached` の内訳で保持する（Codex: input=input−cached, cached=cached_input_tokens / Claude: input=input_tokens, cached=cache_read+cache_creation）。集計するのは、このパソコンに足した全アカウントの会話とする。Codex は全アカウントの会話が 1 か所にあり、Claude Code は足したアカウントごとに置き場が分かれるので、既定の置き場と、足した各アカウントの置き場を合わせて数える。会話の写しに同じ答えがある時は 1 回だけ数える。
 - **FR-025**: 消費はプロバイダ別に **Today** と **This week** を内訳付きで表示する。This week は対象プロバイダの週次 rate-limit 窓（`weekly.resets_at − 7d`）に同期し、窓が無い場合は直近 7 日 rolling にフォールバックする。
 - **FR-026**: 消費は**直近 7 日のミニ棒グラフ**（日別合計、当日ハイライト）で表示する。集計は直近 N 日のファイルに限定し、上限超過時は明示する（silent truncation 禁止）。重い走査のため poller 内で短期キャッシュし、強制更新時は即時再計算する。
 - **FR-027**: アカウント枠の一時的な取得失敗（429 / 認証 / ネットワーク）は直前の good 値を `stale` 表示で維持し、表示を消さない（first-good が無い場合のみ劣化理由を出す）。Claude home は `CLAUDE_CONFIG_DIR` を尊重し、token は macOS では Keychain 優先・ファイル fallback とする。
@@ -314,6 +314,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-045**: `sessions/` 内に祖先へ戻るシンボリックリンクがあっても、各 rollout は 1 回だけ列挙され、走査が終わる。深い階層の rollout と、祖先へ戻らない共有リンク先の rollout は列挙される。ディレクトリを識別できない場所でも、通常のディレクトリの rollout は列挙され、祖先へ戻るリンクは再訪しない。
 - **AC-046**: エージェントの画面に残った制限の表示は、書かれたリセットの時刻を過ぎたら制限として扱わない。年の無い日付は現在に最も近い年と読む。時刻だけの表示は、今日のこれからの時刻か、日付をまたぐ直前なら翌日の時刻と読み、それ以外は過ぎた時刻と読む。リセットの時刻を読み取れない表示は、これまでどおり制限として扱う。
 - **AC-047**: 画面が 1 つもつながっていない間は、予約済みの Issue の起動の前の照合があっても、使用量を取りに行く通信と資格情報の読み取りが 0 回である。照合は、最後に読めた値とその時刻で行われる。画面がつながっている間の照合でも、Claude への問い合わせの間隔は 180 秒を下回らない。（検証方法：自動テスト）（FR-006・FR-007）
+- **AC-048**: 既定のアカウントと、足した Claude Code のアカウントの両方に会話がある時、Today と This week と日別の数は、両方の合計になる。2 つの置き場に写しがある答えは 1 回だけ数える。前の版で既定の置き場への参照になっているアカウントの分は、2 重に数えない。（検証方法：Rust の単体テスト）（FR-024）
 
 ## 非機能要件
 
@@ -346,6 +347,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ## 変更履歴
 
+- v7 r1（2026-12-26、#7007）：意味変更。FR-024 で、消費を、足した Claude Code のアカウントの会話も合わせて数えることにし、AC-048 を足した。これまでは既定のアカウントの分だけだった。
 - v4 r1（2026-12-24、#2970）：意味変更。AC-046 を追加。リセットを過ぎた制限の表示を、翌日や翌年の制限と読み替えて席を止め続けないようにする。
 - v1（2026-12-04、#8148）：Issue #2970 から転記。シナリオと成功基準へ AC 番号を付番し（AC-001〜AC-023）、原典 ID の AC 群（AC-029〜AC-041、Issue 番号付き AC 群）はそのまま保持した。UI 正本の popover 集約（差異注記 1）、#6638 addendum による supersede（差異注記 2）、#3784 AC-6〜8 の対象外精算（差異注記 3）を記録した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B9 として、項目75（使用量の2種類の分離とアカウントの行への一元化）を統合し、FR-050・AC-024 を追記した。対応表は specs/MIGRATION.md を参照。

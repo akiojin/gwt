@@ -221,6 +221,10 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
         "Free quota reset proposals and native user consent",
     ),
     (
+        "container",
+        "List the Docker Compose containers of a project and change one",
+    ),
+    (
         "workspace",
         "Update Work current projection and summary journal",
     ),
@@ -240,6 +244,10 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     (
         "decision",
         "Register, bundle, answer, and defer decisions in the project decision queue (Issue #7742)",
+    ),
+    (
+        "design",
+        "Read the project's design rules and check a design by them",
     ),
     ("diagnostics", "Host CPU diagnostics"),
     (

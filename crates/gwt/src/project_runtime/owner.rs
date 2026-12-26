@@ -10516,6 +10516,7 @@ impl OwnerState {
                     windows: wire_rows,
                     work_items: Vec::new(),
                     launches: Vec::new(),
+                    not_resumed: Vec::new(),
                 },
                 running_agent_count: running_agents.len() as u32,
                 running_agents,
