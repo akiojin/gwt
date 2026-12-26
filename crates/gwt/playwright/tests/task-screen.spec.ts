@@ -39,6 +39,14 @@ async function openProject(page: Page, path = "") {
           id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git",
           workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }] } }] } });
         (window as any).__taskScreenEmit = (event: object) => this.emit(event);
+        (window as any).__taskScreenStop = (stop: object) => this.emit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 1, max_active_agents: 2,
+          task_stops: [{ issue_number: 8231, ...stop }] } });
+        // The change of the task is in, and its agent has ended.
+        (window as any).__taskScreenMerged = () => {
+          agent.status = "stopped";
+          workspace();
+          this.emit({ kind: "issue_monitor_inbox", items: [{ state: "merged", issue: { number: 8231, title: "Split the output panel into tabs", state: "open", labels: [], url: "https://github.com/example/repo/issues/8231" } }] });
+        };
         (window as any).__taskScreenAgent = (change: object) => { Object.assign(agent, change); workspace(); };
         setTimeout(() => {
           this.readyState = 1;
@@ -53,7 +61,8 @@ async function openProject(page: Page, path = "") {
         const message = JSON.parse(raw);
         all.push(message);
         const reply = message.kind === "load_session_history" ? { kind: "session_history", history: {
-          record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } },
+          record: agent.status === "running" ? { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }
+            : { running: false, continuation: { available: true, keeps_conversation: true } },
           conversation: message.session_id === "session-mika" ? conversation : { conversation_id: message.session_id, availability: "ready", older_messages: [], has_older: false, work: [],
             messages: [{ id: "e1", role: "user", text: "Find out why the panel jumps.", timestamp: "2026-12-24T01:00:00Z" },
               { id: "e2", role: "assistant", text: "Every run clears the panel, so its height changes.", timestamp: "2026-12-24T01:20:00Z" }] } } }
@@ -63,6 +72,8 @@ async function openProject(page: Page, path = "") {
           : message.kind === "defer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "defer", ok: true }
           : message.kind === "agent_roster" ? { kind: "agent_roster", roster: { project_key: key, revision: 1, revision_decimal: "1", members: (window as any).__taskScreenMembers ?? [],
             past_complete: true, past_contributors: [], error: null, by_session: { "session-mika": { model: "sonnet-5", provider: "Claude" } } } }
+          : message.kind === "add_follow_up_task" ? { kind: "follow_up_task_result", issue_number: message.issue_number, created: 8240, title: "Remember which tab was open" }
+          : message.kind === "stop_task" ? { kind: "stop_task_result", issue_number: message.issue_number }
           : message.kind === "answer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "answer", ok: true }
           : message.kind === "stage_session_files" ? { kind: "session_files", prompt: `Files: [${message.files.map((file: any) => `".gwt/drop-files/0123456789abcdef0123456789abcdef-${file.filename}"`).join(", ")}]` }
           : message.kind === "reply_to_task_note" ? { kind: "task_note_reply", issue_number: message.issue_number }
@@ -70,6 +81,8 @@ async function openProject(page: Page, path = "") {
           : message.kind === "load_merged_checks" ? { kind: "merged_checks", issue_number: message.issue_number, tasks: [{ issue_number: message.issue_number, title: "Split the output panel into tabs", pr_number: 412,
             checks: (window as any).__taskScreenChecks ?? [] }] }
           : message.kind === "load_task_notes" ? { kind: "task_notes", issue_number: message.issue_number, ...(window as any).__taskScreenNotes ?? { entries: [] } } : null;
+        if (message.kind === "stop_task") (window as any).__taskScreenStop(message.how === "after_save" ? { state: "saving" }
+          : { state: "stopped", by: "person", at: new Date().toISOString(), reason: "The other task comes first", saved_commit: "0123456789abcdef" });
         if (message.kind === "defer_decision") (window as any).__taskScreenNotes.question.deferred_seq = 1;
         if (message.kind === "answer_decision") delete (window as any).__taskScreenNotes.question;
         if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
@@ -118,8 +131,50 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(question.locator(".need-pill")).toHaveText("Decide later");
       await question.getByRole("button", { name: "Keep it until it is closed" }).click();
       await expect(question).toHaveCount(0);
+      await expect(screen.locator("[data-answered=d1]")).toContainText("Your answer: Keep it until it is closed");
+      await expect(screen.getByRole("button", { name: "Take back the answer" })).toBeInViewport();
+      await photo(page, info, "task-answered");
       expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([
         { id: APP_PROJECT_KEY, decision_id: "d1", answer: "1. Keep it until it is closed" }]);
+    });
+
+    test("is stopped after its work is saved, or now, and says who stopped it", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await screen.locator('[data-action="stop"]').click();
+      const ask = screen.getByRole("form", { name: "Stop task #8231?" });
+      await expect(ask.getByRole("radio", { name: /^Stop after it saves its work/ })).toBeChecked();
+      await expect(ask.getByRole("radio", { name: /^Keep it stopped/ })).toBeChecked();
+      await ask.getByRole("textbox", { name: "Reason" }).fill("The other task comes first");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-stop");
+      await ask.getByRole("button", { name: "Stop task" }).click();
+      const state = screen.locator("[data-stop]");
+      await expect(state).toContainText("It saves its work first, then it stops.");
+      await photo(page, info, "task-stop-saving");
+      await state.getByRole("button", { name: "Stop now" }).click();
+      await expect(state).toContainText("You stopped this task");
+      await expect(state.getByRole("button", { name: "Put it back in the queue" })).toBeEnabled();
+      await photo(page, info, "task-stopped");
+      expect((await sent(page)).filter(message => message.kind === "stop_task")).toMatchObject([
+        { issue_number: 8231, how: "after_save", next: "hold", reason: "The other task comes first" }, { issue_number: 8231, how: "now" }]);
+    });
+
+    test("starts the next task from what is written once it is finished", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
+      await page.evaluate(() => (window as any).__taskScreenMerged());
+      const text = screen.getByRole("textbox", { name: "What comes next" });
+      await text.fill("Remember which tab was open. It should come back after a restart.");
+      await photo(page, info, "task-finished");
+      await screen.getByRole("button", { name: "Add task" }).click();
+      await expect(screen.getByRole("status").filter({ hasText: "Added" })).toContainText("#8240 Remember which tab was open");
+      await expect(text).toHaveValue("");
+      await photo(page, info, "task-follow-up");
+      expect((await sent(page)).filter(message => message.kind === "add_follow_up_task")).toMatchObject([
+        { issue_number: 8231, text: "Remember which tab was open. It should come back after a restart." }]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     });
 
     test("goes on into the conversation of the agent who worked on it before", async ({ page }, info) => {

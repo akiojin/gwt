@@ -187,6 +187,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadThemes` | 読み取り | — | テーマ画面に出す、プロジェクトのテーマ（sub-issue を持つ Issue）と今日の完了数を読む（Issue #7643）。 |
 | `LoadLandedMetric` | 対応 | `metrics.landed` | 画面には出さず、PM が `gwtd` から読む。当日にプロジェクトの実装先ブランチへマージされた PR 数を、既存の観測データから返す。 |
 | `DeleteTheme` | 対応 | `pm.theme.delete` | テーマの GitHub Issue を not planned で閉じる（Issue #7643）。利用者の確認が要る。 |
+| `ChangeTheme` | 対応 | `pm.theme.describe`, `pm.theme.stop`, `pm.theme.restart` | テーマの目的と終わりの条件を直す、止める、再開する、終わったテーマを「まだ終わっていない」に戻す（specs/gui/theme-management.md FR-019〜FR-024）。 |
 | `LoadSpecs` | 一部対応 | `issue.spec.list`, `issue.spec.read` | 仕様の画面に出す、プロジェクトの仕様ファイルの一覧と、選んだ1件の本文を読む。エンベロープは Issue の側の仕様を読む。 |
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
 | `AddPoolAccount` | 人だけ | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |

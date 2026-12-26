@@ -222,6 +222,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(pane.locator(".knowledge-detail-title")).toHaveText("Recovered detail");
     await expect(row).toHaveAttribute("data-error-retained", "true");
     await expect(held).toBeFocused();
+    await expect(pane.locator(".knowledge-notification-badge"), "the notice goes once the issue was read").toHaveCount(0);
     await held.click();
     await search.fill("Issue");
     await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
@@ -253,10 +254,13 @@ test.describe("Issue Bridge load recovery", () => {
         sections: [{ title: "Description", body: "Issue Bridge detail body", body_html: "<p>Issue Bridge detail body</p>" }],
       } });
     });
+    // Everything sent before this has been received.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve)));
     await expect(page.locator('[data-action="load-failure"]')).toHaveCount(0);
+    await expect(row.locator(".knowledge-row-title")).toHaveText("Issue recovered after error");
     await expect(search).toBeFocused();
     await row.click();
-    await expect(pane.locator(".knowledge-detail-title")).toHaveText("Recovered after stale error");
+    await expect(pane).toContainText("Issue Bridge detail body");
     await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     expect(errors, "zero console/page errors").toEqual([]);
     await page.screenshot({ path: info.outputPath("knowledge-error-completion.png") });
@@ -441,10 +445,11 @@ test.describe("Issue Bridge load recovery", () => {
         sections: [{ title: "Description", body: "Issue Bridge detail body", body_html: "<p>Issue Bridge detail body</p>" }],
       } });
     });
+    // Everything sent before this has been received.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve)));
     await expect(row.locator(".knowledge-row-title")).toHaveText("Authoritative semantic result");
     await expect(search).toBeFocused();
     await row.click();
-    await expect(surface.locator(".knowledge-detail-title")).toHaveText("Search FIFO marker");
     await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     await expect(surface.locator(".knowledge-detail-pane")).toContainText("Issue Bridge detail body");
     expect(errors, "zero console/page errors").toEqual([]);
@@ -1068,6 +1073,7 @@ test.describe("Issue Bridge load recovery", () => {
     expect(launchControls, "Launch now targets one issue without opening or starting Issues").toEqual([
       { kind: "issue_monitor_launch_now", issue_number: 3273, linked_issue_kind: "spec" },
     ]);
+    await showTaskList(issueSurface);
     await expect(run).toHaveCount(1);
     // Queue reordering lives on the task's own page.
     await chooseTaskAction(issueSurface, 3095, "move-up");

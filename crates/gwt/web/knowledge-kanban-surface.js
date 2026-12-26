@@ -3163,8 +3163,9 @@ export function createKnowledgeKanbanSurface({
       }
 
       // The open Issue, and its mark in the list. The list itself is not worked
-      // out again.
-      function issueWindowDetail(windowId, state, notice = null) {
+      // out again. It hides the list, so a failed read is told here as well.
+      function issueWindowDetail(windowId, state) {
+        const notice = state.error ? { label: "Issue load failed", key: issueWindowErrorKey(windowId), message: state.error } : null;
         const agentPreview = state.viewMode !== "split";
         const { view, context } = issueDetailView(windowId, state, { agentPreview, notice });
         state.drawing.context = context;
@@ -3915,7 +3916,7 @@ export function createKnowledgeKanbanSurface({
           if (matchesLoadRequest) {
             state.error = startedQueuedRefresh ? "" : event.message;
           } else {
-            state.error = event.message;
+            state.error = state.detailError = event.message;
           }
           state.searching = false;
           state.detailLoading = false;
@@ -3939,6 +3940,9 @@ export function createKnowledgeKanbanSurface({
               return;
             }
           }
+          // The issue that could not be read has been read now.
+          if (state.detailError && state.error === state.detailError) state.error = "";
+          state.detailError = "";
           previousNumber = state.selectedNumber;
           const matchesLoadRequest =
             !event.request_id || event.request_id === state.loadRequestId;
@@ -4026,8 +4030,7 @@ export function createKnowledgeKanbanSurface({
         }
         try {
           if (detailOnly) {
-            drawIssueWindow(state, { ...issueWindowDetail(windowId, state, state.error
-              ? { label: "Issue load failed", key: issueWindowErrorKey(windowId), message: state.error } : null),
+            drawIssueWindow(state, { ...issueWindowDetail(windowId, state),
               focusDetail: (state.drawing.view.focusDetail || 0) + (focusPreview ? 1 : 0) });
           } else renderIssueKnowledgeBridge(windowId, state);
           if (state.renderError) {
@@ -4042,7 +4045,12 @@ export function createKnowledgeKanbanSurface({
         }
       });
 
+      // Whether the issue is closed or its change is in, as far as the lists know.
+      const isFinished = number => [...knowledgeBridgeStateMap.values()].some(state => state.kind === "issue"
+        && (state.baseEntries || state.entries || []).some(entry => entry.number === number && issueQueueColumn(entry) === "done"));
+
       return {
+        isFinished,
         issueMonitorModel,
         knowledgeBridgeStateMap,
         issueContextForNumber,

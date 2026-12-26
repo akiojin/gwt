@@ -50,6 +50,12 @@ test("an agent on its way in names its stage", () => {
   assert.deepEqual([session.stateLabel, session.launch.stage], ["Starting", "worktree"]);
 });
 
+test("a task is finished once its issue is closed or its change is in", () => {
+  const finished = (item, extra) => taskOf(7, { ...sources({ inbox: { 7: item } }), ...extra }).finished;
+  assert.deepEqual([finished({ state: "merged" }), finished({ state: "launched", issue: { state: "closed" } }), finished({ state: "launched", issue: { state: "open" } })], [true, true, false]);
+  assert.equal(finished(undefined, { finishedOf: number => number === 7 }), true, "the lists know it when the queue does not");
+});
+
 test("a task that could not start, or stopped part-way, says why and can be put back", () => {
   const failed = state => taskOf(7, sources({ inbox: { 7: { state, error_message: "The disk is full.", issue: { state: "open" } } } })).failure;
   assert.deepEqual(failed("launch_failed"), { stopped: false, reason: "The disk is full.", automatic: false, canRetry: true });
