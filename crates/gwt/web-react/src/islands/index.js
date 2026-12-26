@@ -31,9 +31,7 @@ export { copyThroughSelection } from "../hosts/clipboard.js";
 export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
-import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceWindow } from "../surfaces/WorkspaceWindow.jsx";
-import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
@@ -57,7 +55,6 @@ import { Guide } from "../surfaces/Guide.jsx";
 import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
-import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomeScreen } from "../surfaces/HomeScreen.jsx";
 import { SettingsWindow } from "../surfaces/SettingsWindow.jsx";
@@ -110,7 +107,6 @@ const islands = Object.freeze({
   "hub-notices": HubNotices,
   "hub-projects": HubProjects,
   "issue-other": IssueOther,
-  "open-project-path-dialog": OpenProjectPathDialog,
   "project-entry": ProjectEntry,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
@@ -159,9 +155,7 @@ const islands = Object.freeze({
   "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,
   "split-surfaces": SplitSurfaces,
-  "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
-  "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
   "launch-wizard": LaunchWizard,
   "close-project-modal": CloseProjectModal,

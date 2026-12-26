@@ -830,7 +830,7 @@ test("#8920: PM repair distinguishes matching prefixes and only sends the origin
   assert.equal(sent.at(-1).session_id, ids[1]);
 });
 
-test("#8553: repair requires an explicit local Session and current registration revision", () => {
+test("#8553: repair requires an explicit local Session and current registration revision", async () => {
   const { panel, views: [view], sent } = fixture();
   const find = role => required(view, `[data-role="pm-repair${role}"]`);
   assert.match(appJs, /case "pm_repair":\s*pmRepairModel.update/);
@@ -858,19 +858,21 @@ test("#8553: repair requires an explicit local Session and current registration 
   assert.equal(find("-register").disabled, true);
   chooseSession(select);
   find("-register").click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r1", session_id: "a" });
   panel.applyRepair({ ...receipt, error: "Registration changed" });
   assert.match(view.textContent, /Registration changed/);
-  assert.equal(view.querySelector('[data-role="pm-repair-register"]'), null);
+  assert.ok(!view.querySelector('[data-role="pm-repair-register"]'));
   find("").click();
   panel.applyRepair({ ...receipt, reason: null });
-  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+  assert.ok(!view.querySelector('[data-role="pm-repair-unlink"]'));
   find("").click();
   panel.applyRepair({ ...receipt, revision: "r2", candidates: [] });
   find("-unlink").click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r2", session_id: null });
   panel.applyRepair({ ...receipt, saved: true });
-  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+  assert.ok(!view.querySelector('[data-role="pm-repair-unlink"]'));
 });
 
 test("#8553: Agents offers the shared force-stop control only during a project drain", () => {
@@ -898,23 +900,25 @@ test("#8553: Agents offers the shared force-stop control only during a project d
   assert.equal(element.isConnected, false);
 });
 
-test("#8530 PM restart shows project-scoped refusal and failed sends beside the controls", () => {
+test("#8530 PM restart shows project-scoped refusal and failed sends beside the controls", async () => {
   const { panel, document, flush } = fixture();
   panel.applyStatus(RUNNING_STATUS);
   panel.applyRestartRejected(null);
   panel.applyRestartRejected({ project_key: "foreign", message: "Wrong project" });
   flush();
-  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  assert.ok(!document.querySelector("[data-role=pm-restart-error]"));
   panel.applyRestartRejected({ project_key: "project", message: "Could not lock PM registration." });
   panel.applyStatus(RUNNING_STATUS);
   flush();
   assert.match(required(document, "[data-role=pm-restart-error]").textContent, /lock PM registration/);
   required(document, "[data-role=pm-restart]").click();
+  await new Promise(setImmediate);
   flush();
-  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  assert.ok(!document.querySelector("[data-role=pm-restart-error]"));
   const offline = fixture({ unavailable: true });
   offline.panel.applyStatus(RUNNING_STATUS);
   required(offline.document, "[data-role=pm-restart-new]").click();
+  await new Promise(setImmediate);
   offline.flush();
   assert.match(required(offline.document, "[data-role=pm-restart-error]").textContent, /Reconnect/);
 });

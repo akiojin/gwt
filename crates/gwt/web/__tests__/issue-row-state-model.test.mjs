@@ -300,7 +300,6 @@ async function makeFixture({ workspaceWindows = [], otherProjectWindows = [], pr
   const sent = [];
   const calls = {
     continued: [],
-    resumed: [],
     cleaned: [],
     windowized: [],
     focusedLocally: [],
@@ -358,7 +357,6 @@ async function makeFixture({ workspaceWindows = [], otherProjectWindows = [], pr
       calls.continued.push({ workId });
       return true;
     },
-    openWorkspaceResumePicker: (workId) => calls.resumed.push(workId),
     openWorkspaceCleanup: (candidate, windowId) => calls.cleaned.push({ candidate, windowId }),
   });
   surface.mountKnowledgeWindow(issueWindow, body);
@@ -520,7 +518,6 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
   // SPEC #3885 FR-015: stopping the agent is offered only from the ⋯ menu.
   assert.deepEqual(liveInline.overflow, [
     "continue-work",
-    "resume-work",
     "cleanup-work",
     "stop-agent",
   ]);
@@ -565,7 +562,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
     tone: "needs-input",
   });
   assert.deepEqual(needsHuman.actions, ["requeue-issue", "continue-work"], "a task gwt gave up can go back into the queue");
-  assert.deepEqual(needsHuman.overflow, ["resume-work"]);
+  assert.deepEqual(needsHuman.overflow, []);
   const asks = issueRowStateModel({ entry: knowledgeEntry(47, { monitor_state: "needs_human", waits_for_answer: true }) });
   assert.equal([...asks.actions, ...asks.overflow].includes("requeue-issue"), false, "a question is answered, not tried again");
 
@@ -579,8 +576,8 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
     attention: attentionForWorkspace(workRow({ lifecycle_state: "done" })),
   });
   assert.deepEqual(merged.primary, { key: "monitor:merged", label: "Merged", tone: "done" });
-  assert.deepEqual(merged.actions, ["cleanup-work", "resume-work"]);
-  assert.deepEqual(merged.overflow, ["continue-work"]);
+  assert.deepEqual(merged.actions, ["cleanup-work", "continue-work"]);
+  assert.deepEqual(merged.overflow, []);
 
   const sourceExcluded = issueRowStateModel({
     entry: knowledgeEntry(45, {
@@ -641,7 +638,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
     attention: attentionForWorkspace(workRow()),
   });
   assert.deepEqual(workRunning.primary, { key: "work:running", label: "Active", tone: "active" });
-  assert.deepEqual(workRunning.actions, ["continue-work", "resume-work"]);
+  assert.deepEqual(workRunning.actions, ["continue-work"]);
   assert.deepEqual(workRunning.overflow, []);
 
   const workPaused = issueRowStateModel({
@@ -666,7 +663,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
     attention: attentionForWorkspace(workRow({ lifecycle_state: "done", active_agents: 0 })),
   });
   assert.deepEqual(workClosed.primary, { key: "work:closed", label: "Done", tone: "done" });
-  assert.deepEqual(workClosed.actions, ["resume-work", "continue-work"]);
+  assert.deepEqual(workClosed.actions, ["continue-work"]);
 });
 
 // The canvas face of a Windowized agent is found through the Work projection
@@ -878,8 +875,7 @@ test("a task's own page dispatches every operation on it", async (t) => {
 
   press(3671, "continue-work");
   assert.deepEqual(fixture.calls.continued, [{ workId: "work-3671" }]);
-  press(3671, "resume-work");
-  assert.deepEqual(fixture.calls.resumed, ["work-3671"]);
+  assert.equal(Boolean(openTask(fixture, 3671).querySelector('[data-action="resume-work"]')), false, "a past session goes on from Past sessions");
   press(3671, "cleanup-work");
   assert.equal(fixture.calls.cleaned.length, 1);
   assert.equal(fixture.calls.cleaned[0].candidate.branch, "work/issue-3671");

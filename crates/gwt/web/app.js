@@ -55,7 +55,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
-      import { createWorkspaceResumePickerController } from "/workspace-resume-picker-modal.js";
       import {
         continueWorkOutcomeNotice,
         createContinueWorkDispatcher,
@@ -231,10 +230,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // /launch-wizard-surface.js; app.js keeps wizardModal for the modal
       // open-state checks shared with focus shortcuts and terminal focus.
       const wizardModal = document.getElementById("wizard-modal");
-      const cloneProjectModal = document.getElementById("clone-project-modal");
-      const cloneProjectDialog = cloneProjectModal
-        ? cloneProjectModal.querySelector(".modal-shell")
-        : null;
       const branchCleanupModal = document.getElementById("branch-cleanup-modal");
       const branchCleanupDialog = branchCleanupModal.querySelector(".modal-shell");
       const migrationModal = document.getElementById("migration-modal");
@@ -266,7 +261,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           team: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "team" } })),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
-          ...Object.fromEntries(["index", "logs", "profile"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
+          ...Object.fromEntries(["index", "logs"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
         },
       });
       appChrome.mountContext(document.getElementById("app-head-context"));
@@ -1501,16 +1496,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function isHubNavigationMessage(kind) {
-        return ["open_project_dialog", "reopen_recent_project",
-          "select_clone_project_parent", "github_repository_search", "clone_project_start", "mark_notices"].includes(kind);
+        return ["reopen_recent_project", "select_clone_project_parent", "mark_notices"].includes(kind);
       }
 
       function isHubNavigationResult(kind) {
         return ["hub_state", "side_list", "notice_list", "project_open_error", "project_opened",
-          "picker_started", "picker_selected", "picker_cancelled", "picker_error", "picker_busy",
-          "clone_project_parent_selected", "github_repository_search_results",
-          "github_repository_search_error", "clone_project_progress", "clone_project_done",
-          "clone_project_error"].includes(kind);
+          "picker_started", "picker_selected", "picker_cancelled", "picker_error", "picker_busy"].includes(kind);
       }
 
       function connectHubSocket() {
@@ -1542,12 +1533,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (socket === connection) handleSocketOpen();
           // The page already asked on a connection it opened (Issue #8106).
           else if (!earlyHub) connection.send(JSON.stringify({ kind: "frontend_ready" }));
-          const replayedCloneSearchQueries = [];
-          for (const message of pendingHubMessages.splice(0)) {
-            connection.send(JSON.stringify(message));
-            if (message.kind === "github_repository_search") replayedCloneSearchQueries.push(message.query);
-          }
-          resyncCloneProjectSearch(replayedCloneSearchQueries);
+          for (const message of pendingHubMessages.splice(0)) connection.send(JSON.stringify(message));
           projectChat?.connected();
         };
         connection.addEventListener("open", handleHubOpen);
@@ -1562,9 +1548,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
-          // A clone the page has given up on must not start on the next connection.
-          pendingHubMessages.splice(0, pendingHubMessages.length,
-            ...pendingHubMessages.filter(({ kind }) => kind !== "clone_project_start"));
           hubConnectionLost();
             projectChat?.connectionLost();
           if (socket === connection) handleSocketClose();
@@ -1721,9 +1704,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function workspaceWindowElement(windowId) {
         return windowMap.get(windowId) || null;
       }
-
-      // SPEC-3064 Phase 3 (E7): sendOpenProjectDialog, the clone-project
-      // modal glue (open/close/render + state) moved to /project-shell-surface.js.
 
       function presetLabel(preset) {
         if (preset === "profile") return "Environment variables";
@@ -2024,6 +2004,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       // The settings of this computer and those of the project share one window.
+      // The environment variable sets are a tab of the gwt settings.
+      const openEnvironmentSets = () =>
+        document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "environment" } }));
+
+      // Windows that only an older version opened. Their saved places stay as
+      // they are, and the project opens on the screen that took them over.
+      const REPLACED_WINDOWS = { profile: openEnvironmentSets, agent_kanban: () => openTasks() };
+
       function openSettingsScreen(screen) {
         chooseSettingsScreen(screen);
         openSurface("settings");
@@ -2172,7 +2160,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         if (
           wizardModal.matches(".open") ||
-          cloneProjectModal?.matches(".open") ||
           document.querySelector(".modal-backdrop.open")
         ) {
           return false;
@@ -2485,7 +2472,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           const { shouldPersistGeometry, reason } = intent;
           // Issue #2704 — suppress only the trailing `terminal.focus()`
           // step when a modal is open or a text input owns focus, so the
-          // Clone Project URL/Search field (and other modal inputs) keep
+          // fields of a dialog keep
           // keyboard focus while the background terminal keeps streaming
           // `workspace_state` events. Geometry persistence is controlled
           // by the caller so routine workspace renders do not echo
@@ -2494,8 +2481,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             doc: document,
             modalElements: [
               wizardModal,
-              cloneProjectModal,
-              document.getElementById("open-project-path-modal"),
               branchCleanupModal,
               migrationModal,
             ],
@@ -2926,8 +2911,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           appChrome.setActiveSurface("project-settings");
           return;
         }
-        // Search, Logs and Env vars are screens of their own, not the surface that hosts them.
-        appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
+        // Search and Logs are screens of their own, not the surface that hosts them.
+        appChrome.setActiveSurface(["index", "logs"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
       }
 
       // The screen in view, as the browser's Back finds it again.
@@ -3628,11 +3613,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             // Surface may not be mounted yet during bootstrap.
           }
           try {
-            workspaceResumePicker.render();
-          } catch {
-            // Picker may not be mounted yet during bootstrap.
-          }
-          try {
             renderAllKnowledgeBridgeWindows();
           } catch {
             // Knowledge surfaces may not be mounted yet during bootstrap.
@@ -3906,29 +3886,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
       }
 
-      // SPEC-2359 US-42 — Workspace Resume Picker controller. The
-      // Workspace Overview Resume button asks the backend to list
-      // resumable agents; the response opens this modal so the user can
-      // pick which previously-assigned agent to restart in-place
-      // (without going through the Launch Wizard).
-      const workspaceResumePicker = createWorkspaceResumePickerController({
-        modalEl: document.getElementById("workspace-resume-picker-modal"),
-        dialogEl: document.querySelector("#workspace-resume-picker-modal .modal-shell"),
-        send,
-        launchPending,
-      });
-
       const workspaceResumeModel = createUiStateStore(null);
       workspaceResumeModel.subscribe(event => event, event => {
-        if (!event) return;
-        if (event.kind === "workspace_resumable_agents") workspaceResumePicker.handleAgentsList(event);
-        else handleWorkspaceResumeAgentOutcome(event);
+        if (event) handleWorkspaceResumeAgentOutcome(event);
       });
 
       function handleWorkspaceResumeAgentOutcome(event) {
         switch (event.kind) {
           case "workspace_resume_agent_error":
-            workspaceResumePicker.handleError(event);
             {
               const settled = launchPending.settleAck(event);
               if (settled) {
@@ -3944,9 +3909,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
               }
             }
             break;
-          // Backend accepted the request: settle pending UI and dismiss the picker.
+          // Backend accepted the request: settle pending UI.
           case "workspace_resume_agent_started":
-            workspaceResumePicker.handleStarted(event);
             launchPending.settleAck(event);
             scheduleKnowledgeRelatedWorkRefresh(true);
             break;
@@ -4228,23 +4192,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC-3064 Phase 3 (E7): the project & workspace shell chrome surface
       // (project tabs + close-tab confirm modal + tab cues, Recent Projects,
       // Open Project split-button menu, picker/onboarding renderers, action
-      // open/clone project and migration modal glue,
-      // clone_* / migration_* receive bodies, and the
+      // the migration modal glue, migration_* receive bodies, and the
       // project-shell chrome listeners) moved to /project-shell-surface.js.
       // app.js keeps renderAppState (the central render orchestrator), the
       // receive() case arms, the frontendUnits registry entries, and the
       // global Esc handler ordering, wired through this factory.
       const {
-        sendOpenProjectDialog,
-        closeCloneProjectModal,
-        resyncCloneProjectSearch,
         renderProjectPicker,
         renderProjectOnboarding,
-        applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
         chooseFolder,
-        proposeCloneParent,
-        applyProjectOpenReceiveEvent,
         hubConnectionLost,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
@@ -4257,8 +4214,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         getAppState: () => appState,
         getProjectError: () => projectError,
         activeProjectTab,
-        cloneProjectModal,
-        cloneProjectDialog,
         migrationModal,
         migrationDialog,
         onAddProject: () => window.location.assign(HUB_OPEN_URL_PATH),
@@ -4761,7 +4716,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         activeProjectTab,
         activeWorkspace,
         workspaceWindowById,
-        sendOpenProjectDialog,
         windowDisplayTitle,
         renderProjectPicker,
         renderProjectOnboarding,
@@ -4802,7 +4756,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const projectOpenErrorModel = createUiStateStore(null);
       projectOpenErrorModel.subscribe(error => error, error => {
         if (!error) return;
-        applyProjectOpenReceiveEvent(error);
         projectError = error.message;
         frontendUnits.projectWorkspaceShell.renderProjectPicker();
         frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
@@ -5216,9 +5169,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
               kind: event.kind, request_id: event.request_id, message: event.message,
             }));
             break;
-          case "project_opened":
-            applyProjectOpenReceiveEvent(event);
-            break;
           case "picker_started":
           case "picker_selected":
           case "picker_cancelled":
@@ -5226,25 +5176,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "picker_busy":
             applyPickerReceiveEvent(event);
             break;
-          // SPEC-3064 Phase 3 (E7): clone-project modal state and rendering
-          // live in the project shell surface.
-          case "clone_project_parent_selected":
-          case "github_repository_search_results":
-          case "github_repository_search_error":
-          case "clone_project_progress":
-          case "clone_project_done":
-          case "clone_project_error":
-            applyCloneProjectReceiveEvent(event);
-            break;
           case "launch_wizard_open_error":
             // SPEC-3064 Phase 3 (E5): guard defer + wizard state mutation
             // live in the launch wizard surface.
             agentKanbanPendingPlacement.clear();
             launchWizardOpenErrorModel.update(() => ({ title: event.title, message: event.message }));
-            break;
-          // SPEC-2359 US-42 — Resume Picker dispatcher slots.
-          case "workspace_resumable_agents":
-            workspaceResumeModel.update(() => ({ ...event }));
             break;
           // SPEC-2359 US-83 — eligible remote branches render as "Start work on
           // a branch" rows in the Workspace list.
@@ -5407,7 +5343,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "machine_settings":
             // The folder's own row says what became of it.
             applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
-            proposeCloneParent(event.projects_folder);
             break;
           case "setup_checks":
           case "first_run_setup_error":
@@ -5479,11 +5414,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Installed here so the menu Esc listener keeps registering before the
       // global Esc handler below.
       installProjectShellChrome();
-      cloneProjectModal.addEventListener("click", (event) => {
-        if (event.target === cloneProjectModal) {
-          closeCloneProjectModal();
-        }
-      });
       branchCleanupModal.addEventListener("click", (event) => {
         if (event.target === branchCleanupModal) {
           closeBranchCleanupModal();
@@ -5934,6 +5864,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (projectIsRead(catalog)) openSurface("chat");
           return;
         }
+        const replaced = REPLACED_WINDOWS[initial?.preset];
+        if (replaced) {
+          initialSurfaceSelected = true;
+          replaced();
+          return;
+        }
         if (initial && windowMap.has(initial.id)) {
           initialSurfaceSelected = true;
           frameWindow(initial.id, { notifyFocus: false });
@@ -5957,11 +5893,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // wizard surface; it preventDefaults and returns true when the
         // wizard modal consumed the event.
         if (handleWizardEscapeKeydown(event)) {
-          return;
-        }
-        if (cloneProjectModal && cloneProjectModal.matches(".open")) {
-          closeCloneProjectModal();
-          event.preventDefault();
           return;
         }
         // SPEC-3064 Phase 3 (E7): the migration-modal Esc path (Accept-only
@@ -6145,7 +6076,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             openSurface("branches");
             return;
           case "open-profile":
-            focusOrSpawnPreset("profile");
+            openEnvironmentSets();
             return;
           case "open-index":
             focusOrSpawnPreset("index");

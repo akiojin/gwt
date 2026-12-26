@@ -1,4 +1,5 @@
 import { useModalDialog } from "../hosts/useModalDialog.js";
+import { Sheet } from "./Sheet.jsx";
 
 const labels = { pending: "Queued", running: "Running", done: "Done", failed: "Failed" };
 const risks = { remote_tracking: "remote-tracking", unmerged: "unmerged", protected_base: "protected base (remote kept)" };
@@ -19,11 +20,8 @@ function resultSummary(results) {
   return `success ${counts.success} · partial ${counts.partial} · failed ${counts.failed}`;
 }
 
-function CloseFooter({ onCancel, primary = false }) {
-  return <div className="modal-footer">
-    <button type="button" className={primary ? "wizard-button primary" : "wizard-button"} onClick={onCancel}>Close</button>
-  </div>;
-}
+const Close = ({ onCancel, primary = false }) =>
+  <button type="button" className={primary ? "wizard-button primary" : "wizard-button"} onClick={onCancel}>Close</button>;
 
 function Running({ model, selectedEntries, onCancel }) {
   const current = model.progress?.current;
@@ -33,8 +31,7 @@ function Running({ model, selectedEntries, onCancel }) {
   const copy = current
     ? `Cleaning ${current.index} of ${current.total}: ${current.branch}`
     : items.length ? `Preparing cleanup queue for ${branches}.` : `Running cleanup for ${branches}.`;
-  return <>
-    <h2>Cleaning up branches</h2>
+  return <Sheet title="Cleaning up branches" actions={model.connectionInterrupted && <Close onCancel={onCancel} />}>
     <div className={`branch-cleanup-running${current ? "" : " is-preparing"}`} role="status" aria-live="polite">{copy}</div>
     {current?.message && <div className="branch-cleanup-item-copy">{current.message}</div>}
     {items.length > 0 && <div className="branch-cleanup-progress-list" aria-live="polite">
@@ -47,15 +44,12 @@ function Running({ model, selectedEntries, onCancel }) {
         </div>;
       })}
     </div>}
-    {model.connectionInterrupted && <>
-      <div className="branch-cleanup-connection-status" role="status" aria-live="polite">Reconnecting to cleanup status…</div>
-      <CloseFooter onCancel={onCancel} />
-    </>}
-  </>;
+    {model.connectionInterrupted && <div className="branch-cleanup-connection-status" role="status" aria-live="polite">Reconnecting to cleanup status…</div>}
+  </Sheet>;
 }
 
 function BranchItem({ branch, execution, status, tone, copy, risks }) {
-  return <div className="branch-cleanup-item">
+  return <div className="branch-cleanup-item" data-tone={tone}>
     <div className="branch-cleanup-item-header">
       <div className="branch-cleanup-item-title">{branch}</div>
       <span className={`branch-cleanup-badge ${tone}`}>{status}</span>
@@ -67,16 +61,14 @@ function BranchItem({ branch, execution, status, tone, copy, risks }) {
 }
 
 function Results({ model, onCancel }) {
-  return <>
-    <h2>Cleanup result</h2>
+  return <Sheet title="Cleanup result" actions={<Close primary onCancel={onCancel} />}>
     <div className="branch-cleanup-results-summary">{resultSummary(model.results)}</div>
     <div className="branch-cleanup-list">
       {model.results?.map(({ branch, execution_branch, status, message }) =>
         <BranchItem key={branch} branch={branch} execution={execution_branch} status={status}
           tone={status === "partial" ? "risky" : status === "failed" ? "blocked" : "safe"} copy={message} />)}
     </div>
-    <CloseFooter primary onCancel={onCancel} />
-  </>;
+  </Sheet>;
 }
 
 // What the check before this dialog would leave alone, and why.
@@ -97,14 +89,12 @@ function Confirm({ selectedEntries, model, onCancel, onSubmit,
   const protectedBase = selectedEntries.some(entry => entry.cleanup.risks?.includes("protected_base"));
   const checked = selectedEntries.some(entry => entry.cleanup.merge_target?.kind === "checked");
   if (count === 0) {
-    return <>
-      <h2>Nothing can be cleaned up</h2>
-      <Kept kept={model.kept} />
-      <CloseFooter primary onCancel={onCancel} />
-    </>;
+    return <Sheet title="Nothing can be cleaned up" actions={<Close primary onCancel={onCancel} />}><Kept kept={model.kept} /></Sheet>;
   }
-  return <>
-    <h2>Clean up branches</h2>
+  return <Sheet title="Clean up branches" actions={<>
+    <button type="button" className="wizard-button" onClick={onCancel}>Cancel</button>
+    <button type="button" className="wizard-button primary" onClick={onSubmit}>Run cleanup</button>
+  </>}>
     <div className="branch-cleanup-results-summary">Delete {count} selected branch{count === 1 ? "" : "es"}{checked ? (count === 1 ? " with its worktree" : ", each with its worktree") : ""}.</div>
     {checked && <p className="branch-cleanup-item-copy">The local branch goes, and its worktree with it if it has one. The task's own records are copied first, and each one is checked again before it is deleted.</p>}
     <div className="branch-cleanup-list">
@@ -124,11 +114,7 @@ function Confirm({ selectedEntries, model, onCancel, onSubmit,
         onChange={event => onForceFilesystemDeleteToggle?.(event.target.checked)} />
       <span>Force remove remaining worktree files</span>
     </label>
-    <div className="modal-footer">
-      <button type="button" className="wizard-button" onClick={onCancel}>Cancel</button>
-      <button type="button" className="wizard-button primary" onClick={onSubmit}>Run cleanup</button>
-    </div>
-  </>;
+  </Sheet>;
 }
 
 export function BranchCleanupModal({ modalEl, dialogEl, model, ...props }) {

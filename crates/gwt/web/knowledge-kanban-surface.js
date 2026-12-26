@@ -394,7 +394,7 @@ function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
 const issueRowSecondaryItems = context => issueRowFacts(context).slice(0, ISSUE_ROW_SECONDARY_LIMIT);
 
 function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWindow }) {
-  const workActions = ["continue-work", "resume-work", "cleanup-work"];
+  const workActions = ["continue-work", "cleanup-work"];
   // SPEC #3885 FR-015: stopping the agent is always last and always in the
   // overflow menu, so a live run is never one stray click away from ending.
   if (surfaceWindow) {
@@ -425,18 +425,17 @@ function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWind
           "launch-now",
           "requeue-issue",
           "continue-work",
-          "resume-work",
           "cleanup-work",
         ],
       };
     case "merged":
     case "released":
-      return { order: ["cleanup-work", "resume-work", "continue-work"] };
+      return { order: ["cleanup-work", "continue-work"] };
     case "needs_human":
-      return { order: ["requeue-issue", "continue-work", "resume-work", "cleanup-work"] };
+      return { order: ["requeue-issue", "continue-work", "cleanup-work"] };
     case "launching":
     case "launched":
-      return { order: ["continue-work", "resume-work", "cleanup-work"] };
+      return { order: ["continue-work", "cleanup-work"] };
     default:
       break;
   }
@@ -447,7 +446,7 @@ function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWind
     return {
       order:
         attention?.lane === "closed"
-          ? ["cleanup-work", "resume-work", "continue-work"]
+          ? ["cleanup-work", "continue-work"]
           : workActions,
     };
   }
@@ -481,7 +480,6 @@ function issueRowActionAvailable(action, { entry, work, queue, inlineWindow, sur
     case "move-down":
       return Boolean(queue) && Number.isFinite(queue.index) && queue.index >= 0;
     case "continue-work":
-    case "resume-work":
       return Boolean(work);
     case "cleanup-work":
       return Boolean(work && (work.cleanup_candidate || work.cleanup_blocked_reason));
@@ -817,7 +815,6 @@ export function createKnowledgeKanbanSurface({
   workAttentionFor,
   formatWorkLifecycleLabel,
   continueWork,
-  openWorkspaceResumePicker,
   openWorkspaceCleanup,
   // SPEC #3206 FR-017: surface errors (Issues last_error, Issue window
   // load/search failures) are reported to the notification center as error
@@ -3215,7 +3212,6 @@ export function createKnowledgeKanbanSurface({
         "move-up": Object.freeze({ label: "↑ Move up", aria: "Move up" }),
         "move-down": Object.freeze({ label: "↓ Move down", aria: "Move down" }),
         "continue-work": Object.freeze({ label: "Continue work", aria: "Continue work on" }),
-        "resume-work": Object.freeze({ label: "Resume", aria: "Resume work on" }),
         "cleanup-work": Object.freeze({ label: "Clean Up", aria: "Clean up work for" }),
         "launch-agent": Object.freeze({ label: "Start an agent", aria: "Start an agent for" }),
         "windowize-issue-preview": Object.freeze({
@@ -3291,9 +3287,6 @@ export function createKnowledgeKanbanSurface({
             return;
           case "continue-work":
             continueWork?.(work.id);
-            return;
-          case "resume-work":
-            openWorkspaceResumePicker?.(work.id);
             return;
           case "cleanup-work":
             if (work?.cleanup_candidate) {
