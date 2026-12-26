@@ -368,15 +368,15 @@ body {
 
 .update-modal__btn {
   appearance: none;
-  min-height: 36px;
+  min-height: 30px;
   border: 1px solid var(--color-border-strong);
-  background: var(--color-surface-elevated);
+  background: var(--color-surface);
   color: var(--color-text);
-  padding: 0 var(--space-4);
-  border-radius: var(--radius-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
-  font-weight: 600;
+  font-size: var(--type-caption);
+  font-weight: 500;
   letter-spacing: 0;
   line-height: 1;
   cursor: pointer;
@@ -3263,11 +3263,12 @@ kbd.op-kbd {
 .release-notes-update-action {
   appearance: none;
   font-family: var(--font-body);
-  font-size: var(--type-xs);
-  font-weight: 600;
+  font-size: var(--type-caption);
+  font-weight: 500;
   letter-spacing: var(--tracking-normal);
-  padding: 6px 12px;
-  border-radius: var(--radius-md);
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface-elevated);
   color: var(--color-text);
@@ -3346,22 +3347,6 @@ kbd.op-kbd {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
-}
-.release-notes-downgrade-confirm__cancel,
-.release-notes-downgrade-confirm__confirm {
-  appearance: none;
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  font-weight: 600;
-  padding: 8px 14px;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
-}
-.release-notes-downgrade-confirm__cancel:focus-visible,
-.release-notes-downgrade-confirm__confirm:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
 }
 .release-notes-downgrade-confirm__cancel {
   background: transparent;
@@ -3806,11 +3791,6 @@ kbd.op-kbd {
   height: 6px;
   border-radius: var(--radius-pill);
   background: var(--current-agent, var(--color-text-muted));
-}
-
-.wizard-button.is-compact {
-  padding: 3px 10px;
-  font-size: var(--type-xs);
 }
 
 /* Each Session row is a list element: label + meta on the left, its own

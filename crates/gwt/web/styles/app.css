@@ -256,7 +256,7 @@ body {
 }
 
 .arrange-button {
-  height: 36px;
+  height: 30px;
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
@@ -265,7 +265,7 @@ body {
   font-family: var(--font-body);
   font-size: var(--type-caption);
   letter-spacing: var(--tracking-normal);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -5735,18 +5735,29 @@ summary.profile-group-title:focus-visible {
   gap: 8px;
 }
 
+/* The one button of gwt (mock v4 ".btn"). .arrange-button, .update-modal__btn,
+   .gwt-updates__button and the buttons of .repo-screen take the same measures. */
 .wizard-button {
-  height: 36px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
+  height: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-strong);
-  background: var(--color-surface-elevated);
+  background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-body);
-  font-size: var(--type-xs);
+  font-size: var(--type-caption);
   letter-spacing: var(--tracking-normal);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
+}
+.wizard-button.is-compact {
+  height: 26px;
+  padding: 0 var(--space-2);
+  font-size: var(--type-xs);
+}
+@media (max-width: 860px) {
+  .wizard-button, .update-modal__btn, .gwt-updates__button { min-height: 40px; }
+  .wizard-button.is-compact { min-height: 34px; }
 }
 
 .wizard-button.primary {
@@ -8092,7 +8103,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates__switch[aria-checked="true"]::after { transform: translateX(12px); }
 .gwt-updates__switch:disabled { opacity: 0.45; cursor: default; }
 .gwt-updates__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.gwt-updates__button { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: var(--space-1) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font: inherit; font-weight: 500; cursor: pointer; }
+.gwt-updates__button { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 30px; padding: var(--space-1) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
 .gwt-updates__button:hover:not(:disabled) { background: var(--color-surface-elevated); }
 .gwt-updates__button.is-primary { border-color: var(--color-button-bg); background: var(--color-button-bg); color: var(--color-button-fg); }
 .gwt-updates__button.is-primary:hover:not(:disabled) { border-color: var(--color-button-bg-hover); background: var(--color-button-bg-hover); }
@@ -8235,7 +8246,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen h1 { font: var(--font-section-heading); }
 .repo-screen h2 { font-size: 14px; font-weight: 600; color: var(--color-text-strong); }
 .repo-screen :is(h3, h4) { font-size: 13px; font-weight: 600; color: var(--color-text-strong); }
-.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select { min-height: 28px; max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: 12px; cursor: pointer; }
+.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select { min-height: 30px; max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
 .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file, .repo-screen__primary):hover:enabled { background: var(--color-surface-elevated); }
 :root[data-theme] :is(.repo-screen, .exec-env) select { appearance: none; padding-right: var(--space-8); background: linear-gradient(45deg, transparent 50%, currentColor 50%) calc(100% - 14px) 50% / 5px 5px no-repeat, linear-gradient(135deg, currentColor 50%, transparent 50%) calc(100% - 9px) 50% / 5px 5px no-repeat, var(--color-surface); }
 .repo-screen button:disabled, .repo-screen select:disabled { color: var(--color-text-disabled); cursor: not-allowed; }
