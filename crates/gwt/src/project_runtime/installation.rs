@@ -4197,10 +4197,10 @@ pub(crate) fn prepare_owner_agent_admission(
             let store = crate::execution_environments::load().ok();
             let own = Some(config.agent_id.command());
             let work = prefs.work_to_start(store.as_ref(), number, own);
-            Some((work, prefs.tools_at_limit()))
+            Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))
         });
         // A session without an Issue has no level to record.
-        record_model_rank(config, work.as_ref().map(|(work, _)| work.level));
+        record_model_rank(config, work.as_ref().map(|(work, _, _)| work.level));
         // Only a session that starts work counts: a resumed conversation goes
         // on with its own, and a review judges somebody else's.
         if let Some(number) = worked_issue.filter(|_| {
@@ -4222,10 +4222,13 @@ pub(crate) fn prepare_owner_agent_admission(
             let start = crate::work_results::WorkStart {
                 tool: config.agent_id.command(),
                 model: config.model.as_deref(),
-                kind: work.as_ref().and_then(|(work, _)| work.kind),
-                level: work.as_ref().map(|(work, _)| work.level),
+                kind: work.as_ref().and_then(|(work, _, _)| work.kind),
+                level: work.as_ref().map(|(work, _, _)| work.level),
                 sent_back,
-                limited: work.map(|(_, limited)| limited).unwrap_or_default(),
+                queued_at: work
+                    .as_ref()
+                    .and_then(|(_, _, queued_at)| queued_at.clone()),
+                limited: work.map(|(_, limited, _)| limited).unwrap_or_default(),
             };
             if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
             {
