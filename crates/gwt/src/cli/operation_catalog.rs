@@ -1011,7 +1011,6 @@ mod tests {
             "SetPmExecutionEnvironments",
             "SetPmLaunchProfile",
             "SetProjectEnvironmentDocker",
-            "SetProjectExecutionEnvironments",
             "UpdateExecutionEnvironment",
             "UsePoolAccount",
         ];
