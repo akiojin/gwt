@@ -138,7 +138,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             | IssueCommand::SpecLint { .. }
             | IssueCommand::SpecInspectionComplete { .. }
     ) {
-        return super::issue_spec::run(env, cmd, out);
+        return super::issue_spec::run_with_data(env, cmd, out, data);
     }
     guard_scheduling_authority(env, &cmd)?;
 

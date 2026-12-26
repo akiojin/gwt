@@ -1335,7 +1335,9 @@ You own the backlog for its whole life, not just at creation.
   `scheduler.status` after the next enabled scan. Only use
   `scheduler.requeue` for a hold. An unheld Issue returns `not_held`.
 - `issue.spec.edit` replaces a whole section, so read the section first
-  and write it back in full — appending blindly loses content.
+  and write it back in full — appending blindly loses content. Pass the
+  `data.sha256` of that `issue.spec.section` read as `expected_sha256`; it
+  is refused when the section changed since, so read again and redo it.
 - Keep the backlog honest. Fold duplicates into the surviving Issue and
   close the loser with a pointer, close what the work made obsolete,
   and flag anything you cannot decide instead of leaving it to rot.

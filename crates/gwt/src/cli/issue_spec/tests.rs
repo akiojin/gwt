@@ -92,6 +92,68 @@ fn seed_issue(env: &TestEnv, number: u64, title: &str, spec: &str, tasks: &str, 
         .unwrap();
 }
 
+/// What `issue.spec.section` gives an edit to pass back.
+fn shown_sha256(env: &mut TestEnv, number: u64, section: &str) -> String {
+    let mut data = None;
+    let command = IssueCommand::SpecReadSection {
+        number,
+        section: section.to_string(),
+    };
+    run_with_data(env, command, &mut String::new(), &mut data).expect("section");
+    data.expect("data")["sha256"]
+        .as_str()
+        .expect("sha256")
+        .to_string()
+}
+
+/// managed-hooks-v2 AS-0707j-57 / AS-0707j-59: of two edits made from the same
+/// text only the first is written, and one that names no text is not either.
+#[test]
+fn a_section_edit_never_replaces_text_its_writer_has_not_seen() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut env = TestEnv::new(temp.path().to_path_buf());
+    seed_issue(&env, 7, "SPEC: Demo", "- **FR-001**: one", "", &[]);
+    let edit = |body: &str, expected_sha256: Option<&str>| IssueCommand::SpecEditSectionBody {
+        number: 7,
+        section: "spec".to_string(),
+        body: body.to_string(),
+        expected_sha256: expected_sha256.map(str::to_string),
+    };
+    let seen = shown_sha256(&mut env, 7, "spec");
+    let refused = |env: &mut TestEnv, command| {
+        run(env, command, &mut String::new())
+            .unwrap_err()
+            .to_string()
+    };
+
+    let error = refused(&mut env, edit("from nowhere", None));
+    assert!(error.contains("already has text"), "{error}");
+    assert!(error.contains("issue.spec.section"), "{error}");
+    run(&mut env, edit("from A", Some(&seen)), &mut String::new()).expect("the first edit");
+    let error = refused(&mut env, edit("from B", Some(&seen)));
+    assert!(error.contains("changed since you read it"), "{error}");
+    let mut kept = String::new();
+    let read = IssueCommand::SpecReadSection {
+        number: 7,
+        section: "spec".to_string(),
+    };
+    run(&mut env, read, &mut kept).expect("read");
+    assert_eq!(kept, "from A\n");
+
+    // The reply to the first edit got lost: sending it again changes nothing.
+    run(&mut env, edit("from A", Some(&seen)), &mut String::new()).expect("a repeat");
+    // An empty section holds nothing to lose.
+    let first = IssueCommand::SpecEditSectionBody {
+        number: 7,
+        section: "tasks".to_string(),
+        body: "- [ ] T-001".to_string(),
+        expected_sha256: None,
+    };
+    run(&mut env, first, &mut String::new()).expect("a first text");
+    let current = shown_sha256(&mut env, 7, "spec");
+    run(&mut env, edit("from B", Some(&current)), &mut String::new()).expect("redone");
+}
+
 #[test]
 fn parse_and_render_structured_spec_include_all_sections() {
     let parsed = parse_structured_spec_json(
@@ -310,7 +372,8 @@ fn parse_supports_list_create_pull_repair_and_edit_modes() {
             number,
             section,
             file,
-            replace
+            replace,
+            ..
         })
             if number == 1942
                 && section == "spec"
@@ -614,6 +677,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
                 number: 7,
                 section: "tasks".to_string(),
                 file: "tasks.md".to_string(),
+                expected_sha256: Some(gwt_github::section_sha256("old tasks")),
             },
             &mut out,
         )
@@ -636,6 +700,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
                 section: "spec".to_string(),
                 file: None,
                 replace: false,
+                expected_sha256: None,
             },
             &mut out,
         )
@@ -664,6 +729,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
                 section: "spec".to_string(),
                 file: Some("replace.json".to_string()),
                 replace: true,
+                expected_sha256: Some(shown_sha256(&mut env, 7, "spec")),
             },
             &mut out,
         )
@@ -687,6 +753,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
             section: "tasks".to_string(),
             file: None,
             replace: false,
+            expected_sha256: None,
         },
         &mut out,
     )
@@ -748,6 +815,7 @@ fn issue_8630_spec_edit_is_independent_of_launch_admission() {
             number: 9,
             section: "spec".to_string(),
             body: "# SPEC: Guarded\n\n## 成功基準\n\n- [ ] AC-1: misplaced\n".to_string(),
+            expected_sha256: Some(shown_sha256(&mut env, 9, "spec")),
         },
         &mut out,
     )
@@ -761,6 +829,7 @@ fn issue_8630_spec_edit_is_independent_of_launch_admission() {
                 number: 9,
                 section: "tasks".to_string(),
                 body: "- [ ] T-001: anything".to_string(),
+                expected_sha256: Some(gwt_github::section_sha256("tasks")),
             },
             &mut out,
         )
@@ -776,6 +845,7 @@ fn issue_8630_spec_edit_is_independent_of_launch_admission() {
                 number: 10,
                 section: "spec".to_string(),
                 body: "free text".to_string(),
+                expected_sha256: Some(gwt_github::section_sha256("spec body")),
             },
             &mut out,
         )
@@ -1082,6 +1152,7 @@ fn spec_inspection_complete_blocks_when_the_artifact_moved_under_the_snapshot() 
             number: 4545,
             section: "spec".to_string(),
             body: "- **FR-001**: one, revised\n".to_string(),
+            expected_sha256: Some(gwt_github::section_sha256("- **FR-001**: one\n")),
         },
         &mut out,
     )

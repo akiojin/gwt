@@ -205,6 +205,7 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
     let mut section: Option<String> = None;
     let mut edit_section: Option<String> = None;
     let mut rename_title: Option<String> = None;
+    let mut expected_sha256: Option<String> = None;
     let mut file: Option<String> = None;
     let mut json = false;
     let mut replace = false;
@@ -232,6 +233,13 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
                 }
                 rename_title = Some(args[i].clone());
             }
+            "--expected-sha256" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(CliParseError::MissingFlag("--expected-sha256"));
+                }
+                expected_sha256 = Some(args[i].clone());
+            }
             "--json" => json = true,
             "--replace" => replace = true,
             "-f" | "--file" => {
@@ -258,12 +266,14 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
                 section,
                 file,
                 replace,
+                expected_sha256,
             });
         }
         return Ok(IssueCommand::SpecEditSection {
             number,
             section,
             file: file.ok_or(CliParseError::MissingFlag("-f"))?,
+            expected_sha256,
         });
     }
     if json || replace {
@@ -275,10 +285,20 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
     Ok(IssueCommand::SpecReadAll { number })
 }
 
+#[cfg(test)]
 pub(super) fn run<E: CliEnv>(
     env: &mut E,
     cmd: IssueCommand,
     out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    run_with_data(env, cmd, out, &mut None)
+}
+
+pub(super) fn run_with_data<E: CliEnv>(
+    env: &mut E,
+    cmd: IssueCommand,
+    out: &mut String,
+    data: &mut Option<serde_json::Value>,
 ) -> Result<i32, SpecOpsError> {
     let code = match cmd {
         IssueCommand::SpecReadAll { number } => {
@@ -315,7 +335,12 @@ pub(super) fn run<E: CliEnv>(
                 },
                 cache,
             );
-            let content = ops.read_section(IssueNumber(number), &SectionName(section))?;
+            let content = ops.read_section(IssueNumber(number), &SectionName(section.clone()))?;
+            *data = Some(serde_json::json!({
+                "number": number,
+                "section": section,
+                "sha256": gwt_github::section_sha256(&content),
+            }));
             out.push_str(&format!("{content}\n"));
             0
         }
@@ -323,33 +348,52 @@ pub(super) fn run<E: CliEnv>(
             number,
             section,
             file,
+            expected_sha256,
         } => {
             let content = read_cli_input(env, Some(file.as_str()))?;
-            write_spec_section(env, out, number, section, content)?
+            write_spec_section(
+                env,
+                out,
+                number,
+                section,
+                content,
+                expected_sha256.as_deref(),
+            )?
         }
         IssueCommand::SpecEditSectionBody {
             number,
             section,
             body,
-        } => write_spec_section(env, out, number, section, body)?,
+            expected_sha256,
+        } => write_spec_section(env, out, number, section, body, expected_sha256.as_deref())?,
         IssueCommand::SpecEditSectionJsonBody {
             number,
             section,
             body,
             replace,
+            expected_sha256,
         } => {
             if section != SPEC_SECTION_NAME {
                 return Err(SpecOpsError::from(ApiError::Unexpected(format!(
                     "structured JSON edit only supports section '{SPEC_SECTION_NAME}'"
                 ))));
             }
-            write_structured_spec_section(env, out, number, section, &body, replace)?
+            write_structured_spec_section(
+                env,
+                out,
+                number,
+                section,
+                &body,
+                replace,
+                expected_sha256.as_deref(),
+            )?
         }
         IssueCommand::SpecEditSectionJson {
             number,
             section,
             file,
             replace,
+            expected_sha256,
         } => {
             if section != SPEC_SECTION_NAME {
                 return Err(SpecOpsError::from(ApiError::Unexpected(format!(
@@ -357,7 +401,15 @@ pub(super) fn run<E: CliEnv>(
                 ))));
             }
             let raw = read_cli_input(env, file.as_deref())?;
-            write_structured_spec_section(env, out, number, section, &raw, replace)?
+            write_structured_spec_section(
+                env,
+                out,
+                number,
+                section,
+                &raw,
+                replace,
+                expected_sha256.as_deref(),
+            )?
         }
         IssueCommand::SpecList { state } => {
             let filter = SpecListFilter {
@@ -862,12 +914,39 @@ fn run_spec_inspection_complete<E: CliEnv>(
     }
 }
 
+/// A whole-section write takes the place of what is there now, so it names the
+/// text it was made from. Without that, a change somebody else made in the
+/// meantime would be lost without a trace (managed-hooks-v2 AS-0707j-57, 59).
+fn refuse_unseen_section(
+    number: u64,
+    section: &str,
+    existing: Option<&str>,
+    expected_sha256: Option<&str>,
+    replaces: bool,
+) -> Result<(), SpecOpsError> {
+    let existing = existing.unwrap_or_default();
+    let read = format!(
+        "read it with issue.spec.section {{\"number\":{number},\"section\":\"{section}\"}}, redo your change on that text, and pass its data.sha256 as expected_sha256"
+    );
+    match expected_sha256 {
+        Some(expected) if expected == gwt_github::section_sha256(existing) => Ok(()),
+        Some(_) => Err(SpecOpsError::Validation(format!(
+            "conflict: section '{section}' of issue #{number} changed since you read it, and nothing was written; {read}"
+        ))),
+        None if replaces && !existing.trim().is_empty() => Err(SpecOpsError::Validation(format!(
+            "section '{section}' of issue #{number} already has text that this edit would replace, and nothing was written; {read}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn write_spec_section<E: CliEnv>(
     env: &mut E,
     out: &mut String,
     number: u64,
     section: String,
     content: String,
+    expected_sha256: Option<&str>,
 ) -> Result<i32, SpecOpsError> {
     let cache = Cache::new(env.cache_root());
     let ops = SpecOps::new(
@@ -876,8 +955,19 @@ fn write_spec_section<E: CliEnv>(
         },
         cache,
     );
-    let receipt =
-        ops.write_section(IssueNumber(number), &SectionName(section.clone()), &content)?;
+    let receipt = ops.rewrite_section(
+        IssueNumber(number),
+        &SectionName(section.clone()),
+        |existing, _| {
+            // The same text again, as after a reply that got lost, changes nothing.
+            let replaces = gwt_github::section_sha256(existing.unwrap_or_default())
+                != gwt_github::section_sha256(&content);
+            if replaces {
+                refuse_unseen_section(number, &section, existing, expected_sha256, true)?;
+            }
+            Ok(content)
+        },
+    )?;
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         "issue.spec.edit",
@@ -924,6 +1014,7 @@ fn write_structured_spec_section<E: CliEnv>(
     section: String,
     raw_json: &str,
     replace: bool,
+    expected_sha256: Option<&str>,
 ) -> Result<i32, SpecOpsError> {
     let cache = Cache::new(env.cache_root());
     let ops = SpecOps::new(
@@ -939,6 +1030,8 @@ fn write_structured_spec_section<E: CliEnv>(
         |existing, issue_title| {
             let existing =
                 existing.ok_or_else(|| SpecOpsError::SectionNotFound(section.clone()))?;
+            // Without `replace` only the parts it names change.
+            refuse_unseen_section(number, &section, Some(existing), expected_sha256, replace)?;
             Ok(if replace {
                 let title = extract_document_title(existing)
                     .unwrap_or_else(|| normalize_spec_heading_from_title(issue_title));

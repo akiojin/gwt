@@ -68,12 +68,12 @@ JSON
 
 # Write plan section
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"plan","body":"<plan markdown>"}}
+{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"plan","expected_sha256":"<data.sha256 of issue.spec.section>","body":"<plan markdown>"}}
 JSON
 
 # Write tasks section
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"tasks","body":"<tasks markdown>"}}
+{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"tasks","expected_sha256":"<data.sha256 of issue.spec.section>","body":"<tasks markdown>"}}
 JSON
 
 # List all SPEC Issues

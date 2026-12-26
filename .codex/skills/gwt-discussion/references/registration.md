@@ -28,7 +28,8 @@ manual 経路では必ず以下の 2 段階で実行する:
 
 1. JSON operation `issue.spec.create` で器を作成
 2. JSON operation `issue.spec.edit` で content を投入
-   (`issue.spec.edit` は section マーカーを自動付与する)
+   (`issue.spec.edit` は section マーカーを自動付与する。空でない section を
+   書き換える時は、`issue.spec.section` の `data.sha256` を `expected_sha256` で渡す)
 3. JSON operation `issue.spec.section` で非空を必ず確認
 
 ### コマンド
@@ -60,7 +61,7 @@ JSON
 
 # SPEC セクション更新
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"spec","body":"<full body>"}}
+{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"spec","expected_sha256":"<data.sha256 of issue.spec.section>","body":"<full body>"}}
 JSON
 ```
 

@@ -496,7 +496,8 @@ lines. Merge existing relationships instead of discarding unrelated markers;
 when an agreed classification changes, remove its obsolete marker membership.
 
 Persist plain Issue bodies through `issue.edit`, then read `issue.view` back.
-For a SPEC owner, use `issue.spec.edit` on its `spec` section and read
+For a SPEC owner, use `issue.spec.edit` on its `spec` section, with the
+`data.sha256` of your `issue.spec.section` read as `expected_sha256`, and read
 `issue.spec.section` back, including when that section is stored in comments.
 Preserve the remaining sections and acceptance criteria. Confirm the saved
 marker destination and membership for every changed owner before handoff;

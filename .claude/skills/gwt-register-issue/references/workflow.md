@@ -41,7 +41,9 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
    - check the supplied body against the canonical sections in the
      [SPEC body template](body-template.md)
    - call JSON operation `issue.spec.create`
-   - inject the `spec` body with JSON operation `issue.spec.edit`
+   - inject the `spec` body with JSON operation `issue.spec.edit` (a section
+     that already has text needs `expected_sha256`, the `data.sha256` of its
+     `issue.spec.section` read)
    - perform a roundtrip read with JSON operation `issue.spec.section`
    - return the Issue number and next step
 8. When multiple owners are involved, read `Issue relationship markers` in the
