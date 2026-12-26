@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -139,7 +139,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-036: Completion gates must reject evidence that is handwritten-only, stale, from another session, for another owner, for another HEAD/diff fingerprint, missing bundled-required coverage, or missing required E2E/User Verification result. A non-zero test result remains a recorded failure and may become conditionally non-blocking only through a typed quarantine attribute that binds the exact failed test to a verified existing owner Issue, trusted HEAD-failure evidence, trusted PASS evidence from the recorded merge-base, and a matching durable reference in the PR body or PR comment. The gate must reject unknown, partial, handwritten-only, or implicitly skipped quarantine evidence.
 - FR-037: `pr.create`, `pr.edit`, and `pr.ready` JSON operations must enforce PR Handoff Gate for producing-work Execution sessions. Skill guidance is not sufficient; canonical operations must refuse unsafe handoff themselves.
 - FR-038: Exemptions for non-producing flows such as release/docs/chore must be typed, tested policy profiles with their own evidence requirements. There must be no generic agent-supplied “skip evidence” escape hatch.
-- FR-039: Completion/PR gate rejections caused by missing/stale evidence must feed the #3164 self-improvement capture helper with stable dedupe after repeated violation（#3164 Retirement 後は capture 先の扱いを同 SPEC の置換経路に従う）
+- FR-039: Completion/PR gate rejections caused by missing/stale evidence must feed the #3164 self-improvement capture helper with stable dedupe after repeated violation（#3164 Retirement 後は capture 先の扱いを同 SPEC の置換経路に従う）（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 - FR-040: Autonomous mode may satisfy User Verification Result only through a monitor-signed autonomous gate record bound to reviewed SHA and branch-protection/CI/review evidence. Agent-supplied `skipped(autonomous-mode)` must be rejected
 
 ### Authorized Ownership Transfer and Trusted Evidence Store（FR-041〜FR-047）
@@ -150,7 +150,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-044: Evidence records must be tamper-evident. Completion/PR gates must reject records with invalid hash chain/signature, missing writer identity, mismatched session/owner/HEAD, or direct-file-edit footprints
 - FR-045: The trusted verification writer must be `gwt-verify`, an E2E/managed-hook lifecycle runner, or monitor autonomous control plane. A generic agent-supplied `verification.record` operation must not exist unless it enforces the same trusted writer constraints.
 - FR-046: PR handoff evidence must include the ownership transfer chain when the completing session differs from the launch session
-- FR-047: Rejected tamper/concurrent-owner attempts must feed self-improvement capture and Board-visible diagnostics without exposing secrets or enabling bypass
+- FR-047: Rejected tamper/concurrent-owner attempts must feed self-improvement capture and Board-visible diagnostics without exposing secrets or enabling bypass（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### User Verification Provenance and Matrix Coverage（FR-048〜FR-057）
 
@@ -163,7 +163,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-054: Verification Plan derivation must include changed files/surfaces, owner acceptance scenarios, `tasks`／bundled-required owners, project AGENTS/CLAUDE requirements, runner inventory, and required E2E/user verification classification
 - FR-055: Test/gate/config changes must trigger heightened verification and cannot rely solely on the modified gate's own success result
 - FR-056: Automated E2E evidence and User Verification Record are separate evidence types. Completion gates must require both when the plan says both are needed
-- FR-057: Rejected fake/narrow/inconclusive verification attempts must feed self-improvement capture after repeated violation with stable dedupe and actionable diagnostics
+- FR-057: Rejected fake/narrow/inconclusive verification attempts must feed self-improvement capture after repeated violation with stable dedupe and actionable diagnostics（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Active Execution Artifact Revision Gate（FR-058〜FR-066）
 
@@ -177,7 +177,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-063: Artifact Update Impact defaults to blocking when missing or ambiguous. Only typed `reference-only` / `comment-only-no-scope-change` / `dependent-follow-up` classifications may avoid re-verification, and they must be machine-readable.
 - FR-064: Verification Run Records and User Verification Records must bind to Owner Artifact Snapshot revision in addition to HEAD/diff fingerprint. Evidence for an older owner revision is stale after artifact updates.
 - FR-065: Intake updates that affect active Execution owners must surface Board/diagnostic notification to the owning Execution session and include changed owner, changed section, old revision, new revision, and suggested refresh command.
-- FR-066: Repeated attempts to complete or PR handoff against stale owner artifacts must trigger self-improvement capture with stable dedupe
+- FR-066: Repeated attempts to complete or PR handoff against stale owner artifacts must trigger self-improvement capture with stable dedupe（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Artifact Update Atomicity and Freshness Gate（FR-067〜FR-076）
 
@@ -192,7 +192,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-073: Active Execution stale marking must happen from committed Artifact Write Transaction records, not from best-effort Board posts. Notification failures must be recorded separately and must not clear stale/conflict state.
 - FR-074: Completion and PR gates must fetch or validate fresh remote owner revisions immediately before accepting evidence or mutating GitHub PR state. Cache-only validation is insufficient.
 - FR-075: Low-level Issue/SPEC mutation operations must detect active owner scope and route through the transaction/freshness gate. There must be no raw mutation bypass for `issue.spec.edit`, structured SPEC edit, Issue body/label/comment edits, or future section writers.
-- FR-076: Artifact update conflicts, CAS-unavailable blocks, partial transaction failures, and repeated stale completion attempts must feed self-improvement capture with stable dedupe and Board-visible diagnostics
+- FR-076: Artifact update conflicts, CAS-unavailable blocks, partial transaction failures, and repeated stale completion attempts must feed self-improvement capture with stable dedupe and Board-visible diagnostics（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Runtime Stale Interruption and Legacy Backfill Gate（FR-077〜FR-085）
 
@@ -206,7 +206,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-082: Issue Monitor autonomous mode must pause review/merge/PR-ready/verification dispatch for stale or backfill-required owner state and require refresh/reverification before monitor-signed evidence is accepted.
 - FR-083: Subordinate or resumed sessions linked to the same Primary owner must inherit the Primary Execution Control Record state or perform authorized transfer/adoption before mutating work
 - FR-084: Execution Control Record schema/version incompatibility must be detected by runtime hooks and final gates. Mutating work may be blocked with repair instructions; completion/PR gates must fail closed until migration/backfill succeeds.
-- FR-085: Runtime stale interruption, legacy backfill blocks, bypass attempts, and autonomous stale pauses must feed self-improvement capture after repeated violation with stable dedupe and Board-visible diagnostics.
+- FR-085: Runtime stale interruption, legacy backfill blocks, bypass attempts, and autonomous stale pauses must feed self-improvement capture after repeated violation with stable dedupe and Board-visible diagnostics.（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Repo-Scoped Execution Control Store and Recovery Gate（FR-086〜FR-095）
 
@@ -221,7 +221,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-092: Cross-worktree event fanout must notify active sessions after repo-scoped stale/conflict/transaction state changes, but all gates must also pull the store directly. Notification failure is diagnostic only and cannot clear blocking state.
 - FR-093: Legacy worktree-local execution/evidence files must be migrated or backfilled through typed operations. If migration cannot prove trust/provenance, the session becomes `backfill_required` and must re-run required verification.
 - FR-094: Direct agent writes to repo-scoped execution/evidence store paths must be denied by hook policy where observable and rejected by tamper validation where not observable. Approved gwtd operations/runners are the only writers for trusted records.
-- FR-095: Store health failures, detached-identity attempts, unsafe legacy imports, GC mistakes, repeated fanout failures, and local-state override attempts must feed self-improvement capture with stable dedupe and Board-visible diagnostics.
+- FR-095: Store health failures, detached-identity attempts, unsafe legacy imports, GC mistakes, repeated fanout failures, and local-state override attempts must feed self-improvement capture with stable dedupe and Board-visible diagnostics.（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Remote Owner Freshness Gate（FR-096〜FR-105）
 
@@ -235,7 +235,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-101: Completion and PR gates must never rely solely on freshness token TTL. They always perform immediate fresh remote owner validation or fail closed before accepting evidence or mutating GitHub PR state.
 - FR-102: Freshness validation must cover all bundled-required owners independently. Any owner with stale, expired, unknown, parse-failed, or rate-limited freshness blocks the Primary Execution scope until refresh/reverify or typed scope reclassification.
 - FR-103: Runtime freshness polling must be bounded and UX-aware. Hooks may use local token checks in hot paths; expired tokens should produce a deterministic stale-safe denial/refresh command or a bounded remote check, not unbounded synchronous GitHub work on every tool call.
-- FR-104: Remote freshness failures, rate-limit blocks, offline blocked exits, external update stale pulls, repeated attempts to bypass expired freshness, and cache-TTL misuse must feed self-improvement capture with stable dedupe and Board-visible diagnostics.
+- FR-104: Remote freshness failures, rate-limit blocks, offline blocked exits, external update stale pulls, repeated attempts to bypass expired freshness, and cache-TTL misuse must feed self-improvement capture with stable dedupe and Board-visible diagnostics.（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 - FR-105: E2E/managed lifecycle coverage must include cross-machine/GitHub-UI-style owner update, expired token, offline/network failure, rate-limit block, bundled-required owner freshness, parse failure, runtime stale interruption, refresh/reverify, and final PR fresh validation.
 
 ### PR Lifecycle Evidence and Merge-Readiness Gate（FR-106〜FR-116）
@@ -249,7 +249,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-112: Owner artifact revision and Remote Owner Freshness gates continue after PR creation and Ready transition. Owner or bundled-required owner drift invalidates PR lifecycle readiness and requires refresh/reverification or typed scope reclassification.
 - FR-113: Stale detected after Ready must produce a Visible Merge Blocker where possible: Draft conversion when safe, `DO NOT MERGE` title marker, blocking comment/status/check, and Board diagnostic. Lack of GitHub permissions to mutate PR must be recorded and still blocks local gwt merge/ready/deliver operations.
 - FR-114: PR body evidence metadata is advisory and tamper-checked against the trusted store. Missing, edited, duplicated, or inconsistent metadata cannot satisfy gates and must trigger reconstruction or block.
-- FR-115: Repeated attempts to Ready/merge against PR lifecycle drift, bypass CI/review/base drift, ignore visible blocker failures, or rely on PR body prose as evidence must feed self-improvement capture with stable dedupe.
+- FR-115: Repeated attempts to Ready/merge against PR lifecycle drift, bypass CI/review/base drift, ignore visible blocker failures, or rely on PR body prose as evidence must feed self-improvement capture with stable dedupe.（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 - FR-116: E2E/managed lifecycle coverage must include PR create -> Ready -> new push/force-push -> stale visible blocker -> reverify -> Ready again -> base advance -> CI fail/pending -> review requested-changes -> owner drift -> metadata tamper -> final Ready/merge block/pass matrix.
 
 ### Protected Transport and Mutation Sink Control（FR-117〜FR-126）
@@ -263,7 +263,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-123: Server-side backstop checks must cover branch protection/rulesets, required checks, restricted merge/direct-push rights, token scope, and auditability for autonomous/high-risk flows. If local hooks cannot prove enforcement, final gates fail closed or require human/admin setup
 - FR-124: Mixed-version or missed PreToolUse blocks must be repaired by remote readback. Completion/PR/merge/freshness gates must detect unexpected remote mutation, mark evidence stale/tampered, and refuse to treat it as trusted transport.
 - FR-125: Out-of-band mutation denials and detected remote mutation drift must provide recovery guidance to the canonical JSON operation or gwt transport wrapper, not just a generic block message.
-- FR-126: Repeated out-of-band mutation attempts, script-wrapped bypasses, stale intent reuse, missing server-side backstop, and final-readback detection of untrusted mutation must feed self-improvement capture with stable dedupe and Board-visible diagnostics.
+- FR-126: Repeated out-of-band mutation attempts, script-wrapped bypasses, stale intent reuse, missing server-side backstop, and final-readback detection of untrusted mutation must feed self-improvement capture with stable dedupe and Board-visible diagnostics.（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Gate Decision Records and Gate Doctor（FR-127〜FR-137）
 
@@ -271,7 +271,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-128: PreToolUse, UserPromptSubmit, Stop, completion, verification, PR, transport, owner freshness, store health, and autonomous gates must render actionable messages from the Gate Decision Record. Free-form prose without machine-readable recovery actions is insufficient.
 - FR-129: A Gate Doctor JSON operation or equivalent CLI/surface must aggregate current Gate Decision Records for repo/session/owner/PR and output a Recovery Action Plan. It must integrate with #1935 hook health/doctor surfaces.
 - FR-130: Recovery Action Plans must be typed and executable where possible: `execution.refresh_owner_context`, `gwt-verify --mode full`, `gwt-verify --mode pre-pr`, owner backfill/repair, store repair, user verification request, PR draft/blocker repair, transport intent refresh, or needs-human/blocked reporting
-- FR-131: Repeated identical gate denials without state progress must be coalesced, counted, Board-visible at a useful milestone, and routed to self-improvement capture with stable dedupe
+- FR-131: Repeated identical gate denials without state progress must be coalesced, counted, Board-visible at a useful milestone, and routed to self-improvement capture with stable dedupe（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 - FR-132: Hook hot paths must obey Gate Performance Budget. They may read local trusted state and freshness tokens, but must not perform unbounded remote calls, heavy index repair, large log scans, synchronous GUI fanout, or repeated store migrations. Slow diagnostics move to explicit doctor/refresh paths.
 - FR-133: Gate diagnostics and status fanout must be quiet-by-default. Successful high-frequency checks should not flood logs, Board, or browser events; failed/suspicious states remain observable with enough detail for repair.
 - FR-134: Enforcement modes must be explicit, auditable, and safe. Runtime observe/warn modes may help rollout, but final accepted evidence/completion/Ready/merge/trusted mutation gates for producing work must fail closed when required evidence is absent or stale.（一部置き換え、2026-12-25 に明記：仕様や課題の版、記帳の状態だけを理由に終了や PR を拒む部分は、specs/core/execution-gate-removal.md FR-020・FR-021・FR-026 により廃止済み）
@@ -285,15 +285,15 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-139: `UserPromptSubmit` handling must classify prompts into typed obligations such as `issue_update_required`, `spec_update_required`, `execution_required`, `verification_required`, `pr_required`, `recovery_required`, `status_response`, or `question_answered`. A blanket dirty marker is insufficient by itself
 - FR-140: Successful canonical actions must emit Action Evidence Records. Issue/SPEC operations require readback revision; execution/verification/PR actions require their trusted control-plane records; Board posts and natural-language answers are coordination evidence only.
 - FR-141: Stop and completion gates must reconcile open obligations against Action Evidence Records. Natural-language final answers, PR body prose, Board posts, or handwritten summaries must not settle producing obligations
-- FR-142: Stop handling must perform a bounded assistant commitment scan when a transcript path is available. Promissory Answer patterns create or validate obligations and block when required evidence is missing, stale, failed, or mismatched
+- FR-142: Stop handling must perform a bounded assistant commitment scan when a transcript path is available. Promissory Answer patterns create or validate obligations and block when required evidence is missing, stale, failed, or mismatched（廃止、2026-12-26 に明記：担当の返事の文を読んで約束を探さない。後継は specs/skills/hooks-redesign-gate-triage.md の FR-013。削除せず明記して残す）
 - FR-143: Failed, partial, stale, cross-owner, cross-session, or wrong-revision evidence must not settle obligations. Settlement failures must produce Gate Decision Records and recovery actions
 - FR-144: Non-producing question/status prompts may be closed by typed `status_response` / `question_answered` records only when no producing action is requested or promised. They cannot substitute for Issue/SPEC, execution, verification, PR, or recovery evidence.
 - FR-145: Action Bundles and Intake handoff must carry unresolved producing obligations into the Primary Execution Owner launch context, including bundled-required owner obligations and dependent-follow-up deferrals.
 - FR-146: Execution completion and PR handoff must reject open producing obligations unless they are settled by trusted evidence or explicitly deferred/blocked with machine-readable owner, reason, and next action
 - FR-147: Gate Doctor Recovery Action Plans must create recovery obligations, and `execution.refresh_owner_context`, reverify, store repair, backfill, PR blocker repair, user verification request, and transport intent refresh must emit settlement evidence.
 - FR-148: Transcript-derived obligation detection must obey privacy and performance budgets: bounded latest-turn scan, no full transcript persistence, digest/excerpt-only diagnostics, and no large synchronous log scan in hot paths.
-- FR-149: Repeated answer-only, promissory-without-evidence, stale obligation, failed settlement, or overbroad classifier blocks must feed self-improvement capture with stable dedupe and Board-visible diagnostics
-- FR-150: E2E/managed lifecycle coverage must prove prompt-to-action obligation creation, non-producing answer pass, promissory answer block, successful evidence settlement, failed/partial action non-settlement, cross-lane Action Bundle propagation, Gate Doctor recovery settlement, and final completion/PR rejection for open obligations
+- FR-149: Repeated answer-only, promissory-without-evidence, stale obligation, failed settlement, or overbroad classifier blocks must feed self-improvement capture with stable dedupe and Board-visible diagnostics（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
+- FR-150: E2E/managed lifecycle coverage must prove prompt-to-action obligation creation, non-producing answer pass, promissory answer block, successful evidence settlement, failed/partial action non-settlement, cross-lane Action Bundle propagation, Gate Doctor recovery settlement, and final completion/PR rejection for open obligations（一部廃止、2026-12-26 に明記：返事の文から約束を見つける部分（promissory answer block）は、FR-142 と一緒に無くした。削除せず明記して残す）
 
 ### User Directive Epochs and Phase Delivery Contracts（FR-151〜FR-170）
 
@@ -316,7 +316,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-167: P7A completion claims must be restricted to intake artifact gate runtime behavior, #3164 capture helper, single-primary launch context, and evidence reporting. Mechanical completion/PR enforcement must not be claimed unless P8/P10 slices are included and satisfied
 - FR-168: FR-138..FR-150 typed obligations supersede FR-016 coarse dirty-marker behavior once implemented. Before that, FR-016 must apply only to curation/producing prompts, not pure status/question prompts
 - FR-169: Board/PR/final handoff for large SPEC owners must be inspectable as both human text and JSON, showing packet id, owner revision, section hashes, split refs, omitted oversized content, phase-local coverage, and exact recovery/readback commands
-- FR-170: Repeated oversized write failures, split integrity failures, full-section launch attempts, stale cache readbacks, reviewer-uninspectable handoffs, or phase-slice-less launches must feed self-improvement capture with stable dedupe
+- FR-170: Repeated oversized write failures, split integrity failures, full-section launch attempts, stale cache readbacks, reviewer-uninspectable handoffs, or phase-slice-less launches must feed self-improvement capture with stable dedupe（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Independent Intake Inspection（FR-171〜FR-178）
 
@@ -327,7 +327,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-175: Intake completion must require a Finding Disposition Ledger. Critical findings may close only with accepted artifact updates and readback evidence, or an explicit deferred/blocked owner with user-visible rationale
 - FR-176: Inspection status and unresolved finding summaries must be included in Phase Launch Packets, Action Bundles, Board handoffs, and Gate Doctor output for the affected owner
 - FR-177: Inspection waiver must be typed, audited, time-limited, and user-visible. Waivers cannot create pass evidence for high-risk changes affecting Execution launch, owner routing, PR/verification gates, or user directive obligations.
-- FR-178: Repeated missing inspection, ignored critical finding, answer-only disposition, stale snapshot review, or unjustified waiver must feed self-improvement capture and Stop/completion blocking with stable dedupe
+- FR-178: Repeated missing inspection, ignored critical finding, answer-only disposition, stale snapshot review, or unjustified waiver must feed self-improvement capture and Stop/completion blocking with stable dedupe（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Forced Skip Permission Launch Contract（FR-179〜FR-187）
 
@@ -338,7 +338,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-183: gwt must not expose or accept a skip-less interactive permission mode for linked producing-work Execution sessions. A provider permission prompt after launch is a regression, not an accepted waiting state, and cannot settle verification, completion, PR, Deliver, or merge gates.
 - FR-184: Enabling skip permissions satisfies only provider tool-permission continuity. It must not be treated as permission to bypass Issue/SPEC owner gates, user verification, PR review, CI, transport authorization, or branch protection
 - FR-185: Permission-readiness blocks and prompt-stop detections must surface through Gate Decision Records, Issue Monitor inbox/status, action logs, and Gate Doctor with a recovery plan: select a supported provider, configure custom-agent `skip_permissions_args`, or repair the launch materialization that dropped the forced skip flag.
-- FR-186: Repeated hidden permission-prompt stops, dropped skip flags, unsupported provider launches, or agent claims of completion after a permission prompt stop must feed `issue-spec-workflow` self-improvement capture with stable dedupe
+- FR-186: Repeated hidden permission-prompt stops, dropped skip flags, unsupported provider launches, or agent claims of completion after a permission prompt stop must feed `issue-spec-workflow` self-improvement capture with stable dedupe（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 - FR-187: Phase Launch Packets and #3165 Issue Monitor status must include permission readiness summary so the primary Execution agent and user can see whether the launch is `skip_forced_ready` or blocked before work begins.
 
 ### Artifact Lint and Inspection Evidence（FR-188〜FR-193）
@@ -348,7 +348,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-190: Intake の完了 evidence は GitHub 実体 readback を必須とする。ローカル cache の再読だけでは完了 evidence として不十分とし、特に bypass 経路（手動エスケープ・ユーザー実行スクリプト）で書き込んだ場合は適用後の pull + 検証を省略してはならない。
 - FR-191: managed hook が block を返す際、gwt は block 理由（gate id または block 文言の signature）を query に work-notes memory と open gwt Issue を検索し、上位ヒットの見出し・Issue 番号・回避策要約を deny 出力末尾の「Known workarounds」節として同梱しなければならない。検索は fail-open（index 不在・検索失敗・時間上限超過時は現行文言のまま返す）とし、deny 応答への追加遅延に明示的な上限を設ける。
 - FR-192: deny 出力の recovery 案内は LaneProfile を参照し、当該 lane で実際に実行可能な操作のみを提示しなければならない。intake lane では単一 gwtd JSON envelope による Issue/SPEC 登録・更新、tasks 配下の bookkeeping、ユーザー実行への委譲手順を提示し、owner link を前提とする到達不能な導線を提示してはならない。（lane 廃止後は session 種別ごとの到達可能性として読み替える）
-- FR-193: 同一 signature の block が反復し self-improvement capture（FR-131）が candidate を保持している場合、後続の同一 signature deny 出力には当該 candidate の sanitized summary と occurrence 回数を同梱しなければならない（記録された失敗が次の失敗地点で自動的に再配布される）。
+- FR-193: 同一 signature の block が反復し self-improvement capture（FR-131）が candidate を保持している場合、後続の同一 signature deny 出力には当該 candidate の sanitized summary と occurrence 回数を同梱しなければならない（記録された失敗が次の失敗地点で自動的に再配布される）。（一部置き換え、2026-12-26 に明記：廃止した自己改善の仕組みには送らない。繰り返す断りは、gwt の不具合の報告（specs/core/gwt-feedback-reporting-path.md）と PM への知らせで扱う。削除せず明記して残す）
 
 ### Archived continuation（FR-194〜FR-215）
 
@@ -394,9 +394,9 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-261: canonical `pr.create` は non-Release の `draft:false`（省略 default を含む）を external mutation 前に拒否し、Draft create と review convergence の recovery path を machine-readable envelope に含めなければならない（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
 - FR-262: Release PR exemption は exact `base=main`／`head=develop` の create に限定し、既存 Release PR gate と挙動を変更してはならない
 - FR-263: canonical `pr.ready` は GitHub Reviews API と reviewThreads API の current readback を行い、submitted CodeRabbit review の欠落または unresolved thread の存在を fail-closed で拒否しなければならない。outdated thread も未解決なら blocker とする。
-- FR-264: review preflight の API/parse failure、unknown author、または不完全 record は pass にしてはならない。拒否時は Ready transport と PR obligation settlement を実行しない
+- FR-264: review preflight の API/parse failure、unknown author、または不完全 record は pass にしてはならない。拒否時は Ready transport と PR obligation settlement を実行しない（補足、2026-12-26 に明記：通常の PR を Draft で作る部分の置き換えは FR-261 と同じ。削除せず明記して残す）
 - FR-265: `gwt-manage-pr` の SKILL.md、`references/create-flow.md`、`references/deliver-flow.md` と `gwt-execute` は、通常 PR を常に Draft 作成し、CI/CodeRabbit review/thread 対応後に担当 agent が `pr.ready` を実行する手順へ更新しなければならない。skill 本文は英語を維持する。（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
-- FR-266: canonical coordination guidance の英語版、日本語版、hook reminder/generated guidance の三つの注入 surface は新しい terminal delivery 順序を共有し、materialized Claude/Codex assets と byte/semantic parity を維持しなければならない。
+- FR-266: canonical coordination guidance の英語版、日本語版、hook reminder/generated guidance の三つの注入 surface は新しい terminal delivery 順序を共有し、materialized Claude/Codex assets と byte/semantic parity を維持しなければならない。（補足、2026-12-26 に明記：通常の PR を Draft で作る部分の置き換えは FR-261 と同じ。削除せず明記して残す）
 - FR-267: 回帰テストは non-draft create refusal、Release create pass-through、CodeRabbit missing refusal、unresolved thread refusal、resolved/completed positive path、no-transport/no-settlement negative path、JSON envelope、managed asset parity を固定しなければならない（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
 
 ### Issue #4237 系列
@@ -953,3 +953,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v5 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定 H02 を反映し、FR-H02-1〜FR-H02-3 と AC-H02-1 を追加した（フックの規則は順序に依存しない前提で統一、拒否は最終決定、書き換えの競合だけ後勝ち）。FR-006 の「順序付き gate pipeline」は 1 つのフックの中の処理順であり、フックどうしの順序ではないので変えていない。 既存の文面は変えていない。
 - v6 r1（2026-12-24、#5170）：整形と rustdoc の検査をやめる決定（pr-ci-throughput FR-027）に合わせ、FR-301 と AC-5197-2 から両方を外した。
 - v7 r1（2026-12-25、#8149）：意味変更。Draft での PR の作成を必須とする FR-261・FR-265・FR-267 と、仕様の版の変化で作業を止める FR-058〜FR-105・FR-134 に、後の決まりによる置き換えを明記した。FR-4237-003 に Draft の範囲の補足を付けた。文面は変えていない。
+- v8 r1（2026-12-26、#8149）：意味変更。廃止した自己改善の仕組みへ送る文と、返事の文を読む検査に、置き換えと廃止を明記した。文面は変えていない。
