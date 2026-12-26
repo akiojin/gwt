@@ -157,7 +157,7 @@ body {
   font-family: var(--font-display);
   font-weight: 600;
   letter-spacing: var(--tracking-normal);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   color: var(--color-display-fg);
 }
 
@@ -201,7 +201,7 @@ body {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   letter-spacing: var(--tracking-normal);
   color: var(--color-accent);
   cursor: pointer;
@@ -295,7 +295,7 @@ body {
 
 .modal-shell.update-modal__panel {
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   line-height: 1.5;
 }
 
@@ -309,7 +309,7 @@ body {
 .update-modal__hint {
   margin: 0 0 var(--space-4);
   color: var(--color-text-muted);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   line-height: 1.5;
 }
 
@@ -341,7 +341,7 @@ body {
   grid-template-columns: max-content 1fr;
   gap: 6px 12px;
   margin: 0 0 var(--space-4);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
 }
 
 .update-modal__details dt {
@@ -423,7 +423,7 @@ body {
   color: var(--color-link);
   cursor: pointer;
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   font-weight: 600;
   letter-spacing: 0;
   line-height: 1.4;
@@ -460,7 +460,7 @@ body {
   background: transparent;
   color: var(--color-text);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   text-align: left;
   cursor: pointer;
 }
@@ -938,7 +938,7 @@ body {
   padding: var(--space-4) max(var(--space-6), calc((100% - 860px) / 2));
   overflow: hidden auto;
   color: var(--color-text);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
 }
 
 .needs-you > * { flex: none; }
@@ -1067,7 +1067,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   flex-direction: column;
   gap: var(--space-4);
   color: var(--color-text);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
 }
 
 .tasks-page > .knowledge-list { padding-top: 0; }
@@ -2548,7 +2548,7 @@ button.op-status-strip__cell {
   max-height: calc(100vh - 16px);
   overflow: auto;
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   line-height: 1.4;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -3094,7 +3094,7 @@ button.op-runtime-health-detail__process {
   align-items: baseline;
   gap: var(--space-3);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
 }
 
 .op-hotkey-card__keys {
@@ -3377,7 +3377,7 @@ kbd.op-kbd {
 .release-notes-downgrade-confirm__body {
   margin: 0 0 16px;
   color: var(--color-text-muted);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   line-height: 1.5;
 }
 .release-notes-downgrade-confirm__actions {
@@ -4884,7 +4884,7 @@ button.workspace-board-ref:focus-visible {
 .knowledge-markdown-body {
   min-width: 0;
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   line-height: 1.55;
   color: var(--color-text);
   overflow-wrap: anywhere;
@@ -5142,7 +5142,7 @@ button.workspace-board-ref:focus-visible {
   background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
     linear-gradient(135deg, currentColor 50%, transparent 50%);
@@ -5195,7 +5195,7 @@ button.workspace-board-ref:focus-visible {
   max-width: none;
   margin-inline: 0;
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
 }
 
 :root[data-theme] .settings-issues-description {
@@ -5273,7 +5273,7 @@ button.workspace-board-ref:focus-visible {
   background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
 }
 
 :root[data-theme] .settings-input:focus-visible {
@@ -5288,7 +5288,7 @@ button.workspace-board-ref:focus-visible {
   gap: var(--space-2);
   color: var(--color-text);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   font-weight: 600;
   cursor: pointer;
 }
@@ -5774,7 +5774,7 @@ button.workspace-board-ref:focus-visible {
   border: none;
   background: transparent;
   color: var(--color-text-muted);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   line-height: 1;
   cursor: pointer;
 }
@@ -5853,7 +5853,7 @@ button.workspace-board-ref:focus-visible {
   background: var(--color-surface-elevated);
   color: var(--color-text);
   border-bottom: 1px solid var(--color-border-strong);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   overflow-wrap: anywhere;
 }
 .workspace-state-notice > div { flex: 1; min-width: 0; }
@@ -5901,7 +5901,7 @@ button.workspace-board-ref:focus-visible {
 .task-card { padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 
 /* Issue 7643 (SPEC 7007 T-025): Themes screen. */
-.project-themes { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-sm); }
+.project-themes { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-base); }
 .project-themes :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .project-themes button { max-width: 100%; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; cursor: pointer; }
 .project-themes button:hover { background: var(--color-surface-elevated); }
@@ -5998,7 +5998,7 @@ button.workspace-board-ref:focus-visible {
 }
 
 /* Issue 7648 (SPEC 7007 T-030): Execution environments screen. */
-.exec-env { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-sm); }
+.exec-env { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-base); }
 .exec-env :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .exec-env button { max-width: 100%; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; cursor: pointer; }
 .exec-env button:hover { background: var(--color-surface-elevated); }
@@ -6036,7 +6036,7 @@ button.workspace-board-ref:focus-visible {
 .exec-env__provider { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: var(--space-2); row-gap: var(--space-1); min-width: 0; padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 .exec-env__provider-label { flex-shrink: 0; font-family: var(--font-body); font-size: var(--type-xs); color: var(--color-text-muted); }
 .exec-env__provider-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.exec-env__provider-usage { grid-column: 2; font-variant-numeric: tabular-nums; font-size: var(--type-sm); }
+.exec-env__provider-usage { grid-column: 2; font-variant-numeric: tabular-nums; font-size: var(--type-base); }
 .exec-env__provider[data-severity="warning"] .exec-env__provider-usage { color: var(--color-state-needs-input); }
 .exec-env__provider[data-severity="danger"] .exec-env__provider-usage { color: var(--color-state-blocked); }
 .exec-env__provider[data-na] .exec-env__provider-usage { color: var(--color-text-muted); cursor: help; }
@@ -6077,6 +6077,6 @@ button.workspace-board-ref:focus-visible {
 .exec-env__login-terminal { overflow: auto; padding: var(--space-2); background: var(--color-surface); }
 .project-environments__docker { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2); }
 .project-environments__docker .settings-field { flex: 1 1 16rem; }
-:root[data-theme] [data-settings-environments] .settings-section { max-width: none; margin-block: var(--space-3); margin-inline: 0; font-family: var(--font-body); font-size: var(--type-sm); }
+:root[data-theme] [data-settings-environments] .settings-section { max-width: none; margin-block: var(--space-3); margin-inline: 0; font-family: var(--font-body); font-size: var(--type-base); }
 :root[data-theme] .project-environments button:disabled { color: var(--color-text-muted); border-color: var(--color-border); background: transparent; cursor: not-allowed; }
 .exec-env .settings-toggle { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }

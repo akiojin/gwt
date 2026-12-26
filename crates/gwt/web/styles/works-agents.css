@@ -10,7 +10,7 @@
   color: var(--color-text);
   background: var(--color-canvas);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   container-type: inline-size;
 }
 .agents-surface [hidden],

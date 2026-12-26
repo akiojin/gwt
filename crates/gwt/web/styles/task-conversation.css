@@ -9,7 +9,7 @@
   color: var(--color-text);
   background: var(--color-canvas);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   container-type: inline-size;
 }
 .task-talk p,
@@ -85,7 +85,7 @@
 .task-talk__checks { margin: var(--space-1) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
 :is(.task-talk__stalled, .task-talk__paused) { flex: none; margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); color: var(--color-state-blocked); overflow-wrap: anywhere; }
 .task-talk__paused { color: var(--color-text); }
-.task-talk__progress { display: grid; flex: none; gap: var(--space-0-5); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
+.task-talk__progress { display: grid; flex: none; gap: var(--space-0-5); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-base); }
 .task-talk__progress > div { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: var(--space-2); }
 .task-talk__progress dt { color: var(--color-text-muted); }
 /* Two lines each at most: the conversation has the rest. */
