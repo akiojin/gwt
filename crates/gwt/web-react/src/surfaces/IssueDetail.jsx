@@ -38,7 +38,8 @@ function ActionBand({ view, onRun }) {
 }
 
 function Facts({ facts }) {
-  return <dl>{facts.map(([term, text]) => [<dt key={`${term}:term`}>{term}</dt>, <dd key={`${term}:text`}>{text}</dd>])}</dl>;
+  return <dl>{facts.map(([term, text, pages = []]) => [<dt key={`${term}:term`}>{term}</dt>, <dd key={`${term}:text`}>{text}
+    {pages.map(page => <span key={page.name} className="issue-check-result"><ExternalLink href={page.url}>{`See the result of ${page.name}`}</ExternalLink></span>)}</dd>])}</dl>;
 }
 
 function Tiers({ tiers, actions }) {
@@ -202,6 +203,16 @@ function PullRequest({ view }) {
   </section>;
 }
 
+// One agent does this task and the others in one piece of work.
+function Together({ view, actions }) {
+  return <section className="knowledge-section issue-together" aria-label={`Tasks done together with #${view.number}`}>
+    <div className="knowledge-section-title">Works together with</div>
+    <p>{view.together.map(other => <CompactButton key={other} action="open-together" onClick={() => actions.openIssue(other)}>{`#${other}`}</CompactButton>)}</p>
+    <p>One agent does these tasks in one piece of work. The Project Manager put them together, and can separate them.</p>
+    <CompactButton action="ask-to-separate" onClick={() => actions.askToSeparate(view.together)}>Ask the PM to separate them</CompactButton>
+  </section>;
+}
+
 function Operation({ id, title, status, children }) {
   return <div className="issue-detail-operation" data-operation={id}>
     <div className="issue-detail-operation-copy">
@@ -352,6 +363,7 @@ function Body({ view, actions }) {
     {view.closed && <p className="issue-closed-note">This issue is closed. It is shown because you opened it.</p>}
     {view.agents.length > 0 && <Agents view={view} actions={actions} />}
     {view.pullRequest && <PullRequest view={view} />}
+    {view.together.length > 0 && <Together view={view} actions={actions} />}
     <Operations view={view} actions={actions} onPastSessions={() => goToSection(related.current)} />
     {view.loading && <div className="knowledge-detail-empty">Loading detail</div>}
     {view.theme && <ThemeProgress theme={view.theme} actions={actions} />}
