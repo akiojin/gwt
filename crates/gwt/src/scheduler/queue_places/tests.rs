@@ -139,10 +139,7 @@ fn a_push_leaves_out_what_another_machine_has_unless_the_person_takes_it() {
 
     let left_out = held(&client, &[1, 2], LAPTOP, false, at(1));
     assert_eq!(left_out.len(), 1);
-    assert_eq!(
-        left_out[0].sentence(),
-        "This issue is in the queue of desk."
-    );
+    assert_eq!(left_out[0].sentence(), "Issue #1 is in the queue of desk.");
     // The queue of this machine never holds itself back.
     assert!(held(&client, &[1], "desk:akio:77", false, at(1)).is_empty());
     // GitHub does not know #9: the person goes on.
@@ -198,7 +195,7 @@ fn a_queued_issue_says_that_another_machine_has_it() {
     assert_eq!(status.other_terminal_queue_count, 2);
     assert_eq!(
         status.queued_elsewhere[1].sentence(),
-        "desk is working on this issue."
+        "desk is working on Issue #2."
     );
 
     let waits = |now| {
@@ -209,7 +206,7 @@ fn a_queued_issue_says_that_another_machine_has_it() {
             .collect::<Vec<_>>()
     };
     let wait = &waits("2026-12-26T02:00:00Z")[0];
-    assert_eq!(wait.message, "This issue is in the queue of desk.");
+    assert_eq!(wait.message, "Issue #1 is in the queue of desk.");
     assert_eq!(wait.until.as_deref(), Some("2026-12-26T07:00:00Z"));
     assert!(waits("2026-12-26T08:00:00Z").is_empty());
 }
