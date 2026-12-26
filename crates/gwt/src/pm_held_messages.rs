@@ -23,7 +23,7 @@ pub(crate) fn issue_state(project_root: &Path, issue: u64) -> Option<IssueState>
 /// so does the hand-over.
 pub(crate) fn drop_ended(project_root: &Path) {
     let dropped = messages::drop_held_pm_messages(
-        &crate::cli::pm::message_receipts_path(project_root),
+        &crate::cli::message_receipts_path(project_root),
         |issue| issue_state(project_root, issue) == Some(IssueState::Closed),
         UtcTimestamp::now(),
     );
@@ -37,7 +37,7 @@ pub(crate) fn drop_ended(project_root: &Path) {
 /// it: ask only where the text will be shown.
 pub(crate) fn hand_over(worktree_root: &Path) -> Option<String> {
     let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
-    let receipts = crate::cli::pm::message_receipts_path(worktree_root);
+    let receipts = crate::cli::message_receipts_path(worktree_root);
     // Nearly every hook finds nothing kept: it reads one folder.
     let kept = messages::issues_with_held_pm_messages(&receipts).unwrap_or_default();
     if kept.is_empty() {

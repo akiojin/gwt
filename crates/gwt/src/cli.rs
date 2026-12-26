@@ -61,7 +61,7 @@ pub(crate) mod perf;
 pub mod permission_readiness;
 mod plan;
 mod pm;
-pub(crate) use pm::caller_is_registered_pm;
+pub(crate) use pm::{caller_is_registered_pm, message_receipts_path};
 pub mod pm_authorization;
 pub mod pm_overall;
 mod pr;

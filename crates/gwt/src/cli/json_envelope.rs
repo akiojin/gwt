@@ -2505,14 +2505,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                             .into(),
                     ));
                 }
-                return Ok(CliCommand::Pane(PaneCommand::PmSendToIssue {
+                CliCommand::Pane(PaneCommand::PmSendToIssue {
                     issue,
                     text: required_string(params, "text")?,
                     operation_id,
                     reply_timeout_secs: message_reply_timeout(params)?,
                     replaces,
-                }));
-            }
+                })
+            } else {
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: optional_string(params, "project_root")?,
                 id: required_string(params, "id")?,
@@ -2521,6 +2521,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 reply_timeout_secs: message_reply_timeout(params)?,
                 replaces,
             })
+            }
         }
         "pm.message.read" => {
             reject_unknown_params(params, &["operation_id", "state", "limit"], "pm.message.read")?;

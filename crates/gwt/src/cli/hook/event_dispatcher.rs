@@ -1938,7 +1938,7 @@ mod tests {
         let _forward = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
         let session = bound_issue_session(&worktree, 9163);
         let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
-        let receipts = crate::cli::pm::message_receipts_path(&worktree);
+        let receipts = crate::cli::message_receipts_path(&worktree);
         let now = gwt_core::timestamp::UtcTimestamp::from_unix_seconds(1_800_000_000).unwrap();
         let keep = |issue, id: &str, text: &str| {
             let request = PmMessageRequest {
