@@ -1010,7 +1010,7 @@ jobs:
       # Issue #6476: pair, reconnect and type from a phone, against a stand-in GitHub.
       - name: Run phone connection end-to-end contracts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/ci-windows-tests.mjs run-runtime gwt test runtime_tests mobile_link_test:: -- --test-threads=1
+        run: 'node scripts/ci-windows-tests.mjs run-runtime gwt test runtime_tests mobile_link_test:: -- --test-threads=1'
         timeout-minutes: 10
       - name: Run GUI dispatch stall diagnostic regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

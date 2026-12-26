@@ -36,4 +36,4 @@ jobs:
         run: cargo test -p gwt --lib -- mobile_ closing_a_client_revokes --nocapture
       - name: Phone and PC end to end
         if: ${{ !cancelled() }}
-        run: cargo test -p gwt --test runtime_tests -- mobile_link_test:: --test-threads=1 --nocapture
+        run: 'cargo test -p gwt --test runtime_tests -- mobile_link_test:: --test-threads=1 --nocapture'
