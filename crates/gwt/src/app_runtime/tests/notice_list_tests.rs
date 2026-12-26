@@ -105,3 +105,34 @@ fn what_happens_while_no_page_is_open_is_told_to_the_next_one() {
     };
     assert_eq!(notices.len(), 4);
 }
+
+/// board-remote-discussion-sync FR-038.
+#[test]
+fn the_end_of_the_older_board_copy_is_told_in_its_project_once() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let key = runtime.project_key_for_tab("a").unwrap().clone();
+    let root = runtime.project_context("a").unwrap().project_root;
+    let work = gwt_core::paths::gwt_repo_local_work_dir(&root);
+    let copied = gwt_core::coordination::coordination_dir(&root);
+    for dir in [&work, &copied] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(
+        work.join("board.toml"),
+        "[github_discussion]\nowner = \"octo\"\nrepo = \"app\"\n",
+    )
+    .unwrap();
+    std::fs::write(copied.join("discussion-topics-sync.json"), "{}").unwrap();
+    let clients = crate::ClientHub::default();
+    let sent = lists(&runtime.collect_project_notifications(&clients).0);
+    let told = &sent[0]["notices"][0];
+    assert_eq!(told["project_key"], key.to_string());
+    assert_eq!(told["category"], "info");
+    assert!(told["message"].as_str().unwrap().contains("octo/app"));
+    for _ in 0..2 {
+        runtime.board_copies_looked_at.clear();
+        assert!(lists(&runtime.collect_project_notifications(&clients).0).is_empty());
+    }
+}

@@ -1013,10 +1013,16 @@ pub(crate) fn resize_shared_roster(
 
 /// Have as many places as may work at once, in every project (work-slots
 /// FR-004 and FR-027), and take back the ones that are too many and never held
-/// work. Nothing is written while the number is right.
-pub fn ensure_places(count: usize) -> io::Result<()> {
-    let count = count.min(MAX_AGENT_ROSTER_SIZE);
-    let registered = crate::agent_registry::SessionMemberSnapshot::load()?
+/// work. A conversation that waits to be restored keeps its place without
+/// working (FR-011), so there is one more for each of them. Nothing is written
+/// while the number is right. `false` means that there is no project yet whose
+/// list can hold the places, so it has to be asked again.
+pub fn ensure_places(count: usize) -> io::Result<bool> {
+    let snapshot = crate::agent_registry::SessionMemberSnapshot::load()?;
+    let count = count
+        .saturating_add(snapshot.most_waiting_seats())
+        .min(MAX_AGENT_ROSTER_SIZE);
+    let registered = snapshot
         .members()
         .iter()
         .filter(|member| !member.holds_pm_role() && member.only_projects.is_empty())
@@ -1024,10 +1030,10 @@ pub fn ensure_places(count: usize) -> io::Result<()> {
     // Without a registry every project still has its own list, and nobody to
     // share the places with.
     if registered == 0 || registered == count {
-        return Ok(());
+        return Ok(registered == count);
     }
     if registered > count {
-        return crate::agent_registry::remove_unused_places(count).map(|_| ());
+        return crate::agent_registry::remove_unused_places(count).map(|_| true);
     }
     for entry in std::fs::read_dir(gwt_core::paths::gwt_projects_dir())? {
         let path = entry?.path().join("project-state/issue-monitor.json");
@@ -1053,10 +1059,10 @@ pub fn ensure_places(count: usize) -> io::Result<()> {
                 }
                 Ok(())
             })
-            .map(|_| ());
+            .map(|_| true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignment) -> bool {

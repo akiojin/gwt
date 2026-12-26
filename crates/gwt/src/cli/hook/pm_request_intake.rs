@@ -477,6 +477,83 @@ mod tests {
         });
     }
 
+    /// AC-3: what the decision queue sends to the PM's window is no request of
+    /// a person, and an answer it already keeps is no second one.
+    #[test]
+    fn messages_of_the_decision_queue_add_nothing() {
+        use gwt_core::decision_queue::{self as queue, AnsweredBy, GonePremise, Waiter};
+        with_home(|home| {
+            let project = Project::new(home, "repo");
+            project.register("pm-a", gwt_agent::AgentId::ClaudeCode);
+            let asked = |target: &str| {
+                let registration = queue::Registration {
+                    kind: Some("product".into()),
+                    target: Some(target.into()),
+                    question: Some(format!("{target}を残しますか?\n今は使われていません。")),
+                    materials: Some("記録".into()),
+                    options: vec!["残す".into(), "外す".into()],
+                    option_effects: vec!["今のまま".into(), "無くなる".into()],
+                    recommendation: Some("外す".into()),
+                    reason: Some("使われていない".into()),
+                    against: Some("無し。使う所を探した".into()),
+                    unknowns: Some("無し".into()),
+                    session_id: Some("pm-a".into()),
+                    from_pm: true,
+                    ..Default::default()
+                };
+                queue::register(&project.repo, &registration)
+                    .unwrap()
+                    .item
+                    .id
+            };
+            let told = |id: &str| {
+                queue::pending_deliveries(&project.repo)
+                    .unwrap()
+                    .into_iter()
+                    .find(|told| told.decision_id == id && told.waiter == Waiter::Pm)
+                    .unwrap()
+                    .message
+            };
+            let gone = asked("古い表");
+            let why = ("12月24日", "時期が過ぎた");
+            queue::withdraw(
+                &project.repo,
+                &gone,
+                GonePremise::Expired,
+                why.0,
+                why.1,
+                AnsweredBy::Cli,
+            )
+            .unwrap();
+            let kept = asked("新しい表");
+            queue::answer(&project.repo, &kept, "1. 残す", AnsweredBy::User).unwrap();
+            let answered = told(&kept);
+            let mut turns = Vec::new();
+            for text in [told(&gone), answered] {
+                let output = project.hook("pm-a", "UserPromptSubmit", &text);
+                assert!(!output.contains("Unprocessed inputs"), "{output}");
+                turns.push((format!("m{}", turns.len()), text));
+                let recorded: Vec<_> = turns
+                    .iter()
+                    .map(|(id, text)| (id.as_str(), text.as_str()))
+                    .collect();
+                project.recorded("pm-a", &recorded);
+                let output = project.hook("pm-a", "Stop", "");
+                assert!(!output.contains("Q&A report"), "{output}");
+                assert!(!output.contains("theme decision"), "{output}");
+                assert_eq!(project.unprocessed(), 0);
+                assert!(project.state().is_none());
+            }
+
+            // A person who adds words to a notice is still heard.
+            let more = format!("{}\nこの表はやはり残して", turns[0].1);
+            project.hook("pm-a", "UserPromptSubmit", &more);
+            project.recorded("pm-a", &[("m9", &more)]);
+            project.hook("pm-a", "Stop", "");
+            assert_eq!(project.pending(), [more]);
+        });
+    }
+
     /// AC-4, AC-5: a failed save keeps the input, says how many wait and is
     /// repaired by the next attempt without a second request.
     #[test]

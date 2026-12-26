@@ -2,8 +2,8 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 9
-revision: 2
+version: 10
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -169,7 +169,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 
 > 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
 
-> 今の形（2026-12-26 に明記）：自動で進めているタスクの受け入れ基準を、見回りが読んだ課題の本文と、始めた時の基準とで比べる。違いは番号（足した、書き換えた、外した）と時刻で記録し、担当には次の操作の時に 1 度、PM には手が空いた時に 1 度知らせ、`scheduler.status` の行に `criteria_change` として出す。作業は止めず、課題を余分に読まない。取り込みの関門は、今までどおり始めた時の基準と比べる。
+> 今の形（2026-12-26 に明記）：自動で進めているタスクの受け入れ基準を、見回りが読んだ課題の本文と、始めた時の基準とで比べる。違いは番号（足した、書き換えた、外した）と時刻で記録し、担当には次の操作の時に 1 度、PM には手が空いた時に 1 度知らせ、`scheduler.status` の行に `criteria_change` として出す。`criteria_change` には、担当へ渡した時刻（`told_at`）と、今の担当が新しい基準の載った課題を `issue.view` で読んだ時刻（`read_at`）も出す（#9153）。別のセッション、前の担当、古い写しを読んだ時は「読んだ」にしない。次の変更は、どちらも無い所から始まる。時刻は課題ごとの小さいファイルに残し、書けなくても、担当の書き込みと終了を止めない。作業は止めず、課題を余分に読まない。取り込みの関門は、今までどおり始めた時の基準と比べる。基準の写しを新しくするのは、作業を始めた時と、関門が差を見つけて担当に返した時だけとする。読んだことは写しを変えない。変わった基準での審査は、返した時に新しくした写しで行う。
 
 - FR-058: Execution Control Record must store Owner Artifact Snapshots for the Primary owner and all bundled-required owners at launch and after each accepted refresh
 - FR-059: `issue.spec.edit`, Issue/SPEC update operations, and issue cache refresh/pull must produce or expose Artifact Revisions that include updated_at, section/body hashes, labels, acceptance digest, and tasks digest where available.
@@ -969,3 +969,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v8 r1（2026-12-26、#8149）：意味変更。廃止した自己改善の仕組みへ送る文と、返事の文を読む検査に、置き換えと廃止を明記した。文面は変えていない。
 - v9 r1（2026-12-26、#8149）：意味変更。`git push` の決まりを、送り先だけで決まる形に定めた（FR-122a・AC-122-1）。確認の失敗と、文だけで決まる拒否の関係を定めた（FR-122b・AC-122-2）。
 - v9 r2（2026-12-26、#8149）：FR-153 の今の形に、止めておく、範囲を変える、どれにも取れる言葉の扱いを書いた（FR-152 の残り）。
+- v10 r1（2026-12-26、#9153）：意味変更。変わった基準を担当へ渡した時刻と、担当が読んだ時刻を分けて出すこと、写しを新しくする時を、FR-058〜FR-066 の「今の形」に書いた。

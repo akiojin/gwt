@@ -4189,6 +4189,7 @@ fn a_seat_without_work_gives_back_its_process_and_keeps_the_rest() {
                         "not_terminal",
                     ),
                 without_work: true,
+                issue_stopped: None,
             },
         ]
     };
