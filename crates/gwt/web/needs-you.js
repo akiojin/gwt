@@ -24,6 +24,16 @@ const facts = rows => rows.filter(([, value]) => value).map(([label, value]) => 
 const recommendation = item => item.recommendation
   && [item.recommendation, item.reason].filter(Boolean).join(". ");
 
+// What was said before the user took it back, so it is not asked out of nowhere.
+function earlierFact({ earlier = [] }) {
+  const end = earlier.at(-1);
+  if (!end) return null;
+  return end.answer ? ["Answer you took back", said(end.answer)] : ["The PM had taken it back", end.withdrawal?.reason];
+}
+
+// An option was sent with its number in front; the number means nothing here.
+const said = answer => answer.text.replace(/^\d+\. /, "");
+
 export function cardOf({ id, issue, item, project, projectKey, status, error }) {
   const changed = item.target.startsWith("pm-operation:");
   const happened = item.result && item.result !== item.question ? item.result : null;
@@ -34,6 +44,7 @@ export function cardOf({ id, issue, item, project, projectKey, status, error }) 
     changed,
     options: (item.options || []).map((option, index) => optionOf(option, index, item)),
     facts: facts([
+      ...[earlierFact(item)].filter(Boolean),
       ["What happened", happened === lead ? null : happened],
       ["Recommended", recommendation(item)],
       ["Impact", item.impact],
@@ -43,28 +54,34 @@ export function cardOf({ id, issue, item, project, projectKey, status, error }) 
 }
 
 function answeredRow(entry) {
-  // An option was sent with its number in front; the number means nothing here.
-  const text = entry.answer.text.replace(/^\d+\. /, "");
   return { id: entry.id, issue: entry.issue ?? null, question: entry.question, at: entry.answer.answered_at,
-    answer: `${entry.answer.by === "pm" ? "The PM answered" : "Answer"}: ${text}` };
+    answer: `${entry.answer.by === "pm" ? "The PM answered" : "Answer"}: ${said(entry.answer)}`,
+    canReopen: Boolean(entry.can_take_back) };
 }
 
 function takenBackRow(item) {
   const { gone, subject, reason, withdrawn_at: at } = item.withdrawal;
-  return { id: item.id, issue: item.issue ?? null, question: item.question, reason, at, facts: facts([
+  return { id: item.id, issue: item.issue ?? null, question: item.question, reason, at,
+    // A newer question took its place, or it asked for one exact step.
+    canReopen: gone !== "replaced" && item.confirms == null, facts: facts([
     ["No longer true", GONE[gone]?.(subject) ?? subject],
     ["What was asked", item.materials === item.question ? null : item.materials],
     ["Options", item.options?.join(" / ")],
   ]) };
 }
 
-// `topics` are the waiting decisions, `projects` the ones they come from.
-export function needsYouView(topics, projects) {
+// `topics` are the waiting decisions, `projects` the ones they come from, and
+// `progress` says what became of putting an ended question back.
+export function needsYouView(topics, projects, progress = {}) {
   const cards = topics.map(cardOf);
+  const row = project => entry => {
+    const topic = `${project.key}:${entry.id}`;
+    return { ...entry, projectKey: project.key, status: progress.status?.[topic] || "", error: progress.errors?.[topic] || "" };
+  };
   return {
     waiting: cards.filter(card => !card.changed),
     changed: cards.filter(card => card.changed),
-    answered: projects.flatMap(project => project.answered.map(entry => ({ ...answeredRow(entry), projectKey: project.key }))),
-    takenBack: projects.flatMap(project => project.withdrawn.map(entry => ({ ...takenBackRow(entry), projectKey: project.key }))),
+    answered: projects.flatMap(project => project.answered.map(answeredRow).map(row(project))),
+    takenBack: projects.flatMap(project => project.withdrawn.map(takenBackRow).map(row(project))),
   };
 }

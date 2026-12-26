@@ -2178,7 +2178,6 @@ fn sample_runtime_with_events(
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
         overall_pm: Default::default(),
-        known_themes: Default::default(),
         decision_answer_sequence: 0,
         waiting_decisions: Default::default(),
         scheduler_review_dispatch_windows: HashSet::new(),
