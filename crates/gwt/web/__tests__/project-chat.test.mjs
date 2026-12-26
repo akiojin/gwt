@@ -330,6 +330,18 @@ test("a message of a conversation the PM left is read from its own Session", asy
   assert.match(chatHost.querySelector("[role=alert]").textContent, /can no longer be opened/);
 });
 
+// agent-interruption-lifecycle FR-073.
+test("what is typed into the terminal of an ended PM goes on in its message box", () => {
+  const { chat, chatHost } = page();
+  const { prototype } = chatHost.ownerDocument.defaultView.HTMLTextAreaElement, { focus } = prototype;
+  const focused = [];
+  prototype.focus = function() { focused.push(this.className); };
+  try {
+    chat.continueDraft("P");
+    assert.deepEqual(focused, ["gwt-home__draft"]);
+  } finally { prototype.focus = focus; }
+});
+
 // pm-conversation-home FR-062.
 test("a project's own chat does not repeat the project's name", async () => {
   const shown = page();

@@ -18,11 +18,14 @@ const KEYS = [
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
 
 export class TerminalScreen {
-  constructor(root, connection, element) {
+  /// `kept` holds what is typed and not yet sent, see `keptWords`.
+  constructor(root, connection, element, kept) {
     this.connection = connection;
+    this.kept = kept;
     this.panes = [];
     this.shown = null;
-    // What each pane shows: its last snapshot and the output after it.
+    // What each pane shows: its last snapshot and the output after it. `size`
+    // counts that output alone, as a new snapshot can be as long as the last.
     this.content = new Map();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.choose = element("select", { ariaLabel: "Terminal" });
@@ -35,13 +38,17 @@ export class TerminalScreen {
       autocapitalize: "off",
       autocomplete: "off",
       spellcheck: false,
+      // Words belong to one terminal, so there are none before it is there.
+      readOnly: true,
     });
+    this.line.oninput = () => this.kept.lines.set(this.shown, this.line.value);
     const send = element("button", { className: "primary", type: "submit" }, "Send");
     const form = element("form", { className: "typing" }, this.line, send);
     form.onsubmit = event => {
       event.preventDefault();
       this.type(`${this.line.value.replaceAll("\n", "\r")}\r`);
       this.line.value = "";
+      this.kept.lines.delete(this.shown);
     };
     const keys = KEYS.map(([label, data]) => {
       const key = element("button", { type: "button" }, label);
@@ -69,7 +76,7 @@ export class TerminalScreen {
       if (event.id === this.shown) this.draw();
     } else if (event.kind === "terminal_snapshot") {
       pane.chunks = [fromBase64(event.data_base64)];
-      pane.size = pane.chunks[0].length;
+      pane.size = 0;
       if (event.id === this.shown) this.draw();
     } else if (event.kind === "terminal_output") {
       const bytes = fromBase64(event.data_base64);
@@ -96,20 +103,27 @@ export class TerminalScreen {
     this.title.textContent = tab.title;
     this.panes = tab.workspace.windows;
     const known = new Set(this.panes.map(pane => pane.id));
-    for (const id of this.content.keys()) if (!known.has(id)) this.content.delete(id);
+    for (const id of this.content.keys()) {
+      if (known.has(id)) continue;
+      this.content.delete(id);
+      this.kept.lines.delete(id);
+    }
     this.choose.replaceChildren(
       ...this.panes.map(pane => new Option(titleOf(pane), pane.id, false, pane.id === this.shown)),
     );
     this.choose.hidden = this.panes.length < 2;
     if (known.has(this.shown)) return;
     const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
-    this.show(latest?.id ?? null);
+    this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
     if (!latest) this.view.textContent = "No terminal is open in this project.";
   }
 
   show(id) {
     this.shown = id;
+    if (id) this.kept.terminal = id;
     this.choose.value = id ?? "";
+    this.line.value = this.kept.lines.get(id) ?? "";
+    this.line.readOnly = !id;
     this.draw();
   }
 

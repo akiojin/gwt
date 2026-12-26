@@ -37,14 +37,17 @@ function fixture(search = "?view=open") {
   const open = () => document.querySelector("[data-open-project]");
   const find = selector => open().querySelector(selector);
   const last = kind => socket.sent.filter(message => message.kind === kind).at(-1);
-  const type = value => {
+  const write = value => {
     const input = find("[data-open-input]");
     input.value = value;
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    input.closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    return input;
+  };
+  const type = value => {
+    write(value).closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   };
   const answer = (inspection, extra = {}) => socket.deliver({ kind: "project_inspected", request_id: last("inspect_project").request_id, inspection, ...extra });
-  return { document, socket, open, find, last, type, answer, assigned, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
+  return { document, socket, open, find, last, write, type, answer, assigned, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
 }
 
 test("a repository is searched, looked into, copied and opened", () => {
@@ -73,6 +76,21 @@ test("a repository is searched, looked into, copied and opened", () => {
   assert.deepEqual(steps(), ["done", "running"]);
   socket.deliver({ kind: "clone_project_done", project_key: KEY, workspace_home: "/home/dev/Workspace/library-desk" });
   assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
+});
+
+test("typing on while a search runs still shows what that search found", () => {
+  const { open, find, type, write, socket } = fixture();
+  const found = query => socket.deliver({ kind: "github_repository_search_results", query, repositories: [{ full_name: `example/${query}`, url: `https://github.com/example/${query}` }] });
+  type("library");
+  write("library-desk");
+  found("library");
+  assert.match(find("[data-open-results]").textContent, /example\/library/);
+  assert.doesNotMatch(open().textContent, /Searching…/);
+  assert.equal(find("[data-open-input]").value, "library-desk");
+  type("third");
+  write("third-one");
+  socket.deliver({ kind: "github_repository_search_error", query: "third", message: "GitHub did not answer." });
+  assert.match(find("[data-open-error]").textContent, /GitHub did not answer/);
 });
 
 // first-run-setup FR-047: the person's own repositories are there before anything is typed.

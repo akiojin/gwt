@@ -52,6 +52,7 @@ export function createPmOverview({ send, replies, starts, changes, projectKey, o
     section.refresh();
   });
   return Object.freeze({
+    connected: section.connected,
     mount(container) {
       const release = section.mount(container, { projectKey, open, start, startOverall });
       const quiet = changes(section.refresh);
@@ -64,6 +65,7 @@ export const createStandingInstructions = ({ send, replies }) => createSection({
   send, replies, kind: "standing_instructions", island: "standing-instructions",
   // What was read stays on screen when gwt is too busy to read it again.
   keep: (view, before) => (view.lists.length ? view : before ?? view),
+  words: ({ project = false }) => (project ? "project" : "every project"),
   actions: ask => ({
     add: (scope, text) => ask("add", { scope, text }),
     withdraw: (scope, id) => ask("withdraw", { scope, id }),
