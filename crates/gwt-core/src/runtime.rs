@@ -999,6 +999,8 @@ mod tests {
                 fail_probe_once: Cell::new(false),
                 fail_runner_probe_once: Cell::new(false),
                 time_out_probe: Cell::new(None),
+                fail_install_once: Cell::new(false),
+                free_bytes: Cell::new(None),
                 python: BootstrapPython {
                     program: python,
                     prefix_args: &[],
