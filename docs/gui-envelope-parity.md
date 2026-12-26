@@ -85,6 +85,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `CloseFleetPane` | 対応 | `fleet.disposition` | fleet の正確なペインと session を指定して閉じる。 |
 | `RecoverRestoredWindow` | 対応 | `pane.recover` | 復元された対象を特定し、agent transport 上で復旧操作を行う。 |
 | `StopWindow` | 後回し | — | GUI にウィンドウと出力を残したまま実行だけ停止する。 |
+| `AddFollowUpTask` | 一部対応 | `issue.create` | 終わったタスクに書いた文から、同じテーマの下に続きの Issue を作り、順番の最後に入れる。`issue.create` は題名と本文を別に渡し、テーマは `theme_check` で決める。順番に入れるのは `scheduler.queue.push` である。 |
+| `StopTask` | 一部対応 | `scheduler.stop` | タスクの担当を、保存を待って、または今すぐ止める。`scheduler.stop` は `wait_for_save` と理由で同じ停止を頼める。順番の先頭へ戻すこと、手で始めた担当を止めること、保存を待つ停止の取り消しは GUI の経路だけである。 |
 | `RestartWindow` | 後回し | — | 現在のウィンドウと出力履歴を保って保存済みペインを再開する。 |
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |

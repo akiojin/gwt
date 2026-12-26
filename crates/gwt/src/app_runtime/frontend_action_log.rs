@@ -241,6 +241,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StopWindow { id } => {
             FrontendUserActionLog::new("stop_window", "window").window(id)
         }
+        FrontendEvent::AddFollowUpTask { issue_number, .. } => {
+            FrontendUserActionLog::new("add_follow_up_task", "issue")
+                .target(format!("#{issue_number}"))
+        }
+        FrontendEvent::StopTask {
+            issue_number, how, ..
+        } => FrontendUserActionLog::new("stop_task", "issue")
+            .target(format!("#{issue_number}"))
+            .mode(match how {
+                gwt::issue_monitor::TaskStopHow::AfterSave => "after_save",
+                gwt::issue_monitor::TaskStopHow::Now => "now",
+                gwt::issue_monitor::TaskStopHow::Keep => "keep",
+            }),
         FrontendEvent::RestartWindow { id } => {
             FrontendUserActionLog::new("restart_window", "window").window(id)
         }

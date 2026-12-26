@@ -164,7 +164,7 @@ test("the chosen accounts wait only when every one of them does", () => {
   assert.equal(accountsWaiting(null, full), null);
 });
 
-// pm-conversation-home AC-038, AC-040.
+// pm-conversation-home AC-039, AC-041.
 test("the project's chat puts a PM right that does not answer, and says why a start was refused", async () => {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div></body></html>');
   Object.assign(window, { location: new URL("http://localhost/p/aaaaaaaaaaaaaaaa"), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });

@@ -1,6 +1,6 @@
 import { formatClockTime } from "./time-format.js";
 
-// Why a project's PM does not answer (pm-conversation-home FR-039, FR-041):
+// Why a project's PM does not answer (pm-conversation-home FR-040, FR-042):
 // one line at the end of its chat with what puts it right, and a few words
 // under the box that say what happens to a message sent now. Both come from
 // the read of the conversation, so nothing here asks for anything. `account`

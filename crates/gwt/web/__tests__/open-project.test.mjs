@@ -48,7 +48,7 @@ function fixture(search = "?view=open") {
 }
 
 test("a repository is searched, looked into, copied and opened", () => {
-  const { open, find, last, type, answer, socket, press, hub } = fixture();
+  const { open, find, last, type, answer, socket, press, hub, assigned } = fixture();
   assert.equal(hub(), "open");
   type("library");
   assert.deepEqual(last("github_repository_search"), { kind: "github_repository_search", query: "library" });
@@ -65,8 +65,7 @@ test("a repository is searched, looked into, copied and opened", () => {
   assert.deepEqual(last("clone_project_start"), { kind: "clone_project_start", url: "https://github.com/example/library-desk", parent_path: "/home/dev/Workspace" });
   assert.equal(find("[data-open-start]").disabled, true);
   socket.deliver({ kind: "clone_project_done", project_key: KEY, workspace_home: "/home/dev/Workspace/library-desk" });
-  assert.equal(hub(), "home");
-  assert.equal(find("[data-open-start]"), null);
+  assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
 });
 
 test("an address that is not a GitHub repository is refused in place", () => {

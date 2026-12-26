@@ -4,7 +4,7 @@ import { placeIslandContainer, removeIslandContainer } from "./react/islands.js"
 // The PM and Needs you tabs of a project's page (pm-conversation-home FR-031):
 // Home's conversation, narrowed to this project. It talks over the page's Hub
 // connection and asks for nothing while neither tab is on the screen.
-export function createProjectChat({ document, window, projectKey, send, onOpenThemes, onOpenTask, onAskPm, onDecisionsChange, onPmAction = () => {}, notices }) {
+export function createProjectChat({ document, window, projectKey, send, onOpenThemes, onOpenTask, onAskPm = () => {}, onOpenNeeds = () => {}, onDecisionsChange, onPmAction = () => {}, notices }) {
   let view = null;
   const visible = () => view !== null && document.visibilityState !== "hidden";
   const home = createHomeConversation({
@@ -30,15 +30,20 @@ export function createProjectChat({ document, window, projectKey, send, onOpenTh
       if (!host) {
         if (view !== tab) return;
         view = null;
+        home.show({ message: null, decision: null });
         removeIslandContainer(home.element);
         return;
       }
       if (view === tab && home.element.parentElement === host) return;
       view = tab;
       placeIslandContainer(home.element, host);
-      home.showDecisions(tab === "needs");
+      home.show(tab === "needs" ? { decisions: true, message: null } : { decisions: false, decision: null });
       read();
     },
-    openMessage: messageId => home.actions.openChannel(projectKey, messageId),
+    // Each opens its tab on one thing: a message, a decision, or a new message
+    // that starts with what it is about.
+    openMessage(message) { home.show({ message }); onAskPm(); },
+    openDecision(decision) { home.show({ decision }); onOpenNeeds(); },
+    ask: ({ number, spec, title }) => home.ask(`About ${spec ? `the spec ${spec}` : `issue #${number}`} “${String(title || "").trim()}”:\n`),
   };
 }

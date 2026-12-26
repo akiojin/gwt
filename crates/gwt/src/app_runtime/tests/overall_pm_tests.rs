@@ -484,7 +484,7 @@ fn keeps_what_is_said_until_the_quota_is_back(overall: bool) {
     assert_eq!(late[0]["ok"], false);
 }
 
-/// AC-040: the chat learns why the PM does not answer.
+/// AC-041: the chat learns why the PM does not answer.
 #[test]
 fn a_pm_that_does_not_answer_says_why() {
     let temp = tempdir().unwrap();

@@ -313,7 +313,7 @@ test.describe("Surface rail", () => {
     });
   }
 
-  // SPEC pm-conversation-home FR-041 (AC-040).
+  // SPEC pm-conversation-home FR-042 (AC-041).
   for (const width of [1440, 390]) {
     test(`the PM tab says why the PM does not answer and puts it right at ${width}px`, async ({ page }, testInfo) => {
       const errors: string[] = [];

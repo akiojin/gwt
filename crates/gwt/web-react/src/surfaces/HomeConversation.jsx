@@ -156,7 +156,7 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
         <span className="gwt-home__route-label">{COPY.passedTo}</span>
         {sentTo.map(target => (
           <div className="gwt-home__route-item" key={target.projectKey}>
-            <button type="button" className="gwt-home__route-target" data-state={target.state} onClick={() => actions.openChannel(target.projectKey)}>
+            <button type="button" className="gwt-home__route-target" data-state={target.state} onClick={() => actions.openPm(target.projectKey)}>
               <b>{target.project}</b>
               {target.theme ? <span>{target.theme}</span> : null}
               <span>{target.status}</span>
@@ -194,14 +194,12 @@ function Attachments({ attachments, onRemove, disabled }) {
   </ul>;
 }
 
-// `drafts` keeps what was typed in each place while another one is open.
+// `drafts` keeps what was typed while a project's page shows its other tab.
 export function HomeConversation({ store, actions, drafts }) {
   const view = useStoreSelector(store, selectView);
-  const kept = drafts?.get(view.scope);
+  const kept = drafts?.current;
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
-  // A question or an issue quoted elsewhere starts the message, once.
-  const quote = kept?.quote === view.quote ? null : view.quote;
-  const [draft, setDraft] = useState([restored?.draft, quote?.text].filter(Boolean).join("\n\n"));
+  const [draft, setDraft] = useState(restored?.draft ?? "");
   const [attachments, setAttachments] = useState(restored?.attachments ?? []);
   const [attachmentError, setAttachmentError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -211,7 +209,7 @@ export function HomeConversation({ store, actions, drafts }) {
   const nextAttachmentId = useRef(0);
   const fileInputRef = useRef(null);
   const [fileSelection, setFileSelection] = useState(0);
-  const [chosenProject, setChosenProject] = useState(quote?.project ?? "");
+  const [chosenProject, setChosenProject] = useState("");
   const [query, setQuery] = useState("");
   const [removing, setRemoving] = useState(null);
   const [highlight, setHighlight] = useState(null);
@@ -241,6 +239,7 @@ export function HomeConversation({ store, actions, drafts }) {
     const target = messageRefs.current.get(requestedMessage);
     const anchor = scrollAnchor.current;
     const anchorNode = anchor && messageRefs.current.get(anchor.id);
+    if (!view.initialMessage) initialMessage.current = null;
     if (target) {
       initialMessage.current = requestedMessage;
       scrollIntoCenter(target);
@@ -297,9 +296,17 @@ export function HomeConversation({ store, actions, drafts }) {
     }
   }, [composer.sentCount]);
 
+  // A question or a task asked about elsewhere starts the message, once.
+  const quoted = useRef(kept?.quote);
   useEffect(() => {
-    drafts?.set(view.scope, { draft, attachments, sentCount: composer.sentCount, quote: view.quote });
-  }, [drafts, view.scope, view.quote, draft, attachments, composer.sentCount]);
+    if (!view.quote || view.quote.id === quoted.current) return;
+    quoted.current = view.quote.id;
+    setDraft(typed => [typed, view.quote.text].filter(Boolean).join("\n\n"));
+  }, [view.quote]);
+
+  useEffect(() => {
+    if (drafts) drafts.current = { draft, attachments, sentCount: composer.sentCount, quote: quoted.current };
+  }, [drafts, view.quote, draft, attachments, composer.sentCount]);
 
   useEffect(() => {
     if (!removing) return undefined;
@@ -411,7 +418,6 @@ export function HomeConversation({ store, actions, drafts }) {
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation}>
       <header className="gwt-home__head">
-        {view.channel ? <button type="button" className="text-button" data-home-back aria-label="Back to Channels" onClick={() => actions.openPlace("channels")}>‹ Channels</button> : null}
         <PmFace avatar={view.pm.avatar} />
         <div className="gwt-home__who">
           <h1 className="gwt-home__name">{view.pm.name}</h1>
@@ -434,10 +440,6 @@ export function HomeConversation({ store, actions, drafts }) {
             ) : null}
           </p>
         </div>
-        {view.channel ? <>
-          <a className="text-button" data-home-project-link href={view.channel.url}>Open project</a>
-          <a className="text-button" data-home-settings-link href={`${view.channel.url}?view=settings`}>Settings</a>
-        </> : null}
         {!view.inProject ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
       </header>
 
@@ -561,7 +563,7 @@ export function HomeConversation({ store, actions, drafts }) {
               : <Lines lines={topic.lines} />}
             <Attachments attachments={topic.attachments} />
             {topic.route ? <MessageRoute topic={topic} projects={view.routes} latest={topic.id === view.latestRoute} busy={view.busy} actions={actions} /> : null}
-            {topic.source ? <button type="button" className="text-button" data-home-source onClick={() => actions.openChannel(topic.source.projectKey, topic.source.messageId)}>{COPY.report(topic.project)}</button> : null}
+            {topic.sourceUrl ? <a className="text-button gwt-home__source" data-home-source href={topic.sourceUrl}>{COPY.report(topic.project)}</a> : null}
             {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
             {topic.held ? <button type="button" className="text-button" data-home-held-cancel disabled={view.busy} onClick={() => actions.cancelMessage(topic.held, true)}>{COPY.cancelMessage}</button> : null}
             {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
@@ -595,7 +597,7 @@ export function HomeConversation({ store, actions, drafts }) {
             ref={draftRef}
             rows={2}
             aria-label={COPY.draft}
-            placeholder={composer.replyTo ? COPY.draftReply : view.places ? `Message ${view.pm.name}…` : COPY.draftNew}
+            placeholder={composer.replyTo ? COPY.draftReply : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew}
             value={draft}
             readOnly={uploading || (view.busy && Boolean(composer.status))}
             onDragOver={event => {

@@ -1230,6 +1230,7 @@ enum WorktreeFormProjection {
 
 mod execution_environments;
 mod finished_work;
+mod follow_up_task;
 mod issue_monitor_delivery_ack;
 mod issue_monitor_list;
 mod issue_monitor_profiles;
@@ -1288,6 +1289,8 @@ mod seat_wait;
 mod session_history;
 mod side_list;
 mod task_notes;
+mod task_stop;
+pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
@@ -12315,6 +12318,8 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::StopTask { .. }
+            | FrontendEvent::AddFollowUpTask { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -13796,6 +13801,26 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::AddFollowUpTask {
+                request_id,
+                issue_number,
+                text,
+            } => self.add_follow_up_task_events(context, client_id, request_id, issue_number, text),
+            FrontendEvent::StopTask {
+                request_id,
+                issue_number,
+                how,
+                next,
+                reason,
+            } => self.stop_task_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                how,
+                next,
+                reason,
+            ),
             FrontendEvent::ContinueSession {
                 operation_id,
                 session_id,

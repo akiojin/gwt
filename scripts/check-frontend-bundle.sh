@@ -33,7 +33,6 @@ node_check crates/gwt/web/finished-work.js
 node_check crates/gwt/web/needs-you.js
 node_check crates/gwt/web/chat-notices.js
 node_check crates/gwt/web/pm-notices.js
-node_check crates/gwt/web/home-quote.js
 node_check crates/gwt/web/first-run-setup.js
 node_check crates/gwt/web/project-specs.js
 node_check crates/gwt/web/project-themes.js

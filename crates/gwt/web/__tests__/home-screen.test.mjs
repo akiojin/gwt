@@ -1,13 +1,11 @@
-/* Issue #7007 (SPEC pm-conversation-home FR-023 to FR-026) — Home's three
- * places: All (the overall Project Manager), Channels (a project's Project
- * Manager) and Sessions (the work of every project).
+/* Issue #7007 (SPEC pm-conversation-home FR-023 to FR-026, FR-036) — Home: the
+ * chat with the overall Project Manager, and what waits beside it.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 
-import { keepHomeQuote } from "../home-quote.js";
 import { mountHubApp } from "../hub-app.js";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -32,7 +30,7 @@ const settle = async () => {
 };
 const click = async node => { node.click(); await settle(); };
 
-function fixture(search = "", sessionStorage = undefined) {
+function fixture(search = "") {
   const { document, window } = parseHTML(indexHtml);
   globalThis.document = document;
   globalThis.window = window;
@@ -47,7 +45,7 @@ function fixture(search = "", sessionStorage = undefined) {
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   mountHubApp({ document, window: Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/" }, WebSocket: FakeSocket, sessionStorage,
+    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/" }, WebSocket: FakeSocket,
     setTimeout: () => 1, clearTimeout() {}, setInterval: callback => ticks.push(callback), clearInterval() {},
   }) });
   socket.readyState = 1;
@@ -77,21 +75,52 @@ function fixture(search = "", sessionStorage = undefined) {
   return { document, socket, sent, read, load, $, type, submit, draft, messages, tick: () => ticks.forEach(run => run()) };
 }
 
-test("without the overall PM, Home stays the one conversation", async () => {
-  const home = fixture();
-  await home.load([projectView(ALPHA, "Alpha")], undefined);
-  assert.equal(home.$(".gwt-places"), null);
-  assert.ok(home.$("[data-home]"));
+test("AC-021: Home is one chat with nothing to switch, with or without the overall PM", async () => {
+  for (const all of [undefined, overall([fromPm("1", 5, "Both are on track.")])]) {
+    const home = fixture();
+    await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], all);
+    assert.ok(home.$("[data-home]"));
+    assert.equal(home.document.querySelectorAll(".home-screen nav").length, 0);
+    assert.equal(home.$("[data-home-needs]"), null, "nothing waits, so nothing stands beside the chat");
+    assert.equal(home.$(".gwt-home__name").textContent, "Project Manager");
+    assert.equal(/Overall Project Manager/.test(home.$(".gwt-home__sub").textContent), Boolean(all));
+    assert.equal(Boolean(home.$(".gwt-home__composer select")), !all, "the overall PM chooses the project");
+  }
 });
 
-test("AC-021: Home opens on All and offers three places without a summary panel", async () => {
+test("AC-035: what waits in every project stands beside the chat and opens where it is answered", async () => {
+  const deferred = decision("d-5", "Rename it?", { issue: null, deferred_seq: 1 });
+  const projects = [projectView(ALPHA, "Alpha"),
+    projectView(BETA, "Beta", [decision("d 4", "Publish on Friday?", { issue: 31 }), deferred])];
+  for (const all of [undefined, overall([])]) {
+    const home = fixture();
+    await home.load(projects, all);
+    const side = home.$("[data-home-needs]");
+    assert.deepEqual([...side.querySelectorAll("[data-home-needs-project]")].map(node => [node.textContent, node.getAttribute("href")]),
+      [["Beta2", `/p/${BETA}?view=needs`]], "a project where nothing waits is not listed");
+    const items = [...side.querySelectorAll("[data-home-needs-item]")];
+    assert.match(items[0].textContent, /Publish on Friday\?.*#31 · 20/);
+    assert.deepEqual(items.map(node => node.getAttribute("href")), [`/p/${BETA}?view=needs&decision=d+4`, `/p/${BETA}?view=needs&decision=d-5`]);
+    const toggle = side.querySelector("button");
+    assert.match(toggle.textContent, /Needs you2Beta 2/);
+    await click(toggle);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.ok(side.hasAttribute("data-open"));
+
+    const before = home.sent("home_answer_decision").length;
+    await click(home.$('[data-decision-waiting] [data-home-option="0"]'));
+    const answer = home.sent("home_answer_decision")[before];
+    home.socket.deliver({ kind: "decision_result", request_id: answer.request_id, decision_id: answer.decision_id, ok: true, decisions: { waiting_count: 1, items: [deferred] } });
+    await settle();
+    assert.deepEqual([...home.document.querySelectorAll("[data-home-needs-item]")].map(node => node.dataset.homeNeedsItem), [`${BETA}:d-5`]);
+  }
+});
+
+test("AC-035: a project whose decisions cannot be read is named in the chat, never counted as none", async () => {
   const home = fixture();
-  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([fromPm("1", 5, "Both are on track.")]));
-  assert.deepEqual([...home.document.querySelectorAll(".gwt-places__nav button")].map(node => node.textContent), ["All", "Channels", "Sessions"]);
-  assert.equal(home.$('[data-home-open="all"]').getAttribute("aria-current"), "page");
-  assert.equal(home.$(".gwt-home__name").textContent, "Project Manager");
-  assert.match(home.$(".gwt-home__sub").textContent, /Overall Project Manager/);
-  assert.equal(home.$(".gwt-home__composer select"), null);
+  await home.load([{ ...projectView(ALPHA, "Alpha"), error: "busy" }, projectView(BETA, "Beta", [decision("d-6", "Merge it?")])], overall([]));
+  assert.match(home.$(".gwt-home__note--error").textContent, /Alpha could not be read/);
+  assert.equal(home.document.querySelectorAll("[data-home-needs-project]").length, 1);
 });
 
 test("AC-022: All sends to the overall PM and answers any project's decision in the chat", async () => {
@@ -158,7 +187,7 @@ test("AC-023: an undecided message offers its candidates and can be cancelled", 
   assert.match(home.$(".gwt-home__status--error").textContent, /was not made/);
 });
 
-test("AC-035: an undecided message goes to every project chosen, also one the PM did not name", async () => {
+test("AC-036: an undecided message goes to every project chosen, also one the PM did not name", async () => {
   const home = fixture();
   const GAMMA = "1111222233334444";
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta"), projectView(GAMMA, "Gamma")], overall([
@@ -175,7 +204,7 @@ test("AC-035: an undecided message goes to every project chosen, also one the PM
   assert.deepEqual(home.sent("home_message_move").map(({ message_id: id, project_keys: keys }) => [id, keys]), [["6", [ALPHA, GAMMA]]]);
 });
 
-test("AC-036: a passed message says why it is not read yet", async () => {
+test("AC-037: a passed message says why it is not read yet", async () => {
   const home = fixture();
   const GAMMA = "1111222233334444", DELTA = "5555666677778888", OMEGA = "9999000011112222";
   const limit = { returns_at: new Date(Date.now() + 3_600_000).toISOString() };
@@ -189,9 +218,13 @@ test("AC-036: a passed message says why it is not read yet", async () => {
   assert.match(rows[2], /Gamma.*finishes what it is on/);
   assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open Projects/);
   assert.equal(rows[4], "OmegaPassed on");
+  let opened = null;
+  home.document.defaultView.location.assign = url => { opened = url; };
+  await click(home.$(".gwt-home__route-target"));
+  assert.equal(opened, `/p/${ALPHA}?view=chat`);
 });
 
-test("AC-037: a decision in the chat says what each answer changes and opens its task", async () => {
+test("AC-038: a decision in the chat says what each answer changes and opens its task", async () => {
   const home = fixture();
   const waiting = decision("d-1", "Publish on Friday?", { issue: 42, option_effects: ["Readers see it this week.", "It waits for the photos."] });
   await home.load([projectView(ALPHA, "Alpha", [waiting])], undefined);
@@ -203,7 +236,7 @@ test("AC-037: a decision in the chat says what each answer changes and opens its
   assert.equal(home.$('[data-home-task="42"]').getAttribute("aria-label"), "Open task #42");
 });
 
-test("AC-037: in All, an answer in one's own words goes to the decision's project", async () => {
+test("AC-038: in All, an answer in one's own words goes to the decision's project", async () => {
   const home = fixture();
   const waiting = decision("d-1", "Publish on Friday?");
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [waiting])],
@@ -247,54 +280,11 @@ test("AC-025: the names of sent files stay after a reload", async () => {
   assert.deepEqual(names(all.messages()[0]), ["plan.pdf"]);
 });
 
-test("AC-024: a report in All opens the project PM's own message in its channel", async () => {
+test("AC-024: a report links to the project PM's own message on that project's page", async () => {
   const home = fixture();
-  const projects = [projectView(ALPHA, "Alpha", [], [{ id: "m1", role: "assistant", text: "Tests pass on #12.", timestamp: at(4) }]), projectView(BETA, "Beta")];
-  await home.load(projects, overall([fromPm("7", 3, "Alpha finished the fix.", { source: { project_key: ALPHA, message_id: "m1" } })]));
-  await click(home.$("[data-home-source]"));
-  assert.equal(home.$(".gwt-home__name").textContent, "Alpha PM");
-  assert.match(home.$(".gwt-home__msg.is-highlighted").textContent, /Tests pass on #12/);
-  await click(home.$("[data-home-back]"));
-  assert.ok(home.$('[data-home-list="channels"]'));
-});
-
-test("a channel is the chat with that project's PM and keeps its own draft", async () => {
-  const home = fixture();
-  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [decision("d-3", "Merge it?")])], overall([]));
-  await home.type("half written");
-  await click(home.$('[data-home-open="channels"]'));
-  assert.equal(home.$(`[data-home-channel="${ALPHA}"] .gwt-home__chip`), null);
-  assert.ok(home.$(`[data-home-channel="${BETA}"] .gwt-home__chip`));
-  await click(home.$(`[data-home-channel="${ALPHA}"]`));
-  assert.equal(home.draft(), "");
-  assert.equal(home.document.querySelectorAll("[data-home-option]").length, 0, "another project's decision stays out");
-  assert.equal(home.$("[data-home-project-link]").getAttribute("href"), `/p/${ALPHA}`);
-  await home.type("Hello Alpha");
-  await home.submit();
-  assert.equal(home.sent("home_pm_send")[0].project_key, ALPHA);
-  await click(home.$('[data-home-open="all"]'));
-  assert.equal(home.draft(), "half written");
-  home.socket.deliver({ kind: "pane_send_result", ok: true, request_id: home.sent("home_pm_send")[0].request_id });
-  await settle();
-  assert.equal(home.draft(), "half written", "a send from a channel clears only that channel");
-});
-
-test("AC-021: Sessions lists the work of every project and adds no request", async () => {
-  const home = fixture();
-  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([]));
-  await click(home.$('[data-home-open="sessions"]'));
-  home.socket.deliver({ kind: "home_sessions", request_id: home.sent("load_home_sessions")[0].request_id, unreadable: [], sessions: [
-    { project_key: ALPHA, project_name: "Alpha", issue_number: 12, title: "Fix the map", theme: "Rainy days", tool: "Codex", state: "waiting", window_id: "w::1", updated_at: at(1) },
-    { project_key: BETA, project_name: "Beta", issue_number: 31, title: "Resize photos", theme: null, tool: "Claude Code", state: "stopped", window_id: null, updated_at: at(9) }] });
-  await settle();
-  const rows = [...home.document.querySelectorAll("[data-home-session]")];
-  assert.match(rows[0].textContent, /#12 Fix the map.*Alpha · Rainy days.*Codex.*Waiting.*Needs you/);
-  assert.equal(rows[0].getAttribute("href"), `/p/${ALPHA}?issue=12&window=w%3A%3A1`);
-  assert.equal(rows[1].getAttribute("href"), `/p/${BETA}?issue=31`);
-  const before = home.socket.sent.length;
-  home.tick();
-  home.tick();
-  assert.deepEqual(home.socket.sent.slice(before).map(message => message.kind).sort(), ["load_home_conversation", "load_home_sessions"]);
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")],
+    overall([fromPm("7", 3, "Alpha finished the fix.", { source: { project_key: ALPHA, message_id: "m1" } })]));
+  assert.equal(home.$("[data-home-source]").getAttribute("href"), `/p/${ALPHA}?view=chat&message=m1`);
 });
 
 test("All loads older pages in front of the chat and keeps them on the next read", async () => {
@@ -317,43 +307,25 @@ test("All loads older pages in front of the chat and keeps them on the next read
     "the older page stays, and the newest message waits below the place being read");
 });
 
-test("a refused read keeps the three places", async () => {
+test("a refused read keeps the chat with the overall PM", async () => {
   const home = fixture();
   await home.load([projectView(ALPHA, "Alpha")], overall([fromPm("1", 5, "On track.")]));
   home.tick();
   home.read({ pm: undefined, projects: [{ ...projectView(ALPHA, "Alpha"), error: "busy", conversation: undefined }] });
   await settle();
-  assert.ok(home.$(".gwt-places"));
+  assert.match(home.$(".gwt-home__sub").textContent, /Overall Project Manager/);
   assert.match(home.messages()[0].textContent, /On track/);
 });
 
-test("an issue quoted on its project's page waits in that project's message box and is not sent", async () => {
-  const items = new Map();
-  const sessionStorage = { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value), removeItem: key => items.delete(key) };
-  for (const all of [undefined, overall([])]) {
-    keepHomeQuote({ sessionStorage }, { project: BETA, number: 12, title: "Export fails" });
-    const home = fixture(`?project=${BETA}`, sessionStorage);
-    await home.load([projectView(ALPHA, "alpha"), projectView(BETA, "beta")], all);
-    assert.equal(home.draft(), "About issue #12 “Export fails”:\n");
-    assert.deepEqual(home.sent("home_pm_send"), []);
-    assert.equal(items.size, 0, "a reload does not quote it again");
-  }
-});
-
-// FR-039 to FR-041 (AC-038, AC-040).
+// FR-040 to FR-042 (AC-039, AC-041).
 const later = new Date(Date.now() + 3_600_000).toISOString();
-const openChannel = async (home, ...load) => {
-  await home.load(...load);
-  await click(home.$('[data-home-open="channels"]'));
-  await click(home.$(`[data-home-channel="${ALPHA}"]`));
-};
 const pmNotice = home => home.$('[data-chat-notice="pm"]');
 const hint = home => home.$(".gwt-home__composer-status").textContent;
 
-test("AC-038: at its usage limit a PM says when it answers, and what was sent is kept and can be cancelled", async () => {
+test("AC-039: at its usage limit a PM says when it answers, and what was sent is kept and can be cancelled", async () => {
   const home = fixture();
   const limited = held => ({ ...projectView(ALPHA, "Alpha"), pm_limit: { returns_at: later }, held });
-  await openChannel(home, [limited([]), projectView(BETA, "Beta")], overall([]));
+  await home.load([limited([])], undefined);
   assert.match(pmNotice(home).textContent, /usage limit\. It answers \w+ \d.*What you send is kept/);
   assert.equal(pmNotice(home).querySelector("button"), null, "it goes on by itself");
   assert.match(hint(home), /You can send now\. The PM reads it \w+ \d/);
@@ -361,7 +333,7 @@ test("AC-038: at its usage limit a PM says when it answers, and what was sent is
   assert.equal(home.$("[data-home-send]").disabled, false);
   await home.submit();
   home.socket.deliver({ kind: "pane_send_result", ok: true, message_id: "h-1", request_id: home.sent("home_pm_send")[0].request_id });
-  home.read({ projects: [limited([{ id: "h-1", at: at(0), text: "Look at the footer" }]), projectView(BETA, "Beta")], all: overall([]) });
+  home.read({ projects: [limited([{ id: "h-1", at: at(0), text: "Look at the footer" }])] });
   await settle();
   const said = home.messages().filter(message => message.textContent.includes("Look at the footer"));
   assert.equal(said.length, 1, "shown once");
@@ -375,14 +347,14 @@ test("AC-038: at its usage limit a PM says when it answers, and what was sent is
   assert.equal(home.messages().filter(message => message.textContent.includes("Look at the footer")).length, 0);
 });
 
-test("AC-038: the overall PM tells its own limit in All", async () => {
+test("AC-039: the overall PM tells its own limit in All", async () => {
   const home = fixture();
   await home.load([projectView(ALPHA, "Alpha")], overall([], { pm_limit: { returns_at: null } }));
   assert.match(pmNotice(home).textContent, /overall Project Manager is at its usage limit\. It answers when the limit resets/);
   assert.match(hint(home), /You can send now/);
 });
 
-test("AC-040: Home says why a project's PM does not answer and leads to the project", async () => {
+test("AC-041: Home says why a project's PM does not answer and leads to the project", async () => {
   const cases = [
     [{ why: "stopped" }, /is not running/, false],
     [{ why: "stopped", block: { kind: "launch_failed", reason: "claude was not found", required_operation: "x", restart_clears_it: true } }, /could not start.*claude was not found/, false],
@@ -391,7 +363,7 @@ test("AC-040: Home says why a project's PM does not answer and leads to the proj
   ];
   for (const [pm_hold, said, sendable] of cases) {
     const home = fixture();
-    await openChannel(home, [{ ...projectView(ALPHA, "Alpha"), pm_hold }], overall([]));
+    await home.load([{ ...projectView(ALPHA, "Alpha"), pm_hold }], undefined);
     assert.match(pmNotice(home).textContent, said);
     assert.deepEqual([...pmNotice(home).querySelectorAll("button")].map(button => button.dataset.noticeAction), ["open-project"]);
     await home.type("Hello");
@@ -403,7 +375,7 @@ test("AC-040: Home says why a project's PM does not answer and leads to the proj
     assert.equal(opened, `/p/${ALPHA}`);
   }
   const home = fixture();
-  await openChannel(home, [{ ...projectView(ALPHA, "Alpha"), pm_hold: { why: "starting" } }], overall([]));
+  await home.load([{ ...projectView(ALPHA, "Alpha"), pm_hold: { why: "starting" } }], undefined);
   assert.equal(pmNotice(home), null);
   assert.match(hint(home), /is starting/);
 });
