@@ -1,12 +1,23 @@
 //! Issue #4908: a refused launch immediately holds its provider. Known
 //! resets restore admission at that time; unknown resets require an explicit
-//! release or account replacement. Usage readings never select a candidate.
+//! release or account replacement, or, once no candidate is left, a try after
+//! a growing interval. Usage readings never select a candidate.
 
 /// Issue #4908 AC-3: the `provider_quota_holds` deadline of a hold whose
 /// refusal stated no reset. A far-future instant rather than a new field, so
 /// a gwt that predates it still reads the provider as held; every projection
 /// reports it as [`PROVIDER_QUOTA_UNKNOWN_RESET_LABEL`] instead.
 pub(crate) const PROVIDER_QUOTA_UNKNOWN_RESET_AT: &str = "9999-12-31T23:59:59Z";
+
+/// Scheduler FR-044: how long a provider that stated no reset is left alone
+/// before gwt tries it again, once every other candidate is held too.
+pub(super) const UNKNOWN_RESET_FIRST_RETRY: time::Duration = time::Duration::minutes(30);
+const UNKNOWN_RESET_LAST_RETRY: time::Duration = time::Duration::hours(4);
+
+/// Doubles with every refused try, up to the ceiling.
+pub(super) fn unknown_reset_retry_after(retries: u32) -> time::Duration {
+    (UNKNOWN_RESET_FIRST_RETRY * 2_i32.pow(retries.min(8))).min(UNKNOWN_RESET_LAST_RETRY)
+}
 
 /// How a hold with no stated reset reads in `issue.monitor.status`.
 pub(crate) const PROVIDER_QUOTA_UNKNOWN_RESET_LABEL: &str = "unknown";
@@ -655,6 +666,54 @@ mod tests {
             assert!(status.agent_blackout.is_some());
             assert_eq!(status.stall_reason, Some(SchedulerStallReason::QuotaHold));
         }
+    }
+
+    /// Scheduler FR-044 / AC-034: with no candidate left and no reset stated,
+    /// one provider is tried again, less and less often.
+    #[test]
+    fn an_exhausted_pool_without_resets_is_tried_again_at_growing_intervals() {
+        let mut monitor = monitor_with_pool(&["codex", "claude"]);
+        refused_launch(&mut monitor, "codex", "tab-1::a", FIRST_FAILURE_AT, None);
+        monitor.retry_unknown_quota_hold(&after(FIRST_FAILURE_AT, 60 * 60));
+        assert!(
+            monitor.prefs().provider_quota_holds.contains_key("codex"),
+            "claude is free, so codex is not needed"
+        );
+        let mut refused_at = after(FIRST_FAILURE_AT, 60 * 60);
+        refused_launch(&mut monitor, "claude", "tab-1::b", &refused_at, None);
+        // codex refused first, so it is the one that is due, at once.
+        monitor.retry_unknown_quota_hold(&refused_at);
+        for minutes in [60, 120, 240, 240] {
+            assert!(!monitor.prefs().provider_quota_holds.contains_key("codex"));
+            assert!(monitor.prefs().provider_quota_holds.contains_key("claude"));
+            assert!(monitor.next_launch_request(&refused_at).is_some());
+            refused_at = after(&refused_at, 60);
+            refused_launch(&mut monitor, "codex", "tab-1::a", &refused_at, None);
+            // Keep claude out of the way: it was refused again just now.
+            refused_launch(&mut monitor, "claude", "tab-1::b", &refused_at, None);
+            monitor
+                .provider_quota_hold_releases
+                .entry("claude".into())
+                .or_insert(SchedulerProviderQuotaHoldRelease {
+                    released_at: refused_at.clone(),
+                    reason: String::new(),
+                    released_reset_at: None,
+                    retries: 8,
+                })
+                .released_at = refused_at.clone();
+            let due = after(&refused_at, minutes * 60);
+            monitor.retry_unknown_quota_hold(&after(&due, -1));
+            assert!(monitor.prefs().provider_quota_holds.contains_key("codex"));
+            let status = monitor.agent_status_at(&after(&due, -1));
+            assert!(status.needs_human_fleet.unwrap().reason.contains(&due));
+            monitor.retry_unknown_quota_hold(&due);
+            refused_at = due;
+        }
+        assert_eq!(monitor.attempt_count(42), 0);
+        // Another process keeps the release.
+        let mut other = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        other.rebase_daemon_driver_prefs(&monitor.prefs());
+        assert!(!other.prefs().provider_quota_holds.contains_key("codex"));
     }
 
     /// Issue #4908 AC-3 / AC-4: an Issue parked behind an exhausted pool

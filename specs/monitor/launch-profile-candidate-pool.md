@@ -2,7 +2,7 @@
 id: launch-profile-candidate-pool
 title: 起動プロファイル候補プール — 起動時に使うプロファイルの候補管理と選択
 area: monitor
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -125,7 +125,7 @@ This amendment implements the user ruling recorded on #4908 and the PM A/B/C/D c
 
 - A/D: The first observed rate-limit refusal holds its provider, including the final or only provider; another eligible candidate may immediately launch.
 - B: When all providers are held and any reset is known, wait until the earliest reset and resume automatically without needs_human.
-- C: When every held provider's reset is unknown, expose needs_human_fleet kind launch_candidates_exhausted and never admit a timed probe. Missing, invalid or already-past reset information on a new refusal is unknown.
+- C: When every held provider's reset is unknown, expose needs_human_fleet kind launch_candidates_exhausted and never admit a timed probe（2026-12-26 に一部置き換え：後の決定 specs/core/scheduler.md FR-044 に合わせ、使える候補が 1 つも残っていないときだけ、間隔を延ばしながら 1 つずつ試し直す。表示は続ける）. Missing, invalid or already-past reset information on a new refusal is unknown.
 - Refusal provider/time/text and effective fallback remain observable; actual provider usage, freshness and unavailable reasons are telemetry, never refusal overrides. Explicit clear and account replacement retain their existing release contract.
 
 Acceptance for this amendment is #4908 AC-1 through AC-8 with AC-3/4 interpreted by A/B/C/D above. Existing quota/runtime regression tests inject refusal without exhausting real accounts; headed Chromium checks fallback and unknown holds in both themes.
@@ -152,3 +152,4 @@ Issue #4153 AC-1 through AC-7 own acceptance for this amendment. Hook trust, unk
 - v5 r1（2026-12-25、#4777、#4922）：意味変更。撤去した使用率のしきい値と `prefer_for` が残っていた FR-002・FR-006・FR-009・FR-011 と AC-003・AC-007・AC-009・AC-014 に、廃止された部分を明記した。元の文面は変えていない。
 - v6 r1（2026-12-25、#8526）：意味変更。FR-003 に、動かす場所の 3 つの値をひと組で引き継ぐことを足した。
 - v7 r1（2026-12-26、#8149）：意味変更。候補の一覧から選ぶ形に、launch-resolver の FR-019 への置き換えを明記した。文面は変えていない。
+- v8 r1（2026-12-26、#8526）：意味変更。#4908 追補の C（戻る時刻の無い上限は時間では試さない）を、後の決定 specs/core/scheduler.md FR-044 に合わせ、使える候補が残っていないときだけ間隔を延ばして試し直す形に置き換えた。
