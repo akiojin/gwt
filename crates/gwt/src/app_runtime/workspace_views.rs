@@ -273,6 +273,10 @@ fn observe_local_agent_activity(
             user_action: status.and_then(|status| status.user_action.clone()),
             review_dispatch: session.review_dispatch,
             agent_name: session.agent_name.clone(),
+            verification: gwt::cli::verification_record::session_verification_view(
+                &session.worktree_path,
+                &session.id,
+            ),
         });
     }
     agents.sort_by(|left, right| {
@@ -8644,6 +8648,7 @@ mod bounded_cache_merge_tests {
                 user_action: None,
                 review_dispatch: false,
                 agent_name: None,
+                verification: None,
             }]),
         });
         let payload: Arc<str> = Arc::from(
@@ -9232,6 +9237,10 @@ mod bounded_cache_merge_tests {
         assert_eq!(fresh["current_task"], "Inspect the queue");
         assert_eq!(fresh["next_trigger"], "Next scan");
         assert_eq!(fresh["user_action"], "Confirm scope");
+        assert!(
+            fresh.get("verification").is_none(),
+            "it never ran a check, so none is claimed"
+        );
         status.updated_at = now - time::Duration::minutes(16);
         std::fs::write(
             status_path,
