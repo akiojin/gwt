@@ -108,6 +108,8 @@ const SETUP_EVENT_KINDS = new Set([
 // What opening a project waits for.
 const OPEN_EVENT_KINDS = new Set([
   "project_inspected",
+  "project_inspection_step",
+  "project_folders",
   "github_repository_search_results",
   "github_repository_search_error",
   "clone_project_progress",

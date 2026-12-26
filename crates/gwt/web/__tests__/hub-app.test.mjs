@@ -659,8 +659,9 @@ test("Hub retries Close after its preview connection is lost", () => {
 });
 
 
-// What a page asks for, next to the accounts of this computer.
-const kinds = socket => socket.sent.map(({ kind }) => kind).filter(kind => kind !== "get_execution_environments");
+// What a page asks for, next to the accounts of this computer and what there is to pick from.
+const kinds = socket => socket.sent.map(({ kind }) => kind)
+  .filter(kind => !["get_execution_environments", "find_project_folders"].includes(kind));
 
 test("the menu bar's Open Project asks for the folder once, after frontend readiness", () => {
   const { document, sockets, timers } = fixture("?action=open-folder");

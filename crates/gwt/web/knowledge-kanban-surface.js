@@ -270,6 +270,9 @@ const ISSUE_STOPPED_MONITOR_STATES = new Set([
 // `agentStatuses` are the reported states of the windows of the live agents.
 function issueListGroup(entry, work = null, localLive = false, agentStatuses = []) {
   const column = issueQueueColumn(entry, work, localLive);
+  // The window of an agent stays open after the merge, and holds no work.
+  if (["merged", "released"].includes(entry?.monitor_state) && !(entry.own_checks > 0) && !entry.human_attention
+    && agentStatuses.length > 0 && agentStatuses.every(status => status === "idle")) return "done";
   if (column === "active") {
     if (issueEntryStateKey(entry) === "closed") return "active";
     if (entry?.human_attention || agentStatuses.includes("waiting")) return "needs";
@@ -2882,7 +2885,8 @@ export function createKnowledgeKanbanSurface({
             busy: issueEditPending(context.state, number), error: issueEditError(context.state, number, "title") },
           status: {
             group: groupName === row.primary.label ? null : { key: group, label: groupName },
-            badge: { ...row.primary, explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
+            // Beside the state of the task, "Idle" alone reads as its opposite.
+            badge: { ...row.primary, ...(group === "active" && row.primary.key === "agent:idle" ? { label: "Agent is idle" } : null), explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
             reason: waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label
               : [stuck?.label, stuck?.reason].filter(Boolean).join(": "),
             pr: work?.pr_number ? `PR #${work.pr_number}${prState ? ` · ${prState}` : ""}` : "",
@@ -2907,7 +2911,7 @@ export function createKnowledgeKanbanSurface({
       // Issue #7729 (SPEC #7007 N-2): the operations an Issue takes from its
       // detail, in one place whatever its state. Priority is the launch queue
       // order. Session controls open current and past sessions.
-      function issueDetailOperations(context, detail) {
+      function issueDetailOperations(context, detail, listed) {
         const { entry, queue } = context;
         const past = (detail.related_works || []).flatMap(work => work.agents || [])
           .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
@@ -2925,7 +2929,8 @@ export function createKnowledgeKanbanSurface({
             status: `${live ? "Current session" : "No current session"} · ${past === 0 ? "No past sessions"
               : `${past} past session${past === 1 ? "" : "s"}`}`,
             // Its own id: the action band above already carries "open-window".
-            open: live ? { ...issueRowActionView("open-window", context), id: "open-terminal", label: "Open terminal",
+            // An agent of the list below has the button in its own row.
+            open: live && !listed ? { ...issueRowActionView("open-window", context), id: "open-terminal", label: "Open terminal",
               aria: `Open the terminal of the current session for task #${entry.number}` } : null,
             past: past > 0,
           },
@@ -2991,7 +2996,7 @@ export function createKnowledgeKanbanSurface({
             facts: issuePullRequestFacts(work, issueAutonomousRecord(number)) } : null,
           run: howItRuns(detail.work, { open, toolName, formatTime,
             agents: agents.map(target => ({ id: target.id, name: windowDisplayTitle?.(target) || target.title || "Agent", account: agentAccount(target.id) })) }),
-          operations: issueDetailOperations(context, detail),
+          operations: issueDetailOperations(context, detail, agents.length > 0),
           loading: Boolean(state.detailLoading),
           theme: theme ? { number: theme.number, title: theme.title, url: theme.url,
             done: Math.min(theme.completed, theme.total), total: theme.total } : null,

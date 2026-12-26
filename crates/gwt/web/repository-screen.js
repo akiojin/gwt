@@ -107,7 +107,7 @@ export function createRepositoryScreen({
       ...state, loaded: true, loading: false, error: null, view,
       selected: state.selected.filter(branch => allowed.has(branch)),
     }));
-    if (!shown && !findWanted(readable)) openWorktree(readable[0]?.path ?? null);
+    if (!shown && !findWanted(readable)) openWorktree((readable.find(row => !row.pm) ?? readable[0])?.path ?? null);
     else if (shown && files.folders[""]?.error) openFolder("");
     if (wanted) showWanted(readable);
   }

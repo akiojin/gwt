@@ -49,7 +49,11 @@ fn uncertainty_label(uncertainty: &SessionObservationUncertainty) -> String {
 
 #[derive(Clone, Copy)]
 pub(crate) enum AdmissionScope {
-    Monitor { unattended: bool },
+    Monitor {
+        unattended: bool,
+        /// A check of work whose maker waits for it in a place of its own.
+        review: bool,
+    },
     AutomaticReviewRestore,
 }
 
@@ -95,9 +99,16 @@ fn with_inventory<T>(
     let workers = matches!(scope, AdmissionScope::Monitor { .. })
         .then(|| policy.manual_limit.or(policy.worker_count))
         .flatten();
-    let budget = (!manual && !matches!(scope, AdmissionScope::Monitor { unattended: false }))
-        .then(crate::agent_capacity::fresh_machine_budget)
-        .flatten();
+    let budget = (!manual
+        && !matches!(
+            scope,
+            AdmissionScope::Monitor {
+                unattended: false,
+                ..
+            }
+        ))
+    .then(crate::agent_capacity::fresh_machine_budget)
+    .flatten();
     if workers.is_none() && budget.is_none() {
         // The Monitor's accepted limit still applies when its Auto sample is
         // incomplete or has expired (Issue #5399).
@@ -136,7 +147,11 @@ fn with_inventory<T>(
     };
     if let Some(limit) = workers {
         let working = live(|role| role != MachineSessionRole::Pm);
-        if working >= limit {
+        // The makers can hold every place while they wait for a review, so one
+        // review starts above the number (work-slots FR-014).
+        let above = matches!(scope, AdmissionScope::Monitor { review: true, .. })
+            && live(|role| role == MachineSessionRole::Review) == 0;
+        if working >= limit && !above {
             return Err(format!("{LIMIT_HOLD_PREFIX} {working}/{limit} live workers across projects. The Issue starts when one finishes, or when the limit is raised in Settings."));
         }
     }
@@ -254,14 +269,20 @@ mod tests {
 
         assert_eq!(
             with_inventory(
-                AdmissionScope::Monitor { unattended: false },
+                AdmissionScope::Monitor {
+                    unattended: false,
+                    review: false,
+                },
                 || observe(3),
                 || Ok("attended spawn")
             ),
             Ok("attended spawn")
         );
         let refusal = with_inventory(
-            AdmissionScope::Monitor { unattended: true },
+            AdmissionScope::Monitor {
+                unattended: true,
+                review: false,
+            },
             || observe(3),
             || Ok("unexpected spawn"),
         )
@@ -269,7 +290,10 @@ mod tests {
         assert!(refusal.contains("3/3"), "{refusal}");
         assert_eq!(
             with_inventory(
-                AdmissionScope::Monitor { unattended: true },
+                AdmissionScope::Monitor {
+                    unattended: true,
+                    review: false,
+                },
                 || observe(2),
                 || {
                     assert_admission_locked();
@@ -300,7 +324,10 @@ mod tests {
                     let _home = ScopedGwtHome::set(home);
                     start.wait();
                     with_inventory(
-                        AdmissionScope::Monitor { unattended: true },
+                        AdmissionScope::Monitor {
+                            unattended: true,
+                            review: false,
+                        },
                         || {
                             assert_admission_locked();
                             MachineSessionInventory {
@@ -344,7 +371,10 @@ mod tests {
         crate::machine_agent_settings::set_workers(Some(3), Some(true), "now").unwrap();
         let start = |running: &[(&str, MachineSessionRole)], unattended| {
             with_inventory(
-                AdmissionScope::Monitor { unattended },
+                AdmissionScope::Monitor {
+                    unattended,
+                    review: false,
+                },
                 || MachineSessionInventory {
                     sessions: running
                         .iter()
@@ -379,6 +409,45 @@ mod tests {
         );
     }
 
+    /// work-slots FR-014 and AC-008: the makers wait for their review in the
+    /// places they hold, so one review starts above the number.
+    #[test]
+    fn one_review_starts_while_the_makers_hold_every_place() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        crate::machine_agent_settings::set_workers(Some(1), Some(true), "now").unwrap();
+        let start = |running: &[MachineSessionRole], review| {
+            with_inventory(
+                AdmissionScope::Monitor {
+                    unattended: true,
+                    review,
+                },
+                || MachineSessionInventory {
+                    sessions: running.iter().map(|role| worker("a", *role)).collect(),
+                    ..Default::default()
+                },
+                || Ok("started"),
+            )
+        };
+        use MachineSessionRole::{Implementation, Review};
+        assert_eq!(start(&[Implementation], true), Ok("started"));
+        // Also after the number was lowered below what works.
+        assert_eq!(
+            start(&[Implementation, Implementation], true),
+            Ok("started")
+        );
+        for (running, review) in [
+            (&[Implementation][..], false),
+            (&[Implementation, Review][..], true),
+        ] {
+            let refusal = start(running, review).unwrap_err();
+            assert!(is_manual_capacity_hold(&refusal), "{refusal}");
+        }
+    }
+
     #[test]
     fn manual_counts_all_non_pm_workers_and_failed_spawn_releases_the_slot() {
         let _env = crate::env_test_lock()
@@ -397,7 +466,10 @@ mod tests {
         manual(3);
         assert_eq!(
             with_inventory(
-                AdmissionScope::Monitor { unattended: true },
+                AdmissionScope::Monitor {
+                    unattended: true,
+                    review: false,
+                },
                 inventory,
                 || {
                     assert_admission_locked();
@@ -415,7 +487,10 @@ mod tests {
         );
         assert_eq!(
             with_inventory(
-                AdmissionScope::Monitor { unattended: true },
+                AdmissionScope::Monitor {
+                    unattended: true,
+                    review: false,
+                },
                 inventory,
                 || Ok("recovered")
             )
@@ -424,7 +499,10 @@ mod tests {
         );
         manual(2);
         let refusal = with_inventory(
-            AdmissionScope::Monitor { unattended: true },
+            AdmissionScope::Monitor {
+                unattended: true,
+                review: false,
+            },
             inventory,
             || -> Result<(), String> { panic!("full cap must refuse before spawn") },
         )
@@ -462,7 +540,10 @@ mod tests {
             );
             assert!(observed.sessions.is_empty());
             let result = with_inventory(
-                AdmissionScope::Monitor { unattended: true },
+                AdmissionScope::Monitor {
+                    unattended: true,
+                    review: false,
+                },
                 || MachineSessionInventory {
                     uncertainties: observed.uncertainties,
                     ..Default::default()
@@ -487,7 +568,10 @@ mod tests {
         manual(4);
         let record: PathBuf = ["runtime", "7", "unknown.json"].iter().collect();
         let refusal = with_inventory(
-            AdmissionScope::Monitor { unattended: true },
+            AdmissionScope::Monitor {
+                unattended: true,
+                review: false,
+            },
             || MachineSessionInventory {
                 uncertainties: vec![SessionObservationUncertainty {
                     runtime_path: Path::new("sessions").join(&record),
@@ -508,7 +592,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             with_inventory(
-                AdmissionScope::Monitor { unattended: true },
+                AdmissionScope::Monitor {
+                    unattended: true,
+                    review: false,
+                },
                 || MachineSessionInventory {
                     uncertainties: vec![SessionObservationUncertainty {
                         runtime_path: PathBuf::from("unknown.json"),
@@ -553,7 +640,10 @@ mod tests {
         assert_eq!(
             with_admission(
                 &sessions,
-                AdmissionScope::Monitor { unattended: true },
+                AdmissionScope::Monitor {
+                    unattended: true,
+                    review: false,
+                },
                 || Ok("launched")
             )
             .unwrap(),
@@ -566,7 +656,10 @@ mod tests {
         manual(1);
         let refusal = with_admission(
             &sessions,
-            AdmissionScope::Monitor { unattended: true },
+            AdmissionScope::Monitor {
+                unattended: true,
+                review: false,
+            },
             || -> Result<(), String> { panic!("the live worker already occupies the Manual slot") },
         )
         .unwrap_err();

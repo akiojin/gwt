@@ -128,11 +128,11 @@ test("the project's state stands below its stop and start", () => {
   show(body);
   const row = body.querySelector('[data-settings-launch-action="project-autonomy"]');
   const line = row.querySelector("[data-project-execution-status]");
-  assert.equal(line?.textContent, "Project · Project A: Unknown · Saved choice: Unknown · Observation unavailable · Observed Not observed");
+  assert.equal(line?.textContent, "Project A: Unknown · Not known yet");
   assert.ok([...row.querySelectorAll('[role="status"]')].at(-1) === line, "below the control's own state");
   surface.applyIssueSettingsStatus({ enabled: true, active_count: 0 }, "/projects/A");
   policy.applyStatus({ project_key: "0123456789abcdef", generation: 1, revision: 1, choice: "continue", effective_state: "running", start_reason: "user_continue" });
-  assert.match(row.textContent, /Project A: Running · Saved choice: Continue/);
+  assert.match(row.textContent, /Project A: Running · Continued by you/);
   assert.ok(row.querySelector("[data-project-execution-status]") === line);
 });
 
