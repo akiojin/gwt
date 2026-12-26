@@ -157,7 +157,7 @@ fn automatic_restore_preserves_names_even_when_saved_initials_collide() {
     // Physical resume capacity is independent of the registered roster size.
     gwt::machine_agent_settings::set(
         Some(2),
-        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        gwt::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
         "2026-11-10T00:00:00Z",
     )
     .expect("admit both saved Sessions without enlarging their member roster");
@@ -258,7 +258,7 @@ fn restore_name_allocation_failure_notifies_automatically_and_keeps_manual_error
             assert!(runtime.pending_auto_resume_sources.is_empty());
             assert_eq!(
                 events.iter().any(|event| matches!(event.event,
-                    BackendEvent::IssueMonitorToast { ref level, .. } if level == "error")),
+                    BackendEvent::SchedulerToast { ref level, .. } if level == "error")),
                 origin == RestoreOrigin::Automatic,
                 "automatic failures need a notification even when a placeholder exists"
             );
@@ -319,9 +319,9 @@ fn restore_closed_diagnostic_keeps_placeholder_without_spawning() {
         Some("native-closed"),
         Some(4143),
     );
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
             merged_issues: vec![4143].into(),
             ..Default::default()
         },
@@ -377,9 +377,9 @@ fn automatic_restore_retires_finished_sources_and_keeps_real_errors() {
             Some(6725),
         );
         if code == "closed_work_diagnostic_retained" {
-            gwt::save_issue_monitor_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-                &gwt::IssueMonitorPrefs {
+            gwt::save_scheduler_prefs(
+                &gwt::scheduler_prefs_path_for_repo_path(&repo),
+                &gwt::SchedulerPrefs {
                     merged_issues: vec![6725].into(),
                     ..Default::default()
                 },
@@ -453,14 +453,14 @@ fn automatic_restore_retires_finished_sources_and_keeps_real_errors() {
         );
         assert_eq!(
             events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { level, message, .. }
+            BackendEvent::SchedulerToast { level, message, .. }
                 if level == "info" && message.contains(code))),
             !actual_failure,
             "keep refusal reason in Notifications: {code}; {events:?}"
         );
         if actual_failure {
             assert!(events.iter().any(|event| matches!(&event.event,
-                BackendEvent::IssueMonitorToast { level, message, .. }
+                BackendEvent::SchedulerToast { level, message, .. }
                     if level == "error" && message.contains("I/O failure"))));
         }
         let source =
@@ -541,7 +541,7 @@ fn automatic_restore_discards_session_no_longer_marked_for_restore_quietly() {
     let events = runtime.handle_remote_owner_launch_complete(completion);
     assert!(
         !events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { level, .. } if level == "error")),
+            BackendEvent::SchedulerToast { level, .. } if level == "error")),
         "no Agent error toast: {events:?}"
     );
     let launch_failures = gwt_core::error_ledger::list_since(None)
@@ -603,9 +603,9 @@ fn automatic_restore_skips_an_autonomous_session_without_a_monitor_row() {
     source.status = gwt_agent::AgentStatus::Interrupted;
     source.launch_route = gwt_agent::LaunchRoute::Autonomous;
     source.save(&runtime.sessions_dir).unwrap();
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
             enabled: true,
             ..Default::default()
         },
@@ -678,7 +678,7 @@ fn restore_pending_worktree_reservation_ends_when_window_closes() {
         runtime.restore_admission(&session, &repo, None),
         Err(super::super::startup::RestoreRefusal::WorktreeAlreadyRestoring)
     );
-    runtime.close_window_after_issue_monitor_finalize_events(&window);
+    runtime.close_window_after_scheduler_finalize_events(&window);
     assert_eq!(runtime.restore_admission(&session, &repo, None), Ok(()));
 }
 
@@ -1026,11 +1026,11 @@ fn startup_restore_admits_only_resumable_sessions_with_live_work() {
             .save(&runtime.sessions_dir)
             .expect("fixed project source");
     }
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs = gwt::SchedulerPrefs {
         merged_issues: vec![4003].into(),
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let logs = capture_tracing_events(|| {
@@ -1114,7 +1114,7 @@ fn startup_restore_refuses_and_keeps_the_placeholder_when_work_facts_are_unreada
         Some("native-unreadable"),
         Some(4143),
     );
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     fs::create_dir_all(prefs_path.parent().expect("prefs parent")).expect("create prefs dir");
     fs::write(&prefs_path, b"{ this is not monitor prefs").expect("write unreadable prefs");
 
@@ -1199,11 +1199,11 @@ fn startup_restore_limits_a_large_history_to_unterminated_windows() {
             Some(600_000 + index as u64),
         );
     }
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs = gwt::SchedulerPrefs {
         merged_issues: merged_issues.into(),
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let admission = assess_restore_fixture(&runtime, "tab-1");
@@ -1456,20 +1456,17 @@ fn assign_restore_fixture_seat(
     reservation: &str,
     issue: u64,
 ) {
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(project),
-        |prefs| {
-            prefs.launch_reservations.push(
-                serde_json::from_value(serde_json::json!({
-                    "reservation_id": reservation,
-                    "issue_number": issue,
-                    "alongside": true,
-                    "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                }))
-                .unwrap(),
-            );
-        },
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project), |prefs| {
+        prefs.launch_reservations.push(
+            serde_json::from_value(serde_json::json!({
+                "reservation_id": reservation,
+                "issue_number": issue,
+                "alongside": true,
+                "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            }))
+            .unwrap(),
+        );
+    })
     .unwrap();
     let member = gwt::agent_names::reserve_project_member(
         project,
@@ -1493,22 +1490,19 @@ fn assign_restore_fixture_seat(
         session_id,
     )
     .unwrap();
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(project),
-        |prefs| {
-            let assignment = prefs
-                .agent_roster
-                .as_mut()
-                .unwrap()
-                .members
-                .iter_mut()
-                .filter_map(|member| member.assignment.as_mut())
-                .find(|assignment| assignment.reservation_id == reservation)
-                .unwrap();
-            assignment.host_pid = u32::MAX - 7;
-            assignment.host_started_at = Some(1);
-        },
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project), |prefs| {
+        let assignment = prefs
+            .agent_roster
+            .as_mut()
+            .unwrap()
+            .members
+            .iter_mut()
+            .filter_map(|member| member.assignment.as_mut())
+            .find(|assignment| assignment.reservation_id == reservation)
+            .unwrap();
+        assignment.host_pid = u32::MAX - 7;
+        assignment.host_started_at = Some(1);
+    })
     .unwrap();
 }
 
@@ -1734,8 +1728,8 @@ fn startup_restore_does_not_resurrect_a_row_stopped_through_the_monitor() {
         );
     }
 
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
-    // The exact park `IssueMonitorState::stop_only` performs: it is what turns
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
+    // The exact park `SchedulerState::stop_only` performs: it is what turns
     // an operator stop into a durable `failed_issues` entry.
     monitor.escalate_to_needs_human(
         4286,
@@ -1750,7 +1744,7 @@ fn startup_restore_does_not_resurrect_a_row_stopped_through_the_monitor() {
             .any(|failed| failed.issue_number == 4286),
         "the stop must be durable for this test to mean anything"
     );
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let mut admission = None;
@@ -1826,8 +1820,8 @@ fn startup_restore_refuses_a_monitor_held_row_and_keeps_the_placeholder() {
             Some(issue),
         );
     }
-    let prefs = gwt::IssueMonitorPrefs {
-        failed_issues: vec![gwt::IssueMonitorFailedIssue {
+    let prefs = gwt::SchedulerPrefs {
+        failed_issues: vec![gwt::SchedulerFailedIssue {
             issue_number: 4286,
             message: "operator stop hold".to_string(),
             window_id: None,
@@ -1836,9 +1830,9 @@ fn startup_restore_refuses_a_monitor_held_row_and_keeps_the_placeholder() {
             phase: gwt::AutonomousPhase::NeedsHuman,
             ..gwt::AutonomousIssueRecord::new(4287)
         }],
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let mut admission = None;
@@ -2042,14 +2036,14 @@ fn startup_restore_refuses_completed_and_monitor_revoked_generations() {
     // AC-2: between the sweep and the drain the PM stops #4276 through the
     // Monitor. The queued restore is re-judged at the spawn boundary and
     // nothing spawns.
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
     monitor.escalate_to_needs_human(
         4276,
         gwt::NeedsHumanKind::UserChoiceRequired,
         "stopped: PM held this row after the sweep",
     );
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
         &monitor.prefs(),
     )
     .expect("seed monitor prefs");
@@ -2323,8 +2317,8 @@ fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
     source.save(&sessions).unwrap();
     let tab = restore_fixture_tab("tab-1", &project, &[("review".into(), source.id.clone())]);
     save_workspace_state(&workspace_state_path(&project), tab.workspace.persisted()).unwrap();
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         |prefs| {
             prefs.autonomous_mode = true;
         },
@@ -2332,7 +2326,7 @@ fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
     .unwrap();
     gwt::machine_agent_settings::set(
         None,
-        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        gwt::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
         "2026-12-08T00:00:00Z",
     )
     .unwrap();
@@ -2562,12 +2556,12 @@ fn restore_admits_only_resumable_open_work_windows_at_history_scale() {
     const UNRESUMABLE: usize = 10;
     const OPEN: usize = 50;
     let closed_issues: Vec<u64> = (1..=SETTLED as u64).collect();
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&worktree),
+        &gwt::SchedulerPrefs {
             enabled: true,
             merged_issues: closed_issues.clone().into(),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed prefs");

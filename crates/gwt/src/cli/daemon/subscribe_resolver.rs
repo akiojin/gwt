@@ -751,10 +751,10 @@ mod tests {
         let prefs = fixture
             .gwt_home
             .join("projects/repo-1/project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default()).unwrap();
-        crate::persist_issue_monitor_authority_fence(
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).unwrap();
+        crate::persist_scheduler_authority_fence(
             &prefs,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .unwrap();
         assert_eq!(
@@ -776,8 +776,8 @@ mod tests {
         let prefs = fixture
             .gwt_home
             .join("projects/repo-1/project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default()).unwrap();
-        crate::persist_legacy_issue_monitor_shutdown_revoke_fence(&prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).unwrap();
+        crate::persist_legacy_scheduler_shutdown_revoke_fence(&prefs).unwrap();
         assert!(
             matches!(
                 crate::daemon_publisher::resolve_project_daemon_bootstrap(
@@ -791,7 +791,7 @@ mod tests {
             ),
             "startup remains eligible for existing lease-guarded recovery"
         );
-        let fence_path = crate::issue_monitor_authority_fence_path(&prefs);
+        let fence_path = crate::scheduler_authority_fence_path(&prefs);
         for malformed in [false, true] {
             if malformed {
                 fs::write(&fence_path, b"not-json").unwrap();
