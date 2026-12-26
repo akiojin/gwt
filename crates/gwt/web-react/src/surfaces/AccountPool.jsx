@@ -50,7 +50,7 @@ export function CopilotTokenFields({ login }) {
         <span>Fine-grained personal access token</span>
         <input name="token" type="password" autoComplete="off" spellCheck={false} maxLength={267} required />
       </label>
-      <p className="exec-env__hint">Grant the token the Copilot Requests permission. gwt checks the GitHub login and saves the token in macOS Keychain.</p>
+      <p className="exec-env__hint">Grant the token the Copilot Requests permission. gwt checks the GitHub login and saves the token in this computer&apos;s credential store.</p>
     </>
   );
 }

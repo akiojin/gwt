@@ -1305,6 +1305,7 @@ mod session_history;
 mod side_list;
 mod task_notes;
 mod task_stop;
+mod task_tokens;
 pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
@@ -12302,6 +12303,7 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::LoadTaskTokens { .. }
             | FrontendEvent::ReplyToTaskNote { .. }
             | FrontendEvent::LoadStartNote { .. }
             | FrontendEvent::SaveStartNote { .. }
@@ -13853,6 +13855,10 @@ impl AppRuntime {
             } => self.load_session_work_events(
                 context, client_id, request_id, session_id, work_id, before,
             ),
+            FrontendEvent::LoadTaskTokens {
+                request_id,
+                issue_number,
+            } => self.task_tokens_events(client_id, context, request_id, issue_number),
             FrontendEvent::LoadTaskNotes {
                 request_id,
                 issue_number,
