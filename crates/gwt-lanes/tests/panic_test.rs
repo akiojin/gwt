@@ -8,6 +8,8 @@ use std::process::{Command, Output};
 
 const CASE: &str = "GWT_LANES_PANIC_CASE";
 
+/// This crate depends on no other, and there is no name to look up here.
+#[allow(clippy::disallowed_methods)]
 fn run(case: &str) -> Output {
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "the_case", "--nocapture"])
