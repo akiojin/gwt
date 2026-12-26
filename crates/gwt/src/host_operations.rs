@@ -1420,7 +1420,7 @@ mod tests {
         let set = find("settings.board_provider.set").unwrap();
         let event = build_event(set, sample(set.name).as_object().unwrap(), "ja").unwrap();
         assert!(
-            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language == "ja")
+            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language.as_deref() == Some("ja"))
         );
     }
 

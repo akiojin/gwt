@@ -53,9 +53,10 @@ struct ArchiveManifest<'a> {
     files: &'a BTreeSet<PathBuf>,
 }
 
-/// Why the content of `root` keeps it, or the local records (relative paths)
+/// Why the settings or the content of `root` keep it, or the local records (relative paths)
 /// a removal copies out first. Reads only.
 pub(crate) fn judge_content(target: &Target<'_>) -> Result<BTreeSet<PathBuf>, String> {
+    super::settings_let_go_of(target.branch)?;
     let root = target.root;
     let unknown = |error: String| format!("worktree state unknown: {error}");
     let worktrees = gwt_git::WorktreeManager::new(target.git_root)
@@ -169,6 +170,38 @@ fn saved_window_session(project_root: &Path, root: &Path) -> Result<Option<Strin
         }
     }
     Ok(None)
+}
+
+/// The changed and new files of `root` that were never committed. What git
+/// ignores, and what gwt writes itself, is none.
+pub(super) fn undelivered_files(root: &Path) -> Result<Option<String>, String> {
+    let status = worktree_gc::git_stdout(
+        root,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )?;
+    let mut found = Vec::new();
+    let mut fields = status.split('\0').filter(|field| !field.is_empty());
+    while let Some(field) = fields.next() {
+        let (Some(code), Some(path)) = (field.get(..2), field.get(3..)) else {
+            return Err("unreadable git status".to_string());
+        };
+        if code.starts_with(['R', 'C']) {
+            // The next field is the path the entry was renamed from.
+            fields.next();
+        }
+        if code == "??" {
+            classify(
+                root,
+                Path::new(path),
+                false,
+                &mut BTreeSet::new(),
+                &mut found,
+            )?;
+        } else {
+            found.push(path.to_string());
+        }
+    }
+    Ok((!found.is_empty()).then(|| format!("uncommitted changes: {}", summarize(&found))))
 }
 
 fn judge_local_files(root: &Path) -> Result<BTreeSet<PathBuf>, String> {

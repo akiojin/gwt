@@ -210,7 +210,31 @@ fn write_state_under_runtime_leases(
     tool_use_id: Option<&str>,
     observation: Option<&gwt_agent::session::CurrentHookEventObservation>,
 ) -> Result<(), HookError> {
+    write_state_with_left_work(
+        path,
+        event,
+        status,
+        pending_discussion,
+        (tool_use_id, None),
+        observation,
+    )
+}
+
+fn write_state_with_left_work(
+    path: &Path,
+    event: &str,
+    status: &str,
+    pending_discussion: Option<PendingDiscussionResume>,
+    (tool_use_id, left_work_going): (Option<&str>, Option<bool>),
+    observation: Option<&gwt_agent::session::CurrentHookEventObservation>,
+) -> Result<(), HookError> {
     let previous = SessionRuntimeState::load(path).ok();
+    // Only the end of a turn says it, and it holds until the next one.
+    let left_work_going = match event {
+        "SessionStart" => None,
+        "Stop" if left_work_going.is_some() => left_work_going,
+        _ => previous.as_ref().and_then(|state| state.left_work_going),
+    };
     let mut active_tool_calls = previous
         .as_ref()
         .and_then(|state| state.active_tool_calls.clone());
@@ -254,6 +278,9 @@ fn write_state_under_runtime_leases(
             "active_tool_calls".to_string(),
             serde_json::to_value(calls)?,
         );
+    }
+    if let Some(left) = left_work_going {
+        object.insert("left_work_going".to_string(), left.into());
     }
     if let Some(previous) = previous {
         if let Some(identity) = previous.execution_identity {
@@ -1001,6 +1028,13 @@ pub(crate) fn handle_with_input_owned(
     }
 }
 
+/// The tool call an event is about, and what goes on after a turn.
+fn said_by_hook(event: Option<&RawHookEvent>) -> (Option<&str>, Option<bool>) {
+    event.map_or((None, None), |event| {
+        (event.tool_use_id(), event.left_work_going())
+    })
+}
+
 fn handle_with_input_inner(
     event: &str,
     input: &str,
@@ -1068,12 +1102,12 @@ fn handle_with_input_inner(
                 let pending = load_pending_resume(&prepared.worktree_path).ok().flatten();
                 let status = status_for_event(event)
                     .ok_or_else(|| io::Error::other(format!("invalid hook event: {event}")))?;
-                write_state_under_runtime_leases(
+                write_state_with_left_work(
                     &runtime_path,
                     event,
                     status,
                     pending,
-                    hook_event.as_ref().and_then(RawHookEvent::tool_use_id),
+                    said_by_hook(hook_event.as_ref()),
                     completion.observation.as_ref(),
                 )
                 .map_err(io::Error::other)?;
@@ -1119,12 +1153,15 @@ fn handle_with_input_inner(
     timed_substage(event, "runtime-state/state-write", || {
         let status =
             status_for_event(event).ok_or_else(|| HookError::InvalidEvent(event.to_string()))?;
-        write_state_with_status(
+        let _writer = gwt_agent::session::runtime_writer_lease(&runtime_path)?;
+        let _publication = gwt_agent::session::runtime_publication_lease(&runtime_path)?;
+        write_state_with_left_work(
             &runtime_path,
             event,
             status,
             pending_discussion,
-            hook_event.as_ref().and_then(RawHookEvent::tool_use_id),
+            said_by_hook(hook_event.as_ref()),
+            None,
         )
     })
     .map(|_| session)
@@ -2414,6 +2451,44 @@ mod tests {
                 expected,
                 "{event} {input}"
             );
+        }
+    }
+
+    /// agent-seat-and-conversation FR-039: a turn that ended while a command
+    /// of its own runs, or that comes back at a time, left work.
+    #[test]
+    fn the_end_of_a_turn_records_what_goes_on_without_it() {
+        let _lock = env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime-state.json");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "left-work");
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
+        let captured =
+            include_str!("../../../tests/fixtures/hook_payloads/claude/2.1.332/Stop.json");
+        let stop = |tasks: serde_json::Value, timers: serde_json::Value| {
+            let mut payload: serde_json::Value = serde_json::from_str(captured).unwrap();
+            // The captured conversation is not the one of this test's Session.
+            payload.as_object_mut().unwrap().remove("session_id");
+            payload["background_tasks"] = tasks;
+            payload["session_crons"] = timers;
+            payload.to_string()
+        };
+        let one = serde_json::json!([{"id": "a"}]);
+        let none = serde_json::json!([]);
+        for (event, input, expected) in [
+            ("SessionStart", "{}".to_string(), None),
+            ("Stop", stop(none.clone(), none.clone()), Some(false)),
+            ("Stop", stop(one.clone(), none.clone()), Some(true)),
+            ("PostToolUse", "{}".to_string(), Some(true)),
+            ("Stop", stop(none.clone(), one.clone()), Some(true)),
+            ("Stop", stop(none.clone(), none.clone()), Some(false)),
+            ("SessionStart", "{}".to_string(), None),
+            ("Stop", "{}".to_string(), None),
+        ] {
+            handle_with_input(event, &input).unwrap();
+            let state = SessionRuntimeState::load(&path).unwrap();
+            assert_eq!(state.left_work_going, expected, "{event} {input}");
         }
     }
 

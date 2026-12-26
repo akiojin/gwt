@@ -214,6 +214,14 @@ impl PmPeriodicWakeSkip {
 }
 
 impl PmWakeDecision {
+    /// A wake that was held is thrown away, so the PM never saw what it was
+    /// for and still has to look.
+    fn was_dropped(&self) {
+        if self.periodic_input.is_some() {
+            gwt::pm_quiet::missed(&self.project_root);
+        }
+    }
+
     fn periodic_input_matches(
         &self,
         runtime: Option<&super::WindowRuntime>,
@@ -369,23 +377,24 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
     signals
 }
 
-pub(crate) use gwt::project_runtime::pm_delivery::has_open_board_escalations;
-
-pub(super) fn pm_has_standing_durable_work(project_root: &Path) -> bool {
-    if has_open_board_escalations(project_root) {
-        return true;
-    }
-    match gwt_core::concern::has_unresolved_concerns(project_root) {
-        Ok(has_concerns) => has_concerns,
+/// The open questions of agents and the open concerns that wait for the PM.
+pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections::BTreeSet<String> {
+    let mut waiting: std::collections::BTreeSet<String> =
+        gwt::project_runtime::pm_delivery::open_board_escalation_ids(project_root)
+            .into_iter()
+            .collect();
+    match gwt_core::concern::unresolved_concern_ids(project_root) {
+        Ok(concerns) => waiting.extend(concerns),
         Err(error) => {
             tracing::warn!(
                 %error,
                 project_root = %project_root.display(),
                 "PM periodic wake retained after Concern store read failure"
             );
-            true
+            waiting.insert("concerns could not be read".into());
         }
     }
+    waiting
 }
 
 /// An actively-looping PM picks new events up in its own next cycle, and a PM
@@ -2175,9 +2184,13 @@ impl AppRuntime {
             .get(&window_id)
             .is_some_and(|wake| wake.wake_id != loop_state.last_wake_id && !wake.unconfirmed)
         {
-            self.project_state_mut(&context)?
+            let dropped = self
+                .project_state_mut(&context)?
                 .pending_pm_wakes
                 .remove(&window_id);
+            if let Some(dropped) = dropped {
+                dropped.was_dropped();
+            }
         }
         // A real busy turn must finish; the old stuck-Running override is not
         // permission to inject a new Agent idle notification into that turn.
@@ -3145,7 +3158,8 @@ impl AppRuntime {
             return;
         }
         match self.write_pm_wake_prompt(&decision) {
-            Ok(PmWakeWrite::Queued | PmWakeWrite::Discarded) => {}
+            Ok(PmWakeWrite::Queued) => {}
+            Ok(PmWakeWrite::Discarded) => decision.was_dropped(),
             Ok(PmWakeWrite::Injected) => {
                 tracing::info!(
                     window_id,

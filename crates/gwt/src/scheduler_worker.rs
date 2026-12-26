@@ -562,6 +562,8 @@ pub(crate) struct CandidateSnapshot {
     pub deferred: Option<u64>,
     /// Queued numbers GitHub answered do not exist.
     pub absent: BTreeSet<u64>,
+    /// Open Issues whose evidence cannot be used right now.
+    pub unread: BTreeSet<u64>,
 }
 
 impl CandidateSnapshot {
@@ -656,6 +658,19 @@ impl CandidateSnapshot {
                 result.deferred = Some(*number);
                 break;
             };
+            // A primary starts once every Issue of its bundle was read, or is
+            // known not to be there (FR-089): it would start without them.
+            let unread = |member: &u64| {
+                !set.absent.contains(member)
+                    && !set
+                        .rows
+                        .get(member)
+                        .is_some_and(|row| Self::valid(row, *member, prefs, &version, now))
+            };
+            if row.open && crate::issue_cache::bundled_with(row).iter().any(unread) {
+                result.deferred = Some(*number);
+                break;
+            }
             result.rows.insert(*number, row.clone());
             if row.open
                 && row
@@ -681,6 +696,12 @@ impl CandidateSnapshot {
                 result.rows.insert(*number, row.clone());
             }
         }
+        result.unread = set
+            .rows
+            .iter()
+            .filter(|(number, row)| row.open && !result.rows.contains_key(number))
+            .map(|(number, _)| *number)
+            .collect();
         result
     }
 
@@ -785,6 +806,7 @@ impl CandidateSnapshot {
         for number in &self.absent {
             monitor.record_absent_issue(*number);
         }
+        monitor.observe_unread_dependencies(&self.unread);
         loaded
     }
 
@@ -4127,7 +4149,13 @@ fn prune_delivered_work_branches_observed(
         report.skipped_reason = Some(format!("git fetch origin --prune failed: {error}"));
         return report;
     }
-    let kept = crate::worktree::protected_by_settings();
+    let kept = match crate::worktree::protected_by_settings() {
+        Ok(kept) => kept,
+        Err(error) => {
+            report.skipped_reason = Some(error);
+            return report;
+        }
+    };
     let branches = match gwt_git::merged_branch_prune::list_remote_work_branches(repo_path) {
         Ok(branches) => branches
             .into_iter()

@@ -271,6 +271,48 @@ FIXTURE_ENV = "configured"
         );
     }
 
+    /// SPEC docker-devcontainer-ui AC-013: continuing a conversation goes back
+    /// into the same container without restarting it for everyone in it.
+    #[test]
+    fn a_continued_conversation_does_not_repeat_a_one_time_container_action() {
+        use gwt_agent::DockerLifecycleIntent::{Connect, Recreate, Restart};
+        let dir = tempfile::tempdir().unwrap();
+        for once in [Restart, Recreate] {
+            let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+                .working_dir(dir.path())
+                .branch("main")
+                .runtime_target(gwt_agent::LaunchRuntimeTarget::Docker)
+                .docker_service("app")
+                .docker_lifecycle_intent(once)
+                .build();
+            let mut session = gwt_agent::Session::from_launch_config(dir.path(), "main", &config);
+            session.agent_session_id = Some("saved-conversation".into());
+            session.save(dir.path()).unwrap();
+            let path = dir.path().join(format!("{}.toml", session.id));
+
+            // A record an earlier gwt wrote still names the action.
+            let saved = fs::read_to_string(&path).unwrap();
+            let current = "docker_lifecycle_intent = \"Connect\"";
+            assert!(saved.contains(current), "{saved}");
+            fs::write(
+                &path,
+                saved.replace(current, &format!("docker_lifecycle_intent = \"{once:?}\"")),
+            )
+            .unwrap();
+            let older = gwt_agent::Session::load(&path).unwrap();
+
+            for session in [session, older] {
+                let resumed = launch_config_from_persisted_session(&session);
+                assert_eq!(resumed.docker_lifecycle_intent, Connect, "{once:?}");
+                assert_eq!(
+                    resumed.runtime_target,
+                    gwt_agent::LaunchRuntimeTarget::Docker
+                );
+                assert_eq!(resumed.docker_service.as_deref(), Some("app"));
+            }
+        }
+    }
+
     #[test]
     fn restored_review_retains_observation_contract_and_isolated_worktree() {
         let mut session = gwt_agent::Session::new(
@@ -733,7 +775,7 @@ pub fn initialize_launch_session(
     session.codex_fast_mode = config.codex_fast_mode;
     session.runtime_target = config.runtime_target;
     session.docker_service = config.docker_service.clone();
-    session.docker_lifecycle_intent = config.docker_lifecycle_intent;
+    session.docker_lifecycle_intent = config.docker_lifecycle_intent.without_one_time_action();
     session.linked_issue_number = config.linked_issue_number;
     session.review_dispatch = crate::scheduler_review::review_dispatch_session_from_env(|name| {
         config.env_vars.get(name).cloned()

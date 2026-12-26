@@ -402,6 +402,14 @@ pub struct ModelSubstitution {
     pub used: Option<String>,
 }
 
+fn saved_docker_lifecycle_intent<'de, D>(deserializer: D) -> Result<DockerLifecycleIntent, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    DockerLifecycleIntent::deserialize(deserializer)
+        .map(DockerLifecycleIntent::without_one_time_action)
+}
+
 /// Represents a single agent session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -480,7 +488,9 @@ pub struct Session {
     pub execution_account: Option<ExecutionAccount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_switches: Vec<AccountSwitch>,
-    #[serde(default)]
+    /// Never a one-time `Restart` / `Recreate`, also when an older record on
+    /// disk still names one.
+    #[serde(default, deserialize_with = "saved_docker_lifecycle_intent")]
     pub docker_lifecycle_intent: DockerLifecycleIntent,
     #[serde(default)]
     pub linked_issue_number: Option<u64>,
@@ -645,6 +655,11 @@ pub struct SessionRuntimeState {
     /// that no identified tool call remains in flight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tool_calls: Option<BTreeSet<String>>,
+    /// Whether the last finished turn left something of the agent's going: a
+    /// command in the background, or a time at which it goes on by itself.
+    /// `None` when its CLI does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_work_going: Option<bool>,
     /// When the most recent managed hook event finished successfully,
     /// protocol output included (Issue #3541). `hook.health` compares it with
     /// the newest hook failure to tell "recovered" from "unresolved".
@@ -807,7 +822,7 @@ impl Session {
         session.codex_fast_mode = config.codex_fast_mode;
         session.runtime_target = config.runtime_target;
         session.docker_service = config.docker_service.clone();
-        session.docker_lifecycle_intent = config.docker_lifecycle_intent;
+        session.docker_lifecycle_intent = config.docker_lifecycle_intent.without_one_time_action();
         session.linked_issue_number = config.linked_issue_number;
         session.review_dispatch = config
             .env_vars
@@ -2277,6 +2292,7 @@ impl SessionRuntimeState {
             child_started_at: None,
             source_event: None,
             active_tool_calls: None,
+            left_work_going: None,
             last_completed_hook_event_at: None,
             last_completed_hook_outcome: None,
             current_hook_event: None,
@@ -5306,7 +5322,8 @@ display_name = "Claude Code"
         assert_eq!(loaded.docker_service, Some("web".into()));
         assert_eq!(
             loaded.docker_lifecycle_intent,
-            DockerLifecycleIntent::Restart
+            DockerLifecycleIntent::Connect,
+            "a one-time Restart in an older record is not repeated"
         );
         assert_eq!(loaded.launch_command, "codex");
         assert_eq!(
@@ -7282,7 +7299,7 @@ display_name = "Claude Code"
         assert_eq!(session.docker_service.as_deref(), Some("app"));
         assert_eq!(
             session.docker_lifecycle_intent,
-            DockerLifecycleIntent::Restart
+            DockerLifecycleIntent::Connect
         );
         assert_eq!(session.linked_issue_number, Some(1921));
         assert_eq!(session.session_mode, crate::SessionMode::Continue);

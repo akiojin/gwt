@@ -63,6 +63,8 @@ fn workspace_state_load_error(
 /// Where one ingested chunk of content came from (cache key prefix).
 const SOURCE_WORKTREE: &str = "worktree:";
 const SOURCE_REF: &str = "ref:";
+/// The events that recovery moved out of the worktrees (Issue #8302).
+const SOURCE_RECOVERED: &str = "recovered:events";
 const SOURCE_LOCAL_LIFECYCLE: &str = "local-lifecycle:";
 const SOURCE_LIST: &str = "source-list:v1";
 
@@ -2803,11 +2805,43 @@ fn scan_worktree_entry(
     shard_snapshots_dir: Option<&Path>,
     verified: Option<&GroupDiscoveryLookup<'_>>,
 ) -> gwt_core::Result<WorktreeEventScan> {
-    let container = worktree_container(entry);
+    scan_event_store(
+        worktree_group_name(entry),
+        worktree_container(entry),
+        entry.path.join(EVENTS_TREE_PATH),
+        entry.path.join(EVENTS_TREE_DIR),
+        shard_snapshots_dir,
+        verified,
+    )
+}
+
+/// Recovered events keep the branch they name. Nobody can tell any more where
+/// they stood.
+fn scan_recovered_events(
+    events_dir: PathBuf,
+    shard_snapshots_dir: &Path,
+    verified: &GroupDiscoveryLookup<'_>,
+) -> gwt_core::Result<Option<LocalGroupScan>> {
+    scan_event_store(
+        SOURCE_RECOVERED.to_owned(),
+        None,
+        events_dir.with_extension("jsonl"),
+        events_dir,
+        Some(shard_snapshots_dir),
+        Some(verified),
+    )
+    .map(WorktreeEventScan::into_group)
+}
+
+fn scan_event_store(
+    group: String,
+    container: Option<Arc<WorkspaceExecutionContainerRef>>,
+    legacy_path: PathBuf,
+    events_dir: PathBuf,
+    shard_snapshots_dir: Option<&Path>,
+    verified: Option<&GroupDiscoveryLookup<'_>>,
+) -> gwt_core::Result<WorktreeEventScan> {
     let context = container_context(container.as_deref());
-    let legacy_path = entry.path.join(EVENTS_TREE_PATH);
-    let events_dir = entry.path.join(EVENTS_TREE_DIR);
-    let group = worktree_group_name(entry);
     let mut snapshots = ShardBucketSnapshots::default();
     if let Some(dir) = shard_snapshots_dir {
         snapshots.path = Some(shard_snapshot_path(dir, &group));

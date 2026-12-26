@@ -290,6 +290,20 @@ pub fn cleanup_selected_branches_with_progress(
                 return result;
             }
 
+            // The base branches above are a person's own pick, allowed locally.
+            if is_gwt_workspace_branch(&target_branch) {
+                if let Err(reason) = crate::worktree::settings_let_go_of(&target_branch) {
+                    let result = BranchCleanupResultEntry {
+                        branch: entry.name.clone(),
+                        execution_branch: Some(target_branch),
+                        status: BranchCleanupResultStatus::Failed,
+                        message: format!("Kept: {reason}"),
+                    };
+                    emit_result_progress(&mut progress, &result, index, total);
+                    return result;
+                }
+            }
+
             let worktree_path = if is_gwt_workspace_branch(&target_branch) {
                 match manager.list() {
                     Ok(worktrees) => worktrees
@@ -359,9 +373,17 @@ pub fn cleanup_selected_branches_with_progress(
                         && entry.cleanup.upstream.is_some()
                         && !gwt_git::is_protected_branch(&target_branch)
                     {
-                        match manager
-                            .delete_remote_branch(&target_branch, entry.cleanup.upstream.as_deref())
-                        {
+                        // The upstream may carry another name than the branch.
+                        let upstream = entry.cleanup.upstream.as_deref();
+                        let deletion = upstream
+                            .and_then(|upstream| upstream.split_once('/'))
+                            .map_or(Ok(()), |(_, name)| crate::worktree::settings_let_go_of(name))
+                            .and_then(|()| {
+                                manager
+                                    .delete_remote_branch(&target_branch, upstream)
+                                    .map_err(|error| error.to_string())
+                            });
+                        match deletion {
                             Ok(gwt_git::RemoteDeleteOutcome::Deleted) => BranchCleanupResultEntry {
                                 branch: entry.name.clone(),
                                 execution_branch: Some(target_branch),
@@ -648,6 +670,25 @@ mod tests {
             results[0].message,
             "Only gwt-managed workspaces can be cleaned up"
         );
+    }
+
+    /// settings-and-profiles FR-045.
+    #[test]
+    fn cleanup_selected_branch_keeps_a_branch_protected_in_the_settings() {
+        let temp = tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let settings = gwt_core::paths::gwt_config_path();
+        fs::create_dir_all(settings.parent().expect("config folder")).expect("config folder");
+        fs::write(settings, "protected_branches = [\"work/issue-1\"]\n").expect("settings");
+        let mut entry = sample_entry("work/issue-1");
+        entry.cleanup.availability = BranchCleanupAvailability::Safe;
+        entry.cleanup.execution_branch = Some("work/issue-1".to_string());
+
+        let results =
+            cleanup_selected_branches(temp.path(), &[entry], &[String::from("work/issue-1")], true);
+
+        assert_eq!(results[0].status, BranchCleanupResultStatus::Failed);
+        assert_eq!(results[0].message, "Kept: protected in the gwt settings");
     }
 
     #[test]

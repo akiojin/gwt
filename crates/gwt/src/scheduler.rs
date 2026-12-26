@@ -4645,6 +4645,14 @@ pub struct SchedulerProviderQuotaHoldRelease {
     /// The reset deadline the hold carried when it was released, for audit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_reset_at: Option<String>,
+    /// How many times in a row gwt itself ended a hold with no stated reset
+    /// to try the provider again; 0 for an operator's or account's release.
+    #[serde(default, skip_serializing_if = "u32_is_zero")]
+    pub retries: u32,
+}
+
+fn u32_is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Issue #3923 AC-5: why a CLI launch-profile switch was refused.
@@ -6255,6 +6263,8 @@ pub struct SchedulerState {
     /// read from its candidate list; any later single observation removes them.
     #[serde(skip)]
     scan_observed_dependency_facts: BTreeSet<u64>,
+    /// Issues known to be open whose content is being read again.
+    unread_dependencies: BTreeSet<u64>,
     #[serde(skip)]
     dependency_sources: SchedulerDependencySources,
     legacy_git_launch_failure_migration_version: u32,
@@ -9280,11 +9290,22 @@ pub fn load_scheduler_prefs_for_running_version(path: &Path) -> io::Result<Sched
         crate::machine_agent_settings::ensure_migrated()?;
     }
     fn applied(prefs: &SchedulerPrefs) -> bool {
+        let version = |text: &str| semver::Version::parse(text.trim().trim_start_matches('v')).ok();
         prefs.update_drain.as_ref().is_some_and(|drain| {
-            semver::Version::parse(drain.version.trim().trim_start_matches('v'))
-                .ok()
-                .zip(semver::Version::parse(env!("CARGO_PKG_VERSION")).ok())
-                .is_some_and(|(drained, running)| drained <= running)
+            version(&drain.version)
+                .zip(version(env!("CARGO_PKG_VERSION")))
+                .is_some_and(|(drained, running)| {
+                    // An older one that is still staged was chosen by the
+                    // person and is applied once the agents have finished.
+                    drained == running
+                        || (drained < running
+                            && !gwt_core::update::load_pending_update_manifest().is_some_and(
+                                |staged| {
+                                    !staged.is_of_another_install()
+                                        && version(&staged.version) == Some(drained)
+                                },
+                            ))
+                })
         })
     }
     let prefs = load_scheduler_prefs(path)?;
@@ -10032,6 +10053,7 @@ impl SchedulerState {
             bundle_declarers: BTreeSet::new(),
             dependency_completions: BTreeMap::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
+            unread_dependencies: BTreeSet::new(),
             dependency_sources: SchedulerDependencySources::default(),
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
@@ -15006,6 +15028,7 @@ impl SchedulerState {
                 released_at,
                 reason: reason.to_string(),
                 released_reset_at: released_reset_at.clone(),
+                retries: 0,
             },
         );
         let mut released_issues = Vec::new();
@@ -15036,6 +15059,65 @@ impl SchedulerState {
         SchedulerProviderQuotaHoldClearOutcome::Cleared {
             released_reset_at,
             released_issues,
+        }
+    }
+
+    /// Every provider refused and none said when it is back: the one to try
+    /// again first, when, and how many tries in a row came before.
+    fn unknown_quota_retry(
+        &self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> {
+        let mut first: Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> = None;
+        for provider in self.saved_launch_providers() {
+            if hold_reset_after(&self.provider_quota_holds, &provider, now)?
+                != PROVIDER_QUOTA_UNKNOWN_RESET_AT
+            {
+                return None;
+            }
+            let evidence = self.provider_quota_hold_evidence.get(&provider);
+            let refused_at = evidence
+                .and_then(|evidence| {
+                    let last = evidence.attempts.last().map(|attempt| attempt.at.as_str());
+                    parse_rfc3339_utc(last.unwrap_or(&evidence.recorded_at))
+                })
+                .unwrap_or(now);
+            let retries = self
+                .provider_quota_hold_releases
+                .get(&provider)
+                .filter(|release| {
+                    // A provider that worked for a while starts over.
+                    parse_rfc3339_utc(&release.released_at).is_some_and(|released_at| {
+                        refused_at - released_at < quota::UNKNOWN_RESET_FIRST_RETRY * 2
+                    })
+                })
+                .map_or(0, |release| release.retries);
+            let due = refused_at + quota::unknown_reset_retry_after(retries);
+            if first
+                .as_ref()
+                .is_none_or(|(_, earliest, _)| due < *earliest)
+            {
+                first = Some((provider, due, retries));
+            }
+        }
+        first
+    }
+
+    /// Scheduler FR-044: with no candidate left and no reset to wait for, let
+    /// one provider be tried again, less and less often.
+    fn retry_unknown_quota_hold(&mut self, now: &str) {
+        if !self.config.enabled {
+            return;
+        }
+        let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
+            self.unknown_quota_retry(now)
+                .filter(|(_, due, _)| *due <= now)
+        }) else {
+            return;
+        };
+        self.clear_provider_quota_hold(&provider, "no reset was stated; trying again", now);
+        if let Some(release) = self.provider_quota_hold_releases.get_mut(&provider) {
+            release.retries = retries.saturating_add(1);
         }
     }
 
@@ -15479,6 +15561,7 @@ impl SchedulerState {
                 self.monitor_runtime_stop_requests.push(request.clone());
             }
         }
+        self.adopt_launches_returned_to_the_queue(disk);
         if let Some(snapshot) = &mut self.window_snapshot {
             for pane in &mut snapshot.windows {
                 if !pane.review_dispatch
@@ -15849,6 +15932,50 @@ impl SchedulerState {
         self.reconcile_terminal_queue();
         // Last, so a wait joins the launch this rebase settled on.
         self.merge_restore_waits(disk);
+    }
+
+    /// FR-091 and FR-175: another process stopped a launch and left its Issue in
+    /// the queue. Nothing failed, so only the request to end that runtime tells
+    /// a process that still holds the launch. Kept here, the launch would be
+    /// written back over the stop, and the end of its window would then start
+    /// the Issue over without its conversation.
+    fn adopt_launches_returned_to_the_queue(&mut self, disk: &SchedulerPrefs) {
+        let returned = disk
+            .monitor_runtime_stop_requests
+            .iter()
+            .filter(|request| {
+                let number = request.issue_number;
+                let is_it = |window: &str| scheduler_window_ids_match(window, &request.window_id);
+                self.launched_windows.get(&number).is_some_and(|id| is_it(id))
+                    // One that was confirmed after the request is a later launch.
+                    && self.launch_confirmations.get(&number).is_some_and(|ack| {
+                        parse_rfc3339_utc(&ack.confirmed_at)
+                            .zip(parse_rfc3339_utc(&request.requested_at))
+                            .is_some_and(|(confirmed, requested)| confirmed <= requested)
+                    })
+                    && !(disk.launched_issues.iter())
+                        .any(|launch| launch.issue_number == number && is_it(&launch.window_id))
+                    && !(disk.failed_issues.iter()).any(|failed| failed.issue_number == number)
+                    && !self.merged_issues.contains(&number)
+                    && !self.issue_is_closed(number)
+            })
+            .map(|request| request.issue_number)
+            .collect::<BTreeSet<_>>();
+        for number in returned {
+            self.revoke_launch_binding(number);
+            self.clear_active_tracking(number);
+            // How long it waits, and why, was saved with the stop.
+            if let Some(record) =
+                (disk.autonomous_records.iter()).find(|record| record.issue_number == number)
+            {
+                self.autonomous_records.insert(number, record.clone());
+            }
+            self.set_inbox_state(number, MonitorInboxState::Queued);
+            if !self.queue.contains(&number) {
+                self.queue.push_back(number);
+                self.apply_priority_order_to_queue();
+            }
+        }
     }
 
     /// SPEC-3431 FR-033: converge on a stop committed elsewhere.
@@ -16825,6 +16952,12 @@ impl SchedulerState {
         self.dependency_sources = SchedulerDependencySources(std::sync::Arc::new(sources));
     }
 
+    /// Not being read yet is not being done: an Issue that waits for one of
+    /// these keeps waiting.
+    pub(crate) fn observe_unread_dependencies(&mut self, unread: &BTreeSet<u64>) {
+        self.unread_dependencies.clone_from(unread);
+    }
+
     fn observe_dependency_candidate(&mut self, issue: &SchedulerIssue) {
         self.scan_observed_dependency_facts.remove(&issue.number);
         self.observe_dependency_facts(issue);
@@ -17087,9 +17220,16 @@ impl SchedulerState {
             {
                 continue;
             }
-            let Some(_) = self.dependency_facts.get(&blocker) else {
-                continue; // Unknown dependencies retain the specified fail-open policy.
-            };
+            if !self.dependency_facts.contains_key(&blocker) {
+                // Unknown dependencies retain the specified fail-open policy;
+                // one known to be open that is being read again does not.
+                if self.unread_dependencies.contains(&blocker) {
+                    status
+                        .blocked_by
+                        .push(SchedulerDependencyBlocker { number: blocker });
+                }
+                continue;
+            }
             if self.dependency_reaches(blocker, number, delivery) {
                 status.cycle = true;
             } else {
@@ -18694,32 +18834,29 @@ impl SchedulerState {
         })
     }
 
-    /// Issue #4908 C: human action is needed only when every candidate is
-    /// held and none has a known reset. B resumes automatically at its reset.
+    /// Issue #4908 C: every candidate is held and none has a known reset. A
+    /// person can bring a tool back sooner than gwt's own next try. B resumes
+    /// automatically at its reset.
     fn fleet_needs_human_at(&self, now: &str) -> Option<SchedulerFleetNeedsHuman> {
         if !self.config.enabled {
             return None;
         }
         let now = parse_rfc3339_utc(now)?;
-        let providers = self.saved_launch_providers();
-        if providers.is_empty() {
-            return None;
-        }
-        let mut refused = Vec::new();
-        for provider in &providers {
-            let reset_at = hold_reset_after(&self.provider_quota_holds, provider, now)?;
-            if reset_at != PROVIDER_QUOTA_UNKNOWN_RESET_AT {
-                return None;
-            }
-            refused.push(format!("{provider} (reset unknown)"));
-        }
+        let (next, due, _) = self.unknown_quota_retry(now)?;
+        let refused: Vec<_> = self
+            .saved_launch_providers()
+            .iter()
+            .map(|provider| format!("{provider} (reset unknown)"))
+            .collect();
         Some(SchedulerFleetNeedsHuman {
             kind: "launch_candidates_exhausted".to_string(),
             reason: format!(
                 "Every launch candidate provider refused its launches, so nothing can start: \
-                 {}. Add a launch candidate with issue.monitor.profiles.set \
-                 or release a hold that is false with issue.monitor.quota_hold.clear.",
-                refused.join(", ")
+                 {}. gwt tries {next} again after {}. To start sooner, add a launch candidate \
+                 with issue.monitor.profiles.set or release a hold that is false with \
+                 issue.monitor.quota_hold.clear.",
+                refused.join(", "),
+                format_rfc3339_utc(due)
             ),
         })
     }
@@ -31819,6 +31956,7 @@ pub fn scan_scheduler_candidates(
     // claim planner — the row holds no slot to notice.
     monitor.requeue_stranded_launched_rows(now);
     monitor.reconcile_terminal_queue();
+    monitor.retry_unknown_quota_hold(now);
 
     // Issue #3628 (AC-5): observe the fleet after stranded rows are recovered
     // so the blackout check sees the runnable backlog from this scan.
@@ -33335,6 +33473,28 @@ mod tests {
             DEPENDENCY_SOURCE_HASHES.with(std::cell::Cell::get),
             candidates.len()
         );
+    }
+
+    /// The Issue in front is open and being read again: the one that waits
+    /// for it does not start in between.
+    #[test]
+    fn an_issue_waits_while_its_dependency_is_being_read_again() {
+        let mut waiting = issue(42);
+        waiting.labels = vec![gwt_github::issue_auto_claim::QUEUED_LABEL.into()];
+        waiting.body = Some("Blocked-by: #41".into());
+        for (unread, state) in [
+            (vec![41], MonitorInboxState::BlockedByDependency),
+            // Nothing is known about #41: the wait is not invented.
+            (vec![], MonitorInboxState::Queued),
+        ] {
+            let mut monitor = test_monitor(SchedulerConfig::default());
+            monitor.terminal_queue_push(&[42], "test", IDLE_NOW);
+            monitor.observe_unread_dependencies(&unread.iter().copied().collect());
+            scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&waiting), IDLE_NOW);
+            let view = monitor.inbox_view_at(IDLE_NOW);
+            let item = view.iter().find(|item| item.issue.number == 42).unwrap();
+            assert_eq!(item.state, state, "{unread:?}");
+        }
     }
 
     #[test]
@@ -38446,6 +38606,41 @@ mod tests {
         assert!(legacy.update_drain.is_none());
 
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        // An older version that a person chose waits for the agents too, until
+        // it is applied or given up.
+        std::fs::write(temp.path().join("gwt"), "").unwrap();
+        let staged = gwt_core::update::PendingUpdateManifest {
+            version: "0.0.1".into(),
+            asset_url: String::new(),
+            payload: gwt_core::update::PreparedPayload::PortableBinary {
+                path: temp.path().join("gwt"),
+            },
+            downloaded_at: now.into(),
+            origin: Default::default(),
+            auto_apply_deferred: false,
+            target_exe: None,
+        };
+        gwt_core::update::persist_pending_update_manifest(&staged).unwrap();
+        monitor.set_update_drain(SchedulerUpdateDrainReason::Manual, "v0.0.1", now);
+        save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+        let waits = || {
+            load_scheduler_prefs_for_running_version(&path)
+                .unwrap()
+                .update_drain
+                .is_some()
+        };
+        assert!(waits());
+        gwt_core::update::persist_pending_update_manifest(
+            &gwt_core::update::PendingUpdateManifest {
+                version: "0.0.2".into(),
+                ..staged
+            },
+        )
+        .unwrap();
+        assert!(!waits(), "nothing is staged for it any more");
+        monitor.clear_update_drain();
+        save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+
         crate::update_settings::set(Some(true)).unwrap();
         let paused = SchedulerPrefs {
             autonomous_mode: true,
@@ -43107,6 +43302,85 @@ mod tests {
             Some("provider rate limit"),
             "the stop must survive the daemon's next prefs commit"
         );
+    }
+
+    /// FR-091 and FR-175: a launch that another process put back into the queue
+    /// is over for the running daemon too, and goes on with its conversation.
+    #[test]
+    fn a_launch_returned_to_the_queue_by_another_process_survives_the_daemon_rebase() {
+        const CONFIRMED: &str = "2026-08-07T00:00:00Z";
+        const STOPPED: &str = "2026-08-07T00:00:10Z";
+        for for_memory in [true, false] {
+            let window = "tab-1::agent-1";
+            let mut daemon = launched_monitor(42, window);
+            daemon.set_autonomous_phase(42, AutonomousPhase::Implementing);
+            daemon.record_autonomous_heartbeat(42, CONFIRMED);
+            daemon.launch_confirmations.insert(
+                42,
+                SchedulerLaunchConfirmation {
+                    window_id: window.into(),
+                    claim_id: daemon.live_claim_id(42),
+                    delivery_id: None,
+                    confirmed_at: CONFIRMED.into(),
+                },
+            );
+            let holder = wait_subject("holder");
+            let session = SchedulerRuntimeStopRequest {
+                issue_number: 42,
+                window_id: window.into(),
+                session_id: holder.execution_identity.session_id.clone(),
+                execution_identity: holder.execution_identity,
+                host_pid: holder.host_pid,
+                host_started_at: holder.host_started_at,
+                runtime_incarnation: holder.runtime_incarnation,
+                child_pid: holder.child_pid,
+                child_started_at: holder.child_started_at,
+                requested_at: STOPPED.into(),
+            };
+
+            let mut other = test_monitor_with_prefs(SchedulerConfig::default(), daemon.prefs());
+            let target = SchedulerStopTarget {
+                issue_number: 42,
+                claim_id: other.live_claim_id(42),
+                delivery_id: other.launch_delivery_id(42),
+                window_id: other.launched_window_id(42),
+            };
+            let outcome = if for_memory {
+                other.suspend_for_memory(&target, STOPPED)
+            } else {
+                other.stop_to_queue_front(&target, STOPPED)
+            };
+            assert!(
+                matches!(outcome, SchedulerStopOutcome::Stopped { .. }),
+                "{outcome:?}"
+            );
+            let mut disk = other.prefs();
+            disk.monitor_runtime_stop_requests.push(session);
+
+            daemon.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(daemon.active_count(), 0, "the slot is free");
+            assert_eq!(daemon.launched_window_id(42), None);
+            let committed = daemon.prefs();
+            assert!(committed.launched_issues.is_empty());
+            assert!(committed.released_failures.is_empty(), "nothing failed");
+            assert!(daemon.queued_issue_numbers().contains(&42));
+            let hold = daemon
+                .autonomous_record(42)
+                .and_then(|record| record.retry_hold_reason.as_deref());
+            assert_eq!(hold, for_memory.then_some(MEMORY_SUSPEND_REASON));
+
+            // A later launch in the same window is not the one that was stopped.
+            let mut later = launched_monitor(42, window);
+            let ack = SchedulerLaunchConfirmation {
+                window_id: window.into(),
+                claim_id: later.live_claim_id(42),
+                delivery_id: None,
+                confirmed_at: "2026-08-07T00:05:00Z".into(),
+            };
+            later.launch_confirmations.insert(42, ack);
+            later.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(later.active_count(), 1);
+        }
     }
 
     /// SPEC-3431 FR-033 / T-087c: a launch ACK that lands after the stop must
@@ -62396,6 +62670,7 @@ mod tests {
                 released_at: "not-a-timestamp".to_string(),
                 reason: "corrupt".to_string(),
                 released_reset_at: None,
+                retries: 0,
             },
         );
         daemon.rebase_daemon_driver_prefs(&garbage);
@@ -62426,6 +62701,7 @@ mod tests {
                         released_at: "2026-09-02T09:11:00Z".to_string(),
                         reason: "PM ruling".to_string(),
                         released_reset_at: Some("2026-09-07T03:58:00Z".to_string()),
+                        retries: 0,
                     },
                 )]),
                 ..SchedulerPrefs::default()
