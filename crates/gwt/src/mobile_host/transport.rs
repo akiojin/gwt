@@ -45,6 +45,7 @@ pub struct HostWebRtcPeer {
     offered_mid: String,
     remote_candidates: usize,
     dtls_connected: bool,
+    fell_silent: bool,
     channel_id: Option<ChannelId>,
 }
 
@@ -122,6 +123,7 @@ impl HostWebRtcPeer {
                 offered_mid,
                 remote_candidates,
                 dtls_connected: false,
+                fell_silent: false,
                 channel_id: None,
             },
             answer.to_sdp_string(),
@@ -185,9 +187,11 @@ impl HostWebRtcPeer {
                 return Err(HostWebRtcError::Channel);
             }
             Output::Event(Event::ChannelClose(id)) if self.channel_id == Some(*id) => self.close(),
-            Output::Event(
-                Event::Closed | Event::IceConnectionStateChange(IceConnectionState::Disconnected),
-            ) => self.close(),
+            Output::Event(Event::Closed) => self.close(),
+            Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected)) => {
+                self.close();
+                self.fell_silent = true;
+            }
             _ => {}
         }
         Ok(output)
@@ -234,6 +238,11 @@ impl HostWebRtcPeer {
             self.close();
             HostWebRtcError::Transport
         })
+    }
+
+    /// The phone stopped answering, without ending the connection itself.
+    pub fn fell_silent(&self) -> bool {
+        self.fell_silent
     }
 
     /// Tell the phone that nothing more follows. The connection must still be

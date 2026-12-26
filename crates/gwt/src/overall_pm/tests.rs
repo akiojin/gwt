@@ -447,6 +447,36 @@ fn a_prompt_taken_up_in_the_middle_of_a_turn_is_answered_too() {
     assert_eq!(record::conversation().unwrap().outcomes[0].answers, [id]);
 }
 
+/// FR-027: a PM that works on and on is told once in a turn who waits for it.
+#[test]
+fn a_busy_pm_is_told_once_in_a_turn_that_something_waits() {
+    let fixture = Fixture::on(&["a"]);
+    let pm = fixture.pm("a");
+    let after = |minutes: i64| UtcTimestamp::now() + time::Duration::minutes(minutes);
+    let told = |minutes| conversation::keeps_waiting(&pm, after(minutes)).unwrap();
+    begin_turn(&pm, "pm-a", "Start").unwrap();
+    assert_eq!(told(9), None, "nothing waits");
+
+    fixture.said("And hurry");
+    conversation::forward(Vec::new(), vec![fixture.to("a")], |_| false).unwrap();
+    assert_eq!(told(1), None, "it has only just come");
+    let text = told(9).unwrap();
+    assert!(text.contains("1 waiting for you, the owner's words among them"));
+    assert!(text.contains("in the background"));
+    assert_eq!(told(10), None);
+    assert_eq!(
+        conversation::keeps_waiting(&Role::Overall, after(9)).unwrap(),
+        None,
+        "it waits for the other PM"
+    );
+
+    begin_turn(&pm, "pm-a", "Go on").unwrap();
+    assert!(told(9).is_some(), "it still waits in the next turn");
+    deliver();
+    begin_turn(&pm, "pm-a", "And hurry").unwrap();
+    assert_eq!(told(9), None);
+}
+
 #[test]
 fn the_owners_words_go_first_and_a_notice_waits_once() {
     let fixture = Fixture::on(&["a"]);
