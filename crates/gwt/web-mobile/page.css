@@ -16,15 +16,29 @@ button.quiet { border-color: transparent; background: none; color: var(--color-l
 :is(button, select, textarea):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 16px/1.4 var(--font-mono); resize: none; }
 
-#page { display: flex; flex-direction: column; height: 100dvh; max-width: 480px; margin: 0 auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-#page:has(.terminal) { max-width: none; }
+/* The sides are kept free outside the page, so that a narrow page in a wide window does not lose them twice. */
+body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+#page { display: flex; flex-direction: column; height: 100dvh; max-width: 480px; margin: 0 auto; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+#page:has(.terminal-view) { max-width: none; }
+/* A phone that keeps its clock in a strip on the right (iPhone Duo, closed): the text stays clear of
+   the strip, and the controls at the bottom, below the clock, use the whole width. */
+@media (max-width: 560px) {
+  :is(.actions, .session-foot, .tabs, .terminal-view) { margin-right: min(0px, env(safe-area-inset-left) - env(safe-area-inset-right)); }
+  .terminal-view { padding-right: max(var(--space-2), env(safe-area-inset-right) - env(safe-area-inset-left)); }
+}
 .brand { padding: var(--space-4) var(--space-5) 0; color: var(--color-text-strong); font-weight: 700; }
 .message { display: flex; flex: 1; flex-direction: column; gap: var(--space-4); justify-content: safe center; overflow-y: auto; padding: var(--space-6); }
 .mark { display: grid; flex: none; place-items: center; width: 52px; height: 52px; border-radius: var(--radius-lg); background: var(--color-accent-soft); color: var(--color-state-active); font-size: 24px; font-weight: 700; }
+.mark svg { width: 28px; height: 28px; }
 .mark.warn { background: var(--color-warning-soft); color: var(--color-warning); }
-.mark.run { animation: breathe var(--motion-pulse) ease-in-out infinite alternate; }
-@keyframes breathe { to { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) { .mark.run { animation: none; } }
+/* While gwt works or waits: three dots in the middle of the sign, and a turning ring at the present step. */
+.mark.run { grid-auto-flow: column; gap: 5px; place-content: center; }
+.mark.run i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: dots 1.2s infinite; }
+.mark.run i:nth-child(2) { animation-delay: 0.16s; }
+.mark.run i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes dots { 0%, 80%, 100% { opacity: 0.35; transform: translateY(2px); } 40% { opacity: 1; transform: translateY(-4px); } }
+@keyframes turn { to { transform: rotate(1turn); } }
+@keyframes glow { 50% { opacity: 0.35; } }
 .actions { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-5); }
 
 .checks, .steps { padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); list-style: none; }
@@ -34,7 +48,12 @@ textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-b
 .checks span { grid-column: 2; }
 .checks i { width: 10px; height: 10px; border: 2px solid var(--color-border-strong); border-radius: 50%; justify-self: center; }
 .checks .done i { border-color: var(--color-state-success); background: var(--color-state-success); }
-.checks .now i { border-color: var(--color-state-active); }
+.checks .now i { width: 16px; height: 16px; border-color: var(--color-border-strong); border-top-color: var(--color-state-active); animation: turn 0.9s linear infinite; }
+/* No movement for who asked for less: the ring and the dots only fade, slowly. */
+@media (prefers-reduced-motion: reduce) {
+  .mark.run i { animation: glow var(--motion-pulse) ease-in-out infinite; animation-delay: 0s; }
+  .checks .now i { border-color: var(--color-state-active); animation: glow var(--motion-pulse) ease-in-out infinite; }
+}
 .checks .failed i { border-color: var(--color-state-blocked); background: var(--color-state-blocked); }
 .steps { counter-reset: step; }
 .steps li { display: flex; gap: var(--space-3); align-items: center; min-height: 52px; padding: var(--space-3) var(--space-4); color: var(--color-text); }
@@ -47,10 +66,18 @@ textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-b
 .session-head { display: flex; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-3); }
 .session-title { flex: 1; overflow: hidden; min-width: 0; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
 .session-head select { max-width: 55%; min-height: 44px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-size: 16px; }
-.terminal { flex: 1; overflow: auto; min-height: 0; padding: var(--space-2); background: var(--color-canvas-dark); color: var(--color-terminal-text); }
-.terminal .xterm { width: max-content; }
+/* xterm names its own box "terminal", so this one has another name. */
+.terminal-view { flex: 1; overflow: auto; min-height: 0; padding: var(--space-2); background: var(--color-canvas-dark); color: var(--color-terminal-text); }
+.terminal-view .xterm { width: max-content; }
+.terminal-view .xterm-viewport { background: none; }
 .session-foot { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-3); }
 .keys { display: flex; gap: var(--space-2); overflow-x: auto; }
 .keys button { flex: none; min-width: 48px; min-height: 44px; padding: 0 var(--space-3); font-size: 14px; }
 .typing { display: flex; gap: var(--space-2); }
 .typing button { flex: none; }
+
+/* A low screen keeps what to do in view. */
+@media (max-height: 720px) {
+  .message { gap: var(--space-3); padding: var(--space-4) var(--space-6); }
+  .checks li { padding-block: var(--space-2); }
+}

@@ -122,6 +122,21 @@ function Phones({ devices, link, actions }) {
   </>;
 }
 
+/// For a phone's network that this computer cannot reach by itself. gwt never
+/// touches the router: letting the port through is the person's own step.
+function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, actions }) {
+  if (!port) return <Row title="Fixed port" help="Off. Only needed when mobile data cannot reach this computer. gwt then always uses one port, which you let through your router yourself.">
+    <Press onClick={() => actions.fixedPort(true)}>Use a fixed port</Press>
+  </Row>;
+  return <>
+    <Guarded title={`Fixed port: UDP ${port}`}
+      help={`In your router, forward UDP port ${port} to this computer, IPv4 only. The port is open only while a phone connects or is connected, and only your phones get an answer.`}
+      question="Stop using this port? Remove it from your router too."
+      label="Stop using it" keep="Keep" onConfirm={() => actions.fixedPort(false)} />
+    {problem && <p className="phone-problem" role="status">{problem} The last phone connected without it. Stop using it and turn it on again to get another number.</p>}
+  </>;
+}
+
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const idle = pairing.stage === "none" || pairing.stage === "paired";
@@ -135,6 +150,7 @@ function Connections({ view, qr, now, actions }) {
     </div>}
     <Phones devices={view.devices} link={link} actions={actions} />
     {link.last_failure && <Help>Last connection that did not work: {link.last_failure}.</Help>}
+    <FixedPort link={link} actions={actions} />
     {link.repository && <Row title="GitHub repository" help={`${link.repository}, private. Your phone and this computer use it to find each other.`}>
       <Outside href={`https://github.com/${link.repository}`}>Open on GitHub</Outside>
     </Row>}

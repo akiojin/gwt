@@ -23,6 +23,7 @@ function setUp(first, { project = "0123456789abcdef" } = {}) {
   let next = first;
   let refusal = null;
   const timers = [];
+  const waits = [];
   const page = Object.assign(new EventTarget(), {
     fetch: async (url, init) => {
       asked.push(JSON.parse(init.body));
@@ -31,7 +32,11 @@ function setUp(first, { project = "0123456789abcdef" } = {}) {
         ? { ok: false, json: async () => ({ error: refusal }) }
         : { ok: true, json: async () => structuredClone(next) };
     },
-    setTimeout: act => timers.push(act),
+    setTimeout: (act, wait) => {
+      waits.push(wait);
+      return timers.push(act);
+    },
+    document: Object.assign(new EventTarget(), { hidden: false }),
     clearTimeout: () => timers.splice(0),
     navigator: { clipboard: { writeText: async text => asked.push(text) } },
   });
@@ -44,6 +49,7 @@ function setUp(first, { project = "0123456789abcdef" } = {}) {
     page,
     asked,
     timers,
+    waits,
     container,
     open: async () => {
       release = phone.mount(container);
@@ -63,7 +69,7 @@ function setUp(first, { project = "0123456789abcdef" } = {}) {
   };
 }
 
-test("starts turned off, and waiting costs no request", async () => {
+test("starts turned off, and being off costs no request", async () => {
   const screen = setUp(state({ enabled: false }));
   await screen.open();
   assert.match(screen.container.textContent, /Off\./);
@@ -72,7 +78,40 @@ test("starts turned off, and waiting costs no request", async () => {
   await screen.press("Turn on");
   assert.deepEqual(screen.asked, [{ action: "status" }, { action: "enable" }]);
   assert.match(screen.container.textContent, /None yet/);
+});
+
+test("says by itself why a phone could not connect, while somebody looks", async () => {
+  const screen = setUp(state());
+  await screen.open();
+  assert.equal(screen.waits.at(-1), 5_000);
+  screen.answer(state({ link: { last_failure: "no way (phone: IPv6; this computer: IPv4)" } }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(screen.container.textContent, /did not work: no way \(phone: IPv6; this computer: IPv4\)\./);
+  // Behind another window it asks nothing, and asks once on coming back.
+  screen.page.document.hidden = true;
+  screen.timers.at(-1)();
+  await screen.settle();
   assert.equal(screen.timers.length, 0);
+  const asked = screen.asked.length;
+  screen.page.document.hidden = false;
+  screen.page.document.dispatchEvent(new Event("visibilitychange"));
+  await screen.settle();
+  assert.equal(screen.asked.length, asked + 1);
+});
+
+test("uses one port only when asked, and says what is left to do", async () => {
+  const screen = setUp(state());
+  await screen.open();
+  screen.answer(state({ link: { udp_port: 24817 } }));
+  await screen.press("Use a fixed port");
+  assert.deepEqual(screen.asked.at(-1), { action: "fixed_port", on: true });
+  assert.match(screen.container.textContent, /forward UDP port 24817 to this computer/);
+  await screen.press("Stop using it");
+  assert.match(screen.container.textContent, /Remove it from your router too/);
+  screen.answer(state());
+  await screen.press("Stop using it");
+  assert.deepEqual(screen.asked.at(-1), { action: "fixed_port", on: false });
 });
 
 test("says so where this gwt has no phone connection yet", async () => {

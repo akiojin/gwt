@@ -1,11 +1,18 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 const ORIGIN = "https://phone.test";
 // The runner copies the tests to a folder that holds none of the phone's page.
 const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve(__dirname, "../../../.."), "crates/gwt");
-const TYPES: Record<string, string> = { ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
+// Where `web-mobile/build.mjs` takes the files that are not the page's own.
+const SHARED: Record<string, string> = {
+  "vendor/tokens.css": "web/styles/tokens.css",
+  "vendor/xterm.css": "web/vendor/xterm/xterm.css",
+  "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
+  "terminal-output-buffer.js": "web/terminal-output-buffer.js",
+};
+const TYPES: Record<string, string> = { ".mjs": "text/javascript", ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 
 const VIEW = {
   pm: { state: "limit", until: "2026-12-26T10:30:00Z" },
@@ -40,20 +47,188 @@ const VIEW = {
   ],
 };
 
+async function serve(page: Page, script = "") {
+  await page.route(`${ORIGIN}/**`, async route => {
+    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    const file = path.join(CRATE, SHARED[name] ?? `web-mobile/${name}`);
+    const body = await readFile(file, "utf8").catch(() => null);
+    if (body === null) return route.fulfill({ status: 404 });
+    return route.fulfill({
+      contentType: TYPES[path.extname(name)] ?? "text/plain",
+      body: name === "index.html" ? body.replace(/<script type="module".*<\/script>/, script)
+        // The browser of the tests has no edges of its own to keep free.
+        : body.replace(/env\(safe-area-inset-(\w+)\)/g, "var(--edge-$1, 0px)"),
+    });
+  });
+}
+
+// iPhone Duo, closed: the clock and the battery stand in a strip on the right.
+test("the first screen uses a phone whose clock is on the right", async ({ page }, info) => {
+  await serve(page, '<script type="module" src="page.js"></script>');
+  await page.addInitScript(() => {
+    addEventListener("DOMContentLoaded", () => document.documentElement.style.setProperty("--edge-right", "84px"));
+  });
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.getByRole("heading", { name: "Scan the code on your computer" })).toBeVisible();
+  await expect(page.locator(".mark svg")).toBeVisible();
+  const box = async (name: string) => (await page.getByRole("button", { name }).boundingBox())!;
+  for (const name of ["Scan with the camera", "Paste the code instead"]) {
+    const { x, width } = await box(name);
+    expect(Math.abs(x - (466 - x - width)), `${name} is in the middle`).toBeLessThanOrEqual(1);
+  }
+  const text = (await page.locator("main p").boundingBox())!;
+  expect(text.x + text.width, "the text stays clear of the clock").toBeLessThanOrEqual(466 - 84);
+  const shoot = async (name: string) => {
+    const shot = info.outputPath(`phone-${name}.png`);
+    await page.screenshot({ path: shot });
+    await info.attach(`phone-${name}`, { path: shot, contentType: "image/png" });
+  };
+  await shoot("first-466");
+  await page.getByRole("button", { name: "Paste the code instead" }).click();
+  await shoot("paste-466");
+  // A usual phone on its side keeps both edges free, and nothing moves.
+  await page.setViewportSize({ width: 874, height: 402 });
+  await page.evaluate(() => document.documentElement.style.setProperty("--edge-left", "84px"));
+  const { x, width } = await box("Connect");
+  expect(Math.abs(x - (874 - x - width))).toBeLessThanOrEqual(1);
+  await shoot("paste-874");
+});
+
+/// The page with a computer it knows and that lets it in at once.
+async function serveKnown(page: Page) {
+  await serve(page, '<script type="module" src="page.js"></script>');
+  const script = (body: string) => ({ contentType: "text/javascript", body });
+  await page.route(`${ORIGIN}/store.js`, route => route.fulfill(script(`
+    const nothing = async () => {};
+    export const [loadAsked, forgetAsked, saveAsked, saveComputer, forgetComputer] = Array(5).fill(nothing);
+    export const loadComputer = async () => ({ hostId: "computer", expiresAt: 4e9 });
+  `)));
+  await page.route(`${ORIGIN}/link.js`, async route => {
+    const real = await readFile(path.join(CRATE, "web-mobile/link.js"), "utf8");
+    return route.fulfill(script(`${real.replace("export async function connect(", "async function unused(")}
+      export async function connect() {
+        const frames = [
+          { kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [
+            { id: "w1", title: "Shell", preset: "shell", z_index: 1 },
+            { id: "w2", title: "Settings", preset: "settings", z_index: 2 },
+          ] } }] } },
+          { type: "pane_grid", id: "w1", cols: 80, rows: 24 },
+          { kind: "terminal_snapshot", id: "w1", data_base64: btoa("ready for you") },
+        ];
+        const channel = { readyState: "open", send() {}, close() {} };
+        const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
+        const follow = follower => frames.forEach(frame => follower.frame(JSON.stringify(frame)));
+        return { connection: new Connection(peer, channel, { follow }, async () => {}) };
+      }`));
+  });
+}
+
+test("a phone that is let in shows the terminal", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.addInitScript(() => {
+    addEventListener("DOMContentLoaded", () => document.documentElement.style.setProperty("--edge-right", "84px"));
+  });
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  // Settings is no terminal, so there is nothing to choose from.
+  await expect(page.getByRole("combobox", { name: "Terminal" })).toBeHidden();
+  const drawn = (await page.locator(".xterm-screen").boundingBox())!;
+  expect(drawn.x + drawn.width, "80 columns stay clear of the clock").toBeLessThanOrEqual(466 - 84);
+  const shot = info.outputPath("phone-terminal-466.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-terminal-466", { path: shot, contentType: "image/png" });
+});
+
+test("a page that cannot open does not blame the computer", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.route(`${ORIGIN}/terminal.js`, route => route.fulfill({ status: 404 }));
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.getByRole("heading", { name: "gwt could not open on this phone" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open again" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan a code" })).toHaveCount(0);
+  const shot = info.outputPath("phone-page-failed-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-page-failed-390", { path: shot, contentType: "image/png" });
+});
+
+test("the phone moves while it connects, and says what to try when it cannot", async ({ page }, info) => {
+  await serveKnown(page);
+  const connect = async (body: string) => {
+    await page.route(`${ORIGIN}/link.js`, async route => {
+      const real = await readFile(path.join(CRATE, "web-mobile/link.js"), "utf8");
+      return route.fulfill({
+        contentType: "text/javascript",
+        body: `${real.replace("export async function connect(", "async function unused(")}\nexport async function connect(_, { onStage }) { ${body} }`,
+      });
+    });
+    await page.goto(`${ORIGIN}/`);
+  };
+  const shoot = async (name: string) => {
+    const shot = info.outputPath(`phone-${name}-466.png`);
+    await page.screenshot({ path: shot });
+    await info.attach(`phone-${name}-466`, { path: shot, contentType: "image/png" });
+  };
+  const moving = (selector: string) =>
+    page.locator(selector).first().evaluate(node => node.getAnimations().map(animation => (animation as CSSAnimation).animationName));
+  await page.setViewportSize({ width: 466, height: 678 });
+  await connect('onStage("answered"); return new Promise(() => {});');
+  await expect(page.getByText("Connecting to your computer")).toBeVisible();
+  expect(await moving(".mark i")).toEqual(["dots"]);
+  expect(await moving(".checks .now i")).toEqual(["turn"]);
+  await shoot("connecting");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await moving(".checks .now i"), "less motion only fades").toEqual(["glow"]);
+
+  await connect('throw Object.assign(new LinkFailure("ended"), { kind: "computer" });');
+  await expect(page.getByText("Check that the date and time")).toBeInViewport({ ratio: 1 });
+  await shoot("no-answer");
+  await page.clock.install();
+  await connect('throw Object.assign(new LinkFailure("direct"), { networks: { phone: "IPv6", computer: "IPv4" } });');
+  await page.clock.runFor(20_000);
+  await expect(page.getByText("Or switch between Wi-Fi and mobile data")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("Answered, IPv4")).toBeVisible();
+  await shoot("blocked");
+  // Each press shows at once that it was taken, and lands on what is seen.
+  for (const [name, next] of [["Try again", "Connecting to your computer"], ["Cancel", "Not connected"], ["Connect", "Connecting to your computer"]]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByRole("heading", { name: next })).toBeVisible();
+  }
+});
+
+test("Try again needs no word from the phone's storage", async ({ page }) => {
+  await serveKnown(page);
+  await page.route(`${ORIGIN}/store.js`, route => route.fulfill({
+    contentType: "text/javascript",
+    body: `
+      const nothing = async () => {};
+      export const [forgetAsked, saveAsked, saveComputer, forgetComputer] = Array(4).fill(nothing);
+      let asked = 0;
+      const once = value => (asked++ < 2 ? Promise.resolve(value) : new Promise(() => {}));
+      export const loadAsked = () => once(null);
+      export const loadComputer = () => once({ hostId: "computer", expiresAt: 4e9 });`,
+  }));
+  await page.route(`${ORIGIN}/link.js`, async route => {
+    const real = await readFile(path.join(CRATE, "web-mobile/link.js"), "utf8");
+    return route.fulfill({
+      contentType: "text/javascript",
+      body: `${real.replace("export async function connect(", "async function unused(")}
+        let tries = 0;
+        export async function connect() { if (tries++) return new Promise(() => {}); throw new LinkFailure("computer"); }`,
+    });
+  });
+  await page.goto(`${ORIGIN}/`);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
+});
+
 // mobile-remote-access FR-034, AC-032: what a connected phone shows of its
 // project. The link to the PC has tests of its own.
 test("the phone's project page fits a phone", async ({ page }, info) => {
-  await page.route(`${ORIGIN}/**`, async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
-    const file = path.join(CRATE, name === "vendor/tokens.css" ? "web/styles/tokens.css" : `web-mobile/${name}`);
-    const body = await readFile(file, "utf8").catch(() => null);
-    if (body === null) return route.fulfill({ status: 404 });
-    // Without its script the page would ask for a computer to connect to.
-    return route.fulfill({
-      contentType: TYPES[path.extname(name)] ?? "text/plain",
-      body: name === "index.html" ? body.replace(/<script type="module".*<\/script>/, "") : body,
-    });
-  });
+  // Without its script the page would ask for a computer to connect to.
+  await serve(page);
   await page.setViewportSize({ width: 390, height: 780 });
   await page.goto(`${ORIGIN}/`);
   await page.evaluate(async view => {

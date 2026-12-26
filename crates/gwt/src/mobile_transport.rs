@@ -72,7 +72,8 @@ pub fn build_mobile_snapshot(
         .workspace
         .windows
         .iter()
-        .filter(|pane| allows_pane(&pane.id))
+        // gwt's own screens, such as Settings, are for the computer alone.
+        .filter(|pane| pane.preset.requires_process() && allows_pane(&pane.id))
         .cloned()
         .map(|mut pane| {
             pane.placement = WindowPlacement::Surface;
@@ -175,6 +176,12 @@ struct SnapshotChunk<'a> {
     index: usize,
     count: usize,
     data_base64: String,
+}
+
+#[derive(Serialize)]
+struct Computer<'a> {
+    kind: &'static str,
+    name: &'a str,
 }
 
 #[derive(Serialize)]
@@ -711,6 +718,21 @@ impl MobileReadPump {
         }
         self.asks.insert(id, Instant::now());
         true
+    }
+
+    /// Tell the phone which computer it reached, for its own screens.
+    fn push_computer(&mut self, name: &str) {
+        let frame = Computer {
+            kind: "computer",
+            name,
+        };
+        if let Ok(frame) = encode_text_frame(&frame) {
+            self.grids.push(MobileReadDelivery {
+                project: self.project.clone(),
+                pane_ids: Vec::new(),
+                frames: vec![frame],
+            });
+        }
     }
 
     fn push_outcome(&mut self, id: u64, error: Option<&str>) {
@@ -1715,7 +1737,11 @@ async fn run_session(
                             waiting.push_back(request);
                         }
                         Ok(MobileInbound::SnapshotResync) => resync = true,
-                        Ok(MobileInbound::ProjectOpen) => project_open = true,
+                        Ok(MobileInbound::ProjectOpen) => {
+                            if !std::mem::replace(&mut project_open, true) {
+                                pump.push_computer(&crate::process::current_hostname());
+                            }
+                        }
                         Ok(MobileInbound::ProjectAsk(request)) => {
                             if pump.start_ask(request.id) {
                                 request_project(MobileProjectRequest::Ask(request));
