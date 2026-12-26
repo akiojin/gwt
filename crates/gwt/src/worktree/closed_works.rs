@@ -177,14 +177,15 @@ fn due_issues<'a>(
 fn run(project_root: &Path, due: &[u64], now: Instant) {
     use fs2::FileExt as _;
 
-    let lock_path =
-        gwt_core::paths::gwt_project_dir_for_repo_path(project_root).join(LOCK_FILE_NAME);
-    let lock = match std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-    {
+    let project_dir = gwt_core::paths::gwt_project_dir_for_repo_path(project_root);
+    let opened = std::fs::create_dir_all(&project_dir).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(project_dir.join(LOCK_FILE_NAME))
+    });
+    let lock = match opened {
         Ok(lock) => lock,
         Err(error) => {
             tracing::warn!(%error, "closed Works: cannot open the lock file");
