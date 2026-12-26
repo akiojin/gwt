@@ -231,3 +231,78 @@ test("a set names the projects that use it, in the list and before it is deleted
   assert.match(asked[0], /Projects that use it \(Atelier, Shop and 1 more\) will have no set assigned\./);
   assert.equal(sends.length, before);
 });
+
+test("a refused save keeps the change and its reason when another set was asked for", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { pane, surface, sends } = await mountProfile(t, [API]);
+  const profiles = [{ name: "review", description: "", env_vars: [API], disabled_env: [] },
+    { name: "other", description: "", env_vars: [], disabled_env: [] }];
+  const reply = (selected, description = "") => surface.applyProfileReceiveEvent({ kind: "profile_snapshot", id: "profile", snapshot: {
+    active_profile: "review", selected_profile: selected, os_env: [], profiles: [{ ...profiles[0], description }, profiles[1]],
+  } });
+  const choose = name => pane.querySelector(`[data-profile="${name}"] .profile-row-select`).click();
+  const text = () => pane.querySelector(".profile-textarea").value;
+  const kinds = () => sends.splice(0).map(event => event.kind);
+  reply("review");
+  sends.length = 0;
+
+  type(pane.querySelector(".profile-textarea"), "changed");
+  choose("other");
+  assert.deepEqual(kinds(), ["save_profile"], "the other set waits for the answer to the save");
+  surface.applyProfileReceiveEvent({ kind: "profile_error", id: "profile", message: "disk is full" });
+  assert.equal(text(), "changed");
+  assert.match(pane.querySelector(".profile-status.error").textContent, /^disk is full/);
+  assert.match(pane.querySelector(".profile-status.error").textContent, /"other" was not opened, so your change is still here\./);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(kinds(), []);
+
+  // Once the save is taken, the other set opens.
+  choose("other");
+  assert.deepEqual(kinds(), ["save_profile"]);
+  reply("review", "an earlier save");
+  assert.deepEqual(kinds(), [], "the answer to an earlier save is not the one it waits for");
+  reply("review", "changed");
+  assert.deepEqual(kinds(), ["select_profile"]);
+  reply("review", "changed");
+  assert.deepEqual(kinds(), [], "it is asked for once");
+  reply("other", "changed");
+  assert.equal(text(), "");
+  assert.equal(pane.querySelector(".profile-status.error"), null);
+
+  // With nothing to save, it opens at once. Its own set takes the wait back.
+  choose("review");
+  assert.deepEqual(kinds(), ["select_profile"]);
+  reply("review", "changed");
+  type(pane.querySelector(".profile-textarea"), "again");
+  choose("other");
+  choose("review");
+  assert.deepEqual(kinds(), ["save_profile"]);
+  reply("review", "again");
+  assert.deepEqual(kinds(), []);
+
+  // The device default is another way to leave this set.
+  type(pane.querySelector(".profile-textarea"), "refused");
+  pane.querySelector('[data-profile="other"] [data-action="activate-profile"]').click();
+  assert.deepEqual(kinds(), ["save_profile"]);
+  surface.applyProfileReceiveEvent({ kind: "profile_error", id: "profile", message: "disk is full" });
+  assert.equal(text(), "refused");
+});
+
+test("another set opens after a rename and what was typed since are both saved", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { pane, surface, sends } = await mountProfile(t, [API]);
+  const other = { name: "other", description: "", env_vars: [], disabled_env: [] };
+  const reply = (name, description, selected = name) => surface.applyProfileReceiveEvent({ kind: "profile_snapshot", id: "profile", snapshot: {
+    active_profile: "other", selected_profile: selected, os_env: [], profiles: [{ name, description, env_vars: [API], disabled_env: [] }, other],
+  } });
+  reply("review", "");
+  sends.length = 0;
+  type(pane.querySelector('.profile-field input'), "renamed");
+  surface.flushProfileSave("profile");
+  type(pane.querySelector(".profile-textarea"), "typed since");
+  pane.querySelector('[data-profile="other"] .profile-row-select').click();
+  reply("renamed", "");
+  assert.deepEqual([sends.at(-1).kind, sends.at(-1).current_name, sends.at(-1).description], ["save_profile", "renamed", "typed since"]);
+  reply("renamed", "typed since");
+  assert.deepEqual(sends.at(-1), { kind: "select_profile", id: "profile", profile_name: "other" });
+});

@@ -8071,7 +8071,7 @@ impl AppRuntime {
 
     pub(super) fn materialize_launch_wizard_agent_with<F>(
         &mut self,
-        session: LaunchWizardSession,
+        mut session: LaunchWizardSession,
         owns_visible_slot: bool,
         config: Box<gwt_agent::LaunchConfig>,
         spawn: F,
@@ -8088,7 +8088,50 @@ impl AppRuntime {
             return Vec::new();
         }
         let requested_agent_id = config.agent_id.command().to_string();
-        let manual_operation = match &config.execution_intent {
+        let execution_intent = config.execution_intent.clone();
+        let checking = |runtime: &Self| -> HashSet<String> {
+            runtime
+                .inflight_launches
+                .values()
+                .map(|(marker, _)| marker.clone())
+                .filter(|marker| marker.starts_with(super::launch::PERMISSION_CHECK_PREFIX))
+                .collect()
+        };
+        let before = checking(self);
+        let spawn_result = spawn(self, &session, config);
+        // The tool's permissions are being checked, so nothing started yet.
+        // The screen keeps what was written until the answer is known.
+        if let (Ok(_), Some(marker)) = (&spawn_result, checking(self).difference(&before).next()) {
+            self.permission_check_wizards
+                .insert(marker.clone(), session.wizard_id.clone());
+            if !owns_visible_slot {
+                return Vec::new();
+            }
+            session
+                .wizard
+                .mark_launch_materialization_pending("Checking what the tool may do...");
+            self.store_launch_wizard(session);
+            return vec![self.launch_wizard_state_outbound(&context)];
+        }
+        self.settle_launch_wizard_agent_spawn(
+            session,
+            owns_visible_slot,
+            requested_agent_id.as_str(),
+            &execution_intent,
+            spawn_result,
+        )
+    }
+
+    pub(super) fn settle_launch_wizard_agent_spawn(
+        &mut self,
+        session: LaunchWizardSession,
+        owns_visible_slot: bool,
+        requested_agent_id: &str,
+        execution_intent: &gwt_agent::ExecutionLaunchIntent,
+        spawn_result: Result<Vec<OutboundEvent>, String>,
+    ) -> Vec<OutboundEvent> {
+        let context = session.project_context.clone();
+        let manual_operation = match execution_intent {
             gwt_agent::ExecutionLaunchIntent::ManualSuccessor { operation_id, .. }
                 if matches!(
                     session.origin,
@@ -8100,7 +8143,7 @@ impl AppRuntime {
             }
             _ => None,
         };
-        let spawn_result = match spawn(self, &session, config) {
+        let spawn_result = match spawn_result {
             Ok(mut events) => {
                 if let Some(pending) = manual_operation.as_deref().and_then(|operation| {
                     self.pending_launch_completions
@@ -8125,7 +8168,7 @@ impl AppRuntime {
         self.finish_launch_wizard_agent_spawn(
             session,
             owns_visible_slot,
-            requested_agent_id.as_str(),
+            requested_agent_id,
             spawn_result,
         )
     }

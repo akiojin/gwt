@@ -6236,6 +6236,7 @@ mod tests {
             pending_fresh_execution_launches: HashMap::new(),
 
             inflight_launches: HashMap::new(),
+            permission_check_wizards: HashMap::new(),
             window_launches: HashMap::new(),
             not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),

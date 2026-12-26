@@ -2,7 +2,7 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -1818,7 +1818,7 @@ Acceptance scenarios:
 
 - **FR-351**: サイドバーから `Active Works` セクションを撤去し、Work の正本一覧は Canvas の Work surface に集約する。サイドバーは Layers / Quick を維持する。
 
-- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。【注記（v2 r2）：タスクの完了を契機とする片付けは別の操作で、統合済みのローカルブランチも消す。specs/workspace/worktree-cleanup.md が正本】
+- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。【注記（v2 r2）：タスクの完了を契機とする片付けは別の操作で、統合済みのローカルブランチも消す。specs/workspace/worktree-cleanup.md が正本】【追記（v6 r1）：Done と Discard を押した画面は、返事が来るまで待ちの形にし、断られた時は、その画面に理由と次にすることを出す】
 
 - **FR-353**: Work 永続コア（FR-353 列挙のフィールド）は repo-local（`.gwt/` 配下）に git 追跡で保存し、揮発ランタイム（focus / next / runtime / live window / usage）は home 配下に非追跡で保存しなければならない。
 
@@ -3629,3 +3629,4 @@ Acceptance scenarios:
 - v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
 - v4 r1（2026-12-25、#8153）：意味変更。Issue #4624 の起動時の確認に、同じ branch の push 済みの先端からの遅れを加えた。
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
+- v6 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。

@@ -2123,6 +2123,7 @@ fn sample_runtime_with_events(
 
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
+        permission_check_wizards: HashMap::new(),
         window_launches: HashMap::new(),
         not_resumed: HashMap::new(),
         initial_launch_workers: HashMap::new(),
@@ -7760,6 +7761,7 @@ fn history_agent_ref_view(
 ) -> gwt::WorkspaceHistoryAgentView {
     gwt::WorkspaceHistoryAgentView {
         session_id: session_id.to_string(),
+        agent_color: None,
         agent_id: agent_id.map(str::to_string),
         display_name: agent_id.map(str::to_string),
         updated_at: updated_at.to_string(),
@@ -10785,6 +10787,7 @@ fn workspace_test_agent_with_conversation(
         stuck: None,
         session_id: session_id.to_string(),
         window_id: None,
+        agent_color: None,
         agent_id: "codex".to_string(),
         agent_name: None,
         display_name: "Codex".to_string(),

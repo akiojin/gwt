@@ -44,6 +44,11 @@ test("a running project stops only after the shared confirmation", () => {
   assert.match(dialog.textContent, /New assignments and the Project Manager patrol stop now/);
   assert.match(dialog.textContent, /Until then, Keep running takes the stop back/);
   assert.deepEqual(page.sent, [], "nothing is sent before confirmation");
+  // Tab stays in the dialog that covers the page.
+  const tab = new page.document.defaultView.Event("keydown", { bubbles: true, cancelable: true });
+  Object.assign(tab, { key: "Tab", shiftKey: true });
+  page.document.dispatchEvent(tab);
+  assert.equal(tab.defaultPrevented, true);
 
   page.click(page.document.querySelector("[data-project-stop-cancel]"));
   assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
