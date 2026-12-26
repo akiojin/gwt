@@ -353,7 +353,7 @@ test.describe("Surface rail", () => {
         answer: { text, by: "user", answered_at: at(minutes) }, ...extra });
       const queue = { decisions: [], answered_count: 26, unrecorded_count: 1, answered: [
         row("list", 4, "Where should the task list stand?", "1. Keep it", { waits_for_record: true }),
-        row("store", 90, "Which storage should the queue use?", "1. Keep JSON", { record: { place: "#42 and specs/pm/decision-queue.md", recorded_at: at(60) } }),
+        row("store", 90, "Which storage should the queue use?", "1. Keep JSON", { record: { place: "#42 and the decision-queue spec", recorded_at: at(60) } }),
         row("name", 300, "What should the tab be called?", "Call it Tasks", { record: { unneeded: "The spec says so already", recorded_at: at(280) } }),
       ] };
       await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
@@ -362,7 +362,7 @@ test.describe("Surface rail", () => {
       const answers = page.locator('[data-needs="answered"]');
       await expect(answers.locator("h2")).toContainText("1 not written down yet");
       await expect(answers.locator('[data-need-answered="list"] [data-need-record]')).toHaveText("Not written down yet");
-      await expect(answers.locator('[data-need-answered="store"] [data-need-record]')).toHaveText("Written in #42 and specs/pm/decision-queue.md");
+      await expect(answers.locator('[data-need-answered="store"] [data-need-record]')).toHaveText("Written in #42 and the decision-queue spec");
       expect(await answers.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`needs-answers-${width}.png`) });
       await answers.getByRole("button", { name: "Show older answers" }).click();

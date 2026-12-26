@@ -270,14 +270,14 @@ const answered = (id, extra = {}) => ({ id, issue: 7, question: `Question ${id}?
 test("an answer says where it is written down, or that nobody has written it yet", async () => {
   const { find } = await page({ decisions: [], answered_count: 4, unrecorded_count: 1, answered: [
     answered("new", { waits_for_record: true }),
-    answered("kept", { record: { place: "#7 and specs/pm/decision-queue.md", recorded_at: at(5) } }),
+    answered("kept", { record: { place: "#7 and the decision-queue spec", recorded_at: at(5) } }),
     answered("plain", { record: { unneeded: "The spec says so already", recorded_at: at(5) } }),
     answered("older"),
   ] });
   const said = id => find(`[data-need-answered="${id}"] [data-need-record]`)?.textContent ?? null;
   assert.equal(find('[data-needs="answered"] h2').textContent, "Answered1 not written down yet");
   assert.equal(said("new"), "Not written down yet");
-  assert.equal(said("kept"), "Written in #7 and specs/pm/decision-queue.md");
+  assert.equal(said("kept"), "Written in #7 and the decision-queue spec");
   assert.equal(said("plain"), "Nothing to write: The spec says so already");
   assert.equal(said("older"), null, "an answer from before gwt asked for it says nothing");
   assert.equal(find(".need-find"), null, "a short list needs no search");

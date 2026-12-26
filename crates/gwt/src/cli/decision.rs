@@ -465,7 +465,7 @@ mod tests {
         let recorded = invoke(
             &repo,
             "decision.record",
-            json!({"id": bundled, "place": "#7742 and specs/pm/decision-queue.md"}),
+            json!({"id": bundled, "place": "#7742 and the decision-queue spec"}),
         )
         .unwrap();
         assert_eq!(recorded["decision"]["id"], kept.as_str());
