@@ -3,7 +3,7 @@ id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -1950,7 +1950,7 @@ Acceptance scenarios:
 
 - **FR-397**: 再接続時 frontend sync の terminal snapshot 一括送信を廃止し、分割配送またはオンデマンド取得に変更しなければならない。
 
-- **FR-398**: `resume_workspace_agent` / `resume_branch_latest_agent` を送信する全 UI 経路は、送信時に pending 表示と多重送信防止を備えなければならない。Resume picker の optimistic close は廃止する。
+- **FR-398**: `resume_workspace_agent` / `resume_branch_latest_agent` を送信する全 UI 経路は、送信時に pending 表示と多重送信防止を備えなければならない。Resume picker の optimistic close は廃止する。（2026-12-26 補足: 受け付けたあとで再開できなかった時も、画面に理由を知らせる。受け付けの返事だけで終わりにしない。）
 
 - **FR-399**: WebSocket 切断中は明示的なオーバーレイを表示しなければならない。切断中の操作は明示的にブロックまたはキューされ、ユーザーに見えない形で消失してはならない。
 
@@ -3629,3 +3629,4 @@ Acceptance scenarios:
 - v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
 - v4 r1（2026-12-25、#8153）：意味変更。Issue #4624 の起動時の確認に、同じ branch の push 済みの先端からの遅れを加えた。
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
+- v5 r2（2026-12-26、#8121）：意味を変えない明確化。FR-398 に、受け付けたあとの失敗も知らせることを書いた。受け付けの返事のあとの失敗が、画面に出ていなかった。

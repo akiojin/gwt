@@ -2,8 +2,8 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 10
-revision: 2
+version: 11
+revision: 1
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -99,6 +99,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-069**（2026-12-25、FR-068 の続き）: まとめの中身は、頼まれた時だけ、AI ツールの記録から読んで渡す。1 回に新しい方から 100 件まで、1 件の入力と出力はそれぞれ約 8 KB までとし、長い時は途中を省いて、省いた量を書く。中身は gwt の中に持ち続けない。
 - **FR-070**（2026-12-25、FR-067 の続き）: 作業を読めるのは、はじめは Claude Code と Codex とする。ほかのツールの Session は「対応していない」と答え、画面は端末だけを出す。動いている Session も同じ口で読める。読み直しは増えた記録だけを読み、定期の問い合わせはしない。PM の会話の口は今のまま、言葉だけを渡す。
 - **FR-071**（2026-12-25、FR-063 の具体化）: Session の会話の記録は、会話の ID と、その Session の作業の場所から始まっていることで確かめる。Agent が途中で別のフォルダーへ移っても、同じ会話として読む。作業の場所が一度も出てこない記録は読まない。
+- **FR-072**（2026-12-26、FR-044 の例外）: 課題を止めた時に自動で閉じるのは、止める前からあった席だけにする。止めてある課題の席を人が開いた時や、起動し直した時は、使っていない時間が続いても閉じない。課題が閉じた時と、課題の停止が解けたあとでまた止めた時は、今までどおり閉じる。gwt は、課題が止まっていない間に見た席（window、Session、起動の回）を覚えておいて見分け、覚えのない席は残す。
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
 - **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -226,6 +227,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-063**（2026-12-25）: Claude Code と Codex の記録から、言葉だけが順に返り、その間の作業は件数と失敗の数と最後の題名を持つ 1 つのまとめになる。命令の出力は、まとめには含まれず、そのまとめを開いた時にだけ返る（検証方法：自動テスト）。
 - **AC-064**（2026-12-25）: 記録に作業が足されると、まとめの ID は変わらずに件数が増え、前に読んだ記録は読み直さない（検証方法：自動テスト）。
 - **AC-065**（2026-12-25）: ほかの場所の会話、ほかのプロジェクトの Session、無いまとめの ID では、中身が返らず、読めないことが返る。PM の会話には作業が付かない（検証方法：自動テスト）。
+- **AC-066**（2026-12-26）: 止めてある課題の席を人が開くと、猶予の時間を過ぎても残る。止める前からあった席は、猶予のあとに閉じる（検証方法：自動テスト）。
 
 ## 非機能要件
 
@@ -286,3 +288,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v9 r1（2026-12-25、#7007）：意味変更。無くなった窓・タブ・ミニマップの表示を指す部分を、FR-013・FR-014・AC-001 に明記した。元の文面は変えていない。
 - v10 r1（2026-12-25、#7007、オーナー決定）：意味変更。Session の会話を、言葉と、1 つにまとめた作業に分けて渡すようにした（FR-067〜FR-071、AC-063〜AC-065）。画面の形は、直した全体のモックが決まってから agent-windows-tabs-split に書く。件数と量の上限は、任された範囲での決定であり、後から変えられる。
 - v10 r2（2026-12-26、#8149）：意味を変えない明確化。FR-050 の実在に、終了して回収を待つだけの process を数えないことを書いた。PID 1 の回収が遅いコンテナで、閉じた担当の席が空かなかった。
+- v11 r1（2026-12-26、#8121）：意味変更。止めてある課題の席を人が開いた時は、自動で閉じないことにした（FR-072、AC-066）。指示を書いて送る前の約 1 分で、席が閉じていた。
