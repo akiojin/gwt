@@ -4483,17 +4483,6 @@ summary.profile-group-title:focus-visible {
 }
 
 /* A sheet: the title and the buttons stay in view while the middle scrolls. */
-.modal-shell.is-sheet { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
-.is-sheet > .modal-header { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
-.modal-shell.is-sheet h2 { margin: 0; }
-.is-sheet > .modal-body { gap: var(--space-3); padding: var(--space-4); overflow: auto; }
-.is-sheet > .modal-body > * { flex: none; margin: 0; }
-.is-sheet > .modal-footer { flex: none; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); }
-.confirm-sheet__detail { color: var(--color-text-muted); }
-@media (max-width: 760px) {
-  .modal-shell.is-sheet { width: calc(100vw - var(--space-4)); max-height: calc(100dvh - var(--space-4)); }
-}
-
 .modal-shell h2 {
   margin: 0 0 10px;
   font-family: var(--font-display);
@@ -4524,6 +4513,17 @@ summary.profile-group-title:focus-visible {
   justify-content: flex-end;
   gap: var(--space-3);
   margin-top: 10px;
+}
+
+.modal-shell.is-sheet { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
+.is-sheet > .modal-header { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
+.modal-shell.is-sheet h2 { margin: 0; }
+.is-sheet > .modal-body { gap: var(--space-3); padding: var(--space-4); overflow: auto; }
+.is-sheet > .modal-body > * { flex: none; margin: 0; }
+.is-sheet > .modal-footer { flex: none; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); }
+.confirm-sheet__detail { color: var(--color-text-muted); }
+@media (max-width: 760px) {
+  .modal-shell.is-sheet { width: calc(100vw - var(--space-4)); max-height: calc(100dvh - var(--space-4)); }
 }
 #migration-modal .modal-footer .wizard-button {
   white-space: nowrap;
