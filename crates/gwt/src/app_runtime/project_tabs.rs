@@ -34,7 +34,6 @@ use super::{
     ProjectNavigationPayload, ProjectNavigationPrepared, ProjectNavigationRequest,
     ProjectNavigationSource, ProjectOpenTarget, ProjectTabRuntime, UserEvent, Uuid, WindowRegistry,
 };
-use gwt::protocol::OpeningEnvironments;
 
 #[derive(Clone, Copy)]
 enum PickerPurpose {
@@ -505,7 +504,7 @@ impl AppRuntime {
         client_id: &str,
         url: &str,
         parent_path: &str,
-        environments: Option<OpeningEnvironments>,
+        accounts: Option<Vec<String>>,
     ) -> Vec<OutboundEvent> {
         let trimmed_url = url.trim();
         if trimmed_url.is_empty() {
@@ -573,10 +572,10 @@ impl AppRuntime {
             let cloned = gwt_git::clone_project_as_nested_bare(&url, &parent)
                 .map_err(|error| error.to_string())
                 .and_then(|outcome| {
-                    // Before the project opens, so nothing starts in one it
-                    // leaves out.
-                    environments.map_or(Ok(()), |chosen| {
-                        super::execution_environments::save_opening_environments(
+                    // Before the project opens, so nothing starts on one it
+                    // does not use.
+                    accounts.map_or(Ok(()), |chosen| {
+                        super::execution_environments::save_opening_accounts(
                             &outcome.workspace_home,
                             chosen,
                         )
@@ -616,13 +615,9 @@ impl AppRuntime {
         &mut self,
         path: PathBuf,
         request_id: Option<String>,
-        environments: Option<OpeningEnvironments>,
+        accounts: Option<Vec<String>>,
     ) -> Vec<OutboundEvent> {
-        self.request_project_open(
-            path,
-            ProjectNavigationSource::Open { request_id },
-            environments,
-        )
+        self.request_project_open(path, ProjectNavigationSource::Open { request_id }, accounts)
     }
 
     pub(crate) fn handle_clone_project_done(
@@ -669,7 +664,7 @@ impl AppRuntime {
         &mut self,
         path: PathBuf,
         source: ProjectNavigationSource,
-        environments: Option<OpeningEnvironments>,
+        accounts: Option<Vec<String>>,
     ) -> Vec<OutboundEvent> {
         let request = self.reserve_project_navigation(source, None);
         tracing::info!(request_id = request.id, path = %path.display(), "project-open preparation started");
@@ -689,11 +684,9 @@ impl AppRuntime {
                             .map_err(|error| error.to_string())
                             .and_then(|home| prepare_project_open(home, sessions_dir))
                     } else {
-                        environments
+                        accounts
                             .map_or(Ok(()), |chosen| {
-                                super::execution_environments::save_opening_environments(
-                                    &path, chosen,
-                                )
+                                super::execution_environments::save_opening_accounts(&path, chosen)
                             })
                             .and_then(|()| prepare_project_open(path, sessions_dir))
                     },
