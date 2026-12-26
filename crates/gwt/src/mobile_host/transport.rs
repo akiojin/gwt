@@ -1789,6 +1789,105 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phone_hears_of_windows_that_open_later() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use serde_json::Value;
+
+        use crate::{
+            mobile_transport::drive_peer,
+            persistence::{default_workspace_state, ProjectKind},
+            project_transport::OutboundEvent,
+            protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
+        };
+
+        let mut live = live_session().await;
+        let (hub, project) = (live.hub.clone(), live.project.clone());
+        let (resyncs, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            live.session,
+            hub.clone(),
+            |_| panic!("no input was sent"),
+            move |request| {
+                let _ = resyncs.send(request);
+            },
+            |_| {},
+            |_: &str| true,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&hub).await;
+        assert!(
+            !hub.has_project_browser_clients(&project),
+            "a phone is not an open page of the PC"
+        );
+        let tab = |windows: usize| ProjectTabView {
+            id: "tab-1".into(),
+            project_key: project.to_string(),
+            title: "Project".into(),
+            project_root: "/project".into(),
+            project_scope: project.to_string(),
+            kind: ProjectKind::Git,
+            workspace: WorkspaceView {
+                windows: default_workspace_state().windows[..windows].to_vec(),
+                work_items: Vec::new(),
+                launches: Vec::new(),
+                not_resumed: Vec::new(),
+            },
+            running_agent_count: 0,
+            running_agents: Vec::new(),
+            execution: None,
+        };
+        let changed = || {
+            hub.dispatch(vec![OutboundEvent::project(
+                project.clone(),
+                BackendEvent::WorkspaceState {
+                    workspace: AppStateView {
+                        app_version: "test".into(),
+                        tabs: vec![tab(1)],
+                        active_tab_id: None,
+                        recent_projects: Vec::new(),
+                    },
+                },
+            )]);
+        };
+        let mut windows = async || loop {
+            match live.browser_events.recv().await {
+                Some(BrowserEvent::Data(data)) => {
+                    let frame: Value = serde_json::from_slice(&data).unwrap();
+                    if frame["type"] != "snapshot_chunk" {
+                        continue;
+                    }
+                    let sent = STANDARD
+                        .decode(frame["data_base64"].as_str().unwrap())
+                        .unwrap();
+                    let sent: Value = serde_json::from_slice(&sent).unwrap();
+                    let tab = &sent["workspace"]["tabs"][0];
+                    break tab["workspace"]["windows"].as_array().unwrap().len();
+                }
+                Some(BrowserEvent::Open) => {}
+                None => panic!("the session ended"),
+            }
+        };
+
+        let first = asked.recv().await.unwrap();
+        assert!(first.screens);
+        first.reply.try_send(tab(1)).unwrap();
+        assert_eq!(windows().await, 1);
+
+        changed();
+        let list = asked.recv().await.unwrap();
+        assert!(!list.screens, "a changed list needs no screens");
+        list.reply.try_send(tab(2)).unwrap();
+        assert_eq!(windows().await, 2);
+        // The new window has a screen of its own to send.
+        assert!(asked.recv().await.unwrap().screens);
+
+        stop.send(true).unwrap();
+        driver.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_request_ends_the_session_and_unregisters_its_client() {
         use crate::mobile_transport::{drive_peer, MobileSessionEnd};
 
