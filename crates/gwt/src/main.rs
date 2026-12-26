@@ -2727,6 +2727,7 @@ enum UserEvent {
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     MobileResync(gwt::mobile_transport::MobileResync),
+    MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
     MobilePanel(
@@ -6240,6 +6241,7 @@ mod tests {
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
+            pm_tabs_without_a_tool: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -6296,6 +6298,7 @@ mod tests {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
             window_pty_statuses: HashMap::new(),
@@ -12049,9 +12052,9 @@ fn main() -> std::io::Result<()> {
     let front_door = gui_front_door_launch_surface(&browser_url);
     // SPEC-2785 FR-E: hand the bound URL to AppRuntime so
     // `open_server_url_events` can gate `OpenServerUrl` requests against it.
-    // SPEC-2970: background provider-usage poller. The shared Notify lets the
+    // SPEC-2970: background provider-usage poller. The shared handle lets the
     // Claude opt-in toggle request an immediate refresh.
-    let usage_refresh = std::sync::Arc::new(tokio::sync::Notify::new());
+    let usage_refresh = std::sync::Arc::new(usage_poller::UsageRefresh::default());
     let capacity_projects = Arc::new(RwLock::new(Vec::<(
         app_runtime::ProjectContext,
         (u64, u64),
@@ -12719,6 +12722,10 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobileResync(request)) => {
                 let events = app.mobile_resync_events(&request);
+                clients.dispatch(events);
+            }
+            Event::UserEvent(UserEvent::MobileProject(request)) => {
+                let events = app.mobile_project_events(request);
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {

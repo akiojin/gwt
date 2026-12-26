@@ -2,8 +2,8 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 8
-revision: 1
+version: 9
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -262,6 +262,9 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-120: Approved transport wrappers for `pr.create`, `pr.edit`, `pr.ready`, `pr.draft`, Deliver/auto-merge, future `pr.merge`, issue/spec update, release, and branch push must issue and consume intents, run the mutation, then perform remote readback before reporting success.
 - FR-121: `gh pr merge` / auto-merge enablement, direct merge REST/GraphQL, protected/default branch push, force push, tag push, branch delete, check/status mutation, branch protection/ruleset mutation, and repository content mutation must be denied by default outside trusted wrappers.
 - FR-122: `git push` policy must be ref-aware. It may allow read-only fetch and approved feature branch push only with owner-bound intent or typed non-producing profile; default branch, protected branch, force, delete, and tag pushes require stronger explicit intents and server-side backstop verification.
+- FR-122a: `git push` の決まりは、送り先の ref だけで決める。所有権、記帳、検証の状態は見ない。自分の作業ブランチを送ること（`--force-with-lease` を含む）は止めない。共有のブランチ（`main`、`master`、`develop`、リモートの既定のブランチ）へ別のブランチの中身を送ること、`--force`、リモートのブランチの削除、タグ、全ブランチの一括の送信は止める。共有のブランチを開いている作業場所から、そのブランチ自身を送ることは止めない（リリースの手順が使う）。人が自分の端末で行う送信には関わらない。
+  - 3 問の判定（specs/core/execution-gate-removal.md FR-034）：満たせる（作業ブランチを送り、`pr.create` で渡す。人が望む送信は、人が自分の端末で行える）。見える（止めた理由と次の手を、その場で担当に返す）。誤爆しない（コマンドの引数として読み、引用された文や、別の語の中の文字には反応しない。変数で書かれた送り先は止めない）。
+- FR-122b: 操作の前の確認の途中で別の確認が失敗しても、コマンドの文だけで決まる拒否はそのまま返す。それ以外の操作は、確認の失敗を理由に止めない（specs/skills/hooks-redesign-gate-triage.md FR-021）。どのツールでも同じ。
 - FR-123: Server-side backstop checks must cover branch protection/rulesets, required checks, restricted merge/direct-push rights, token scope, and auditability for autonomous/high-risk flows. If local hooks cannot prove enforcement, final gates fail closed or require human/admin setup
 - FR-124: Mixed-version or missed PreToolUse blocks must be repaired by remote readback. Completion/PR/merge/freshness gates must detect unexpected remote mutation, mark evidence stale/tampered, and refuse to treat it as trusted transport.
 - FR-125: Out-of-band mutation denials and detected remote mutation drift must provide recovery guidance to the canonical JSON operation or gwt transport wrapper, not just a generic block message.
@@ -302,7 +305,11 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-151: gwt must add User Directive Records and Directive Epochs, and bind Action Obligations, Action Bundles, Recovery Action Plans, Execution Control Records, Verification Evidence, PR Lifecycle Evidence, and accepted completion evidence to the active epoch
 - FR-152: UserPromptSubmit / Intake classifiers must recognize cancel, withdraw, pause, replace, ignore-previous, scope-shrink, scope-expand, split-follow-up, and priority-change directives.
 - FR-153: Action Obligation settlement must support `cancelled`, `superseded`, `scope_update_required`, and `needs-human-conflict` states with `superseded_by`, `cancelled_by`, source, reason, timestamp, and scope delta.
-  - 今の形（2026-12-26 に明記）：利用者が頼みを取り下げた時（「やっぱりやめて」「さっきのは取り消して」「never mind」など、ほかの意味に取れない言葉が文の頭にある時だけ）、その席に残っている頼みを `cancelled`、続けて別のことを頼んだ時は `superseded` として記録し、残りの仕事に数えない。一部だけの取り下げ、質問、担当の質問への答えかもしれない「やめて」だけの返事では、何も変えない。止めておく（pause）、範囲を変える、の見分けと、FR-156 の実行の記録の状態は、まだ無い。
+  - 今の形（2026-12-26 に明記）：利用者が頼みを取り下げた時（「やっぱりやめて」「さっきのは取り消して」「never mind」など、ほかの意味に取れない言葉が文の頭にある時だけ）、その席に残っている頼みを `cancelled`、続けて別のことを頼んだ時は `superseded` として記録し、残りの仕事に数えない。一部だけの取り下げ、質問、担当の質問への答えかもしれない「やめて」だけの返事では、頼みは残る。
+    - 止めておく（「いったん止めて」「pause」など）：頼みは残したまま、止めた時刻を記録する。その間は、頼みが残っていても手番を終えてよい。担当には、新しいことを始めず、今ある物を戻さず、スケジューラーが始めたタスクなら `scheduler.wait` を宣言して終えるよう伝える。続けるよう言われるか、新しい作業を頼まれると解ける。gwt が自分で送る文では解けない。`scheduler.wait` の守りは3時間までで、その後の扱いは普通の止まりと同じ。
+    - 範囲を変える（「範囲を画面だけに絞って」など、作業の範囲か受け入れ基準を名指しした時だけ）：Issue の作業では、Issue へ書くことを残りの仕事に数える（`scope_update_required` に当たる）。`issue.comment` か `issue.spec.edit` で片付く。「英語版はやらなくていい」のように、進め方の注文かもしれない言葉では、伝えるだけで数えない。
+    - 取り下げ、止めておく、一部を外す、のどれにも取れる言葉（「止めて」「やめて」「stop」だけ）：何も変えず、会話から決まらなければ、その3つを選択肢にして1度だけ聞き返すよう伝える。PM には、どのタスクのことかも聞くよう伝える。
+    - まだ無い物：頼みの新旧の番号（Directive Epoch）、優先の変更と分けることの見分け、FR-156 の実行の記録の状態。止めている間の PR や完了の操作は、残っている頼みの検査だけが止める。
 - FR-154: Source Precedence Gate must define conflict handling between explicit user directives, safety gates, Intake artifacts, Issue Monitor, autonomous monitor, and agent prose. Ambiguous contradictions fail closed as `needs-human`
 - FR-155: Action Bundles and Recovery Action Plans must carry Directive Leases bound to directive epoch, owner revision, gate decision id, phase slice, expiry, and required readback. Stale or expired leases cannot settle obligations.
 - FR-156: Execution Control Records must support `paused_by_user`, `cancelled_by_user`, `scope_update_required`, and `directive_conflict` states. PreToolUse, verification acceptance, completion, PR Ready, Deliver, merge, and autonomous monitor gates must respect them.
@@ -921,6 +928,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - SC-241: RED/GREEN focused and lifecycle integration tests prove Active settlement → commit/push → verification → Completed → ambiguous handoff prompt → Ready PR create, with diagnosis/gate agreement and exactly one transport. Foreign Session, predecessor generation, tampered or arbitrary head, takeover suffix, missing/unsettled receipt, Active prompt, explicit new implementation prompt, and tampered Completed authority remain fail-closed. Strict Rust tests, format, clippy, coverage at least 90%, canonical SPEC readback, and non-UI verification pass.
 - SC-243: AS-239〜243 / FR-261〜267 の RED→GREEN 回帰、focused/full Cargo tests、strict format/clippy、managed asset parity、coverage 90% 以上、canonical SPEC readback が成功する。実 PR 1 件が Draft create → CodeRabbit review/thread 対応 → 担当 agentの `pr.ready` → auto-merge の順で着地し、UI 変更なしの User Verification Result は `n/a` とする。
 - AC-H02-1: 同じイベントに許可を返すフックと拒否を返すフックを並べたとき、並べる順を入れ替えても結果が拒否になる。（検証方法：2 つのツールでの実測）（FR-H02-1・FR-H02-2）
+- AC-122-1: 作業ブランチを送るコマンドは通り、FR-122a が止める送信は、理由と次の手をつけて止まる。リリースの手順の `git push origin develop` は通る。（検証方法：`block_git_push` の自動テスト）（FR-122a）
+- AC-122-2: 確認の 1 つが失敗する状態で、直接の `gh pr merge` は止まり、`ls` と作業ブランチの送信は止まらない。Claude Code と Codex の入口、他のツールの入口の両方で同じになる。（検証方法：`hook_exit_codes_test`）（FR-122b）
 
 ## 非機能要件
 
@@ -958,3 +967,5 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v7 r1（2026-12-25、#8149）：意味変更。Draft での PR の作成を必須とする FR-261・FR-265・FR-267 と、仕様の版の変化で作業を止める FR-058〜FR-105・FR-134 に、後の決まりによる置き換えを明記した。FR-4237-003 に Draft の範囲の補足を付けた。文面は変えていない。
 - v7 r2（2026-12-26、#8149）：受け入れ基準が途中で変わったことの検出と知らせを作り、FR-058〜FR-066 の節に今の形を書いた。頼みの取り下げ（FR-152・FR-153 の一部）も作り、今の形を書いた。
 - v8 r1（2026-12-26、#8149）：意味変更。廃止した自己改善の仕組みへ送る文と、返事の文を読む検査に、置き換えと廃止を明記した。文面は変えていない。
+- v9 r1（2026-12-26、#8149）：意味変更。`git push` の決まりを、送り先だけで決まる形に定めた（FR-122a・AC-122-1）。確認の失敗と、文だけで決まる拒否の関係を定めた（FR-122b・AC-122-2）。
+- v9 r2（2026-12-26、#8149）：FR-153 の今の形に、止めておく、範囲を変える、どれにも取れる言葉の扱いを書いた（FR-152 の残り）。

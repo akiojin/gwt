@@ -364,11 +364,7 @@ impl CleanupReadinessCache {
                         &base_tip.sha,
                     )? {
                         Some(CleanupReadinessReason::Merged)
-                    } else if branch_has_no_changes_against_existing_refs(
-                        repo_path,
-                        &branch_tip.sha,
-                        &base_tip.sha,
-                    )? {
+                    } else if tip_has_no_changes(repo_path, branch_tip, base_tip)? {
                         Some(CleanupReadinessReason::NoChanges)
                     } else {
                         None
@@ -420,6 +416,24 @@ fn branch_has_no_changes_against_existing_refs(
         return Ok(true);
     }
     git_diff_quiet(repo_path, base, Some(branch))
+}
+
+/// Issue #8121: a base that moves (every agent start fetches one) asked Git for
+/// two diffs per unmerged branch. The tree ids of the snapshot answer whether
+/// the tips are the same, and a branch that has nothing of what the base gained
+/// keeps its merge base, and with it the difference already found.
+fn tip_has_no_changes(
+    repo_path: &Path,
+    branch: &crate::refs::BranchTip,
+    base: &crate::refs::BranchTip,
+) -> Result<bool> {
+    if !branch.tree.is_empty() && branch.tree == base.tree {
+        return Ok(true);
+    }
+    if crate::merge_verdict_cache::still_differs(repo_path, &branch.sha, &base.sha) {
+        return Ok(false);
+    }
+    git_diff_quiet(repo_path, &format!("{}...{}", base.sha, branch.sha), None)
 }
 
 fn git_diff_quiet(repo_path: &Path, left: &str, right: Option<&str>) -> Result<bool> {
@@ -1269,6 +1283,68 @@ mod tests {
         let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
         let target = restarted.base_target(repo, "work/unmerged", &tips).unwrap();
         assert_eq!(target.unwrap().reason, CleanupReadinessReason::Merged);
+    }
+
+    /// Issue #8121: starting an agent fetches the base, and a base that moved
+    /// asked Git for two diffs per unmerged branch. What the base gained is
+    /// looked at once, and only a branch that has some of it is measured again.
+    #[test]
+    fn cleanup_readiness_keeps_negative_verdicts_of_untouched_branches_when_the_base_moves() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_named_repo(repo);
+        let base = ["update-ref", "refs/remotes/origin/develop"];
+        let publish = |revision: &str| run(&[&base[..], &[revision]].concat(), repo);
+        publish("main");
+        let untouched = ["work/one", "work/two", "work/three"];
+        for (index, branch) in untouched.iter().enumerate() {
+            run(&["checkout", "-b", branch, "main"], repo);
+            make_commit(repo, &format!("{index}.txt"), "work", "unmerged change");
+        }
+        // Its first commit is about to land; what it did after that is undone.
+        run(&["checkout", "-b", "work/shared", "main"], repo);
+        make_commit(repo, "shared.txt", "shared", "feat: shared");
+        let landed = "landed";
+        run(&["tag", landed], repo);
+        make_commit(repo, "extra.txt", "extra", "feat: extra");
+        run(&["revert", "--no-edit", "HEAD"], repo);
+
+        let mut cache = CleanupReadinessCache::default();
+        let verdicts = |cache: &mut CleanupReadinessCache| {
+            let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+            let before = gwt_core::process::thread_git_spawn_count();
+            let of = |cache: &mut CleanupReadinessCache, branch| {
+                let target = cache.base_target(repo, branch, &tips).unwrap();
+                target.map(|target| target.reason)
+            };
+            let kept = untouched.map(|branch| of(cache, branch));
+            let spawned = gwt_core::process::thread_git_spawn_count() - before;
+            (kept, spawned, of(cache, "work/shared"))
+        };
+        let (kept, _, shared) = verdicts(&mut cache);
+        assert_eq!((kept, shared), ([None; 3], None));
+
+        run(&["checkout", "--detach", landed], repo);
+        make_commit(repo, "other.txt", "other", "feat: other");
+        publish("HEAD");
+        let (kept, spawned, shared) = verdicts(&mut cache);
+        assert_eq!(kept, [None; 3]);
+        // Ancestry, the gained patches (3) and the branches without the gain.
+        assert_eq!(spawned, 5, "nothing is asked per branch");
+        assert_eq!(shared, Some(CleanupReadinessReason::NoChanges));
+
+        // The same tree is no difference, whatever the history.
+        run(&["checkout", "-b", "work/same", "main"], repo);
+        run(&["checkout", landed, "--", "."], repo);
+        make_commit(repo, "other.txt", "other", "feat: all at once");
+        let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+        let same = cache.base_target(repo, "work/same", &tips).unwrap();
+        assert_eq!(
+            same.map(|target| target.reason),
+            Some(CleanupReadinessReason::NoChanges)
+        );
     }
 
     /// Issue #9051: Git computes a verdict under the lock of its repository, and

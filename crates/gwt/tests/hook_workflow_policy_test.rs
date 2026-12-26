@@ -611,7 +611,7 @@ fn allows_cargo_fmt_without_owner() {
 
 #[test]
 fn allows_git_push_without_owner() {
-    let event = event("Bash", json!({ "command": "git push origin main" }));
+    let event = event("Bash", json!({ "command": "git push origin work/issue-1" }));
     let decision = evaluate(&event, workflow_policy::WorkflowContext::unknown());
     assert!(
         decision.is_none(),
@@ -700,7 +700,7 @@ fn allows_json_envelope_discovery_and_linking_without_owner() {
 fn allows_git_push_in_chained_command() {
     let event = event(
         "Bash",
-        json!({ "command": "cargo fmt && git push origin main" }),
+        json!({ "command": "cargo fmt && git push origin work/issue-1" }),
     );
     let decision = evaluate(&event, workflow_policy::WorkflowContext::unknown());
     assert!(

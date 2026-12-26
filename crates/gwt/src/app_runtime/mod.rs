@@ -5,6 +5,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 mod mobile_input;
 mod mobile_panel;
+mod mobile_project;
 
 #[derive(Default)]
 pub(crate) struct AppEventQueue {
@@ -168,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         UserEvent::MobileControl(..)
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
+        | UserEvent::MobileProject(_)
         | UserEvent::MobilePanel(..)
         | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
@@ -2551,6 +2553,8 @@ pub struct AppRuntime {
     /// Issue #7664: tabs whose PM launch was refused for a transient machine
     /// capacity reason. The scheduled tick re-runs their automatic ensure.
     pub(crate) pending_pm_launch_retry_tabs: Vec<String>,
+    /// Projects whose PM did not start because its tool is not installed.
+    pub(crate) pm_tabs_without_a_tool: Vec<String>,
     /// Issue #7702: FrontendReady owner snapshots that did not fit in this
     /// event-loop slice. A fresh budget emits them on `GuiSliceContinue`.
     pub(crate) pending_frontend_ready_snapshots: Vec<gui_slice::PendingFrontendSnapshots>,
@@ -2696,6 +2700,8 @@ pub struct AppRuntime {
     /// 30s throttle for tab-change / post-launch triggers.
     pub(crate) last_work_events_ingest: std::cell::RefCell<HashMap<PathBuf, std::time::Instant>>,
     pub(crate) work_events_ingest_queue: Arc<crate::work_events_ingest::WorkEventsIngestQueue>,
+    /// Projects that were opened and whose AI summaries were not asked for yet.
+    pub(crate) work_ai_summaries_due: std::cell::RefCell<HashSet<PathBuf>>,
     /// Issue #3604: last full PR-title enumeration per project. Kept separate
     /// from `last_work_events_ingest` because the local part of that ingest is
     /// cheap while this one costs a repository-wide `gh pr list`.
@@ -2821,7 +2827,7 @@ pub struct AppRuntime {
     /// SPEC-2970: notifies the background usage poller to refresh immediately
     /// (e.g. after the Claude opt-in toggle changes). `None` in unit tests and
     /// before `set_usage_refresh` is called during startup wiring.
-    pub(crate) usage_refresh: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub(crate) usage_refresh: Option<std::sync::Arc<crate::usage_poller::UsageRefresh>>,
     /// SPEC-3064 FR-002: monotonic sequence feeding image paste / attachment
     /// unique tokens (formerly the `IMAGE_PASTE_SEQUENCE` module static in
     /// `attachments.rs`). Per-runtime-instance; `AppRuntime` is constructed
@@ -4394,8 +4400,21 @@ pub(crate) struct PreparedScheduledSchedulerScan {
     monitor: Option<gwt::SchedulerState>,
     status: Option<gwt::SchedulerStatusView>,
     error: Option<String>,
-    standing_durable_work: bool,
+    pm_tick: gwt::pm_quiet::Tick,
     gone_question_issues: std::collections::BTreeSet<u64>,
+}
+
+impl PreparedScheduledSchedulerScan {
+    fn with_pm_tick(mut self, inbox: Option<Vec<gwt::SchedulerInboxItem>>) -> Self {
+        if let Some(monitor) = &self.monitor {
+            let root = &self.project_root;
+            let gone = &self.gone_question_issues;
+            self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
+                pm::pm_has_standing_durable_work(root)
+            });
+        }
+        self
+    }
 }
 
 /// Metadata fence for scheduled-scan projections, which publish observational
@@ -5403,6 +5422,9 @@ impl AppRuntime {
             .retain(|root, _| !same_worktree_path(root, project_root));
         self.work_ai_summaries
             .retain(|root, _| !same_worktree_path(root, project_root));
+        self.work_ai_summaries_due
+            .borrow_mut()
+            .retain(|root| !same_worktree_path(root, project_root));
         self.last_work_events_ingest
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
@@ -5705,6 +5727,7 @@ impl AppRuntime {
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
+            pm_tabs_without_a_tool: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -5783,6 +5806,7 @@ impl AppRuntime {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
             window_pty_statuses: HashMap::new(),
@@ -5946,6 +5970,9 @@ impl AppRuntime {
         // summary would actually be noticed, so they reopen the PR-title window
         // that the frequent triggers (tab switch, every launch) must respect.
         if force {
+            self.work_ai_summaries_due
+                .borrow_mut()
+                .insert(project_root.clone());
             self.reopen_work_pr_titles_window(&project_root);
         }
         let Some(context) = self.project_context_for_root(&project_root) else {
@@ -6076,7 +6103,14 @@ impl AppRuntime {
         }
         let scan_pr_titles = self.note_work_pr_titles_scan_attempt(&project_root);
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.clone(), scan_pr_titles);
-        self.spawn_work_ai_summaries_scan(project_root.clone());
+        // The summaries cost a model call: once for each time it is opened.
+        if self
+            .work_ai_summaries_due
+            .borrow_mut()
+            .remove(&project_root)
+        {
+            self.spawn_work_ai_summaries_scan(project_root.clone());
+        }
         if changed {
             self.refresh_active_work_projection_for_project_root(&project_root)
         } else {
@@ -6124,6 +6158,8 @@ impl AppRuntime {
             return;
         }
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.to_path_buf(), false);
+        // A fetch may have brought what other computers wrote in the meantime.
+        self.spawn_work_events_ingest(project_root.to_path_buf(), false);
     }
 
     #[cfg(test)]
@@ -6651,7 +6687,7 @@ impl AppRuntime {
     /// SPEC-2970 FR-022: nudge the background poller to refresh now.
     fn request_usage_refresh_events(&self) -> Vec<OutboundEvent> {
         if let Some(refresh) = &self.usage_refresh {
-            refresh.notify_one();
+            refresh.reread();
         }
         Vec::new()
     }
@@ -9885,6 +9921,7 @@ impl AppRuntime {
         let cache = self.launch_wizard_cache.clone();
         let quiescence = self.capture_update_quiescence_inputs();
         let pending_stop = self.pending_stop_revision(&project_root);
+        let inbox = self.inbox_for_pm_tick(&project_root);
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let prepared = Self::prepare_scheduled_scheduler_scan(
                 project_root,
@@ -9894,7 +9931,8 @@ impl AppRuntime {
                 &cache,
                 quiescence,
                 pending_stop,
-            );
+            )
+            .with_pm_tick(inbox);
             proxy.send(UserEvent::SchedulerScheduledScanPrepared(Box::new(
                 prepared,
             )));
@@ -9980,7 +10018,6 @@ impl AppRuntime {
                 }
                 status
             });
-        let standing_durable_work = pm::pm_has_standing_durable_work(&project_root);
         let gone_question_issues = gwt::decision_premises::gone(
             &project_root,
             monitor.as_ref().map_or(&[], |monitor| &monitor.inbox),
@@ -9998,9 +10035,18 @@ impl AppRuntime {
             monitor,
             status,
             error,
-            standing_durable_work,
+            pm_tick: Default::default(),
             gone_question_issues,
         }
+    }
+
+    /// The Issues as the daemon published them last, for a PM that is woken
+    /// only when something changed.
+    fn inbox_for_pm_tick(&self, project_root: &Path) -> Option<Vec<gwt::SchedulerInboxItem>> {
+        gwt::overall_pm::enabled()
+            .then(|| self.project_state_for_root(project_root))
+            .flatten()
+            .and_then(|state| state.scheduler_inbox_cache.borrow().clone())
     }
 
     pub(crate) fn scheduler_scheduled_scan_prepared_events(
@@ -10017,7 +10063,7 @@ impl AppRuntime {
             monitor,
             status,
             error,
-            standing_durable_work,
+            pm_tick,
             gone_question_issues,
         } = prepared;
         let Some(context) = self
@@ -10097,7 +10143,7 @@ impl AppRuntime {
                 &project_root,
                 &monitor,
                 &now,
-                standing_durable_work,
+                &pm_tick,
             ));
             return events;
         };
@@ -10150,7 +10196,7 @@ impl AppRuntime {
             &project_root,
             &monitor,
             &now,
-            standing_durable_work,
+            &pm_tick,
         ));
         self.remember_scheduler_status(Some(&project_root), &status);
         events.push(OutboundEvent::project(
@@ -10185,7 +10231,8 @@ impl AppRuntime {
             &self.launch_wizard_cache,
             self.capture_update_quiescence_inputs(),
             self.pending_stop_revision(project_root),
-        );
+        )
+        .with_pm_tick(self.inbox_for_pm_tick(project_root));
         self.scheduler_scheduled_scan_prepared_events(prepared)
     }
 
@@ -11317,11 +11364,16 @@ impl AppRuntime {
 
     /// The hours began: take up what waited for them. A release is announced
     /// once, so one found outside the hours is downloaded from here, and one
-    /// that was downloaded before they ended holds new tasks again.
+    /// that was downloaded before they ended holds new tasks again. One the
+    /// person called off stays off, and with automatic updates switched off
+    /// nothing begins by itself.
     fn update_hours_opened_events(
         &mut self,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
+        if !self.automatic_updates_enabled() {
+            return Vec::new();
+        }
         let Some(manifest) = gwt_core::update::load_pending_update_manifest() else {
             if self.update_download_in_flight.is_none() {
                 self.start_automatic_update_download_at(now);
@@ -11332,6 +11384,10 @@ impl AppRuntime {
         if manifest.origin != gwt_core::update::PendingUpdateOrigin::Automatic
             || manifest.auto_apply_deferred
             || !gwt_core::update::pending_version_is_newer(&manifest.version, &current)
+            || self
+                .project_states
+                .values()
+                .any(|state| state.update_auto_apply.is_cancelled(&manifest.version))
         {
             return Vec::new();
         }
@@ -13008,7 +13064,7 @@ impl AppRuntime {
                 // the next 30s poller tick (otherwise a freshly loaded page
                 // shows an empty usage cell).
                 if let Some(refresh) = &self.usage_refresh {
-                    refresh.notify_one();
+                    refresh.show();
                 }
                 let mut events = self.frontend_project_sync_events(&client_id, context);
                 events.extend(self.project_view_challenge_events(context, &client_id));
@@ -18094,6 +18150,14 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
+        // Without its tool a new PM never ran: its pane holds nothing to keep,
+        // and one more would stay after every start of gwt
+        // (clean-environment-bootstrap AC-004).
+        let pm_that_never_ran = (pm_failure
+            .is_some_and(|detail| Self::missing_tool(detail).is_some())
+            && restore_feedback.is_none()
+            && !pending_pm_restart_resume)
+            .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
@@ -18105,7 +18169,7 @@ impl AppRuntime {
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume {
+            } else if pending_pm_restart_resume && Self::missing_tool(detail).is_none() {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
@@ -18563,6 +18627,9 @@ impl AppRuntime {
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
         } else if pm_launch {
+            if let Some(window_id) = pm_that_never_ran {
+                wizard_events.extend(self.close_window_events(&window_id));
+            }
             // Publish the final state after pane installation as well as on
             // failure. A pending status reply must not outlive this launch.
             wizard_events.extend(self.pm_status_broadcast_events(&context));

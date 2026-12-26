@@ -1592,6 +1592,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "pm.loop_interval.set"
         | "pm.theme.delete"
         | "project.clone"
+        | "project.container_use.read"
+        | "project.container_use.set"
         | "project.environment_set.read"
         | "project.environment_set.set"
         | "project.mark.set"

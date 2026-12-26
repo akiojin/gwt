@@ -90,6 +90,7 @@ mod tests {
                         date: date.into(),
                         breakdown: today,
                     }],
+                    partial: false,
                 }
             })
             .collect()

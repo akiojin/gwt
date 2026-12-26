@@ -2129,6 +2129,7 @@ fn sample_runtime_with_events(
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
         pending_pm_launch_retry_tabs: Vec::new(),
+        pm_tabs_without_a_tool: Vec::new(),
         pending_frontend_ready_snapshots: Vec::new(),
         gui_slice_continue_queued: false,
         deferred_scheduler_launches: None,
@@ -2214,6 +2215,7 @@ fn sample_runtime_with_events(
         work_events_ingest_queue: Arc::new(
             crate::work_events_ingest::WorkEventsIngestQueue::default(),
         ),
+        work_ai_summaries_due: Default::default(),
         last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
         local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
         window_pty_statuses: HashMap::new(),

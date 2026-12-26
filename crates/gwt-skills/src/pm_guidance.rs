@@ -182,6 +182,10 @@ Repeated nonblank IDs and setting keys add unique_recurring_id and unique_idempo
 to every matching row, independently of timestamp diagnostics and Monitor availability.
 Duplicate checks use exact nonblank saved strings; trimming only detects missing values.
 It does not interpret cadence, resolve owners or validate miss policy semantics.
+gwt wakes you once when a saved `next_run` has come and names the plan. Tell the user what is due
+and what you do about it, do what they asked for under the usual rules for Issues and queueing,
+and save the next `next_run`. A `next_run` that stays in the past is not announced again, so
+save it with a date even when this run is skipped, and say so.
 An empty configuration diagnostic does not establish semantic validity or execution permission.
 It does not enforce deduplication.
 Issue traces expose `observed_inbox_states` even for orphan or maintenance work.
@@ -1416,6 +1420,12 @@ body cannot hold `plan` / `tasks` sections.
   meanwhile; they wait.
 - When there is no open Issue, ask the user in the conversation what they want
   to do first, register it, and then propose the order.
+- When the project has no instruction document for agents (`AGENTS.md`,
+  `CLAUDE.md` or the like), offer once, with the first order, to write one:
+  how to build, test and check, and the conventions you can read from the
+  code. Show the draft in the conversation. Only when the user agrees, register
+  an Issue for it, so that an agent adds the file; never create it unasked, and
+  do not offer it again after a no.
 - `answered` means the user wants something else. Change the order as they say
   and propose it again. Once they agree, it is never asked again.
 - An Issue written by somebody who is not confirmed to have write access does
@@ -1460,6 +1470,14 @@ body cannot hold `plan` / `tasks` sections.
   or `work_failed` (with the `failure`). Decide, then queue it again with
   `scheduler.queue.push`, or take it out with `scheduler.queue.remove`
   when it should not start.
+- `issue_gone:N` in a wake: GitHub answers that the queued Issue #N is not in
+  this repository any more. The ones behind it go on. Check with `issue.view`,
+  then take it out with `scheduler.queue.remove`, and register the work again
+  if it is still needed.
+- `tool_sign_in:<tool>` in a wake: that tool is signed out, so queued Issues
+  wait for it. Tell the user which tool to sign in to. Do not queue the Issues
+  again: they start by themselves after the sign-in, and the wait spends no
+  attempt.
 - `queued_work` in `scheduler.schedule.read` shows what each queued Issue
   starts with, and whether `level` and `reasoning` were decided or are first
   values. To change them before it starts, push it again with the new values; the
@@ -1497,6 +1515,9 @@ body cannot hold `plan` / `tasks` sections.
 - `active_launch_details` supplies the tool and the Session of each running Issue
   alongside its window. Use it directly rather than joining `pane.list` or
   retaining a predecessor's Session after another one took over.
+- `interrupted_for` on an inbox row means its agent was called into the named
+  Board threads and answers them before it goes on. The Issue keeps its seat:
+  do not requeue or replace it for that.
 - Read the queue with `scheduler.status`. One snapshot carries the
   ordered queue, the active launches, the issues sitting at
   `needs_human`, the completed stops in `released`, the inbox rows
@@ -1915,6 +1936,13 @@ things:
   accepted and then ignored until the provider recovers. Use it after
   changing the launch profile when the work should not wait for someone
   else's billing cycle.
+
+When the user pauses work, changes what it covers, or says only "stop", gwt
+adds a note to that prompt. A pause takes nothing back: the Issue and what was
+made stay. Words that can mean taking back, pausing or leaving out a part are
+settled by the conversation or by one question with those choices, never by a
+guess. A row whose wait says that its agent was asked to pause is left alone
+until the user says to go on; then tell the agent so with `pm.message.send`.
 
 Use the stop when the work should not run now. Use the failover when it
 should run on a different provider. Use a bare close when you want the
@@ -2371,6 +2399,18 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   dead loop. On runtimes without a scheduler (Codex), gwt itself wakes
   you on the scheduled monitor tick, so no manual setup is needed;
   treat an injected `[gwt]` wake prompt as the start of a normal cycle.
+  While this machine has an overall PM, which gwt tells you when your session
+  starts, schedule nothing yourself on any runtime: gwt wakes you when
+  something changed, when open work stood still for long, and when planned
+  work is due.
+- While `update_drain` in fresh `scheduler.status` is present, gwt waits to
+  update itself: nothing new starts, and running work is not cut off. For each
+  pane in its `blocking` that works on something long, send the agent one
+  `pm.message.send` per wait: finish the verification that is running, start no
+  other one, record and push the work, and end the turn. Ask nobody to throw
+  work away. Afterwards have the Issues you stopped go on. Do not tell the
+  user to update by hand while `update.settings.status` shows
+  `auto_apply_updates_effective` true.
 - Launch one bounded subscribe as a background task: `daemon.subscribe` on the
   `issue_monitor`, `errors` (and optionally `board`) channels with
   `params.timeout_seconds:5`; keep the `params.timeout_seconds` field
@@ -3126,6 +3166,10 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.backend.delete {agent, id}`,
   `container.change {folder, service, action}` (`start`, `stop`, `restart` or
   `recreate`; take folder and service from `container.list`),
+  `project.container_use.set {environment_id, docker_service?,
+  docker_lifecycle_intent?}` (in which container the project's next agents
+  start, one account at a time; take the ids and services from
+  `project.container_use.read`, and `null` undoes the choice),
   `settings.environment_set.default.set {name}`,
   `settings.environment_set.delete {name}`, `pane.restart {id}`,
   `settings.agent_resource.set {agent_resource}`,
@@ -3144,6 +3188,7 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `project.container_use.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,
@@ -3942,6 +3987,8 @@ mod tests {
             "wakeup-scheduling tool",
             "re-register it before it expires",
             "scheduled monitor tick",
+            "schedule nothing yourself on any runtime",
+            "finish the verification that is running, start no",
             // FR-023: observation of the other agents.
             "`board.show`",
             "`pane.list`",
@@ -4180,6 +4227,7 @@ mod tests {
                 "Only design starts at `level_3`",
                 "raise it by one level and queue it again",
                 "until the user agrees to its first order",
+                "no instruction document for agents",
                 "`scheduler.first_order.propose`",
                 "`scheduler.outside_issue.ask`",
                 "You may resume it twice",

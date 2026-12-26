@@ -432,9 +432,13 @@ gwt の開発元も持ちません。
 - 最初の 1 回は、PC に出した QR をスマートフォンで読み、PC で許可します。
   スマートフォンで GitHub にサインインする必要はありません。2 回目からは、QR も
   PC での操作も要りません。
+- スマートフォンに出るのは、つないだ 1 つのプロジェクトの、PM との会話、あなたの答えを
+  待つ質問、タスク、端末です。gwt に操作を実行させる質問と、公開の場へ送る質問には、
+  PC で答えます。
 
 最初は無効です。**gwt settings → System → Phone connection** でオンにし、**Add a phone** を押します。**スマートフォンの実機では、
-まだ確認していません**。Windows では有効にできません。`--bind` は待受アドレスを
+まだ確認していません**。Windows では、最初の接続でファイアウォールの確認が出る
+ことがあります。`--bind` は待受アドレスを
 変更するだけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
 
@@ -449,7 +453,8 @@ echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
 同じ PC で既存の私有端末ストアを復元するには、例の Host ID、coordinator の origin、
 Project キーを別途確認した値に置き換えます。後述の Host 設定と一致する必要があります。
 GUI は接続を無効に保ち、coordinator と通信しません。登録中や端末ストアの使用中は
-置き換えを拒否します。Windows の私有保存には未対応です。
+置き換えを拒否します。Windows では、保存場所を開けるのが自分、SYSTEM、
+Administrators だけでなければ拒否します。
 
 ```sh
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
@@ -486,7 +491,7 @@ repository 外のユーザー home を使ってください。`$HOME/.gwt`、`$H
 `$HOME/.gwt/mobile/coordinator` は、OS ユーザーが所有する mode `0700` の directory として
 事前に用意します。symlink と macOS の拡張 ACL entry は拒否します。既存の権限を確認し、
 必要な場合だけ明示的に修復してください。コマンドは directory 作成や権限変更を行いません。
-Windows の私有保存には未対応です。
+coordinator は Windows では動きません。
 
 最大 16 KiB の JSON request を一つ、標準入力へ渡します。
 
@@ -603,7 +608,8 @@ printf '%s\n' '{"schema_version":1,"command":{"operation":"inspect","binding":{"
 発行 identity を明示設定して `inspect` を実行し、結果を見て復旧を判断してください。
 自動再試行・copy 削除・再発行は行いません。不正な設定・私有保存の前提・時計は明示的に
 修復してから再点検します。両操作とも通信を開始せず、現在の台帳上の発行・失効状態や
-登録成功を証明しません。Windows の私有保存には未対応です。`--help` でも request と
+登録成功を証明しません。Windows では、ファイルとディレクトリーを開けるのが自分、
+SYSTEM、Administrators だけであることが条件です。`--help` でも request と
 保存条件を確認できます。
 
 ### `gwt serve` 廃止について

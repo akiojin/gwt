@@ -324,6 +324,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("pr.update_branch", &["pr.update-branch"], Change, Project, &["number"]),
     op("pr.view", &[], Read, Project, &["number"]),
     op("project.clone", &[], Change, Machine, &["url", "parent_path"]),
+    op("project.container_use.read", &[], Read, Project, &[]),
+    op("project.container_use.set", &[], Change, Project, &["environment_id"]),
     op("project.environment_set.read", &[], Read, Project, &[]),
     op("project.environment_set.set", &[], Change, Project, &["name"]),
     op("project.mark.set", &[], Change, Project, &["mark"]),
@@ -1012,8 +1014,6 @@ mod tests {
             "OpenPmAgent",
             "RestartWedgedOwner",
             "ResumeNextPoolAccount",
-            "SetPmLaunchProfile",
-            "SetProjectEnvironmentDocker",
         ];
         use crate::host_operations::{OWNER_ONLY, TABLE};
 
