@@ -508,6 +508,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(place.getByRole("button", { name: "Turn it on in Tasks" })).toBeVisible();
       await place.getByRole("button", { name: "Remove from queue" }).scrollIntoViewIfNeeded();
       await photo(page, info, "task-place");
+      // A long title ends in "…" and does not make the box scroll sideways.
+      expect(await place.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await fits(page);
       await place.getByRole("button", { name: "Move to top" }).click();
       expect((await sent(page)).filter(message => message.kind === "issue_monitor_queue_move")).toMatchObject([{ issue_number: 8231, position: 0 }]);
