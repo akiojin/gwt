@@ -340,7 +340,7 @@ test("a failed open is reported without a link", () => {
   assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
   assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
   sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
-  assert.match(alert.textContent, /Issues.*failed.*out of date.*Open/i);
+  assert.match(alert.textContent, /for the tasks failed.*Open the project/);
   assert.doesNotMatch(alert.textContent, /raw_id/);
   sockets[0].deliver(hubState([projectA]));
   assert.equal(document.querySelector(".gwt-hub__notice").hidden, true);

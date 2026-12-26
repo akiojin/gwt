@@ -331,16 +331,14 @@ fn scan_went_on(text: &str) -> bool {
 }
 
 fn failure_message(text: &str) -> String {
-    let problem = if text.starts_with("Issues scan stalled") {
-        "The Issues scan stalled."
+    let words = if text.starts_with("Issues scan stalled") {
+        "gwt has not checked the tasks for a while. The task list may be out of date."
     } else if text.to_ascii_lowercase().contains("scan failed") {
-        "The Issues scan failed."
+        "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself."
     } else {
-        "An Issues request failed."
+        "Something gwt did for the tasks failed. Open the details to see what went wrong."
     };
-    format!(
-        "{problem} Issue information may be out of date. Check Issues before starting more work."
-    )
+    words.to_owned()
 }
 
 const MACHINE: &str = "machine";
