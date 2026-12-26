@@ -1180,7 +1180,7 @@ fn receipts_from_before_the_history_move_out_and_survive_a_crash_midway() {
     let cut = [kept.clone(), "目".as_bytes()[..2].to_vec()].concat();
     fs::write(&history, cut).unwrap();
     assert_eq!(load_planning_receipts(&path, None, 50).unwrap().total, 9);
-    apply_planning_action(&path, "pm-a", &plan_request("later", 9, "then")).unwrap();
+    apply_planning_action(&path, "pm-a", &plan_request("risk", 9, "then")).unwrap();
     assert_eq!(
         String::from_utf8(fs::read(&history).unwrap())
             .unwrap()
