@@ -1695,6 +1695,12 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     bottom: 22px;
   }
 
+  /* Alone, it takes the count's place, where it does not lie on the name. */
+  .app-tabs .app-head__count[hidden] + .app-head__error {
+    top: var(--space-1);
+    bottom: auto;
+  }
+
   .app-tabs .task-mark {
     position: absolute;
     top: var(--space-1);
