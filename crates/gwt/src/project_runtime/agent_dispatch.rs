@@ -380,7 +380,7 @@ pub fn pane_snapshot_repair_events(
         .collect()
 }
 
-use crate::{pm_registry, WindowPreset, WindowProcessStatus};
+use crate::{pm_registry, WindowProcessStatus};
 const PM_DELIVERY_MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// Reserved before the operation deadline for terminalizing the operation.
