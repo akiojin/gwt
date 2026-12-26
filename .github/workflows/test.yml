@@ -1012,6 +1012,12 @@ jobs:
         run: |
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt dispatch_watchdog::tests:: -- --test-threads=1
         timeout-minutes: 15
+      # Issue #4777 AC-85: files dropped on or pasted into a terminal are
+      # staged on this host, so Windows paths and receipts need a native run.
+      - name: Run terminal attachment regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt attachment -- --test-threads=1
+        timeout-minutes: 5
       - name: Run priority roundtrip from Normal and BelowNormal launchers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/ci-windows-tests.mjs run-runtime gwt-core test process_priority_roundtrip -- --nocapture
