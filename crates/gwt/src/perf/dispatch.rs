@@ -134,7 +134,7 @@ impl DispatchBatch {
                 elapsed: sum.elapsed + total.elapsed,
             });
         let (total_ms, per_second, window_percent) = rates(all);
-        kinds.sort_by(|left, right| right.count.cmp(&left.count));
+        kinds.sort_by_key(|kind| std::cmp::Reverse(kind.count));
         let most_frequent = kinds.iter().take(SHORT_RANKING).cloned().collect();
         kinds.sort_by(|left, right| right.total_ms.total_cmp(&left.total_ms));
         kinds.truncate(SHORT_RANKING);
@@ -405,9 +405,9 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(2);
         let mut collector = DispatchCollector::with_sender(started, Some(tx));
         for _ in 1..12_000 {
-            collector.record("refresh", Duration::from_millis(2), None, started);
+            collector.record("refresh", SLOW_HANDLER / 25, None, started);
         }
-        collector.record("refresh", Duration::from_millis(2), None, started + WINDOW);
+        collector.record("refresh", SLOW_HANDLER / 25, None, started + WINDOW);
         let batch = rx.try_recv().unwrap();
         assert_eq!(batch.summary("refresh").count, 0, "nothing was slow");
         let short = batch.short_summary();
@@ -421,7 +421,7 @@ mod tests {
         collector.record("edge", SLOW_HANDLER, None, started + WINDOW);
         collector.record(
             "edge",
-            SLOW_HANDLER + Duration::from_nanos(1),
+            SLOW_HANDLER + SLOW_HANDLER / 50_000,
             Some(3),
             started + WINDOW * 2,
         );
@@ -448,10 +448,10 @@ mod tests {
                 collector.record_as("ProjectOwnerEvent", kind, elapsed, None, started);
             }
         };
-        add("ProjectOwnerOutput", 900, Duration::from_micros(10));
-        add("ProjectOwnerEvent", 30, Duration::from_millis(40));
+        add("ProjectOwnerOutput", 900, SLOW_HANDLER / 5_000);
+        add("ProjectOwnerEvent", 30, SLOW_HANDLER * 4 / 5);
         for kind in 0..SHORT_KINDS + 100 {
-            add(&format!("Kind{kind}"), 1, Duration::from_micros(1));
+            add(&format!("Kind{kind}"), 1, SLOW_HANDLER / 50_000);
         }
         collector.record("slow", Duration::from_secs(1), None, started + WINDOW);
         // The writer is stuck: the next window is lost, and the one after says so.
