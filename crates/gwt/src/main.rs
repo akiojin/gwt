@@ -11585,6 +11585,7 @@ fn bootstrap_app(
 }
 
 fn main() -> std::io::Result<()> {
+    gwt::end_on_panic();
     let _ = PROCESS_STARTED_AT.set(std::time::Instant::now());
     let argv: Vec<String> = std::env::args().collect();
     // POSIX bound launches still host the gate here (the gate `exec`s the target
