@@ -210,7 +210,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         themeManager: __op.themeManager,
         hotkey: __op.hotkey,
         applyTelemetryCounts: (counts) => statusStrip.applyTelemetryCounts(counts),
-        applyIssueMonitorStatus: (status) => applyKnowledgeIssueMonitorStatus(status),
+        applySchedulerStatus: (status) => applyKnowledgeSchedulerStatus(status),
         applyRuntimeHealth: (snapshot) => runtimeHealthModel.update(() => snapshot || {}),
       };
 
@@ -3557,7 +3557,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // sites, wired through this factory.
       const {
         issueContextForNumber,
-        issueMonitorModel,
+        schedulerModel,
         ensureKnowledgeBridgeState,
         clearKnowledgeBridgeState,
         knowledgeBridgeStateMap,
@@ -3572,15 +3572,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderAllKnowledgeBridgeWindows,
         mountKnowledgeWindow,
         applyKnowledgeReceiveEvent,
-        applyIssueMonitorQueueResult,
+        applySchedulerQueueResult,
         applyKnowledgeCacheRevision,
-        applyIssueMonitorStatus: applyKnowledgeIssueMonitorStatus,
+        applySchedulerStatus: applyKnowledgeSchedulerStatus,
         applyIssueRegistrationResult,
         applyRepositoryLabels,
-        applyIssueMonitorInbox: applyKnowledgeIssueMonitorInbox,
+        applySchedulerInbox: applyKnowledgeSchedulerInbox,
         applyPmDecisions,
         applyPmReviewAttention,
-        scheduleIssueMonitorProjectionRefresh,
+        scheduleSchedulerProjectionRefresh,
         handleKnowledgeTransportChange,
         refreshVisibleKnowledgeWindows,
       } = createKnowledgeKanbanSurface({
@@ -3668,8 +3668,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         formatTime: formatObservedTime,
         formatResume: formatClockTime,
       });
-      issueMonitorModel.subscribe(model => model.status, status =>
-        updateCtaController.handleIssueMonitorStatus(status));
+      schedulerModel.subscribe(model => model.status, status =>
+        updateCtaController.handleSchedulerStatus(status));
       windowCatalogModel.subscribe(model => model.catalog, () =>
         requestAnimationFrame(refreshVisibleKnowledgeWindows));
 
@@ -3898,7 +3898,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // What the project stop/start of this page's own screens works on.
       function projectAutonomyProps() {
-        const { status, statusObserved } = issueMonitorModel.read();
+        const { status, statusObserved } = schedulerModel.read();
         return {
           projectTitle: activeProjectTab()?.title || "",
           onSetRunning: projectAutonomyOperation({ send: sendProjectAutonomy, onForceStopResult: showForceStopResult }),
@@ -4608,15 +4608,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works
       // heading read only that summary.
-      issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null,
+      schedulerModel.subscribe(model => model.statusObserved ? model.status : null,
         status => pmSettingsPanel.applyMonitorStatus(status));
       pmSettingsPanel.subscribeProjectStatus(projectStatus => {
-        projectPageMetadata.applyMonitor(issueMonitorModel.read(), projectStatus);
+        projectPageMetadata.applyMonitor(schedulerModel.read(), projectStatus);
         pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
         syncAppChromeProject();
       });
       // Count and attention updates can leave the operation status unchanged.
-      issueMonitorModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
+      schedulerModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
       activeWorkProjectionModel.subscribe(state => state?.projection?.attentionSummary?.summary ?? "",
         summary => projectPageMetadata.applyStuck(summary));
       statusStrip.watchSummary(projectAgentSummaryModel);
@@ -4672,8 +4672,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         showNoticeCard({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 0 });
       });
 
-      const issueMonitorNotificationModel = createUiStateStore(null);
-      issueMonitorNotificationModel.subscribe(event => event, event => {
+      const schedulerNotificationModel = createUiStateStore(null);
+      schedulerNotificationModel.subscribe(event => event, event => {
         if (event) applyIssueRegistrationResult(event);
       });
 
@@ -4897,7 +4897,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             projectAutonomyPmModel.update(state => ({ ...state, paused: Boolean(event.paused) }));
             break;
           case "issue_monitor_status":
-            applyKnowledgeIssueMonitorStatus(event.status || {});
+            applyKnowledgeSchedulerStatus(event.status || {});
             applyIssueSettingsStatus(event.status || {}, activeProjectTab()?.project_root);
             // Issue #3906 AC-12: the update CTA shows the drain progress.
             break;
@@ -4936,17 +4936,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             executionEnvironmentsModel.update(state => ({ ...state, refusal: { message: event.message } }));
             break;
           case "issue_monitor_queue_result":
-            applyIssueMonitorQueueResult(event);
+            applySchedulerQueueResult(event);
             break;
           case "issue_monitor_inbox":
-            applyKnowledgeIssueMonitorInbox(event.items);
-            scheduleIssueMonitorProjectionRefresh();
+            applyKnowledgeSchedulerInbox(event.items);
+            scheduleSchedulerProjectionRefresh();
             break;
           case "issue_monitor_launch_failed":
-            scheduleIssueMonitorProjectionRefresh();
+            scheduleSchedulerProjectionRefresh();
             break;
           case "issue_monitor_toast":
-            issueMonitorNotificationModel.update(() => ({ ...event }));
+            schedulerNotificationModel.update(() => ({ ...event }));
             break;
           case "terminal_output":
             applyPmWindowReceiveEvent(event);
@@ -5376,7 +5376,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       // A hidden page skips the read; the next tick after it shows again catches up.
       window.setInterval(requestDecisionCounts, DECISION_COUNTS_REFRESH_MS);
-      issueMonitorModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
+      schedulerModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
       let renderedRosterNames = null;
       rosterModel.subscribeFrame(state => JSON.stringify([state.revision === null, ...state.members.map(member =>
         [member.member_id, member.name, member.assignment?.session_id, member.pm_project_key])]), names => {
@@ -5534,10 +5534,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, send, project: routeProjectKey,
         read: () => ({
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
-          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: issueMonitorModel.read().inboxByIssue,
-          works: activeWorkProjectionModel.read()?.projection?.active_works, status: issueMonitorModel.read().status,
+          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
+          works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
         }),
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, issueMonitorModel, activeWorkProjectionModel],
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,

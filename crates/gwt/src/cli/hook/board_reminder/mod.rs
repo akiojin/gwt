@@ -209,7 +209,7 @@ fn agent_title_summary_missing_in_projection(
     // Work, so `workspace.update` is permanently rejected there — the same
     // unfollowable-instruction case as the detached-HEAD probe below, only
     // known up front from the launch marker instead of from git.
-    if crate::issue_monitor_review::review_dispatch_session_active() {
+    if crate::scheduler_review::review_dispatch_session_active() {
         return Ok(false);
     }
     // Issue #4442: the resident PM window is the other `suppress_execution_control`

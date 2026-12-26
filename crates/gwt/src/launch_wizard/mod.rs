@@ -137,19 +137,19 @@ pub struct LaunchWizardOptionView {
 /// Read-only input assistance for the saved Issues candidate pool.
 /// These choices do not normalize or replace any saved profile fields.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct IssueMonitorProfileChoices {
-    pub agents: Vec<IssueMonitorAgentChoices>,
+pub struct SchedulerProfileChoices {
+    pub agents: Vec<SchedulerAgentChoices>,
     pub docker_services: Vec<String>,
     pub default_docker_service: Option<String>,
     pub windows_shell_supported: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct IssueMonitorAgentChoices {
+pub struct SchedulerAgentChoices {
     pub id: String,
     pub name: String,
     pub is_custom: bool,
-    pub models: Vec<IssueMonitorModelChoices>,
+    pub models: Vec<SchedulerModelChoices>,
     /// Issue #9052: the model of each proficiency level, `null` where the
     /// tool does not list one. Empty when gwt does not choose its model.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -167,7 +167,7 @@ pub struct IssueMonitorAgentChoices {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct IssueMonitorModelChoices {
+pub struct SchedulerModelChoices {
     pub value: String,
     pub label: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
@@ -353,7 +353,7 @@ struct AgentUpdateState {
 /// Issue #4079 AC-2: what an Issues Agent Settings save will do to the
 /// candidate pool. Absent for every other wizard.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct LaunchWizardIssueMonitorPoolImpactView {
+pub struct LaunchWizardSchedulerPoolImpactView {
     /// `replace_head` — the save overwrites candidate index 0. Agent Settings
     /// never appends; adding a candidate is a `profiles.set` operation.
     pub action: String,
@@ -370,10 +370,10 @@ pub struct LaunchWizardIssueMonitorPoolImpactView {
 /// Issue #4911: the Agent Settings sets of Issues settings form, in
 /// launch order. Absent for every other wizard.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct LaunchWizardIssueMonitorPoolView {
+pub struct LaunchWizardSchedulerPoolView {
     /// The set the form is editing.
     pub active_index: usize,
-    pub sets: Vec<LaunchWizardIssueMonitorPoolSetView>,
+    pub sets: Vec<LaunchWizardSchedulerPoolSetView>,
     /// Why no further set can be added; `None` while `＋` is available.
     pub add_disabled_reason: Option<String>,
     /// Why a set cannot be removed; `None` while `−` is available.
@@ -383,7 +383,7 @@ pub struct LaunchWizardIssueMonitorPoolView {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct LaunchWizardIssueMonitorPoolSetView {
+pub struct LaunchWizardSchedulerPoolSetView {
     pub agent_member_id: Option<String>,
     pub agent_id: String,
     /// Read-only rows for a set the form is not editing.
@@ -544,11 +544,13 @@ pub struct LaunchWizardView {
     /// Issues Agent Settings form, so the operator sees which candidate
     /// the save writes before committing it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_monitor_pool_impact: Option<LaunchWizardIssueMonitorPoolImpactView>,
+    #[serde(rename = "issue_monitor_pool_impact")]
+    pub scheduler_pool_impact: Option<LaunchWizardSchedulerPoolImpactView>,
     /// Issue #4911: filled by the app runtime when this wizard is the Issue
     /// Monitor settings form, which edits every Agent Settings set.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_monitor_pool: Option<LaunchWizardIssueMonitorPoolView>,
+    #[serde(rename = "issue_monitor_pool")]
+    pub scheduler_pool: Option<LaunchWizardSchedulerPoolView>,
     /// Issue #7652: filled by the app runtime, which knows the project's
     /// list, for a launch that starts an agent.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -941,7 +943,7 @@ impl LaunchWizardLaunchRequest {
     /// route is a fact about how it started, not a setting.
     ///
     /// A no-op for non-agent (shell) launches.
-    pub fn set_issue_monitor_launch_route(&mut self) {
+    pub fn set_scheduler_launch_route(&mut self) {
         if let LaunchWizardLaunchRequest::Agent(config) = self {
             config.launch_route = gwt_agent::LaunchRoute::Autonomous;
         }
@@ -973,7 +975,7 @@ impl LaunchWizardLaunchRequest {
                 config.linked_issue_number.unwrap_or_default()
             );
             config.env_vars.insert(
-                crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV.to_string(),
+                crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV.to_string(),
                 "1".to_string(),
             );
         }
@@ -1036,10 +1038,10 @@ mod autonomous_launch_tests {
     /// monitor-launched window classify itself as human-driven and stall
     /// (#3777, #3697).
     #[test]
-    fn an_issue_monitor_launch_records_the_autonomous_route_regardless_of_the_preference() {
+    fn an_scheduler_launch_records_the_autonomous_route_regardless_of_the_preference() {
         for autonomous_mode in [true, false] {
             let mut request = agent_request(false);
-            request.set_issue_monitor_launch_route();
+            request.set_scheduler_launch_route();
             request.set_autonomous_execution_context(autonomous_mode, 4217);
             match request {
                 LaunchWizardLaunchRequest::Agent(config) => {
@@ -1092,7 +1094,7 @@ mod autonomous_launch_tests {
                 assert_eq!(
                     config
                         .env_vars
-                        .get(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV)
+                        .get(crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV)
                         .map(String::as_str),
                     Some("1")
                 );
@@ -1123,7 +1125,7 @@ mod autonomous_launch_tests {
                 assert!(!config.suppress_execution_control);
                 assert!(!config
                     .env_vars
-                    .contains_key(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV));
+                    .contains_key(crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV));
             }
             LaunchWizardLaunchRequest::Shell(_) => panic!("expected agent request"),
         }
