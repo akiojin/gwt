@@ -523,6 +523,11 @@ export function createExecutionEnvironments({
     const column = accountColumn(definitions && order ? { ...definitions, account_order: order } : definitions, rows);
     const choices = addChoices(definitions);
     const tools = supportedAgentsModel?.read();
+    const projects = (definitions?.project_accounts || []).map(project => ({
+      id: project.project_key, title: project.title, same: project.same, accounts: project.accounts,
+      later: project.takes_later, signInsOnly: Boolean(project.sign_ins_only),
+      url: projectUrl ? `${projectUrl(project.project_key)}?view=project-settings` : null,
+    }));
     return {
       loaded: definitions != null,
       definitions,
@@ -533,10 +538,8 @@ export function createExecutionEnvironments({
       toolsLoaded: agents != null,
       autoUpdate: tools?.autoUpdateDraft ?? tools?.autoUpdate ?? false,
       toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? tools.maintenanceByAgent[""].message : "",
-      laterProjects: (definitions?.later_projects || []).map(project => ({
-        id: project.project_key, title: project.title, signInsOnly: Boolean(project.sign_ins_only),
-        url: projectUrl ? `${projectUrl(project.project_key)}?view=project-settings` : null,
-      })),
+      projectAccounts: projects,
+      laterProjects: projects.filter(project => project.later),
       activeSessions: definitions?.active_sessions || [],
       providerUsage: providerRows(snapshot),
     };
@@ -677,11 +680,6 @@ export function createExecutionEnvironments({
     onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
-    onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
-    onUseComputerEnvironments: () => request({ kind: "use_computer_environments" }),
-    onSetProjectLater: on => request({ kind: "set_project_takes_later", on }),
-    onSetProjectSignIn: (id, on) => request({ kind: "set_project_sign_in", account_id: id, on }),
-    onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onMove: (id, to) => {
       const message = moveRequest(model.read().column, id, to);
       if (!message) return;

@@ -209,10 +209,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateExecutionEnvironment` | 後回し | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `DeleteExecutionEnvironment` | 後回し | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
 | `SetProjectEnvironmentDocker` | 後回し | — | プロジェクトの利用可能な実行環境リストの 1 行に、Docker の service と lifecycle を保存する。プロジェクトの実行環境リストの画面からの操作に限る（Issue #4777）。 |
-| `SetProjectSignIn` | 人だけ | — | この端末のサインイン 1 つを、このプロジェクトで使うかどうかを保存する。サインイン自体は消さない。人の画面操作に限る。 |
-| `SetProjectTakesLater` | 人だけ | — | この端末に後から足した実行環境とサインインを、このプロジェクトでも使うかどうかを保存する。人の画面操作に限る。 |
-| `UseComputerEnvironments` | 人だけ | — | このプロジェクトの実行環境とサインインを、この端末と同じに戻す。人の画面操作に限る。 |
-| `SetProjectExecutionEnvironments` | 後回し | — | プロジェクトの利用可能な実行環境リストを優先度順で保存する。プロジェクト設定からの操作に限る（Issue #7741）。 |
+| `SetProjectAccounts` | 人だけ | — | このプロジェクトで使うアカウントを、「全体と同じ」か、選んだものだけかで保存する。アカウント自体は消さない。人の画面操作に限る。 |
 | `SetPmExecutionEnvironments` | 後回し | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 後回し | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
 | `SetIssueMonitorMaxActiveAgents` | 対応 | `scheduler.config.set` | Issues の同時稼働エージェント上限を変更する。 |

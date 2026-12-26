@@ -2455,53 +2455,34 @@ body {
   margin-bottom: var(--space-3);
 }
 
-.project-environments__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
+/* Which accounts a project uses: two ways to decide, then the accounts. */
+.account-choice { display: grid; gap: var(--space-3); min-width: 0; }
+.account-choice__modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: var(--space-2); }
+.account-choice label { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4); cursor: pointer; }
+.account-choice__mode { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.account-choice__mode:has(input:checked) { border-color: var(--color-accent); }
+.account-choice label input { flex: none; margin: 2px 0 0; accent-color: var(--color-accent); }
+.account-choice label > span:not([class]) { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+/* The reason goes under the name where both do not fit, so no name breaks inside a word. */
+.account-choice__row { display: flex; flex: 1; flex-wrap: wrap; gap: 0 var(--space-3); min-width: 0; }
+.account-choice__row > span:not([class]) { display: flex; flex: 1 1 16rem; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.account-choice b { color: var(--color-text-strong); font-weight: 600; }
+.account-choice label span:not([class]) > span, .account-choice__reason { color: var(--color-text-muted); font-size: var(--type-xs); }
+.account-choice__list, .account-choice__used { margin: 0; padding: 0; list-style: none; }
+.account-choice__list { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.account-choice__list > li + li { border-top: 1px solid var(--color-border); }
+.account-choice__used { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.account-choice__used > li { max-width: 100%; padding: var(--space-1) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.account-choice__used > li[data-waiting] { color: var(--color-text-muted); }
+:root[data-theme] .account-choice__warning { margin: 0; color: var(--color-state-blocked); }
+.account-choice__summary { margin-inline-start: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; }
+.account-choice__link { padding: 0; border: 0; background: none; color: var(--color-link); font: inherit; text-decoration: underline; cursor: pointer; }
+.project-environments > .account-choice { margin-bottom: var(--space-3); }
+.gwt-initial__row:has(> .account-choice) { flex-wrap: wrap; }
+.gwt-initial__row > .account-choice { flex: 1 1 100%; }
 
-
-.project-environments__choice > .settings-row:has(+ :is(.project-environments__docker, .project-environments__sign-ins)) {
+.project-environments__choice > .settings-row:has(+ .project-environments__docker) {
   box-shadow: none;
-}
-
-.project-environments__sign-ins {
-  padding: 0 var(--space-4) var(--space-3);
-}
-
-.project-environments__sign-ins:last-child {
-  box-shadow: 0 1px 0 var(--color-border);
-}
-
-.project-environments__sign-ins ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.project-environments__sign-ins .settings-row {
-  padding-inline: var(--space-3) 0;
-}
-
-.project-environments__sign-ins .settings-row:last-child {
-  box-shadow: none;
-}
-
-.project-environments__ask {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
-
-.project-environments__ask + .project-environments__actions {
-  margin-top: var(--space-2);
-}
-
-.project-environments__ask .settings-help {
-  flex-basis: 100%;
-  margin: 0;
 }
 
 .project-environments__choice .project-environments__docker {
@@ -2509,7 +2490,7 @@ body {
   box-shadow: 0 1px 0 var(--color-border);
 }
 
-:is(.settings-row-control, .gwt-ghapp__actions) > a.wizard-button {
+:is(.settings-row-control, .gwt-ghapp__actions, .gwt-account__tools > li) > a.wizard-button {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
@@ -6530,11 +6511,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__text span[data-mono] { font-family: var(--font-mono); }
 .gwt-initial__card .gwt-open__error { margin-bottom: var(--space-4); }
 .gwt-open__error a { color: var(--color-link); }
-.gwt-open__environments { min-width: 0; margin: var(--space-4) 0 0; padding: 0; border: 0; }
-.gwt-open__environments legend { padding: 0; color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
-.gwt-open__environments .gwt-initial__list { margin-top: var(--space-3); }
-.gwt-open__environments label { cursor: pointer; }
-.gwt-open__environments input { flex: none; margin-inline-start: auto; }
 .gwt-open__facts { margin-top: var(--space-4); }
 .gwt-open__facts summary { padding: var(--space-2) 0; color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; cursor: pointer; }
 .gwt-open__facts dl { margin: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
