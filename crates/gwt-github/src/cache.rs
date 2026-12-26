@@ -101,10 +101,15 @@ pub struct CacheMeta {
     pub comment_origins: BTreeMap<u64, CommentOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
+    /// Only the note of a closed Issue is left here (SPEC
+    /// semantic-search-infrastructure FR-448): what the list needs, without the
+    /// text and the comments. A reader of the whole Issue gets nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 impl CacheMeta {
-    fn from_snapshot(snapshot: &IssueSnapshot, generation: String) -> Self {
+    fn from_snapshot(snapshot: &IssueSnapshot, generation: String, released: bool) -> Self {
         CacheMeta {
             number: snapshot.number.0,
             author_login: snapshot.author_login.clone(),
@@ -122,6 +127,7 @@ impl CacheMeta {
                 .filter_map(|c| Some((c.id.0, c.origin.clone()?)))
                 .collect(),
             generation: Some(generation),
+            released,
         }
     }
 }
@@ -192,6 +198,9 @@ pub struct IssueSummary {
     pub labels: Vec<String>,
     pub state: IssueState,
     pub updated_at: String,
+    /// `body` is not the text of the Issue but what gwt noted from it when the
+    /// closed Issue left the cache.
+    pub released: bool,
 }
 
 impl From<&IssueSnapshot> for IssueSummary {
@@ -203,6 +212,7 @@ impl From<&IssueSnapshot> for IssueSummary {
             labels: snapshot.labels.clone(),
             state: snapshot.state,
             updated_at: snapshot.updated_at.0.clone(),
+            released: false,
         }
     }
 }
@@ -521,6 +531,7 @@ impl Cache {
         self.invalidate_summaries()?;
         self.invalidate_validation_receipt_unlocked(number)?;
         let before = self.load_entry(number);
+        let note_before = self.load_note(number);
         let result = mutation();
         let final_invalidation = self.invalidate_validation_receipt_unlocked(number);
         let summary_invalidation = self.invalidate_summaries();
@@ -529,7 +540,7 @@ impl Cache {
             (Some(before), Some(after)) => {
                 persisted_snapshots_match(&before.snapshot, &after.snapshot)
             }
-            (None, None) => true,
+            (None, None) => note_before == self.load_note(number),
             _ => false,
         };
         // Publish after the mutation, including partial failures. Receipt and
@@ -667,7 +678,7 @@ impl Cache {
         self.with_issue_lock(snapshot.number, || {
             let generation = CacheGeneration(Uuid::new_v4().to_string());
             self.mutate_without_validation_unlocked(snapshot.number, || {
-                self.write_snapshot_files_unlocked(snapshot, generation.clone())
+                self.write_snapshot_files_unlocked(snapshot, generation.clone(), false)
             })?;
             self.renew_validation_receipt_unlocked(snapshot, Some(&generation))
         })
@@ -744,6 +755,7 @@ impl Cache {
             self.write_snapshot_files_unlocked(
                 snapshot,
                 CacheGeneration(Uuid::new_v4().to_string()),
+                false,
             )
         })
     }
@@ -755,13 +767,41 @@ impl Cache {
         snapshot: &IssueSnapshot,
         expected: Option<&CacheGeneration>,
     ) -> Result<Option<CacheGeneration>, CacheError> {
+        self.write_files_if_generation(snapshot, expected, false)
+    }
+
+    /// Take the text and the comments of a closed Issue out of the cache and
+    /// leave a note: number, title, labels, state, revision, and in `body` the
+    /// few lines the caller still answers from. Readers that must tell a closed
+    /// Issue from an unknown one keep their answer; `load_entry` finds nothing.
+    /// The next full snapshot of the Issue replaces the note.
+    pub fn release_closed_if_generation(
+        &self,
+        note: &IssueSnapshot,
+        expected: Option<&CacheGeneration>,
+    ) -> Result<Option<CacheGeneration>, CacheError> {
+        if note.state != IssueState::Closed || !note.comments.is_empty() {
+            return Err(CacheError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("issue #{} is not a closed note", note.number.0),
+            )));
+        }
+        self.write_files_if_generation(note, expected, true)
+    }
+
+    fn write_files_if_generation(
+        &self,
+        snapshot: &IssueSnapshot,
+        expected: Option<&CacheGeneration>,
+        released: bool,
+    ) -> Result<Option<CacheGeneration>, CacheError> {
         self.with_issue_lock(snapshot.number, || {
             if self.current_generation_unlocked(snapshot.number)?.as_ref() != expected {
                 return Ok(None);
             }
             let committed_generation = CacheGeneration(Uuid::new_v4().to_string());
             self.mutate_without_validation_unlocked(snapshot.number, || {
-                self.write_snapshot_files_unlocked(snapshot, committed_generation.clone())
+                self.write_snapshot_files_unlocked(snapshot, committed_generation.clone(), released)
             })?;
             Ok(Some(committed_generation))
         })
@@ -771,6 +811,7 @@ impl Cache {
         &self,
         snapshot: &IssueSnapshot,
         generation: CacheGeneration,
+        released: bool,
     ) -> Result<(), CacheError> {
         use std::collections::HashSet;
 
@@ -837,11 +878,16 @@ impl Cache {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CacheMeta>(&bytes).ok())
             .is_some_and(|previous| previous.state == "open");
-        let meta = CacheMeta::from_snapshot(snapshot, generation.0);
+        let meta = CacheMeta::from_snapshot(snapshot, generation.0, released);
         let meta_bytes = serde_json::to_vec_pretty(&meta)?;
         write_atomic(&meta_path, &meta_bytes)?;
         if was_open && snapshot.state == IssueState::Closed {
             self.record_close_intake(snapshot.number)?;
+        }
+        if released {
+            // Both are empty now; a note needs no directories.
+            let _ = fs::remove_dir(&sections_dir);
+            let _ = fs::remove_dir(&comments_dir);
         }
         Ok(())
     }
@@ -917,8 +963,15 @@ impl Cache {
         serde_json::from_slice(&bytes).ok()
     }
 
+    /// The note a closed Issue left behind, if that is all the cache holds.
+    fn load_note(&self, number: IssueNumber) -> Option<IssueSummary> {
+        self.load_meta(number)
+            .filter(|meta| meta.released)
+            .and_then(|_| self.load_summary(number))
+    }
+
     /// Load a full cache entry by issue number. Returns `None` if the issue
-    /// is not present in the cache.
+    /// is not present in the cache, or only its closed note is.
     pub fn load_entry(&self, number: IssueNumber) -> Option<CacheEntry> {
         self.load_entry_with_comment_scope(number, false)
     }
@@ -949,6 +1002,10 @@ impl Cache {
         {
             return Some(loaded.entry.clone());
         }
+        let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
+        if meta.released {
+            return None;
+        }
         let dir = &key.0;
         // Stamp each file before reading it: a file replaced in between then
         // differs from its stamp, and the next load reads it again.
@@ -959,7 +1016,6 @@ impl Cache {
             path
         };
         let body = read_payload_string(&stamped(dir.join("body.md"))).ok()?;
-        let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
 
         // Use the same header and index parser as SpecBody. A legacy SPEC
         // derives sections from the full comment timeline when no index exists.
@@ -1248,6 +1304,7 @@ fn read_issue_summary(directory: &Path) -> Option<IssueSummary> {
             IssueState::Open
         },
         updated_at: meta.updated_at,
+        released: meta.released,
     })
 }
 
@@ -1531,6 +1588,7 @@ mod summary_tests {
                 comment_ids: vec![1],
                 comment_origins: BTreeMap::new(),
                 generation: Some("fixture".to_owned()),
+                released: false,
             })
             .unwrap(),
         )
