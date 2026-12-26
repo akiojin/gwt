@@ -5,6 +5,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 mod mobile_input;
 mod mobile_panel;
+mod mobile_project;
 
 #[derive(Default)]
 pub(crate) struct AppEventQueue {
@@ -168,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         UserEvent::MobileControl(..)
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
+        | UserEvent::MobileProject(_)
         | UserEvent::MobilePanel(..)
         | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
@@ -1269,11 +1271,19 @@ mod pm_chat;
 mod profile;
 pub(crate) mod project_execution_policy;
 
-/// Issues can assign work only with a saved launch profile.
-fn scheduler_has_launch_profile(project_root: &Path) -> bool {
-    gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
-        .ok()
-        .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
+/// Work can start only with a launch list. A project that never saved one gets
+/// this computer's accounts, without asking anything.
+fn fill_scheduler_launch_profiles(project_root: &Path) -> std::io::Result<bool> {
+    let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        std::time::Instant::now() + std::time::Duration::from_millis(250),
+    );
+    gwt::mutate_scheduler_prefs_recovering(
+        &path,
+        &gwt::SchedulerPrefs::recovery_default(),
+        gwt::SchedulerPrefs::fill_launch_profile_pool,
+    )
+    .map(|(_, ready)| ready)
 }
 mod pm_overview;
 mod project_containers;
@@ -1891,6 +1901,11 @@ pub(crate) enum SchedulerLaneControl {
         issue_numbers: Vec<u64>,
         now: String,
     },
+    /// Take over the queue saved under another name of a computer.
+    QueueAdopt {
+        terminal: String,
+        now: String,
+    },
     QueueMove {
         issue_number: u64,
         position: usize,
@@ -1905,6 +1920,7 @@ impl SchedulerLaneControl {
             Self::DeliveryLimits(_) => "delivery-limits",
             Self::QueuePush { .. } => "queue-push",
             Self::QueueRemove { .. } => "queue-remove",
+            Self::QueueAdopt { .. } => "queue-adopt",
             Self::QueueMove { .. } => "queue-move",
         }
     }
@@ -1943,6 +1959,7 @@ impl SchedulerLaneControl {
             Self::MaxActive { .. } | Self::DeliveryLimits(_) => None,
             Self::QueuePush { issue_numbers, .. } => Some(("push", issue_numbers.clone())),
             Self::QueueRemove { issue_numbers, .. } => Some(("remove", issue_numbers.clone())),
+            Self::QueueAdopt { .. } => Some(("adopt", Vec::new())),
             Self::QueueMove { issue_number, .. } => Some(("move", vec![*issue_number])),
         }
     }
@@ -2200,6 +2217,11 @@ pub(crate) enum ProjectNavigationSource {
     Open {
         request_id: Option<String>,
     },
+    /// The page of a closed project was opened, and waits for it.
+    Route {
+        project_key: gwt_core::repo_hash::ProjectKey,
+        path: PathBuf,
+    },
     /// gwt opens the overall PM's own place. Nobody navigates to it.
     OverallPm,
     Clone {
@@ -2269,6 +2291,9 @@ pub(crate) enum ProjectNavigationPayload {
 pub(crate) struct ProjectNavigationPrepared {
     pub(crate) request: ProjectNavigationRequest,
     pub(crate) result: Result<ProjectNavigationPayload, String>,
+    /// How the folder was found, when a page waits for a project that did
+    /// not open.
+    pub(crate) folder: Option<gwt::ProjectFolderState>,
 }
 
 /// SPEC-3075 FR-006: at most this many Workspaces get an AI-polished summary per
@@ -2611,7 +2636,7 @@ pub struct AppRuntime {
     pub(crate) idle_seats_checked_at: Option<Instant>,
     pub(crate) update_drain_scan_in_flight: bool,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
-    pub(crate) project_marks: std::cell::OnceCell<BTreeMap<String, String>>,
+    pub(crate) project_marks: std::cell::OnceCell<side_list::ProjectMarks>,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
@@ -2675,6 +2700,8 @@ pub struct AppRuntime {
     /// 30s throttle for tab-change / post-launch triggers.
     pub(crate) last_work_events_ingest: std::cell::RefCell<HashMap<PathBuf, std::time::Instant>>,
     pub(crate) work_events_ingest_queue: Arc<crate::work_events_ingest::WorkEventsIngestQueue>,
+    /// Projects that were opened and whose AI summaries were not asked for yet.
+    pub(crate) work_ai_summaries_due: std::cell::RefCell<HashSet<PathBuf>>,
     /// Issue #3604: last full PR-title enumeration per project. Kept separate
     /// from `last_work_events_ingest` because the local part of that ingest is
     /// cheap while this one costs a repository-wide `gh pr list`.
@@ -2800,7 +2827,7 @@ pub struct AppRuntime {
     /// SPEC-2970: notifies the background usage poller to refresh immediately
     /// (e.g. after the Claude opt-in toggle changes). `None` in unit tests and
     /// before `set_usage_refresh` is called during startup wiring.
-    pub(crate) usage_refresh: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub(crate) usage_refresh: Option<std::sync::Arc<crate::usage_poller::UsageRefresh>>,
     /// SPEC-3064 FR-002: monotonic sequence feeding image paste / attachment
     /// unique tokens (formerly the `IMAGE_PASTE_SEQUENCE` module static in
     /// `attachments.rs`). Per-runtime-instance; `AppRuntime` is constructed
@@ -5395,6 +5422,9 @@ impl AppRuntime {
             .retain(|root, _| !same_worktree_path(root, project_root));
         self.work_ai_summaries
             .retain(|root, _| !same_worktree_path(root, project_root));
+        self.work_ai_summaries_due
+            .borrow_mut()
+            .retain(|root| !same_worktree_path(root, project_root));
         self.last_work_events_ingest
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
@@ -5613,9 +5643,13 @@ impl AppRuntime {
         // `~/.gwt/projects/<key>/workspace.json`.
         let legacy_active_tab_id = persisted.legacy_active_tab_id;
         let overall_pm_on = gwt::overall_pm::enabled();
+        let recent_projects =
+            dedupe_recent_projects(normalize_recent_projects(persisted.recent_projects));
+        let (open_projects, gone) =
+            set_aside_projects_without_folder(persisted.tabs, &recent_projects);
+        let recent_projects = prune_missing_recent_projects(recent_projects, &gone);
         let tabs = collapse_duplicate_session_tabs(
-            persisted
-                .tabs
+            open_projects
                 .into_iter()
                 .filter(|tab| overall_pm_on || !gwt::overall_pm::is_home(&tab.project_root))
                 .collect(),
@@ -5664,10 +5698,8 @@ impl AppRuntime {
             project_navigation_request: 0,
             pending_project_navigation: None,
             project_picker: Default::default(),
-            project_route: Default::default(),
-            recent_projects: prune_missing_recent_projects(dedupe_recent_projects(
-                normalize_recent_projects(persisted.recent_projects),
-            )),
+            project_route: project_route::ProjectRouteState::at_startup(&recent_projects),
+            recent_projects,
             profile_selections: HashMap::new(),
             profile_config_path: None,
             runtimes: HashMap::new(),
@@ -5774,6 +5806,7 @@ impl AppRuntime {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
             window_pty_statuses: HashMap::new(),
@@ -5937,6 +5970,9 @@ impl AppRuntime {
         // summary would actually be noticed, so they reopen the PR-title window
         // that the frequent triggers (tab switch, every launch) must respect.
         if force {
+            self.work_ai_summaries_due
+                .borrow_mut()
+                .insert(project_root.clone());
             self.reopen_work_pr_titles_window(&project_root);
         }
         let Some(context) = self.project_context_for_root(&project_root) else {
@@ -6067,7 +6103,14 @@ impl AppRuntime {
         }
         let scan_pr_titles = self.note_work_pr_titles_scan_attempt(&project_root);
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.clone(), scan_pr_titles);
-        self.spawn_work_ai_summaries_scan(project_root.clone());
+        // The summaries cost a model call: once for each time it is opened.
+        if self
+            .work_ai_summaries_due
+            .borrow_mut()
+            .remove(&project_root)
+        {
+            self.spawn_work_ai_summaries_scan(project_root.clone());
+        }
         if changed {
             self.refresh_active_work_projection_for_project_root(&project_root)
         } else {
@@ -6115,6 +6158,8 @@ impl AppRuntime {
             return;
         }
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.to_path_buf(), false);
+        // A fetch may have brought what other computers wrote in the meantime.
+        self.spawn_work_events_ingest(project_root.to_path_buf(), false);
     }
 
     #[cfg(test)]
@@ -6642,7 +6687,7 @@ impl AppRuntime {
     /// SPEC-2970 FR-022: nudge the background poller to refresh now.
     fn request_usage_refresh_events(&self) -> Vec<OutboundEvent> {
         if let Some(refresh) = &self.usage_refresh {
-            refresh.notify_one();
+            refresh.reread();
         }
         Vec::new()
     }
@@ -6776,7 +6821,7 @@ impl AppRuntime {
                     .remove(&delivery.local_delivery_key);
                 (
                     "error",
-                    format!("Issues could not deliver the human answer: {error}"),
+                    format!("The scheduler could not deliver your answer: {error}"),
                 )
             }
             Ok(()) if !delivery.submitted => return Vec::new(),
@@ -8573,6 +8618,10 @@ impl AppRuntime {
                 serde_json::json!({ "terminal_queue_remove": { "issue_numbers": issue_numbers } }),
                 &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
             ),
+            Control::QueueAdopt { terminal, .. } => (
+                serde_json::json!({ "terminal_queue_adopt": { "terminal": terminal } }),
+                &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
+            ),
             Control::QueueMove {
                 issue_number,
                 position,
@@ -8644,6 +8693,15 @@ impl AppRuntime {
                     project_root,
                     fallback_timeout,
                     |monitor| monitor.terminal_queue_remove(issue_numbers, now),
+                )
+            }
+            Control::QueueAdopt { terminal, now } => {
+                Self::commit_local_scheduler_control_with_timeout(
+                    project_root,
+                    fallback_timeout,
+                    |monitor| {
+                        monitor.adopt_terminal_queue(terminal, now);
+                    },
                 )
             }
             Control::QueueMove {
@@ -12207,6 +12265,7 @@ impl AppRuntime {
             | FrontendEvent::LoadBoardHistory { id, .. }
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
+            | FrontendEvent::ExportLogs { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -12221,7 +12280,6 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
-            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12280,6 +12338,7 @@ impl AppRuntime {
             | FrontendEvent::SchedulerLaunchNow { .. }
             | FrontendEvent::SchedulerQueuePush { .. }
             | FrontendEvent::SchedulerQueueRemove { .. }
+            | FrontendEvent::SchedulerQueueAdopt { .. }
             | FrontendEvent::SchedulerQueueMove { .. }
             | FrontendEvent::GetRepositoryLabels { .. }
             | FrontendEvent::SchedulerRequeue { .. }
@@ -12364,12 +12423,14 @@ impl AppRuntime {
                 project_key,
                 history,
                 all_before,
+                answers,
             } => self.load_home_conversation_events(
                 client_id,
                 request_id,
                 project_key.as_deref(),
                 history,
                 all_before,
+                answers,
             ),
             FrontendEvent::HomeMessageMove {
                 message_id,
@@ -12672,7 +12733,7 @@ impl AppRuntime {
                 self.board_oauth_port_update_events(client_id, port)
             }
             FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
-                self.board_discussions_update_events(client_id, enabled, category)
+                self.board_discussions_update_events(client_id, None, enabled, category)
             }
             FrontendEvent::UpdateSystemSettings {
                 language,
@@ -12752,6 +12813,7 @@ impl AppRuntime {
             FrontendEvent::RebuildIndexCell { project_root, .. }
             | FrontendEvent::RefreshIndexStatus { project_root }
             | FrontendEvent::GetProjectBoardConfig { project_root }
+            | FrontendEvent::RetryBoardSharing { project_root, .. }
             | FrontendEvent::UpdateProjectBoardConfig { project_root, .. } => {
                 same_worktree_path(Path::new(project_root), &context.project_root)
             }
@@ -12789,6 +12851,7 @@ impl AppRuntime {
             | FrontendEvent::LoadBoardHistory { id, .. }
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
+            | FrontendEvent::ExportLogs { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -12803,7 +12866,6 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
-            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12861,6 +12923,7 @@ impl AppRuntime {
                 | FrontendEvent::ReorderSchedulerIssues { .. }
                 | FrontendEvent::SchedulerQueuePush { .. }
                 | FrontendEvent::SchedulerQueueRemove { .. }
+                | FrontendEvent::SchedulerQueueAdopt { .. }
                 | FrontendEvent::SchedulerQueueMove { .. }
                 | FrontendEvent::SchedulerLaunchNow { .. }
                 | FrontendEvent::SchedulerRequeue { .. }
@@ -13001,7 +13064,7 @@ impl AppRuntime {
                 // the next 30s poller tick (otherwise a freshly loaded page
                 // shows an empty usage cell).
                 if let Some(refresh) = &self.usage_refresh {
-                    refresh.notify_one();
+                    refresh.show();
                 }
                 let mut events = self.frontend_project_sync_events(&client_id, context);
                 events.extend(self.project_view_challenge_events(context, &client_id));
@@ -13483,9 +13546,17 @@ impl AppRuntime {
                 all,
             ),
             FrontendEvent::LoadProfile { id } => self.load_profile_events(&client_id, &id),
-            FrontendEvent::LoadLogs { id, scope } => {
-                self.load_logs_scoped_events(&client_id, &id, scope)
-            }
+            FrontendEvent::LoadLogs {
+                id,
+                scope,
+                project_key,
+            } => self.load_logs_scoped_events(&client_id, &id, scope, project_key.as_deref()),
+            FrontendEvent::ExportLogs {
+                id,
+                request_id,
+                scope,
+                project_key,
+            } => self.export_logs_events(&client_id, &id, request_id, scope, project_key),
             FrontendEvent::CheckKnowledgeRevision { id, knowledge_kind } => {
                 self.check_knowledge_revision_events(&client_id, &id, knowledge_kind)
             }
@@ -13661,8 +13732,8 @@ impl AppRuntime {
                     discussion,
                 },
             ),
-            FrontendEvent::RetryBoardSharing { id } => {
-                self.retry_board_sharing_events(&client_id, &id)
+            FrontendEvent::RetryBoardSharing { allow_public, .. } => {
+                self.retry_board_sharing_events(client_id, context, allow_public)
             }
             FrontendEvent::OpenBoardOriginAgent {
                 id,
@@ -13859,35 +13930,10 @@ impl AppRuntime {
                 self.handle_launch_wizard_action_for_client(context, Some(&client_id), action)
             }
             FrontendEvent::SetSchedulerEnabled { enabled } => {
-                if enabled && !scheduler_has_launch_profile(&context.project_root) {
-                    let project_root = Some(context.project_root.clone());
-                    let mut events =
-                        self.open_scheduler_configure_profile_wizard_events(context, &client_id);
-                    if let Some(project_root) = project_root {
-                        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project_root);
-                        let prefs = gwt::load_scheduler_prefs(&prefs_path)
-                            .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
-                        let mut monitor =
-                            gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
-                        gwt::scheduler_worker::bind_scheduler_source_repository(
-                            &mut monitor,
-                            &project_root,
-                        );
-                        let mut status = monitor.status_view();
-                        self.apply_scheduler_launch_profile_status(
-                            &mut status,
-                            Some(project_root.as_path()),
-                        );
-                        self.fill_update_drain_blocking(&mut status, &monitor);
-                        self.remember_scheduler_status(Some(&project_root), &status);
-                        events.push(OutboundEvent::reply(
-                            client_id.clone(),
-                            BackendEvent::SchedulerStatus {
-                                status: Box::new(status),
-                            },
-                        ));
+                if enabled {
+                    if let Some(message) = self.scheduler_start_refusal(context) {
+                        return self.scheduler_start_refused_events(context, &client_id, message);
                     }
-                    return events;
                 }
                 let publication = self.publish_project_scheduler_control(
                     context,
@@ -13955,9 +14001,13 @@ impl AppRuntime {
             FrontendEvent::SetUpdateHours { hours } => {
                 self.set_update_hours_events(&client_id, hours)
             }
-            FrontendEvent::SetProjectMark { mark } => {
-                self.set_project_mark_events(context, &client_id, mark.as_deref())
-            }
+            FrontendEvent::SetProjectMark { mark, picture } => self.set_project_mark_events(
+                context,
+                &client_id,
+                mark.as_deref(),
+                picture.as_deref(),
+            ),
+            FrontendEvent::ListProjectPictures => self.project_pictures_events(context, client_id),
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)
             }
@@ -14068,6 +14118,14 @@ impl AppRuntime {
                         now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                     },
                 ),
+            FrontendEvent::SchedulerQueueAdopt { terminal } => self.enqueue_scheduler_lane_control(
+                context,
+                client_id,
+                SchedulerLaneControl::QueueAdopt {
+                    terminal,
+                    now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                },
+            ),
             FrontendEvent::SchedulerQueueMove {
                 issue_number,
                 position,
@@ -14383,7 +14441,8 @@ impl AppRuntime {
                 self.board_oauth_port_update_events(client_id, port)
             }
             FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
-                self.board_discussions_update_events(client_id, enabled, category)
+                let root = Some(context.project_root.as_path());
+                self.board_discussions_update_events(client_id, root, enabled, category)
             }
             FrontendEvent::GetProjectBoardConfig { project_root } => {
                 self.project_board_config_events(client_id, project_root)
@@ -14481,6 +14540,7 @@ impl AppRuntime {
             gwt_core::update::effective_current_version_for(env!("CARGO_PKG_VERSION"), current_exe);
         let Some(manifest) = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
             gwt_core::update::pending_version_is_newer(&manifest.version, &current_version)
+                && gwt_core::update::update_awaiting_os_restart().is_none()
                 && !matches!(&self.pending_update,
                     Some(gwt_core::update::UpdateState::Available { latest, .. })
                         if gwt_core::update::pending_version_is_newer(latest, &manifest.version))
@@ -14982,10 +15042,14 @@ impl AppRuntime {
             self.invalidate_scheduler_list(&context.project_root);
             return self.project_force_stop_worker(context, client_id, Some(force));
         }
-        let assignment_ready = !running || scheduler_has_launch_profile(&context.project_root);
-        if assignment_ready {
-            events.extend(self.set_pm_paused_events(context, !running));
+        if running {
+            // Nothing starts by halves: without an account the project stays
+            // stopped, and the PM with it.
+            if let Some(message) = self.scheduler_start_refusal(context) {
+                return self.scheduler_start_refused_events(context, &client_id, message);
+            }
         }
+        events.extend(self.set_pm_paused_events(context, !running));
         if running {
             if automatic && self.start_turns_automatic_on(context) {
                 events.extend(self.handle_frontend_event_for_project(
@@ -15025,6 +15089,70 @@ impl AppRuntime {
         }
         events.push(self.hub_state_broadcast());
         events
+    }
+
+    /// Why work cannot start in this project yet. `None` once it has a launch
+    /// list to start with.
+    fn scheduler_start_refusal(&self, context: &ProjectContext) -> Option<String> {
+        let root = context.project_root.as_path();
+        let saved = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(root));
+        if saved.is_ok_and(|prefs| !prefs.launch_profile_pool().is_empty()) {
+            return None;
+        }
+        let tab = self.tab(&context.tab_id);
+        if tab.is_some_and(|tab| tab.kind != gwt::ProjectKind::Git) {
+            return Some("Tasks need a Git project.".to_string());
+        }
+        if tab.is_some_and(|tab| tab.migration_pending) {
+            return Some("Finish the project migration first, then turn this on.".to_string());
+        }
+        match fill_scheduler_launch_profiles(root) {
+            Ok(true) => None,
+            Ok(false) => Some(
+                "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on."
+                    .to_string(),
+            ),
+            Err(error) => Some(format!("The project could not start: {error}")),
+        }
+    }
+
+    /// Say why the project did not start, and put the switch back.
+    fn scheduler_start_refused_events(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &str,
+        message: String,
+    ) -> Vec<OutboundEvent> {
+        let project_root = context.project_root.as_path();
+        let prefs =
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+                .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
+        let mut monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
+        gwt::scheduler_worker::bind_scheduler_source_repository(&mut monitor, project_root);
+        let mut status = monitor.status_view();
+        self.apply_scheduler_launch_profile_status(&mut status, Some(project_root));
+        self.fill_update_drain_blocking(&mut status, &monitor);
+        self.remember_scheduler_status(Some(project_root), &status);
+        vec![
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "error".to_string(),
+                    message,
+                    issue_number: None,
+                },
+            )
+            .with_error_project_root(project_root),
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerStatus {
+                    status: Box::new(status),
+                },
+            ),
+        ]
     }
 
     /// Read again at the press, so a mode the user set meanwhile stays.
@@ -15228,6 +15356,7 @@ impl AppRuntime {
                         project_key: self.project_key_for_tab(&tab.id)?.to_string(),
                         title: tab.title.clone(),
                         kind: tab.kind,
+                        path: tab.project_root.display().to_string(),
                     })
                 })
                 .collect(),

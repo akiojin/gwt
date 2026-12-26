@@ -111,6 +111,8 @@ fn registration(question: &Value) -> String {
             "option_effects": effects,
             "recommendation": "<the option you recommend>",
             "reason": "<why>",
+            "against": "<what speaks against it, or that you found nothing>",
+            "unknowns": "<what is not known yet, or that nothing is open>",
         }
     });
     format!("gwtd <<'JSON'\n{envelope}\nJSON")
