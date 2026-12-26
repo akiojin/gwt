@@ -232,6 +232,8 @@ fn a_worktree_that_left_the_branch_leaves_the_work() {
 #[test]
 fn an_event_moved_away_by_recovery_is_in_the_history_once() {
     let project = Project::new();
+    // The worktrees of one origin share the place of the moved events.
+    project.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
     write_shard(&project.repo, "evt-main", "work-main");
     let linked = project.worktree("linked", "work/linked");
     // Recovery moves only what gwt itself wrote, byte for byte.
