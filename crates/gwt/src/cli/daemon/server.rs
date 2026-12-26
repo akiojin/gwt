@@ -26740,7 +26740,7 @@ exit 1
         );
         let _prefs = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
             &super::SCHEDULER_PREFS_BUDGET,
-            Duration::from_millis(1),
+            Duration::ZERO,
         );
         let transaction =
             gwt_core::operation_deadline::NamedFileLock::acquire(&lock_path, "other gwtd")
