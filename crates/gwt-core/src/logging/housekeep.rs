@@ -107,13 +107,15 @@ pub fn housekeep_at(
 /// Only canonical daily log files participate; directories, symlinks and
 /// unrelated diagnostics are never removed. Delete oldest history first,
 /// then reset the active file if that alone cannot fit the next record.
+///
+/// Returns the bytes the other daily files hold afterwards.
 pub(crate) fn enforce_size_limit(
     log_dir: &Path,
     active: &Path,
     active_file: &fs::File,
     max_bytes: u64,
     incoming_bytes: u64,
-) -> std::io::Result<()> {
+) -> std::io::Result<u64> {
     let available = max_bytes.checked_sub(incoming_bytes).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -123,7 +125,8 @@ pub(crate) fn enforce_size_limit(
     let mut files = Vec::new();
     // Size and reset the exact handle the writer opened. Reopening `active`
     // could follow a replacement path or symlink into an unrelated file.
-    let mut total = active_file.metadata()?.len();
+    let active_bytes = active_file.metadata()?.len();
+    let mut total = active_bytes;
     for entry in fs::read_dir(log_dir)? {
         let entry = entry?;
         if entry.path() == active {
@@ -183,7 +186,7 @@ pub(crate) fn enforce_size_limit(
     if total > available {
         active_file.set_len(0)?;
     }
-    Ok(())
+    Ok(total.saturating_sub(active_bytes))
 }
 
 fn remove_history_file(path: &Path) -> std::io::Result<()> {

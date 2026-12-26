@@ -281,20 +281,32 @@ fn evaluate_title_summary_guard(
     if is_title_sensitive_tool(event) && !is_read_only_exploration_event(event) {
         return Ok(HookOutput::pre_tool_use_permission(
             "Agent Workspace identity is required before work starts. Run workspace.ensure with purpose + current_focus to set it",
-            "Set both a short work name and current focus before exploration, implementation, or verification commands. This is required so Workspace can show which window is doing what.\n\n\
-Required command shape:\n\
-  gwtd <<'JSON'\n\
-  {\"schema_version\":1,\"operation\":\"workspace.ensure\",\"params\":{\"purpose\":\"<short work title>\",\"current_focus\":\"<current work focus>\"}}\n\
-  JSON\n\n\
+            format!("Set both a short work name and current focus before exploration, implementation, or verification commands. This is required so Workspace can show which window is doing what.\n\n\
+{}\n\n\
 Good example: \"purpose\":\"Agent title improvement\"\n\
 Bad example: \"purpose\":\"Agent title improvement complete\"\n\n\
 Use the configured narrative language for the purpose. Keep progress, completion, blocker state, and long detail in current_focus, summary, or Board body.\n\n\
 workspace.ensure accepts purpose alone; include current_focus to describe the current activity. If it is refused on authority grounds, inspect execution.status and follow its available recovery before retrying ensure. Run each operation as its own gwtd invocation.\n\n\
-While the gate is closed you may also run execution.adopt, execution.repair, execution.reopen, workspace.reopen, workspace.repair_close_proof, execution.release_prepared, and memory.add, and escalate with board.post kind:\"blocked\" or issue.comment. If recovery cannot proceed, record execution.blocked with params.reason. Completion, shell commits and pushes stay blocked until the gate is lifted.",
+While the gate is closed you may also run execution.adopt, execution.repair, execution.reopen, workspace.reopen, workspace.repair_close_proof, execution.release_prepared, and memory.add, and escalate with board.post kind:\"blocked\" or issue.comment. If recovery cannot proceed, record execution.blocked with params.reason. Completion, shell commits and pushes stay blocked until the gate is lifted.", identity_command_shape(cfg!(windows), std::env::var("GWT_BIN_PATH").ok().as_deref())),
         ));
     }
 
     Ok(HookOutput::Silent)
+}
+
+/// The command that opens the identity gate, for the shells an agent has.
+/// Codex runs PowerShell on Windows, where the heredoc is a syntax error and
+/// the command is often not on `PATH` (Issue #8509).
+fn identity_command_shape(windows: bool, binary: Option<&str>) -> String {
+    let envelope = r#"{"schema_version":1,"operation":"workspace.ensure","params":{"purpose":"<short work title>","current_focus":"<current work focus>"}}"#;
+    let mut shape = format!("Required command shape:\ngwtd <<'JSON'\n{envelope}\nJSON");
+    if windows {
+        shape.push_str(&format!(
+            "\n\nIn PowerShell, exactly this and nothing else in the same command. The same form carries every other operation; write a single quote inside the JSON as \\u0027:\n{}",
+            super::powershell_envelope::example(binary, envelope)
+        ));
+    }
+    shape
 }
 
 /// Issue #3984 (AC-2): the review window's own guard.
@@ -863,6 +875,9 @@ pub(crate) fn identity_gate_admits_operation(operation: &str) -> bool {
 }
 
 fn is_workspace_identity_update_command(command: &str) -> bool {
+    if let Some(payload) = super::powershell_envelope::payload(command) {
+        return is_workspace_identity_update_json_segment(&payload);
+    }
     let segments = super::segments::split_command_segments(command);
     let payload = match segments.as_slice() {
         [segment] if is_gwtd_only_segment(segment) => Some(command),
@@ -885,7 +900,10 @@ fn resolved_gwtd_heredoc_body<'a>(command: &'a str, binary: &str) -> Option<&'a 
     let path = quoted_path.unwrap_or(value);
     // Accept a literal resolved path without admitting shell expansions.
     if !path.starts_with('/')
-        || !(path.ends_with("/gwtd") || path.ends_with("/gwtctl"))
+        || !path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| super::executed_commands::canonical_gwt_command(name) == "gwtd")
         || !path.chars().all(|ch| {
             ch.is_alphanumeric()
                 || matches!(ch, '/' | '.' | '_' | '-')
@@ -978,16 +996,21 @@ pub(crate) fn json_envelope_operation(command: &str) -> Option<String> {
 }
 
 pub(crate) fn json_envelope(command: &str) -> Option<serde_json::Value> {
-    let segments = super::segments::split_command_segments(command);
-    if segments.len() != 1
-        || !segments
-            .first()
-            .is_some_and(|segment| is_gwtd_only_segment(segment))
-    {
-        return None;
-    }
-    let json = extract_json_object(command)?;
-    let mut envelope = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let mut envelope = if let Some(payload) = super::powershell_envelope::payload(command) {
+        serde_json::from_str::<serde_json::Value>(&payload)
+            .ok()
+            .filter(serde_json::Value::is_object)?
+    } else {
+        let segments = super::segments::split_command_segments(command);
+        if segments.len() != 1
+            || !segments
+                .first()
+                .is_some_and(|segment| is_gwtd_only_segment(segment))
+        {
+            return None;
+        }
+        serde_json::from_str::<serde_json::Value>(extract_json_object(command)?).ok()?
+    };
     let operation = envelope.get("operation").and_then(|name| name.as_str());
     if let Some(name) = operation.map(crate::cli::operation_catalog::present_name) {
         envelope["operation"] = name.into_owned().into();
@@ -1046,7 +1069,8 @@ fn is_read_only_exploration_event(event: &HookEvent) -> bool {
 /// Pipeline sinks like `tee` are covered by per-segment classification —
 /// `tee` is not a read-only command.
 fn has_file_output_redirection(command: &str) -> bool {
-    !super::segments::output_redirect_file_targets(command).is_empty()
+    super::powershell_envelope::payload(command).is_none()
+        && !super::segments::output_redirect_file_targets(command).is_empty()
 }
 
 pub(crate) fn is_read_only_segment(segment: &str) -> bool {
@@ -2304,6 +2328,73 @@ mod tests {
             }
         }
         assert_eq!(normalize_command_name("gwtctl"), "gwtd");
+    }
+
+    /// Issue #8509: Codex runs PowerShell on Windows, and Git Bash there has
+    /// `gwtd.exe`, not `gwtd`, on disk.
+    #[test]
+    fn an_agent_on_windows_can_open_the_identity_gate() {
+        let answer = |command: &str| {
+            evaluate_title_summary_guard(&bash_event(command), true).expect("guard output")
+        };
+        let envelope = |operation: &str, params: &str| {
+            format!(r#"{{"schema_version":1,"operation":"{operation}","params":{params}}}"#)
+        };
+        let ensure = envelope(
+            "workspace.ensure",
+            r#"{"purpose":"題名","current_focus":"a > b"}"#,
+        );
+        let blocked = envelope("execution.blocked", r#"{"reason":"no gwtd; stopped"}"#);
+        let escalation = envelope("board.post", r#"{"kind":"blocked","body":"stuck"}"#);
+        let read = envelope("issue.view", r#"{"number":8509}"#);
+        let binary = r"C:\Users\some one\AppData\Local\Programs\GWT\gwtd.exe";
+        for json in [&ensure, &blocked, &escalation, &read] {
+            for command in [
+                format!("'{json}' | gwtd"),
+                format!("'{json}' | & '{binary}'"),
+                format!("@'\n{json}\n'@ | & $env:GWT_BIN_PATH"),
+                super::super::powershell_envelope::example(Some(binary), json),
+                format!("/c/GWT/gwtd.exe <<'JSON'\n{json}\nJSON"),
+            ] {
+                assert_eq!(answer(&command), HookOutput::Silent, "{command}");
+            }
+        }
+        let resolved = format!("GWT_BIN=/c/GWT/gwtd.exe\n\"$GWT_BIN\" <<'JSON'\n{ensure}\nJSON");
+        assert_eq!(answer(&resolved), HookOutput::Silent);
+
+        let status = envelope("board.post", r#"{"kind":"status","body":"x"}"#);
+        let complete = envelope("execution.complete", "{}");
+        let unnamed = envelope("workspace.ensure", r#"{"purpose":" "}"#);
+        for command in [
+            format!("'{status}' | gwtd"),
+            format!("'{complete}' | gwtd"),
+            format!("'{unnamed}' | gwtd"),
+            format!("'{ensure}' | gwtd; cargo test"),
+            format!("'{ensure}' | gwtd > source.txt"),
+            format!("'{ensure}' | Tee-Object source.txt | gwtd"),
+            format!("'cargo test {ensure}' | Invoke-Expression"),
+        ] {
+            assert!(
+                matches!(answer(&command), HookOutput::PreToolUsePermission { .. }),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_refusal_shows_a_command_the_shell_can_run() {
+        let binary = r"C:\GWT\gwtd.exe";
+        assert!(!identity_command_shape(false, Some(binary)).contains("PowerShell"));
+        for binary in [Some(binary), None] {
+            let shape = identity_command_shape(true, binary);
+            let (_, command) = shape.split_once("\\u0027:\n").expect("PowerShell form");
+            assert_eq!(
+                evaluate_title_summary_guard(&bash_event(command), true).unwrap(),
+                HookOutput::Silent,
+                "{command}"
+            );
+            assert_eq!(command.contains(r"C:\GWT"), binary.is_some());
+        }
     }
 
     #[test]
