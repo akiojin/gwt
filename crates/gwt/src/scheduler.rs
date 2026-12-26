@@ -91,6 +91,7 @@ mod retention;
 use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
 mod start_wait;
+mod stuck;
 mod tiers;
 pub use bundle::{
     append_scheduler_delivery_notes, scheduler_launch_delivery_notes,
@@ -3764,6 +3765,10 @@ pub struct SchedulerInboxItem {
     pub start_waits: Vec<IssueStartWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<SchedulerDependencyStatus>,
+    /// What a stuck task waits for: its kind and its reason
+    /// (work-item-model-unification FR-015). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
 }
 
 /// SPEC-3431 FR-033: the exact identity a PM-requested stop must match.
@@ -5803,6 +5808,10 @@ pub fn provider_unauthenticated_message(agent_id: &str) -> String {
 /// would dwarf the rest of the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerInboxSummary {
+    /// What a stuck task waits for: its kind and its reason
+    /// (work-item-model-unification FR-015). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<SchedulerDependencyStatus>,
     pub issue_number: u64,
@@ -14609,6 +14618,7 @@ impl SchedulerState {
         }
         self.queue.retain(|queued| *queued != issue.number);
         self.upsert_inbox(SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -16930,6 +16940,7 @@ impl SchedulerState {
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
                 item.start_waits = self.start_waits_in(&prefs, item.issue.number, now);
+                item.stuck = item.stuck_reason();
                 item
             })
             .collect()
@@ -18002,6 +18013,7 @@ impl SchedulerState {
                     let (recoverable_merged, completion_reason) = self.completion_anomaly(item);
                     let runtime = self.runtime_consistency_at(item.issue.number, now);
                     SchedulerInboxSummary {
+                        stuck: item.stuck_reason(),
                         start_waits: self.start_wait_summaries(&prefs, item.issue.number, now),
                         dependency: item.dependency.clone(),
                         issue_number: item.issue.number,
@@ -21895,6 +21907,7 @@ impl SchedulerState {
             MonitorInboxState::Queued
         };
         let item = SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22185,6 +22198,7 @@ impl SchedulerState {
                     .and_then(|item| item.exclusion_reason.clone())
             });
         let item = SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22444,6 +22458,7 @@ impl SchedulerState {
             None => format!("blocked by claim owned by {owner} until {expires_at}"),
         });
         self.upsert_inbox(SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -33218,6 +33233,10 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![SchedulerInboxSummary {
+                    stuck: Some(gwt_core::stuck_reason::StuckReason::new(
+                        gwt_core::stuck_reason::StuckKind::Conflict,
+                        "Another gwt works on this task: other-agent.",
+                    )),
                     start_waits: [
                         (
                             IssueStartWaitCode::ClaimedElsewhere,

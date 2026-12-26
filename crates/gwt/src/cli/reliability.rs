@@ -321,7 +321,7 @@ mod tests {
             ("release deferred", "Other"),
             ("verification lease and execution binding", "Other"),
         ] {
-            let body = format!("事象: hook error\n原因: {cause}\n依頼: lease\n再開条件: CI green");
+            let body = format!("事象: hook error\n原因: {cause}\n依頼: lease\n再開条件: CI green\n待ちの種類: 環境");
             assert_eq!(super::classify(&body), expected, "{cause}");
         }
         assert_eq!(
