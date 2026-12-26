@@ -844,6 +844,21 @@ body {
   white-space: nowrap;
 }
 
+.side-row__icon--picture {
+  overflow: hidden;
+  border-color: var(--color-border);
+}
+
+.side-row[aria-current="page"] .side-row__icon--picture {
+  background: none;
+}
+
+.side-row__icon--picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .side-fold {
   min-height: 30px;
   font-size: var(--type-xs);
