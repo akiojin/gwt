@@ -304,6 +304,23 @@ pub struct AutonomousTuning {
     /// Elapsing never kills an agent; the drain keeps waiting.
     #[serde(default = "default_update_drain_notify_after_secs")]
     pub update_drain_notify_after_secs: u64,
+    /// agent-seat-and-conversation FR-006: how full a conversation is, in
+    /// percent, when its agent writes down what the next one has to know. A
+    /// first value; measure before changing it. Above 100 it is never asked.
+    #[serde(default = "default_conversation_notes_pct")]
+    pub conversation_notes_pct: u8,
+    /// How full it is when the work goes on in a new conversation, once the
+    /// agent ends its turn. Above 100 it never does.
+    #[serde(default = "default_conversation_renewal_pct")]
+    pub conversation_renewal_pct: u8,
+}
+
+fn default_conversation_notes_pct() -> u8 {
+    70
+}
+
+fn default_conversation_renewal_pct() -> u8 {
+    85
 }
 
 fn default_update_drain_notify_after_secs() -> u64 {
@@ -322,6 +339,8 @@ impl Default for AutonomousTuning {
             retry_backoff_cap_secs: 1800,
             review_model: None,
             update_drain_notify_after_secs: default_update_drain_notify_after_secs(),
+            conversation_notes_pct: default_conversation_notes_pct(),
+            conversation_renewal_pct: default_conversation_renewal_pct(),
         }
     }
 }

@@ -51,6 +51,7 @@ mod json_envelope;
 pub mod launch_packet;
 pub(crate) mod memory;
 mod mobile;
+pub(crate) mod obligation_suspension;
 pub mod open;
 pub mod operation_catalog;
 pub(crate) mod operation_warnings;
