@@ -1414,7 +1414,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .issue-queue-feedback:empty { display: none; }
 
 .task-empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-6) var(--space-2); }
-.task-empty h2, .task-subhead h2 { font-family: inherit; font-size: var(--type-lg); font-weight: 600; }
+.task-empty h2, .task-subhead h2 { font-family: inherit; font-size: var(--type-md); font-weight: 600; }
 .task-empty p { max-width: 60ch; color: var(--color-text-muted); }
 .task-subhead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 
@@ -4061,10 +4061,9 @@ kbd.op-kbd {
 .workspace-detail-title {
   margin: 0 0 6px;
   color: var(--color-text-strong);
-  font-family: var(--font-mono);
-  font-size: var(--type-lg);
-  font-weight: 500;
-  line-height: 1.2;
+  font-size: var(--type-md);
+  font-weight: 600;
+  line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5538,9 +5537,9 @@ button.workspace-board-ref:focus-visible {
 
 .op-usage-win__pct {
   text-align: right;
+  font-variant-numeric: tabular-nums;
   font-family: var(--font-mono);
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
 }
 
 .op-usage-win__reset {
@@ -6016,8 +6015,8 @@ button.workspace-board-ref:focus-visible {
   background: transparent;
   color: var(--color-text-faint);
   font: inherit;
-  min-height: 40px;
   cursor: pointer;
+  min-height: 40px;
 }
 
 :root[data-theme] .tool-navigation button[aria-current="page"] {
