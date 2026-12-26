@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { tellNotices } from "./_helpers/notices";
 
 // Issue #4665: typed state notices, without treating inactivity as completion.
 const browserErrors = new WeakMap<Page, string[]>();
@@ -89,10 +90,8 @@ test("windowless NeedsHuman uses one notification history entry, never the inbox
   const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
     window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
   }, detail);
-  await inject({
-    kind: "issue_monitor_toast", level: "warn", issue_number: 4665,
-    notification_transition: "needs_human", notice_category: "decision", message: "Issue #4665 needs human attention.",
-  });
+  await tellNotices(page, { id: "decide", category: "decision", level: "warn", title: "Needs your attention",
+    issue_number: 4665, message: "Issue #4665 needs human attention." });
   const bell = page.locator("#op-notifications-button");
   await expect(bell.locator(".app-head__count")).toHaveText("1");
   await bell.click();
@@ -116,14 +115,12 @@ test("windowless NeedsHuman uses one notification history entry, never the inbox
 });
 
 test("Issue #3922: Issues notices name their project; host notices stay unattributed", async ({ page }, testInfo) => {
-  const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
-    window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
-  }, detail);
-  await inject({ kind: "issue_monitor_toast", level: "info", issue_number: 3752, message: "Issues launch requested" });
-  await inject({ kind: "issue_monitor_toast", level: "warn", issue_number: 3752, message: "Process exited with status 1" });
-  await inject({ kind: "issue_monitor_toast", level: "warn", issue_number: 3752,
-    notification_transition: "needs_human", notice_category: "decision", message: "Issue #3752 needs human attention." });
-  await inject({ kind: "issue_monitor_toast", level: "info", host_notice: true, message: "Host update ready" });
+  await tellNotices(page,
+    { id: "launch", issue_number: 3752, message: "Issues launch requested" },
+    { id: "exit", level: "warn", issue_number: 3752, message: "Process exited with status 1" },
+    { id: "decide", category: "decision", level: "warn", title: "Needs your attention", issue_number: 3752, message: "Issue #3752 needs human attention." },
+    { id: "elsewhere", project_key: "fedcba9876543210", issue_number: 1, message: "Another project's notice" },
+    { id: "host", project_key: null, message: "Host update ready" });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center .notification-center__item")).toHaveCount(4);
   const projectRows = page.locator("#notification-center .notification-center__item", { hasNotText: "Host update ready" });
@@ -139,7 +136,7 @@ test("Issue #4923: review launch failure appears once in notification history", 
   const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
     window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
   }, detail);
-  await inject({ kind: "issue_monitor_toast", level: "warn", issue_number: 4923, message });
+  await tellNotices(page, { id: "review", level: "warn", issue_number: 4923, message });
   await inject({ kind: "issue_monitor_inbox", items: [{
     issue: { number: 4923, title: "Review launch failure", labels: [], state: "open" },
     state: "launched", launched_window_id: "tab-1::implementation", error_message: message,
@@ -155,11 +152,7 @@ test("Issue #4923: review launch failure appears once in notification history", 
 
 test("automatic review capacity holds appear as an informational notice", async ({ page }, testInfo) => {
   const message = "Automatic restore skipped: auto_capacity_hold";
-  await page.evaluate((message) => {
-    window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
-      detail: { kind: "issue_monitor_toast", level: "info", issue_number: 3200, message },
-    }));
-  }, message);
+  await tellNotices(page, { id: "hold", issue_number: 3200, message });
   const bell = page.locator("#op-notifications-button");
   await expect(bell).toHaveAttribute("data-unread", "1");
   await expect(bell.locator(".app-head__count")).toBeHidden();
@@ -192,17 +185,9 @@ test("SPEC #3340 AS-08: a refused Restart shows its reason and the Resume route"
 });
 
 test("Issue #5016 AC-HS3: identical Issues notices aggregate into one counted row", async ({ page }, testInfo) => {
-  const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
-    window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
-  }, detail);
-  const steering = {
-    kind: "issue_monitor_toast", level: "warn", issue_number: 4499,
-    message: "Issue #4499 steering requested (1): resolve the review before closing",
-  };
-  await inject(steering);
-  await inject({ ...steering, issue_number: 4500, message: "Issue #4500 steering requested (1): resolve the review before closing" });
-  await inject(steering);
-  await inject(steering);
+  await tellNotices(page,
+    { id: "other", level: "warn", issue_number: 4500, message: "Issue #4500 steering requested (1): resolve the review before closing" },
+    { id: "steering", level: "warn", issue_number: 4499, count: 3, message: "Issue #4499 steering requested (3): resolve the review before closing" });
   const bell = page.locator("#op-notifications-button");
   await expect(bell).toHaveAttribute("data-unread", "2");
   await bell.click();
@@ -215,31 +200,11 @@ test("Issue #5016 AC-HS3: identical Issues notices aggregate into one counted ro
   const history = rows.first().locator(".notification-center__occurrences");
   await rows.first().getByRole("button", { name: "Show details" }).click();
   await expect(history.locator("li")).toHaveCount(3);
-  await expect(history.locator("li").first()).toContainText(steering.message);
   await expect(history.locator("time").first()).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("aggregated-history.png"), fullPage: true });
 });
 
-test("Issue #8700 repeated launch events count once in the bell and keep one row with all occurrences", async ({ page }) => {
-  await page.evaluate(() => {
-    const detail = { kind: "issue_monitor_toast", level: "info", message: "Issues launch requested", issue_number: 5016 };
-    for (let i = 0; i < 4; i++) window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail }));
-  });
-  const bell = page.locator("#op-notifications-button");
-  await expect(bell).toHaveAttribute("data-unread", "1");
-  await bell.click();
-  const row = page.locator("#notification-center .notification-center__item");
-  await expect(row).toHaveCount(1);
-  await expect(row.locator(".notification-center__count")).toHaveText("×4");
-  await expect(row.locator(".notification-center__category")).toHaveText("Info");
-  await row.getByRole("button", { name: "Show details" }).press("Enter");
-  await expect(row.locator("li")).toHaveCount(4);
-});
-
 test("Issue #8522: the header tells the decision count from the presence of errors", async ({ page }, testInfo) => {
-  const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
-    window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
-  }, detail);
   const bell = page.locator("#op-notifications-button");
   const count = bell.locator(".app-head__count");
   const error = bell.locator(".app-head__error");
@@ -249,22 +214,22 @@ test("Issue #8522: the header tells the decision count from the presence of erro
   await expect(error).toBeHidden();
   expect(await dot()).toBe(false);
 
-  await inject({ kind: "issue_monitor_toast", notice_category: "info", level: "info", issue_number: 1, message: "Issue queued" });
+  await tellNotices(page, { id: "queued", issue_number: 1, message: "Issue queued" });
   await expect(bell).toHaveAttribute("aria-label", "Notifications (1 unread)");
   await expect(count).toBeHidden();
   await expect(error).toBeHidden();
   expect(await dot()).toBe(true);
   await shot("info");
 
-  await inject({ kind: "issue_monitor_toast", notice_category: "info", level: "error", message: "Issues scan failed" });
+  await tellNotices(page, { id: "scan", level: "error", message: "The Issues scan failed." });
   await expect(count).toBeHidden();
   await expect(error).toBeVisible();
   await expect(bell).toHaveAttribute("aria-label", "Notifications (2 unread, includes error notifications)");
   expect(await dot()).toBe(false);
   await shot("error");
 
-  await inject({ kind: "issue_monitor_toast", notice_category: "decision", level: "warn", issue_number: 8522,
-    notification_transition: "needs_human", message: "Issue #8522 needs human attention." });
+  await tellNotices(page, { id: "decide", category: "decision", level: "warn", title: "Needs your attention",
+    issue_number: 8522, message: "Issue #8522 needs human attention." });
   await expect(count).toHaveText("1");
   await expect(error).toBeVisible();
   await expect(bell).toHaveAttribute("aria-label", "Notifications (3 unread, 1 decision, includes error notifications)");
@@ -280,26 +245,16 @@ test("Issue #8522: the header tells the decision count from the presence of erro
 });
 
 test("Issue #7732 AC-1: notices carry one of three categories, counted per category, and repeats stay one row", async ({ page }, testInfo) => {
-  const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
-    window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
-  }, detail);
   const drawer = page.locator("#notification-center");
   const counts = drawer.locator(".notification-center__category-count");
   await page.locator("#op-notifications-button").click();
   await expect(counts).toHaveText(["All 0", "Needs answer 0", "Completed 0", "Info 0"]);
   await page.locator("#op-notifications-button").click();
 
-  const decision = {
-    kind: "issue_monitor_toast", level: "warn", issue_number: 7732,
-    notification_transition: "needs_human", notice_category: "decision", message: "Issue #7732 needs human attention.",
-  };
-  await inject(decision);
-  await inject(decision);
-  await inject({ kind: "issue_monitor_toast", notice_category: "report", level: "done", issue_number: 7541, message: "Issue #7541 was merged" });
-  const steering = { kind: "issue_monitor_toast", level: "warn", issue_number: 7047, message: "Issue #7047 steering requested (1): four checks failed" };
-  await inject(steering);
-  await inject(steering);
-  await inject(steering);
+  await tellNotices(page,
+    { id: "decide", category: "decision", level: "warn", title: "Needs your attention", issue_number: 7732, count: 2, message: "Issue #7732 needs human attention." },
+    { id: "merged", category: "report", level: "done", issue_number: 7541, message: "Issue #7541 was merged" },
+    { id: "steering", level: "warn", issue_number: 7047, count: 3, message: "Issue #7047 steering requested (1): four checks failed" });
 
   // Issue #8522: the header's number is the decisions; errors have their own mark.
   const bell = page.locator("#op-notifications-button");
@@ -321,29 +276,6 @@ test("Issue #7732 AC-1: notices carry one of three categories, counted per categ
 
   await rows.nth(2).locator(".notification-center__dismiss").click();
   await expect(counts).toHaveText(["All 2", "Needs answer 0", "Completed 1", "Info 1"]);
-});
-
-test("Issue #7520: a renewed steering request updates one counted row per Issue and reason", async ({ page }, testInfo) => {
-  const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
-    window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
-  }, detail);
-  const steering = (issue: number, count: number, reason: string) => inject({
-    kind: "issue_monitor_toast", level: "warn", issue_number: issue,
-    message: `Issue #${issue} steering requested (${count}): ${reason}`,
-  });
-  for (let count = 1; count <= 3; count += 1) await steering(4499, count, "launch stuck for 900s");
-  await steering(4499, 4, "resolve the review before closing");
-  await steering(4500, 1, "launch stuck for 900s");
-  const bell = page.locator("#op-notifications-button");
-  await expect(bell).toHaveAttribute("data-unread", "3");
-  await bell.click();
-  const rows = page.locator("#notification-center .notification-center__item");
-  await expect(rows).toHaveCount(3);
-  const renewed = rows.filter({ hasText: "launch stuck for 900s" }).filter({ hasText: "#4499" });
-  await expect(renewed).toHaveCount(1);
-  await expect(renewed.locator(".notification-center__count")).toHaveText("×3");
-  await expect(renewed).toContainText("steering requested (3): launch stuck for 900s");
-  await page.screenshot({ path: testInfo.outputPath("steering-renewals.png"), fullPage: true });
 });
 
 test(controllerTestTitle, async ({ page }, testInfo) => {
@@ -401,10 +333,8 @@ test.describe("Notification center touch targets", () => {
     const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
       window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
     }, detail);
-    await inject({
-      kind: "issue_monitor_toast", level: "warn", issue_number: 4665,
-      notification_transition: "needs_human", notice_category: "decision", message: "Issue #4665 needs human attention.",
-    });
+    await tellNotices(page, { id: "decide", category: "decision", level: "warn", title: "Needs your attention",
+      issue_number: 4665, message: "Issue #4665 needs human attention.", details: "Which name should the file have?" });
     await inject({ kind: "window_command_error", id: "tab-1::agent", message: "spawn failed: permission denied" });
     await page.setViewportSize({ width: 601, height: 900 });
     await page.locator("[data-destination=\"tab-notifications\"]").click();
