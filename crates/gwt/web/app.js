@@ -88,7 +88,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
       // SPEC-3038 US-3: Close Guard confirm modal renderer.
-      import { createSettingsSurface } from "/settings-surface.js";
+      import { createSettingsSurface, settingsScreen } from "/settings-surface.js";
       // SPEC-3064 Phase 3 (E5): the launch wizard lives in
       // /launch-wizard-surface.js; React draws it.
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
@@ -258,8 +258,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           notifications: () => notificationCenter.toggle(),
           environments: () => openExecutionEnvironments(),
           bug: () => bugReport.open(),
-          ...Object.fromEntries(["chat", "needs", "issues", "branches", "settings", "updates"]
+          ...Object.fromEntries(["chat", "needs", "issues", "branches", "updates"]
             .map(surface => [surface, () => openSurface(surface)])),
+          settings: () => openSettingsScreen("machine"),
+          "project-settings": () => openSettingsScreen("project"),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
           ...Object.fromEntries(["index", "logs", "profile"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
@@ -2000,6 +2002,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
       }
 
+      // The settings of this computer and those of the project share one window.
+      function openSettingsScreen(screen) {
+        chooseSettingsScreen(screen);
+        openSurface("settings");
+      }
+
       // Every window entry point selects the rail host. Saved geometry is ignored.
       function frameWindow(windowId, { notifyFocus = true, terminal = false } = {}) {
         const data = workspaceWindowById(windowId);
@@ -2867,21 +2875,25 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       // Rail selection follows the active layout pane.
-      function selectSurface(surface, preset) {
+      function selectSurface(surface, { id, preset } = {}) {
+        if (preset === "settings" && surface === "settings" && settingsScreen(settingsNavigationModel.read()[id]) === "project") {
+          appChrome.setActiveSurface("project-settings");
+          return;
+        }
         // Search, Logs and Env vars are screens of their own, not the surface that hosts them.
         appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
       }
 
       function syncSurfaceRail() {
         if (splitSurfaces) {
-          selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId())?.preset);
+          selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId()) || {});
           return;
         }
         const focusedWindow = focusedId
           ? (activeWorkspace().windows || []).find((windowData) => windowData.id === focusedId)
           : null;
         const focused = windowWithSettingsSection(focusedWindow);
-        selectSurface(surfaceForWindow(focused), focused?.preset);
+        selectSurface(surfaceForWindow(focused), focused || {});
       }
 
       document.addEventListener("settings:section-changed", event => {
@@ -3830,6 +3842,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // window that is gone falls back to its issue.
       function openNotificationTarget(target) {
         if (target.type === "window" && workspaceWindowById(target.id)) frameWindow(target.id);
+        else if (target.type === "surface" && target.surface === "settings") openSettingsScreen("machine");
         else if (target.type === "surface") openSurface(target.surface);
         else if (target.number || target.issueNumber) {
           runIssueWindowHeaderAction("open-issue", { linked_issue_number: target.number || target.issueNumber });
@@ -4356,6 +4369,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         requestSupportedAgentRefresh,
         resyncSettings,
         renderSettingsWindow,
+        chooseSettingsScreen,
         disposeSettingsBody,
         supportedAgentsModel,
         supportedAgents,
@@ -4379,6 +4393,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         getThemeManager: () => window.__operatorShell?.themeManager,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
+        copyText: text => writeClipboardText(text),
         developerMode,
         teamSettings,
         ownComputers,
@@ -5774,8 +5789,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else if (target === "terminals") openTasksView("split");
           else if (target === "notifications") notificationCenter.open();
           else if (target === "bug") bugReport.open();
-          else if (target !== "settings") openSurface(target);
-          else openSurface("settings");
+          else if (target === "settings") openSettingsScreen("machine");
+          else if (target === "project-settings") openSettingsScreen("project");
+          else openSurface(target);
         }
       }
       // A session opened from Home or from another project's Agents names its

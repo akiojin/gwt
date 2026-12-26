@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { SettingsButton, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
+import { SettingsButton, SettingsLink, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { MountPoint } from "../hosts/MountPoint.jsx";
@@ -149,6 +149,7 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
       </SettingsRow>
       <Language id={`${id}-settings-system-language`} store={stores.system} onChoose={actions.setLanguage} />
       <MountPoint mount={mounts.projectsFolder} />
+      {project.root ? <Help className="settings-help settings-card-link">Where {project.name} is now stands in its <SettingsLink section="issues" actions={actions}>Project settings</SettingsLink>.</Help> : null}
       <Machine store={stores.machine} save={actions.saveMachine} />
       <SettingsRow title="Auto-apply updates"
         help="Applies across all projects when at least one open project has Autonomous enabled. Updates wait until agents finish."

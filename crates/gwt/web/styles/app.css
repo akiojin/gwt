@@ -2307,6 +2307,59 @@ body {
   margin-top: var(--space-4);
 }
 
+.settings-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  font-size: var(--type-xs);
+}
+
+/* FR-038: what the screen applies to, and the links to the other one. */
+.settings-scope {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.settings-root :is(.settings-scope, .settings-help) .text-button {
+  padding: 0;
+  color: var(--color-link);
+  font-size: inherit;
+  text-align: start;
+  text-decoration: underline;
+}
+
+.settings-root .settings-card-link {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-3);
+  box-shadow: 0 1px 0 var(--color-border);
+}
+
+.settings-card > :has(+ .settings-card-link) .settings-row {
+  padding-bottom: 0;
+  box-shadow: none;
+}
+
+@media (max-width: 600px) {
+  /* A finger's height, without pulling the lines of the text apart. */
+  .settings-root :is(.settings-scope, .settings-help) .text-button {
+    display: inline-flex;
+    align-items: center;
+    margin-block: -14px;
+  }
+}
+
+.settings-tab-group[hidden] {
+  display: none;
+}
+
 .settings-card-title {
   margin: 0 0 var(--space-2);
   color: var(--color-text-muted);
@@ -2346,9 +2399,9 @@ body {
   list-style: none;
 }
 
-.settings-issues-panel :is([data-settings-environments], [data-settings-issues-controls]) .settings-card-title,
-.settings-issues-panel > div + div > .settings-card-title,
-
+.settings-issues-panel > :not(:empty) ~ :not(:empty) {
+  margin-top: var(--space-6);
+}
 
 :root[data-theme] .settings-issues-panel .project-environments > .settings-help {
   margin: 0 0 var(--space-3);
