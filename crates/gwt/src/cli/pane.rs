@@ -831,7 +831,9 @@ async fn send_pane_input_guarded(
     let session_id = gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| crate::cli::session_identity::missing("pane.send", GWT_SESSION_ID_ENV))?;
+        .ok_or_else(|| {
+            crate::cli::error_mapping::missing_session("pane.send", GWT_SESSION_ID_ENV)
+        })?;
 
     // What is typed into the overall PM's pane counts as the owner's words and
     // may be passed on to every project (#8152).
@@ -1948,7 +1950,7 @@ fn pane_websocket_url_from_env() -> Result<String, String> {
         .ok()
         .map(|url| url.trim().to_string())
         .filter(|url| !url.is_empty())
-        .ok_or_else(|| crate::cli::session_identity::missing("pane.*", GWT_PANE_WS_URL_ENV))?;
+        .ok_or_else(|| crate::cli::error_mapping::missing_session("pane.*", GWT_PANE_WS_URL_ENV))?;
     validate_pane_endpoint_home_scope(&url)?;
     Ok(url)
 }

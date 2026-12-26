@@ -53,7 +53,7 @@ fn current_session_id() -> Result<String, SpecOpsError> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
-            config_error(crate::cli::session_identity::missing(
+            config_error(crate::cli::error_mapping::missing_session(
                 "workflow.bypass",
                 GWT_SESSION_ID_ENV,
             ))

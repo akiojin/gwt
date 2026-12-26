@@ -246,10 +246,12 @@ pub(super) fn run<E: CliEnv>(
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
-                    SpecOpsError::from(ApiError::Unexpected(crate::cli::session_identity::missing(
-                        "intake.outcome.record",
-                        gwt_agent::GWT_SESSION_ID_ENV,
-                    )))
+                    SpecOpsError::from(ApiError::Unexpected(
+                        crate::cli::error_mapping::missing_session(
+                            "intake.outcome.record",
+                            gwt_agent::GWT_SESSION_ID_ENV,
+                        ),
+                    ))
                 })?;
             let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
             let outcome = IntakeOutcome {

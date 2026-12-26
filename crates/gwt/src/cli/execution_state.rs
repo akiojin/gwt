@@ -19678,7 +19678,7 @@ fn run_impl<E: CliEnv>(
             out.push_str(&format!(
                 "execution: {} refused — execution recovery scope is invalid: {}\n",
                 recovery_operation.expect("protected recovery operation"),
-                crate::cli::session_identity::missing(
+                crate::cli::error_mapping::missing_session(
                     "execution recovery",
                     gwt_agent::GWT_SESSION_ID_ENV,
                 )
@@ -19705,7 +19705,7 @@ fn run_impl<E: CliEnv>(
                 .with_owner(record_owner_number(&worktree)),
             );
             return Err(SpecOpsError::from(ApiError::Unexpected(
-                crate::cli::session_identity::missing(
+                crate::cli::error_mapping::missing_session(
                     "execution settlement",
                     gwt_agent::GWT_SESSION_ID_ENV,
                 ),
