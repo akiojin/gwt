@@ -2300,7 +2300,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   align-items: center;
   flex: 0 1 auto;
   gap: 2px;
-  min-width: 28px;
+  min-width: 0;
   max-width: 50%;
 }
 
@@ -2526,6 +2526,11 @@ button.op-status-strip__cell {
 
 /* A phone shows its address itself (mock v4). Whether tasks start and the
    connection are told here only when something is wrong. */
+/* Beside the side list there is no room for an address: only its button would stay, on the words next to it. */
+@media (max-width: 960px) {
+  .foot-url { display: none; }
+}
+
 @media (max-width: 860px) {
   .foot-url,
   .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert),
