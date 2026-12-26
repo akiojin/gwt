@@ -295,7 +295,8 @@ fn red_73_parse_spec_edit_section() {
         CliCommand::Issue(IssueCommand::SpecEditSection {
             number: 42,
             section: "tasks".into(),
-            file: "/tmp/new.md".into()
+            file: "/tmp/new.md".into(),
+            expected_sha256: None,
         })
     );
 }
