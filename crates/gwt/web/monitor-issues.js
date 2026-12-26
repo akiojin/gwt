@@ -33,44 +33,29 @@ export function startWaitLabel(wait) {
   const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   return `${wait.message} Next try: ${time}.`;
 }
-// What a person can do about a gate that does not lift by itself, and where.
-// A gate without a way out here has none that gwt knows of.
-const WAY_OUT = {
-  criteria_missing: { kind: "ask", label: "Ask the PM to write it" },
-  auto_start_stopped: { kind: "run" },
-  first_order: { go: "decisions", label: "Answer in Needs you" },
-  settings_missing: { go: "accounts", label: "Open Tools and accounts" },
-  tool_sign_in: { go: "accounts", label: "Open Tools and accounts" },
-  member_unavailable: { go: "accounts", label: "Open Tools and accounts" },
-  usage_limit: { go: "accounts", label: "See the accounts" },
-  github_sign_in: { go: "github", label: "Check the GitHub sign-in" },
-  slots_full: { go: "limits", label: "Change how many work at once" },
-};
-export function startWaitHelp(wait) {
-  if (wait.code === "branch_protection") return wait.link ? { kind: "link", label: "Open the branch settings on GitHub", href: wait.link } : null;
-  // The gate names the computer whose queue holds the task.
-  if (wait.code === "queued_under_other_name") return text(wait.detail)
-    ? { go: "queue", label: "Move that queue to this computer", message: { kind: "issue_monitor_queue_adopt", terminal: wait.detail } } : null;
-  return Object.hasOwn(WAY_OUT, wait.code ?? "") ? WAY_OUT[wait.code] : null;
-}
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
 
 // What a person can do about a reason, as an operation or a screen that exists
-// (task-conversation-screen FR-069). Nothing for one that lifts by itself.
+// (task-conversation-screen FR-069, issue-window-sole-work-surface FR-078).
+// Nothing for one that lifts by itself. `here` is what the task's Issue does in
+// its own place instead of going to another screen.
 const ask = (label, request = "") => ({ kind: "ask", label, request });
 const go = (to, label) => ({ kind: "go", to, label });
 const START_WAIT_HELP = {
   criteria_missing: ask("Ask the PM to write it", "Please write what counts as done for this task."),
   not_ready: ask("Ask the PM about this"), groups_issues: ask("Ask the PM about this"), unassigned: ask("Ask the PM about this"),
   first_order: go("needs", "Open Needs you"), source_review: go("needs", "Open Needs you"),
-  auto_start_stopped: go("tasks", "Turn it on in Tasks"), queued_under_other_name: go("tasks", "Open Tasks"),
+  auto_start_stopped: { ...go("tasks", "Turn it on in Tasks"), here: { run: true } }, queued_under_other_name: go("tasks", "Open Tasks"),
   settings_missing: go("accounts", "Open Tools and accounts"), tool_sign_in: go("accounts", "Open Tools and accounts"),
   usage_limit: go("accounts", "Open Tools and accounts"), member_unavailable: go("accounts", "Open Tools and accounts"),
   github_sign_in: go("github", "Sign in to GitHub"), slots_full: go("limit", "Change how many run at once"),
 };
-export function startWaitHelp({ code, link, blocked_by: numbers = [] }) {
+export function startWaitHelp({ code, link, detail, blocked_by: numbers = [] }) {
   if (code === "branch_protection") return link ? { kind: "link", label: "Open the branch settings on GitHub", href: link } : null;
   if (["dependency", "bundled_with"].includes(code)) return numbers.length === 1 ? { kind: "task", label: `Open #${numbers[0]}`, number: numbers[0] } : null;
+  // The gate names the computer whose queue holds the task.
+  if (code === "queued_under_other_name" && text(detail)) return { ...START_WAIT_HELP[code],
+    here: { label: "Move that queue to this computer", message: { kind: "issue_monitor_queue_adopt", terminal: detail } } };
   return Object.hasOwn(START_WAIT_HELP, code ?? "") ? START_WAIT_HELP[code] : null;
 }
 

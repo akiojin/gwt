@@ -3782,6 +3782,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
         openAccounts: () => openExecutionEnvironments(),
+        openGithubSignIn: () => window.location.assign(firstRunSetupUrlPath("tools")),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.
@@ -5753,7 +5754,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onReport: context => bugReport.open(context),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
         onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
-          limit: () => openSettingsScreen("machine"), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
+          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.

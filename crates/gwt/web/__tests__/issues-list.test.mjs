@@ -332,7 +332,7 @@ test("a task that is not ready says what to do about it, and leads there (schedu
   page.openDetail(entries[0]);
   assert.match(place().textContent, /what counts as done/);
   assert.doesNotMatch(place().textContent, /acceptance criteria heading/);
-  place().querySelector('[data-action="ask-for-criteria"]').click();
+  place().querySelector('[data-action="ask-for-help"]').click();
   assert.deepEqual(asked, [{ number: 1, title: "Issue 1", request: "Please write what counts as done for this task." }]);
   page.openDetail(entries[1]);
   assert.match(place().textContent, /does not protect/);
@@ -423,7 +423,7 @@ test("after gwt was opened again, the list begins with the tasks that did not go
 
 test("each reason a task waits has its way out beside it, where gwt has one (FR-078)", async t => {
   const went = [], running = [];
-  const page = await mount({ surface: { openAccounts: () => went.push("accounts"), openDecisions: () => went.push("needs"),
+  const page = await mount({ surface: { openAccounts: () => went.push("accounts"), openDecisions: () => went.push("needs"), openGithubSignIn: () => went.push("sign-in"),
     projectAutonomy: () => ({ autonomy: { monitor_enabled: false, pm_paused: true, active_agents: 0 }, onSetRunning: value => running.push(value) }) } });
   t.after(page.close);
   document.addEventListener("settings:open", event => went.push(event.detail.section));
@@ -435,9 +435,9 @@ test("each reason a task waits has its way out beside it, where gwt has one (FR-
     return [...page.body.querySelectorAll(".issue-place__help button")];
   };
   assert.deepEqual(show("retry_later", "github_limit", "memory_low"), [], "what lifts by itself has no button");
-  assert.deepEqual(show("tool_sign_in", "settings_missing", "slots_full").map(button => button.textContent), ["Open Tools and accounts", "Change how many work at once"]);
+  assert.deepEqual(show("tool_sign_in", "settings_missing", "slots_full").map(button => button.textContent), ["Open Tools and accounts", "Change how many run at once"]);
   for (const code of ["usage_limit", "first_order", "github_sign_in", "slots_full"]) show(code)[0].click();
-  assert.deepEqual(went, ["accounts", "needs", "general", "issues"]);
+  assert.deepEqual(went, ["accounts", "needs", "sign-in", "work"]);
   show("queued_under_other_name")[0].click();
   assert.deepEqual(page.sent.findLast(message => message.kind.startsWith("issue_monitor_queue")), { kind: "issue_monitor_queue_adopt", terminal: "old-mac" });
   page.surface.applySchedulerQueueResult({ operation: "adopt", issue_numbers: [] });

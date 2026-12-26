@@ -834,6 +834,7 @@ export function createKnowledgeKanbanSurface({
   openDecisions = () => {},
   // Tools and accounts, where the accounts that work on tasks are kept.
   openAccounts = () => {},
+  openGithubSignIn = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
   // Opens the task of an issue; false when nobody worked on it yet, which is
@@ -2997,13 +2998,12 @@ export function createKnowledgeKanbanSurface({
           .filter(({ text }, index, all) => text && all.findIndex(item => item.text === text) === index);
       }
 
-      function helpWithWait(windowId, state, number, { go, message }) {
-        const settings = section => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section } }));
-        if (go === "queue") changeQueueOfTask(windowId, state, number, message);
-        else if (go === "limits") settings("issues");
-        else if (go === "github") settings("general");
-        else if (go === "accounts") openAccounts();
-        else if (go === "decisions") openDecisions();
+      function helpWithWait(windowId, state, number, { to, here }) {
+        if (here?.message) changeQueueOfTask(windowId, state, number, here.message);
+        else if (to === "limit") document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "work" } }));
+        else if (to === "github") openGithubSignIn();
+        else if (to === "accounts") openAccounts();
+        else if (to === "needs") openDecisions();
       }
 
       // Where a task that did not begin stands: its turn, why it waits, and the
@@ -3084,8 +3084,7 @@ export function createKnowledgeKanbanSurface({
           },
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
-          askForCriteria: () => askProjectManager({ number: number(), title: drawing.context.entry.title,
-            request: "Please write what counts as done for this task." }),
+          askForHelp: request => askProjectManager({ number: number(), title: drawing.context.entry.title, ...(request ? { request } : {}) }),
           helpWith: help => helpWithWait(windowId, state(), number(), help),
           askForChange: () => askProjectManager({ number: number(), title: drawing.context.entry.title, request: "Please change how this task runs: " }),
           showResults: () => { closeIssuePreview(windowId, state()); showTasksView("results"); },

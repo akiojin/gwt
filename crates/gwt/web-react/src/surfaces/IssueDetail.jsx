@@ -393,19 +393,21 @@ function Body({ view, actions }) {
 
 // The switch of the Tasks list, with the same question before it starts.
 function WayOut({ help, autonomy, actions }) {
-  if (help.kind === "run") return <span className="issue-place__run"><ProjectAutonomy {...autonomy} switchLabel="Run automatically" />Run automatically</span>;
-  if (help.kind === "link") return <a className="wizard-button is-compact" data-action="open-branch-settings" href={help.href} target="_blank" rel="noopener noreferrer">{help.label}</a>;
-  return help.kind === "ask" ? <CompactButton action="ask-for-criteria" onClick={actions.askForCriteria}>{help.label}</CompactButton>
-    : <CompactButton action={`way-out-${help.go}`} onClick={() => actions.helpWith(help)}>{help.label}</CompactButton>;
+  const { kind, to, label, here } = help;
+  if (here?.run) return <span className="issue-place__run"><ProjectAutonomy {...autonomy} switchLabel="Run automatically" />Run automatically</span>;
+  if (kind === "link") return <a className="wizard-button is-compact" data-action="open-branch-settings" href={help.href} target="_blank" rel="noopener noreferrer">{label}</a>;
+  if (kind === "ask") return <CompactButton action="ask-for-help" onClick={() => actions.askForHelp(help.request)}>{label}</CompactButton>;
+  if (kind === "task") return <CompactButton action="way-out-task" onClick={() => actions.openIssue(help.number)}>{label}</CompactButton>;
+  return here?.message || to !== "tasks" ? <CompactButton action={`way-out-${here?.message ? "queue" : to}`} onClick={() => actions.helpWith(help)}>{here?.label ?? label}</CompactButton> : null;
 }
 
 function Place({ place, actions }) {
   // Two reasons can lead to the same place.
-  const helps = place.waits.map(wait => wait.help).filter((help, index, all) => help && all.findIndex(item => item?.label === help.label && item?.kind === help.kind) === index);
+  const helps = place.waits.map(wait => wait.help).filter((help, index, all) => help && all.findIndex(item => item?.label === help.label) === index);
   return <section className="issue-place" aria-label="Where this task stands">
     <h4>{place.title}</h4>
     <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait.text}>{withTaskLinks(wait.text, actions.openIssue)}</p>)}</div>
-    {helps.length > 0 && <div className="issue-place__help">{helps.map(help => <WayOut key={help.kind ?? help.go} help={help} autonomy={place.autonomy} actions={actions} />)}</div>}
+    {helps.length > 0 && <div className="issue-place__help">{helps.map(help => <WayOut key={help.label} help={help} autonomy={place.autonomy} actions={actions} />)}</div>}
     {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
       <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
         <span>{position}</span>{`#${number} ${title}`}</button></li>)}</ol>}

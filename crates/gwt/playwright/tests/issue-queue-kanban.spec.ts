@@ -1067,7 +1067,7 @@ test("a task the scheduler skipped says why, and its Issue takes the place of th
 test("a task that is not ready says what a person can do (scheduler FR-100)", async ({ page }, info) => {
   const link = "https://github.com/example/project/settings/branches";
   for (const [code, message, action] of [
-    ["criteria_missing", "Nobody has written yet what counts as done, so this task does not start. Ask the PM to write it.", "ask-for-criteria"],
+    ["criteria_missing", "Nobody has written yet what counts as done, so this task does not start. Ask the PM to write it.", "ask-for-help"],
     ["branch_protection", "GitHub does not protect this project's base branch yet, so gwt starts no task by itself. Turn on at least one required check there, and leave force pushes off.", "open-branch-settings"],
   ]) {
     await confirm(page, [3]);
@@ -1153,7 +1153,7 @@ test("a task says what came of a queue change and leads to what removes each rea
   const help = detail.locator(".issue-place__help");
   await expect(help.getByRole("switch", { name: "Run automatically" })).toBeVisible();
   await expect(help.getByRole("button", { name: "Open Tools and accounts" })).toBeVisible();
-  await expect(help.getByRole("button", { name: "Change how many work at once" })).toBeVisible();
+  await expect(help.getByRole("button", { name: "Change how many run at once" })).toBeVisible();
   await page.evaluate(() => (window as any).__queueEvent({ kind: "issue_monitor_queue_result", operation: "push", issue_numbers: [3], error: "not added.",
     held: [{ issue_number: 3, machine: "studio", until: "2026-12-26T15:00:00Z", working: false }] }));
   await expect(detail.locator(".issue-queue-feedback")).toHaveText("Not added. Issue #3 is in the queue of studio.");

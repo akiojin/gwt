@@ -9033,19 +9033,22 @@ function Body({ view, actions }) {
   ] });
 }
 function WayOut({ help, autonomy, actions }) {
-  if (help.kind === "run") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "issue-place__run", children: [
+  const { kind, to, label, here } = help;
+  if (here?.run) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "issue-place__run", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.ProjectAutonomy, { ...autonomy, switchLabel: "Run automatically" }),
     "Run automatically"
   ] });
-  if (help.kind === "link") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button is-compact", "data-action": "open-branch-settings", href: help.href, target: "_blank", rel: "noopener noreferrer", children: help.label });
-  return help.kind === "ask" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-for-criteria", onClick: actions.askForCriteria, children: help.label }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: `way-out-${help.go}`, onClick: () => actions.helpWith(help), children: help.label });
+  if (kind === "link") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button is-compact", "data-action": "open-branch-settings", href: help.href, target: "_blank", rel: "noopener noreferrer", children: label });
+  if (kind === "ask") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-for-help", onClick: () => actions.askForHelp(help.request), children: label });
+  if (kind === "task") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "way-out-task", onClick: () => actions.openIssue(help.number), children: label });
+  return here?.message || to !== "tasks" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: `way-out-${here?.message ? "queue" : to}`, onClick: () => actions.helpWith(help), children: here?.label ?? label }) : null;
 }
 function Place({ place, actions }) {
-  const helps = place.waits.map((wait) => wait.help).filter((help, index, all) => help && all.findIndex((item) => item?.label === help.label && item?.kind === help.kind) === index);
+  const helps = place.waits.map((wait) => wait.help).filter((help, index, all) => help && all.findIndex((item) => item?.label === help.label) === index);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-place", "aria-label": "Where this task stands", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: place.title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-wait", role: "status", children: place.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: (0, import_IssueActions.withTaskLinks)(wait.text, actions.openIssue) }, wait.text)) }),
-    helps.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-place__help", children: helps.map((help) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WayOut, { help, autonomy: place.autonomy, actions }, help.kind ?? help.go)) }),
+    helps.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-place__help", children: helps.map((help) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WayOut, { help, autonomy: place.autonomy, actions }, help.label)) }),
     place.near.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { children: place.near.map(({ number, title, position, current }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-near-task": number, "aria-current": current ? "true" : void 0, disabled: current, onClick: () => actions.openIssue(number), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: position }),
       `#${number} ${title}`
