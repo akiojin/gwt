@@ -1,73 +1,31 @@
 # gwt
 
-gwt は agent-driven development のためのデスクトップ control plane です。
-コーディングエージェント、プロジェクト文脈、共有 coordination、GitHub
-Issue ベースの SPEC、セマンティック検索、managed workflow automation を、
-ネイティブ GUI とブラウザから開ける 1 つの workspace に集約します。
+gwt は、Claude Code や Codex などのコーディングエージェントを、手元のコンピューターで
+いくつも同時に動かすアプリです。してほしいことを普段の言葉で伝えると、**Project Manager**
+（PM。これもエージェントです）がタスクに分け、順番を決め、あなたの判断が要る時に
+聞きに来ます。
 
-Git worktree は gwt の背後にある隔離基盤です。gwt は安全な task ごとの
-Agent workspace を materialize するために worktree を使いますが、利用者の
-主導線は branch 管理ではなく、作業、Issue、SPEC、検索、Board 文脈から始まります。
+gwt はブラウザで使います。動くのは自分のコンピューターの中で、すでに持っている
+アカウントを使います。
 
-## gwt の特徴
+## gwt でできること
 
-- **Agent workspace** — `Claude Code` / `Codex` / `Grok Build` /
-  `Antigravity CLI` / `OpenCode` / `Copilot` / `Muse Code` / `Qwen Code` / `ZCode` /
-  custom agent を共有 workspace から起動・再開・状態確認できます。
-- **Shared Board** — user と agent の communication を repo-scoped timeline に集約し、
-  `status` / `claim` / `next` / `blocked` / `handoff` / `decision` /
-  `question` を扱えます。
-- **Agent 間 coordination** — managed hooks が reasoning milestone の投稿を促し、
-  直近の Board 文脈を注入するため、並列 Agent が判断・引き継ぎ・ブロッカー・
-  自分宛 request を把握できます。
-- **Semantic Knowledge Bridge** — Issue、SPEC、project source、docs を
-  substring だけでなく ChromaDB / multilingual-e5 の semantic index で検索できます。
-- **GitHub Issue-backed SPEC** — `gwt-spec` Issue を正本にしつつ、
-  ローカル cache-backed CLI で section 単位に読み書きできます。
-- **Managed workflow skills** — discussion、Issue routing、planning、
-  TDD implementation、PR、architecture review、project search、agent 管理用の
-  bundled `gwt-*` skills を使えます。
-- **ホームとプロジェクトのページ** — 開始ページ（**Home**）は Project Manager との
-  会話の場所で、各プロジェクトはそれぞれのブラウザタブで開きます。共通ヘッダーから
-  PM、Notifications、Projects、Environments へ移動でき、Settings は
-  **Menu** の中にあります。プロジェクトのページでは、レールから Themes、Issues、
-  Agents、Settings、診断用の画面を開きます。[画面構成](#画面構成) と
-  [用語集](#用語集) を参照してください。
-- **Execution environments** — プロジェクトの画面と開始画面のヘッダーの
-  Environments から、エージェントが使う実行環境を確認できます。Accounts では、プロバイダーのアカウントごとの使用率・
-  リセット時刻・制限状態を 1 か所で確認できます。アカウントの詳細では、全ての枠、
-  有効な Usage credits、Codex の `Using credits` 残高と観測した 1 時間あたりの
-  クレジット消費量、Claude アカウント枠の有効化を扱います。未提供の枠は `—` と表示します。
-  ツール本体の導入と更新は、同じ画面の Tools で行います。
-  実行環境は、アカウントと、そのアカウントを使う経由ツールの組です。自分の
-  アカウントでサインインするツール（Claude Code、Codex など）の実行環境は自動で
-  作られます。Hermes Agent / OpenClaw / OpenCode 経由で使う組は追加で登録できます。
-  実行環境の編集では、実行先（ホストまたは Docker）と Windows shell を設定できます。実行中のセッションには影響しません。この 2 つが効くのは、Issues が始める
-  起動だけで、Launch Agent の選択は変わりません。Docker の設定が
-  無いプロジェクトでは、ホストで動きます。Docker の設定があるプロジェクトでは、Settings → This project で、
-  ツールごとに Docker の service と lifecycle を選べます。効くのは、Issues がそのプロジェクトで始める Docker の起動だけです。
-  速さは Settings → Work で、端末に 1 つだけ設定します。以前に実行環境へ保存したモデルは、
-  解除するまで、gwt が選ぶモデルの代わりに使います。効くのは、Issues がその実行環境で始める起動と、
-  Launch Agent で Issue を始める起動だけです。実行環境の編集で解除できます。未配送の Issue の作業を新しいセッションで
-  始めるときは、権限確認なしで動きます。権限確認の省略に対応しない
-  ツール（OpenClaw や、省略用の引数を設定していないカスタムエージェント）では、この起動を拒否します。
-  自分で配送済みの Issue を開くとき、セッションを再開・継続するとき、Issue なしで起動するときは拒否せず、
-  ツール自身の権限確認が残ります。配送済みとは、Issue が閉じていて、未配送の変更が見つからない状態です。
-  変更がすべて merge 済みでも、Issue が開いたままなら配送済みではありません。自身の設定ファイルを読むツールの値は読み取り専用で
-  表示します。Settings → This project の **Accounts this project uses** では、プロジェクトで使うアカウントを、
-  このコンピューターと同じ（後から足したものも使う）か、選んだものだけかから選びます。使う順は、いつもこのコンピューターの順です。
-  選んでいないアカウントでは始まりません。選んだものが全部上限の時は、戻るまで待ちます。
-  Accounts はサインイン済みの既定アカウントを取り込みます。**Add account** を選ぶと、
-  Claude Code、Codex、Grok Build の追加アカウント用にログインターミナルが開きます。
-  macOS で GitHub Copilot を追加する場合は、GitHub ログイン名と Copilot Requests 権限付きの
-  fine-grained personal access token を入力します。gwt は認証主体を照合し、トークンを macOS Keychain に保存します。
-  サインインが確認できるまではセッションの選択対象から外れます。再サインイン、
-  優先順の変更、プールからの削除もここで行えます。**Use this account** を選ぶと、
-  次の開始・再開からそのアカウントを最初に試します。稼働中のセッションや PM では、
-  **Resume with the next account** を選ぶとターン終了後に同じ会話を再開します。
-  レート制限時は次のサインイン済みアカウントで再開し、拒否されたターンの入力を送り直します。
-  使用中のアカウントを削除して別ツールしか残らない場合、セッションは再開待ちになり、
-  設定済みの候補が表示されます。候補のツールで作業する場合は、新規会話として開始します。
+- **話すだけで作業が進む** — **Home** で全体の PM に、プロジェクトのページでその
+  プロジェクトの PM に話します。Issue を自分で書く必要はありません。PM がテーマと
+  タスクを GitHub Issue として記録します。
+- **エージェントが並んで働く** — タスクごとに別の Git worktree で動くため、互いの
+  邪魔をしません。タスクごとに、gwt がツールと、枠に余裕のあるアカウントを選びます。
+- **聞かれることは 1 か所に** — あなたにしか決められないことは **Needs you** に、
+  選択肢のボタンと一緒に並びます。答えは後から取り消せます。
+- **確かめてから取り込む** — 別のエージェントが変更をレビューし、リポジトリが必須に
+  している検査に通った後にだけ取り込みます。
+- **アカウントは 1 つの一覧に** — プラン、API キー、手元のモデルが、使う順に、残りの量と
+  一緒に並びます。
+- **検索と仕様** — タスク、仕様、会話、ファイルを意味で探せます。プロジェクトが何をする
+  物かも読めます。
+
+[最初の使い方](#最初の使い方)、[画面構成](#画面構成)、[用語集](#用語集) を参照して
+ください。
 
 ## インストール
 
@@ -157,12 +115,30 @@ Stop 契約が利用するため保持します。旧 agent identity reset は�
 更新前から開いているタブは再読み込みしてください。Launch Wizard は権限確認を省くよう要求します。
 対応しないツールでは、ツール自身の権限確認が残ります。未配送の Issue の作業を新しいセッションで
 始める場合は、起動を拒否します。
-Agent Settings でモデル・推論レベル・速度の既定値を保存できます。Codex は Off / Fast / Ultrafast、
-Claude Code は専用の Fast トグルを使い、Monitor と PM の起動プロファイルでも指定できます。
-Codex の旧 Fast bool 設定は実効 Off を維持し、明示的な速度選択でのみ Fast / Ultrafast が有効になります。
-Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択中のモデルで利用可能と示す場合だけ選択肢に出ます。
-利用できない場合や判定できない場合は理由を表示し、保存済みの Ultrafast 設定は変更しません。
-非対応の tier が省略される場合は Codex の警告が端末に表示されます。[Codex の速度要件](https://learn.chatgpt.com/docs/agent-configuration/speed)も参照してください。
+gwt が始める作業のモデルと推論レベルは、gwt が選びます。速さは、この端末に 1 つの設定で、
+**gwt settings → Work** にあります。Ultra Fast は、Codex のモデル一覧がお使いのアカウントと
+選択中のモデルで利用可能と示す場合だけ選択肢に出ます。利用できない場合や判定できない場合は
+理由を表示し、保存済みの Ultra Fast 設定は変更しません。非対応の tier が省略される場合は
+Codex の警告が端末に表示されます。[Codex の速度要件](https://learn.chatgpt.com/docs/agent-configuration/speed)も参照してください。
+
+## 最初の使い方
+
+1. **gwt を起動します。** メニューバーかシステムトレイにアイコンが出ます。そこから
+   **Open in browser** を選びます。
+2. **最初の設定を進めます。** gwt がこのコンピューターにある物を確かめ、足りない物を
+   知らせます。必要なのは、Git、GitHub へのサインイン、アカウントのあるツールが 1 つ以上です。
+   ボタンを押すまで、gwt は何も入れず、どこにもサインインしません。後から
+   **gwt settings → General → Review first-run setup** で開き直せます。
+3. **プロジェクトを開きます。** 左の **Open a project** を押し、GitHub のリポジトリ、この
+   コンピューターのフォルダー、アドレスのどれかを選びます。gwt は先に中を見て、分かったことを
+   表示します。**Start** を押すまで何も変わりません。Git で管理していないフォルダーは
+   開けません。先に Git の管理に入れてください。
+4. **してほしいことを書きます。** Home で PM に「設定の画面に暗い見た目を足して」のように
+   書きます。開いているプロジェクトが複数ある時は `@プロジェクト名` で指定します。はっきり
+   しないことは PM が聞き返し、できたタスクはプロジェクトの **Tasks** に並びます。
+5. **進めます。** プロジェクトの **Tasks** で **Run automatically** をオンにします。初めての
+   時は、エージェントが確認なしで働くようになることを知らせ、取り消すと何も始めません。変更が
+   取り込まれる条件は [Autonomous モード](#autonomous-モード) を参照してください。
 
 ## 前提
 
@@ -211,25 +187,23 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
 Linux デスクトップ版のビルドには WebKitGTK 系の依存が必要です。CI と同じ依存は
 [docs/docker-usage.md](docs/docker-usage.md) を参照してください。
 
-### 対応する組み込みエージェント
+### 対応するツール
 
-gwt は次の組み込みエージェントに対応しています。Launch Agent には、gwt が検出した
-インストール済みの組み込みエージェントだけが表示されます。その他の CLI コマンドは
-カスタムエージェントとして引き続き利用できます。
+gwt は次のツールで動きます。使うのは、導入済みでアカウントのあるツールです。その他の
+コマンドは、カスタムエージェントとして引き続き利用できます。
 
 Launch Wizard と Agents 設定の Codex モデル一覧は、ローカルの
 `models_cache.json` に追従し、取得できない場合は同梱の一覧を使います。
-一覧から消えた保存済みモデルは変更せず、警告を表示します。最新の一覧が取得できない場合は
-Agents に案内を表示し、**Retry model catalog** で保存値や入力途中の編集を変えずに再読込できます。7日ごとに一覧と
-保存済みプロファイルの差分を確認し、新しい差分だけを PM Reports に1回報告します。
+一覧から消えた保存済みモデルは変更せず、警告を表示します。7日ごとに一覧と
+保存済みプロファイルの差分を確認し、新しい差分だけを PM の報告に1回載せます。
 選択したメンバーの ID は改名後も表示されます。プロジェクトの **Agent history** には記録された役割と観測した終了時刻を表示し、
 取得できない過去の情報は不明のまま保持します。
 
-**Settings > PM** では、PM が今していることと、待っている時はその理由が分かります。そこの **Open PM terminal** で PM 専用画面を開きます。
+**gwt settings → PM** では、PM が今していることと、待っている時はその理由が分かります。そこの **Open PM terminal** で PM 専用画面を開きます。
 
 独立レビューは、そのレビューをしているエージェントの行に表示されます。実装に関わっていないことを
-確かめられない場合は、**Review windows** に対象 Issue と判明している実装担当者が表示されます。
-レビューのタスクを選ぶと **Works** でその端末を開けます。
+確かめられない場合は、**Agent history** の **Review windows** に対象 Issue と判明している
+実装担当者が表示されます。レビューのタスクを選ぶと、その端末を開けます。
 
 **Tools and accounts** の **Tools** には、対応している全部のツールが並びます。
 未導入の CLI をインストールでき、ツールの名前を押すとバージョンを確認できます。
@@ -268,27 +242,24 @@ Claude native・Hermes・Muse Code・ZCode は実効更新チャネルを検証�
 
 ## 用語集
 
-gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設計
-（`docs/design/issue-7007/README.md`）での用語です。GUI の表示は英語です。
+gwt の画面の言葉です。画面の表示は英語です。
 
 | 用語 | 意味 |
 | --- | --- |
-| **Home**（ホーム） | `/` の開始ページ。Project Manager との会話の場所で、判断待ちに答えます。プロジェクトの内容は表示しません。 |
-| **Project**（プロジェクト） | gwt が管理するリポジトリ。プロジェクトごとに固有の URL とブラウザタブを持ち、**Projects** 一覧から開く・複製する・閉じる操作をします。 |
-| **Theme**（テーマ） | 1 つの目的に向けた Issue のまとまり。sub-issue を持つ GitHub Issue として保持し、PM が Home の会話から記録します。階層は プロジェクト → テーマ → Issue（課題）→ 子課題 です。 |
-| **Issue**（課題） | 作業の単位で、GitHub Issue として保持します。エージェントが実行するのは Issue です。この意味での旧称「Work」は使いません。 |
-| **Sub-issue**（サブ Issue） | テーマの配下にある Issue（GitHub の sub-issue）。完了はテーマの進捗に集計します。子課題は sub-issue にせず、Issue の本文の一覧で管理します。 |
-| **SPEC** | 設計が必要な Issue で、`gwt-spec` ラベルを付けます。spec・plan・tasks の各 section が設計の正本です。 |
-| **Agent**（エージェント） | Issue を進めているツール。エージェントの登録はありません。作業ごとに、gwt がツールとアカウントを選びます。前の版で登録したエージェントは、履歴に名前とアバターが残ります。 |
-| **Project Manager / PM** | プロジェクトを運営するエージェント。Home であなたと会話し、テーマを記録し、Issue の順番を決めます。モデルは gwt が選びます。 |
-| **Tool**（ツール） | この端末に導入したエージェント本体（Claude Code、Codex など）。**Tool management** で導入・更新します。 |
-| **Account**（アカウント） | ツールが使うサインイン済みのプロバイダーアカウント。使用率・リセット時刻・制限状態とともに **Accounts** に並びます。 |
-| **Execution environment**（実行環境） | アカウントと、そこへ到達するツールの組。プロジェクトは実行環境を優先順に並べ、使える最初のものでセッションを始めます。 |
-| **Session**（セッション） | ある Issue でエージェントを 1 回ターミナル上で動かしたもの。 |
-| **Board**（掲示板） | エージェントと PM が互いに書いた状況・判断・引き継ぎ・詰まりの記録。専用の画面はなく、プロジェクトの **Logs** に **Messages** として並びます。 |
-| **Notifications**（通知） | 対応が必要な出来事。ヘッダーから開きます。 |
-| **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Settings → This project** で設定します。 |
-| **Reports** | プロジェクトについての PM の状況報告。ホームの会話ではなくプロジェクトの **Logs** に並び、会話には返答・判断・完了の要点だけを残します。 |
+| **Home**（ホーム） | 開始ページ。全部のプロジェクトについて Project Manager と話す場所です。 |
+| **Project**（プロジェクト） | gwt が作業するリポジトリ。それぞれに自分のページと自分の PM があります。 |
+| **Project Manager / PM** | あなたと話すエージェント。テーマとタスクを記録し、順番を決め、報告します。モデルは gwt が選びます。 |
+| **Theme**（テーマ） | 1 つの目的と、そこへ向かうタスク。sub-issue を持つ GitHub Issue として保持します。終わりの条件を持てます。止めることも、再開することもできます。 |
+| **Task**（タスク） | 作業の単位で、GitHub Issue として保持します。エージェントは一度に 1 つのタスクを進めます。 |
+| **Agent**（エージェント） | タスクを進めているツール。登録はありません。タスクごとに、gwt がツールとアカウントを選びます。前の版で登録したエージェントは、履歴に名前が残ります。 |
+| **Needs you** | あなたを待っている物。決めること、入力を求めているエージェント、人にしか確かめられない取り込み済みの変更です。 |
+| **Queue**（順番待ち） | 自動で始まるタスクの列。**Not queued** のタスクは始まりません。 |
+| **Scheduler**（スケジューラー） | 空きができると、順番待ちのタスクを始める仕組みです。 |
+| **Tool**（ツール） | この端末でエージェントが動くプログラム（Claude Code、Codex など）。 |
+| **Account**（アカウント） | ツールが使うサインイン先。プラン、API キー、手元のモデルのどれかです。 |
+| **Spec**（仕様） | プロジェクトが何をする物か。仕様のファイルから読みます。 |
+| **Notifications**（通知） | PM とエージェントからの知らせ。 |
+| **Board**（掲示板） | エージェントと PM が互いに書いた記録。専用の画面はなく、プロジェクトの **Logs** の **Messages between agents** で読めます。 |
 
 ## 使い方
 
@@ -310,81 +281,107 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
   停止します。背景で継続中の作業も対象です。他の GUI が接続中の daemon や、独立起動した
   daemon は動作を維持します。
 
-プロジェクトのブラウザタブには、エージェントの件数を言葉で表したタイトル（例：
-`gwt — 3 running · 1 blocked — gwt`）と状態別 favicon を表示します。Blocked は
-待機・停止・エラーを含み、シェルは集計しません。ステータスバー（Running / Idle /
-Blocked / Errors）は、タブタイトルと同じ件数を表示します。
-ステータスバーの **Run automatically** 欄は `Running · 9 queued · 3 of 6 active` のように表示します。
-未読マーカーは、そのタブが可視かつフォーカスされたときに消えます。
-Hub のタイトルと favicon は固定です。
+プロジェクトのブラウザタブのタイトルは、エージェントの様子を表します（例：
+`gwt — 3 running · 1 blocked — gwt`）。アイコンも状態で変わります。Blocked は待機・停止・
+エラーを含み、自分で開いた端末は数えません。未読マーカーは、そのタブが可視かつ
+フォーカスされたときに消えます。
 
-ルート URL `http://127.0.0.1:<port>/` は **Hub** です。開くと **Home**（Project
-Manager との会話）が表示されます。開いている各プロジェクトの Project Manager が
-待っている判断が、古いものを上にしてメッセージとして並びます。メッセージ内の
-ボタンで答えるか、下部の入力欄から返信すると、そのプロジェクトの Project Manager
-へ届きます。新しいメッセージの宛先は `@プロジェクト名` で指定するか、複数の
-プロジェクトを開いている場合は入力欄の横の一覧から選びます。Home にプロジェクトの
-内容は表示しません。プロジェクトがまだ無い場合は、Import from GitHub、Open a
-folder、Clone from a URL を案内します。
-
-エージェントを動かす準備がまだ整っていない端末では、Hub は代わりに **初回
-セットアップ**（Welcome、Tools、Project Manager、Project、Done）を開きます。
-**Tools** にはこの端末に登録済みのエージェントツールが並びます。導入済みのツールが
-1 つも登録されていない間は先へ進めず、その理由を表示します。ツールを導入したら
-**Check again** を選びます。**Project Manager** では、1 つの行で Project Manager を
-務める人を選びます。台帳にいるエージェントか、名前を付けた新しいエージェントです。
-選んだ人は、独自に Project Manager を選んでいない各プロジェクトの Project Manager に
-なります。新しいエージェントは、プロジェクトで Project Manager が最初に起動したときに
-台帳へ加わります。プロジェクトを開く手順は任意です。各ステップは **Settings →
-System → Review first-run setup** からいつでも開き直せます。
-
-ヘッダーの **Projects** でプロジェクト一覧を開きます。開いているプロジェクト、
-閉じたプロジェクト、**Open a project…** を表示し、名前で検索できます。
-`http://127.0.0.1:<port>/?view=projects` で直接開けます。各プロジェクトは
-固有の URL `http://127.0.0.1:<port>/p/<project-hash>` を持ち、プロジェクトへの
-リンクは新しいブラウザタブで開くため、1 つのブラウザタブには 1 つのプロジェクトが
-表示されます。異なるプロジェクトのウィンドウと起動ダイアログは独立し、同じ
-プロジェクト URL を開いた複数のブラウザタブではワークスペースが同期します。
-プロジェクト URL をブックマークやタブ復元で開くと、Recent のプロジェクトは自動で
-開き直され、未知のプロジェクト URL は Hub へのリンク付きの「Project not found」を
-表示します。Hub はトレイの **Open in browser**、または引数なしの `gwt open` で開けます。
+ルート URL `http://127.0.0.1:<port>/` は **Home** を、
+`http://127.0.0.1:<port>/?view=projects` はプロジェクトの一覧を開きます。各プロジェクトは
+固有の URL `http://127.0.0.1:<port>/p/<project-hash>` を持ちます。同じプロジェクト URL を
+開いた複数のブラウザタブは、同じ状態を表示します。ブックマークしたプロジェクト URL を開くと
+プロジェクトが開き直され、未知の URL は、戻るリンク付きの「Project not found」を表示します。
 
 ### 画面構成
 
-すべてのページに同じヘッダーとフッターがあります。ヘッダーの入口は次の順に並びます。
+どのページにも、左に同じ案内があります。スマートフォンや幅の狭い窓では、代わりに下にタブが
+並びます。
 
-| ヘッダーの入口 | 開く先 |
+| 左の案内 | 開く先 |
 | --- | --- |
-| **PM** | Home（Project Manager との会話）の判断待ち。PM の名前とアバター、判断待ちの件数を表示します。 |
-| **Notifications** | 通知のドロワー。数字は未読の「判断」の件数、`!` は未読のエラー、点はそれ以外の未読を表します。プロジェクトのページで使えます。 |
-| **Projects** | プロジェクト一覧（`/?view=projects`）。 |
-| **Environments** | **Execution environments**（エージェントが動く実行環境）。**Manage** の下に **Accounts** と **Tool management** があります。 |
-| **Menu ▾** | **Settings**。プロジェクトのページで使えます。 |
+| **Home** | 全部のプロジェクトについての、PM との会話。 |
+| **Projects** | この端末のプロジェクトの一覧と検索。開いているプロジェクトがその下に並び、横の数字は答えを待っている件数です。 |
+| **Open a project** | GitHub、この端末のフォルダー、アドレスからプロジェクトを足します。 |
+| **Tasks** | 全部のプロジェクトの、今動いているタスク。 |
+| **Tools and accounts** | エージェントが使うツールとアカウント、プランの残り。 |
+| **gwt settings** | この端末の設定。 |
+| **gwt updates** | 使っている版、更新、変更点。 |
+| **PM** | PM が動いているかと、あなたの答えを待っている件数。 |
+| **Report a gwt bug** | gwt の開発者への不具合の報告。送る前に、全部の内容を確かめられます。 |
 
-開いているプロジェクトが必要な入口は、Home では無効の状態で表示し、その理由を
-説明します。フッターには gwt のバージョンと `PM: <名前>`（不明な間は `PM: —`）を
-表示します。
+**Notifications** は上にあります。
 
-- **Home**（`/`） — 上で説明した Project Manager との会話です。プロジェクトの内容は
-  表示しません。
-- **Projects** — **Open a project…**、検索欄、**Open**・**Recent**・
-  **Projects awaiting shutdown** の一覧があります。プロジェクトは新しいブラウザタブで
-  開きます。
-- **プロジェクトのページ**（`/p/<project-hash>`） — レールで **Themes**、
-  **Issues**、**Agent history**、**Settings** を選び、その下に **Logs**、**Index**、
-  **Env vars** があります。PM の管理は **Settings → PM** で行います。**Themes** はテーマと
-  その配下の Issue を一覧します。**Issues** は Issue のボードで、Issue ごとの詳細と
-  エージェントの出力を表示します。**Agent history** でこのプロジェクトの
-  担当履歴と予定を確認できます。**Logs** にはエージェントと PM が互いに書いた連絡が並び、PM の報告もここで読めます。
-  稼働中のエージェント端末は **Monitor** に並びます。
-- **Execution environments** — プロジェクトのセッションが起動する実行環境です。
-  **Accounts** は登録済みのプロバイダーアカウントごとに、使用率・リセット時刻・
-  制限状態を表示します。**Tools** はツール本体の導入と更新を扱います。アカウントを追加してもツールは導入されません。
-- **Settings** — **Application settings**（System、Custom Agents、
-  Agent Backends、Usage & Limits）と、開いているプロジェクトの **Project settings**
-  （This project、Team）があります。
+プロジェクトのページには 3 つのタブがあり、残りは **More** の中です。
 
-Autostart は **Settings > System > Launch GWT at login** で切り替えます。
+| タブ | 内容 |
+| --- | --- |
+| **PM** | このプロジェクトの PM との会話。 |
+| **Needs you** | 聞かれていること、前の答え、確かめてほしい取り込み済みの変更。**Find an earlier answer** で前の答えを探し、**Take back the answer** で質問に戻せます。 |
+| **Tasks** | 開いているタスクをテーマごとに並べ、今動いている物を示します。**All**、**Active**、**Queued**、**Not queued**、**Finished** で絞れます。 |
+| **Agent history** | 誰が何をしたか。ツール、モデル、結果も出ます。 |
+| **Specs** | プロジェクトが何をする物かと、どこまで満たしているか。 |
+| **Search** | タスク、仕様、会話、ファイルを、意味か正確な言葉で探します。 |
+| **Branches** | ローカルのブランチ、worktree、ファイルと、要らなくなった物の片付け。 |
+| **Logs** | gwt とエージェントがしたことと、エージェント同士の連絡。 |
+| **Env vars** | プロジェクトのエージェントに渡す環境変数のセット。 |
+| **Settings** | このプロジェクトだけの設定。 |
+
+タスクを選ぶと、一覧の場所に開きます。**Conversation** は話したことと、したこと、
+**Terminal** はエージェントの端末、**Issue** はタスクの本文と受け入れ基準です。ここから
+エージェントに書くこと、止めること（すぐに、または作業を保存した後で）、順番待ちに戻すことが
+できます。**Tasks** の **Terminals side by side** では、複数の端末を並べて見られます。
+
+### Project Manager への頼み方
+
+人に書くように書いてください。たとえば次のように頼めます。
+
+- 「検索を速くして」 — PM が調べ、必要なら聞き返し、タスクを作ります。
+- 「ログインの直しを先にして」 — 順番を変えます。
+- 「書き出しの作業はいったん止めて」 — タスクやテーマを止めます。何も消えず、再開できます。
+- 「毎週月曜に、終わった物を教えて」 — 決めた日の予定として覚え、その日に知らせます。
+- 「いつもテストを先に書いて」 — 続けて守る指示として覚えます。**gwt settings → PM** の
+  **Standing instructions** で、読むことも外すこともできます。
+- 「Codex を更新して」「owner/name のリポジトリを開いて」 — gwt のボタンのほとんどを、代わりに
+  押せます。消す、入れる、緩める変更は、先に **Needs you** で確かめます。
+
+サインイン、キーの入力、アカウントを選ぶことと並べ替え、あなたが止めたプロジェクトの再開は、
+自分で行います。
+
+### ツールとアカウント
+
+**Accounts** は、この端末に 1 つの一覧で、使う順に並びます。行を動かすと順番が変わります。
+アカウントは、消さずにオフにできます。行には、プランの残りと、次に戻る時刻が出ます。`—` や
+**Usage unknown** は、提供元が知らせていないことを示します。
+
+- **Add account** では、先に会社か製品を選び、次に使い方（プランでサインインするか、API キーを
+  入れるか）を選びます。API キーで使った分は、提供元が請求します。
+- **Add a local model** で、この端末やネットワークの中で動くモデルをつなぎます。
+- アカウントが上限に達すると、余裕のある次のアカウントで続けます。全部が上限の時は待ちます。
+- プロジェクトは、この端末と同じアカウントを使うか、**Settings → This project** で選んだ物だけを
+  使います。順番はいつもこの端末の順です。
+- 同じ画面の **Tools** で、ツールの導入と更新をします。gwt が自分からツールを入れることは
+  ありません。
+- macOS で GitHub Copilot を足す時は、GitHub ログイン名と Copilot Requests 権限付きの
+  fine-grained personal access token を入力します。gwt はログイン名を確かめ、トークンを macOS
+  Keychain に保存します。
+- アカウントの詳細の **Where it runs** で、この端末で動かすか Docker で動かすかと、Windows の
+  シェルを選びます。Docker の設定があるプロジェクトでは、**Settings → This project** で service も
+  選びます。
+
+Issue の新しい作業は、権限の確認なしで動きます。確認を省けないツール（OpenClaw や、省略用の
+引数を設定していないカスタムエージェント）では、その起動を拒否します。セッションの続きや、Issue の
+無い起動では、ツール自身の確認が残ります。
+
+### 設定
+
+**gwt settings** は、この端末の全部のプロジェクトに効きます。**General**（見た目、更新、言語、
+最初に開く画面）、**PM**、**Work**（**Tasks at once**、**Speed**、終わったタスクのフォルダー）、
+**Environment variables**、**Notifications & messages**、**Measurement**、**System**（ログイン時の
+起動、メニューバーのアイコン、ログ、自分のコンピューター、スマートフォンの接続）があります。
+プロジェクトのページの **Settings** は、そのプロジェクトだけに効きます。印、自動で動かすかと確認なしで
+働くか、アカウント、環境変数、**Team** です。
+
+Autostart は **gwt settings → System → Launch GWT at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
 Run registry / Linux XDG autostart を user scope に登録し、次回 OS ログイン時に
 `gwt` が tray-resident process として起動します。ブラウザは自動では開きません。
@@ -392,7 +389,7 @@ Run registry / Linux XDG autostart を user scope に登録し、次回 OS ロ�
 ```bash
 gwt                                 # トレイ常駐 + 埋込サーバー起動 (loopback)
 gwt --bind 0.0.0.0 --port 60745     # 埋込サーバーを LAN / VPN 到達可能な IP/Port に bind
-gwt open                            # 起動中の tray インスタンスの Hub URL を既定ブラウザで開く
+gwt open                            # 起動中の gwt の Home を既定ブラウザで開く
 gwt open ~/src/my-repo              # そのプロジェクトを (必要なら開いてから) /p/<hash> URL で開く
 gwt --help                          # usage を表示して終了
 gwt --version                       # バージョンを表示して終了
@@ -436,7 +433,7 @@ gwt の開発元も持ちません。
   スマートフォンで GitHub にサインインする必要はありません。2 回目からは、QR も
   PC での操作も要りません。
 
-最初は無効で、Settings > Phone connection にあります。**スマートフォンの実機では、
+最初は無効です。**gwt settings → System → Phone connection** でオンにし、**Add a phone** を押します。**スマートフォンの実機では、
 まだ確認していません**。Windows では有効にできません。`--bind` は待受アドレスを
 変更するだけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
@@ -638,7 +635,7 @@ server (X11 / Wayland) を要求します。macOS / Windows のブラウザサ�
 Lifecycle: 新しいプロジェクトの仕事は、その Project 画面を表示してから起動します。
 保存タブの復元やバックグラウンド接続だけでは起動しません。ページヘッダーの
 **Close Project** はその画面を閉じ、同じプロジェクトの画面が残っていれば仕事を継続します。
-最後の画面を閉じる場合や Hub の Close では、**Continue**・**Stop**・**Cancel** を選べます。
+最後の画面を閉じる場合や **Projects** の **Close Project** では、**Continue**・**Stop**・**Cancel** を選べます。
 Continue は、そのプロジェクトで依頼済みの仕事を再起動後も継続する選択を保存します。
 Stop は新規起動を止め、稼働中の仕事を排出し、Work・会話・履歴を保持します。
 Cancel は画面を開いたままにします。他のプロジェクトには影響しません。
@@ -982,8 +979,8 @@ Project のステータス欄にある **Restart daemon…** から内容を確�
 同じ daemon が所有する全 agent（他プロジェクトの agent を含む）が停止し、未保存の
 ターミナル作業を失う可能性があります。確認なしで daemon を強制終了することはありません。
 
-Hub の **終了待ちプロジェクト** には既知のプロジェクトの daemon 状態を表示します。
-**再確認** で更新し、**終了を再試行** で失敗した終了処理を再試行できます。対象は
+**Projects** の **Still shutting down** には、既知のプロジェクトの daemon 状態を表示します。
+**Check again** で更新し、**Retry shutdown** で失敗した終了処理を再試行できます。対象は
 認証済みで終了処理中の GUI 管理 daemon に限り、GUI が接続していないことを確認します。
 所有者の変更やプロジェクトの再オープンで観測は無効になるため、再確認してください。
 常駐 daemon、接続中のプロジェクト、所有者を確認できない daemon はこの操作で
@@ -997,50 +994,40 @@ signal で停止できます。
 
 ## Agent Workflow
 
-1. プロジェクトを開く、GitHub から clone する、または前回のプロジェクトを復元する
-2. `Logs`、`Issue`、Knowledge search surface で現在の作業、
-   関連 owner、過去の判断を把握する
-3. 新しい作業はホームで PM に相談します。設計が必要な作業は GitHub Issue に
-   `gwt-spec` ラベルを付け、SPEC を記録します。
-4. **Execute** レーンでは、登録済みの作業を実行する。`Open Workspace` が既存
-   branch 上で `Agent` を起動する、背後の `Issues` が登録済み Issue を
-   自動で拾う、または owner が既知なら Issue detail から `gwt-execute #N` で直接 Launch Agent する
-5. Execute 起動が確定すると、gwt が作業用の branch と worktree を用意します。
-6. Agent 実行中は shared Board に status、claim、next、blocked、
-   handoff、decision を残して coordination する。保存先は
-   [Board の置き場所](#board-の置き場所) を参照してください
+1. プロジェクトを開き、Home か、プロジェクトの **PM** タブで、してほしいことを PM に伝えます。
+2. PM がテーマとタスクを GitHub Issue として記録します。設計が必要な作業は、先に設計します。
+   設計のタスクが仕様、計画、決めたことを書き、実装はそこから始まります。
+3. PM が、始める順にタスクを順番待ちに入れます。空きができると、スケジューラーが Issue を
+   確保し、ブランチと worktree を用意して、背景でエージェントを始めます。
+4. エージェントは作業し、結果を確かめ、プルリクエストを出します。動いている間は、状況、判断、
+   引き継ぎ、詰まりを Board で互いに伝えます。[Board の置き場所](#board-の置き場所) を参照して
+   ください。
+5. 別のエージェントのレビューと必須の検査で、取り込むかどうかが決まります。人にしか確かめ
+   られないことは、その後 **Needs you** に並びます。
 
-主なウィンドウ:
+**Branches** で好きなブランチを選び、自分でエージェントを始めることもできます。
 
-- `Agent` — Open Workspace / Issues / Launch Agent から作成される実 coding-agent process window
-- `Issue` — semantic search、detail pane、design-required tag、Launch Agent handoff
-  を備えた cache-backed Work Item Knowledge Bridge。legacy `SPEC` window も同じ
-  Work Item view を開きます。Issues が自動起動した Agent は、
-  独立した Issues 面の右ペインに読み取り専用でミラー表示されます。入力
-  したいときは `Windowize` で同じセッションをネイティブ端末に開けます。各行には対応する Work
-  の lifecycle・注意理由・PR 状態が表示され、`Continue work` / `Resume` /
-  `Clean Up` をその場で実行できます
-- `Logs` — project diagnostics と live log surface
-- `Environment variables`（レールでは **Env vars**） — 上書きする値と継承を無効にする変数を、名前付きのセットとして管理します。**Settings → Issues → Environment variables** でセットを割り当てると、そのプロジェクトで次に起動するエージェントに適用されます。アップグレード時は登録済みプロジェクトと端末の既定に旧セットを引き継ぎます。新規登録したプロジェクトは **None** から始まります。
-- `Settings` — application と agent の設定。`System` タブで Workspace summary
-  と Board 投稿本文の出力言語を `Auto / English / 日本語` から選択できます
+画面の補足:
+
+- **Env vars** — 上書きする値と継承を無効にする変数を、名前付きのセットとして管理します。プロジェクトで使うセットは **Settings → This project → Environment variables** で選びます。そのプロジェクトで次に起動するエージェントに適用されます。アップグレード時は登録済みプロジェクトと端末の既定に旧セットを引き継ぎます。新規登録したプロジェクトは **None** から始まります。
+- **Settings** — **gwt settings → General → Output Language** で、作業の要約と
+  エージェント同士の連絡の言語を `Auto / English / 日本語` から選択できます
   (Auto は OS locale を参照し、`C` / `POSIX` や未設定時は English にフォール
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
   **Run automatically**、**Work without asking**、使うアカウント、環境変数を編集できます。
   次に進める作業は PM が決め、ツールと、枠に余裕のあるアカウントは gwt が選びます。
-  Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
-  `System > Auto-apply updates` は全プロジェクト共通で、開いて
+  `General > Auto-apply updates` は全プロジェクト共通で、開いて
   いるプロジェクトの少なくとも1つで **Work without asking** がオンのときに適用します。
   旧プロジェクトの値は一度だけ移行し、どれか1つが ON なら全体を ON にします。
-  System には保存値・有効値と、更新の保留理由も表示します。GUI で変更するか、
+  General には保存値・有効値と、更新の保留理由も表示します。GUI で変更するか、
   PM に `update.settings.set` の `auto_apply_updates` で変更を依頼できます。
   `update.settings.status` で状態を読み取れます。
   この設定は Issues の設定から除外されています。
   AI ツールの更新、gwt の更新のダウンロード、プロジェクトのクローンなど、ほかの
-  画面の変更も PM に頼めます。削除、導入、上限の変更などは、先に Decide に
-  カードが出て、`Approve` を押した後に 1 回だけ動きます。サインイン、鍵の入力、
+  画面の変更も PM に頼めます。削除、導入、上限の変更などは、先に
+  **Needs you** で確かめ、`Approve` を押した後に 1 回だけ動きます。サインイン、鍵の入力、
   PM の指名は、自分で行います。
   更新の確認は、起動している版のチャンネルに従います。RC 版
   （`vX.Y.Z-rc.N`）には次の RC と、そこから昇格した正式版が候補に出ます。
@@ -1067,19 +1054,14 @@ signal で停止できます。
 終わります。`daemon.stop_seats` operation で、まとめて止めることもできます。
 既定ではオフで、Windows ではまだ効きません。
 
-`Agent` は coding agent セッション用の実プロセスウィンドウです。Board は
-Agent が status、decision、handoff、request を書く場所で、その連絡はプロジェクトの Logs で読めます。
-Work Item Knowledge Bridge は frontend から GitHub API response を直接描画せず、
-ローカル Issue cache と semantic index を使います。
-
 エージェントの登録はありません。作業を始める時に、gwt がアカウントの順に、ツールと、枠に余裕のあるアカウントを選びます。
-**Settings → Work** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
+**gwt settings → Work** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
 続きの作業では、前のセッションのツールとアカウントを優先します。
 Docker service・shell・routing はプロジェクト固有です。
 Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
-Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & tool**（枠に余裕があるツールを gwt が選びます。プロジェクトのツールから自分で選ぶこともできます）、**Launch plan**（ツール・アカウント・ブランチ・実行場所・権限）、**Confirm** の順です。モデルは gwt が作業に合わせて選びます。再開、前回の設定での開始、既存ブランチを開く操作、**Open a shell** は最初の画面に残ります。Issue の無い起動は、従来の設定フォームのままです。
+Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & tool**（枠に余裕があるツールを gwt が選びます。プロジェクトのツールから自分で選ぶこともできます）、**Launch plan**（ツール・アカウント・ブランチ・実行場所・権限）、**Confirm** の順です。モデルは gwt が作業に合わせて選びます。再開、前回の設定での開始、既存ブランチを開く操作、**Open a terminal** は最初の画面に残ります。Issue の無い起動は、従来の設定フォームのままです。
 前の版でエージェントを登録していた端末では、登録がなくなったことを Home で 1 回だけ知らせます。登録していた名前は履歴に残り、
-動いている作業は続きます。エージェントごとに書いた働き方の文章は **Settings → Work** で読んで写せます。新しい作業には渡しません。
+動いている作業は続きます。エージェントごとに書いた働き方の文章は **gwt settings → Work** で読んで写せます。新しい作業には渡しません。
 
 Windows の Host 起動では、Launch Agent で Command Prompt、Windows PowerShell、
 PowerShell 7 を選択できます。Docker 起動では引き続きコンテナ内のシェルを使います。
@@ -1092,11 +1074,11 @@ Linux では `Ctrl+Shift+C` でも現在の選択をコピーできます。
 マウス追跡中のアプリでは `Shift+drag`（macOS は `Option+drag`）で範囲選択できます。
 ターミナルにマウスを合わせると、この修飾キーの案内も表示されます。
 
-## Issue サーフェスと Issues
+## タスクと順番待ち
 
-左ナビの **Issues** から、キャッシュ済み GitHub Issue を、何を待っているかの見出しで
-分けた 1 本の一覧で表示します。各行の実行状態と操作はそのまま利用できます。
-Issue を選んで **Add to queue**、**Move to front**、**Remove from queue** を押すと、
+プロジェクトの **Tasks** を開くと、開いているタスクが、人を待っている物を先にして、テーマごとに
+並びます。タスクは GitHub Issue です。**Queued** か **Not queued** で絞り、タスクを選んで
+**Add to queue**、**Move to front**、**Remove from queue** を押すと、
 選んだ分がまとめて 1 回のキュー操作で送信されます。キューの中の順番は、行のメニューの
 **Move up** と **Move down** で変えます。実行中と完了の Issue は実行ライフサイクルに
 従うため、手では動かせません。キューの Issue には追加元も表示されます。
@@ -1121,26 +1103,21 @@ claim 取得中・起動中・実行中の作業は既存の所有者に残し�
 別の名前の下に残ったタスクは「Tasks」の上に名前と件数で出て、「Move them to this computer」で同じ引き取りができます。
 
 前提 Issue の完了を待つには、Issue 本文に `Blocked-by: #123 #456` のような行を追加します。
-Monitor はキュー内の位置を維持し、**Blocked by dependency** と未解決の Issue 番号を
-表示して、次の実行可能な Issue を起動します。
+スケジューラーは順番の位置を保ち、待っている Issue の番号を示して、次に始められる
+Issue を始めます。
 前提 Issue の close または作業の完了を確認すると待機を解除します。
 前提の情報が無い場合や判定できない場合は依存待機を適用せず、循環は警告を表示して
 循環する辺だけを無効にします。マーカーを削除した場合も次の scan で待機を解除します。
 
-**Running** の見出しには、この端末でエージェントプロセスの生存を確認した Issue を表示します。
-同じ Issue にエージェントが 2 人いても行は 1 つです。動いているエージェントの数は下の帯に出ます。
-過去の活動は **Recorded work**、別の担当者の claim は **Claimed elsewhere** と表示し、
-いずれもローカルで動くエージェントには数えません。
+**Running** の見出しには、この端末でエージェントが動いているタスクを表示します。
+同じタスクにエージェントが 2 人いても行は 1 つです。動いているエージェントの数は下の帯に出ます。
 
-検索と Kanban / Split の切り替えは同じ行に並びます。その上の行には、**Run automatically**、
-**Issues settings**、順番の課題を割り当てているか、最後の走査の時刻、容量通知へのリンクを置きます。
-状態、順番の件数、エージェントの枠は下の帯に、新しい作業が止まっている理由は Monitor に出ます。
-スイッチの On / Off はサーバーで確定した状態を示します。今の障害がある時だけ **Issues details** が出て、
-通知センターの詳細を開きます。**Issues settings** から **Settings → Project → This project** を開き、
-**How work runs** で、**Run automatically** と **Work without asking** を設定します。次に進める作業は PM が決めます。
-Issues と Settings は独立した面で、行き来しても Issue の検索・選択と設定の編集中入力を保持します。
-Auto-apply updates は **System** で設定します。
-Project settings では、同時に進める数を変えません。端末に 1 つの数で、**Settings → Work** にあります。
+一覧の上に **Run automatically** があり、次に始まる物か、何も始まらない理由を 1 行で示します。
+**Other views** から、端末を並べて見られます。一覧の下の **One-off tasks** と **Open terminals** には、
+Issue の無い作業が並びます。今の障害は **Notifications** にも出ます。
+**Settings → This project** の **How work runs** で、**Run automatically** と **Work without asking** を設定します。次に進める作業は PM が決めます。
+Auto-apply updates は **gwt settings → General** で設定します。
+Project settings では、同時に進める数を変えません。端末に 1 つの数で、**gwt settings → Work** にあります。
 新規起動には引き続き機械の安全上限を適用し、数を変えても実行中のエージェントを停止しません。
 キューに入れるのは PM か人の操作だけです。
 空のキューから新しい作業は起動せず、実行中の作業は継続します。
@@ -1152,13 +1129,11 @@ Project settings では、同時に進める数を変えません。端末に 1 
 **Raise one tier** は、その Issue の次回起動の最低段だけを一段上げます。実行中のエージェントの設定は変わりません。
 変更はサーバーで受理された後に反映され、最上段では上げられない理由を表示します。
 次回段の候補は起動時の検証で変わることがあります。
-**Open window** でエージェントをネイティブ端末に開けます。**‹ Tasks** または Escape で、一覧の元の位置に戻ります。
-従来の `issue_monitor` preset も同じ Issue サーフェスを開きます。
+**‹ Tasks** または Escape で、一覧の元の位置に戻ります。
 
 同時に進めるタスクの数は、この端末に 1 つで、全プロジェクトで共通です。既定の **Auto** は CPU、空きメモリとディスク、
 GUI の CPU 使用量、他プロジェクトの稼働中エージェントを反映します。稼働中のエージェントが
-ない登録済みプロジェクトは配分を消費しません。**Machine budget** には制約になった資源を
-表示し、Monitor の実装・レビュー上限と PM を含む総数を区別します。計測が未完了または
+ない登録済みプロジェクトは配分を消費しません。計測が未完了または
 期限切れの間、Auto は直前の有効上限または保存済み上限（新規設定では 1）を保持します。
 `target` が存在しない場合や計測中の場合も、それを理由に新規起動を止めません。
 完全な実測により上限が 0 になることはあります。容量を下げた資源や稼働中エージェントの
@@ -1180,13 +1155,11 @@ PM 窓の会計は別に表示します。
 
 ラベルは Issue の説明で、どの Issue を始めるかは決めません。前の版で保存したラベルの一覧は
 設定ファイルに残りますが、使いません。その一覧が止めていた Issue は、更新後の最初の scan で
-キューから外れるので、急に始まることはありません。Kanban カードは色付きラベルを最大3件と、
-残りの件数を `+N` で表示します。チップや件数にカーソルを合わせると、ラベルの正式名を確認できます。
+キューから外れるので、急に始まることはありません。
 
-open な GitHub Issue は、PM か人が追加するまで Backlog に留まります。キューへの所属は Monitor の実行候補になる条件であり、
-準備状態・claim・同時実行数のチェックは引き続き適用されます。行の `Launch now` は
-起動フローを開き、起動時に `work/issue-N` のブランチ/worktree を作成して
-`gwt-execute #N` でエージェントを開始します。起動失敗は Issue 行に残ります。
+open な GitHub Issue は、PM か人が追加するまで **Not queued** に留まります。キューへの所属は実行候補になる条件であり、
+準備状態・claim・同時実行数のチェックは引き続き適用されます。早く始めたい時は、
+順番の先頭に移してください。`work/issue-N` のブランチと worktree は、エージェントが始まる時に作ります。起動失敗は Issue 行に残ります。
 live な claim/window の識別情報が失われた場合も、operator は `scheduler.stop` に
 `params.number` と `params.reason` を渡して失敗した launch を停止できます。
 保存済みの失敗 window は同じ Issue の所有である場合だけ使用し、永続的な停止状態と
@@ -1656,24 +1629,20 @@ actor になるため、旧 operation の再実行は競合になります。現
 返します。receipt の参照は記録済みの結果の観測であり、新たな永続書込の成功確認では
 ありません。
 
-Home で **Tasks** を開き、**Project** で対象を選びます。各 Task のチェックボックスは
-完了状態の表示専用です。常設方針は **Standing instructions** にチェックボックスなしで
-表示され、Task を完了しても引き続き有効です。
+Home で **Themes** を開き、**Project** で対象を選ぶと、頼んだことと、どこまで進んだかが
+分かります。**Standing instructions** は別に表示され、テーマを完了しても引き続き有効です。
 
-変更する際は **View task details** を押し、**Reason** に理由を入力します。
+変更する際は **View theme details** を押し、**Reason** に理由を入力します。
 
-- 編集用のデータがすべて揃っている場合は、タイトル・目的・完了条件を修正し、
+- 編集用のデータがすべて揃っている場合は、題・目的・完了条件を修正し、
   **Save correction** で保存できます。
 - 完了にするには **Evidence** に根拠を入力し、**Mark complete** を押します。
   PM の再評価が必要な場合は、再評価が済んでから **Reload details** で詳細を読み直します。
-- **Reopen task** で完了した Task を再開すると、PM の再評価待ちに戻ります。
-  PM は現在の完了条件を確認し、次の行動を記録します。
-  再び完了にするには、この Task の過去のどの評価世代でも使っていない、
-  新しい確認結果への参照を少なくとも 1 件含めてください。
-  以前の参照の前後に空白を足しても同じ参照として扱います。
-  `stale_review` が表示されたら詳細を読み直し、現在の完了条件を確認してください。
-  結果を確認できるまでは未完了のままにします。
-- **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
+- **Reopen theme** で完了したテーマを再開すると、PM の再評価待ちに戻ります。
+  PM は現在の完了条件を確認し、次の行動を記録します。再び完了にするには、前の評価で
+  使っていない新しい確認結果への参照を 1 件以上含めてください。`stale_review` が
+  表示されたら詳細を読み直し、現在の完了条件を確認してください。
+- **Cancel theme** で追跡を取り消しても、エージェントは停止せず、Issue や PR も変わりません。
 
 PM へ書いたことは、PM が何もしなくても受付待ちに入ります。gwt は PM が答える前に原文を
 控え、ターンの終わり、次の発言、PM の起動の時に、ツールが記録した会話から同じ発言を
@@ -1693,7 +1662,7 @@ source・actor はサーバーが確定します。読めるのは限られた�
 
 Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
 リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
-**Settings > System > My computers** に同じアドレスを入れます。アドレスは、答えることを
+**gwt settings > System > My computers** に同じアドレスを入れます。アドレスは、答えることを
 確かめてから保存します。ほかのマシン、最後の失敗の理由もここに出て、共有を止めることも
 できます。送ったものはリポジトリに残ります。`~/.gwt/config.toml` では次の設定です。
 
@@ -2004,7 +1973,7 @@ PM 自身は実装エージェントを起動しません。対象 Issue をキ�
 担うため、多重起動の防止機構はそのまま維持されます。
 
 - プロジェクトを開くと自動起動します。プロジェクト単位で opt-out できます。
-- **Settings → PM** では、PM が今していることと、待っている時はその理由が分かります。
+- **gwt settings → PM** では、PM が今していることと、待っている時はその理由が分かります。
   端末を開く、起動し直す、新しい会話で始める操作と、作業を見回る間隔、プロジェクトを
   開いた時に始めるかどうかも、ここにあります。JSON operations `pm.pause` / `pm.resume`
   で自律ループを一時停止・再開でき、その間も PM との会話は続けられます。`pm.status` は
@@ -2444,16 +2413,11 @@ Slack や Teams に投稿した内容は、それぞれのサービスで読め�
 ## PM のプロジェクト設定
 
 ホームで端末の Project Manager に相談できます。未回答の判断には、ホームの会話に
-ある選択肢か、共通ヘッダーの PM ボタンで開く **Decisions** から回答できます。
+ある選択肢か、プロジェクトの **Needs you** から回答できます。
 どちらから回答しても同じ判断が解決済みになります。PM 自身の質問も同じ判断として
-出ます。PM の端末の中だけに出る選択画面は、gwt が開く前に断ります。プロジェクトの PM の報告は
-**Board** で確認できます。PM のセッション出力は、課題詳細やプロジェクトの
-エージェント画面からターミナルで開けます。
-
-ホームの **Tasks** から開いているプロジェクトを選び、保存済みの依頼タスクを確認できます。
-詳細では原文と完了条件を確認でき、編集に必要な全データがある場合は修正もできます。
-完了には理由と新しい根拠が必要です。継続中の指示はタスクと分けて表示します。
-取消や再オープンは追跡状態の変更であり、エージェントの停止や Issue の変更は行いません。
+出ます。PM の端末の中だけに出る選択画面は、gwt が開く前に断ります。プロジェクトの PM の報告は、
+**Logs** の **Messages between agents** で読めます。PM の画面は、**gwt settings → PM** の
+**Open PM terminal** で開けます。
 
 登録済み PM の Q&A 以外の更新は、`pm.report.post` の version 付き `submission` に
 `request_id`、project 内の event / episode identity、期待 revision、型付き状態、`summary`、
@@ -2494,20 +2458,18 @@ project 固有の規約を明示的に渡すには、
 
 ## サーフェス操作
 
-- プロジェクトのページでは、レールから **Themes**、**Issues**、**Agent history**、**Settings** を選びます。ヘッダーの **PM**、**Projects**、**Environments**、**Menu ▾ → Settings** はどのページでも同じです（[画面構成](#画面構成) を参照）。
-- **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。作業の単位を Issue として登録すると、PM はそのままテーマの配下に付けます。テーマの無い Issue を後から付けることや、別のテーマに付けた Issue の移動は、PM に伝えてください。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
-- **Logs**・**Index**・**Env vars** はサイドバーの各項目から直接開けます。高さが足りないときはサイドバーを縦にスクロールします。個別エージェントの停止・再起動は既存の操作から実行できます。
-- フッターに担当の Project Manager の名前が表示されます。ヘッダーの **PM** から判断待ちを、**Settings → PM** から PM の設定と端末を開けます。
-- エージェント端末の一覧は、レールの **Monitor** で開きます。**Side by side** で端末を並べて見られます。端末上で稼働する Agent を1人1行で表示し、直近の出力を載せます。出すのは最後の3行で、続きは端末を開いて読みます。出力は選択・スクロールでき、端末を開きません。セッションから Work を特定できる行では、**Board** で引き継ぎ前の投稿と General を含む履歴を開けます。**Load earlier entries** で過去の投稿を、**All** でプロジェクト全体を表示します。行の背景のクリック・Enter・Space で同じネイティブ端末を開き、**Back to Works** で一覧へ戻ります。矢印で前後の Agent へ移り、Esc などのキーは端末へ渡します。
-- プロジェクトのレールの **Agent history** で、そのプロジェクトの履歴や担当予定を確認できます。エージェントの登録はありません。前に登録していた端末では、そのことを Home で 1 回だけ知らせます。
+- 左の案内とプロジェクトのタブは [画面構成](#画面構成) を参照してください。`⌘B` で左の案内を隠せます。
+- **Tasks** は、開いているタスクをテーマごとに並べます。テーマは、sub-issue を持つ GitHub Issue か、会話から PM が記録した物です。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。作業の単位を Issue として登録すると、PM はそのままテーマの配下に付けます。テーマの無い Issue を後から付けることや、別のテーマに付けた Issue の移動は、PM に伝えてください。
+- **View theme** でテーマを開くと、目的、終わりの条件、タスクが出ます。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。テーマを止めると、待っているタスクは順番待ちから外れ、動いているタスクは区切りのよい所で止まります。何も消えず、再開できます。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
+- エージェントの端末で作業するには、タスクを開いて **Terminal** を選ぶか、**Tasks → Other views → Terminals side by side** で並べます。Esc などのキーは端末へ渡します。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じエージェントで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
-- **Settings → Work** には **Tasks at once**（この端末で同時に進める数。全プロジェクトで共有します）と、端末が忙しい間は少なくするかどうかがあります。Project Manager と全部の作業に共通の **speed**（Normal / Fast / Fastest）もここにあり、Claude Code と Codex で効きます。プランとは別に料金がかかる速さは、そこで許可した後だけ使います。
-- 要求したモデルの代わりに別のモデルが動いたときは、**Works** と **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。
-- サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。プロジェクト名と GitHub のリポジトリも示します。リポジトリを読み取れないときは、プロジェクト名だけを示します。フォルダーのリモートを変える前など、別のリポジトリで記録されたセッションの課題には **another repository** と付き、このプロジェクトの同じ番号の課題は開きません。**Past** タブも同じです。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Execution environment** は、このプロジェクトが今そのツールに使う実行環境です。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。
+- **gwt settings → Work** には **Tasks at once**（この端末で同時に進める数。全プロジェクトで共有します）と、端末が忙しい間は少なくするかどうかがあります。Project Manager と全部の作業に共通の **speed**（Normal / Fast / Ultra Fast）もここにあり、Claude Code と Codex で効きます。プランとは別に料金がかかる速さは、そこで許可した後だけ使います。
+- 要求したモデルの代わりに別のモデルが動いたときは、タスクと **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。
+- **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・アカウント・モデル・推論・結果とともに並びます。プロジェクト名と GitHub のリポジトリも示します。リポジトリを読み取れないときは、プロジェクト名だけを示します。フォルダーのリモートを変える前など、別のリポジトリで記録されたセッションの課題には **another repository** と付き、このプロジェクトの同じ番号の課題は開きません。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。
 - 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`scheduler.profiles.set` でその ID を指定できます。
-- **Monitor** の **Open a shell** で Shell を開けます。動いている Shell があれば、その画面に戻ります。Shell はメンバー人数や稼働 Agent 数へ含めません。
+- **Tasks** の **Open a terminal** で、自分の端末を開けます。エージェントの数には含めません。
 
-プロジェクトのブラウザタブのタイトル、ステータスバー、エージェント端末の一覧、Agents の **Running** は、
+プロジェクトのブラウザタブのタイトルとステータスバーの **Running** は、
 同じプロジェクトの Agent ウィンドウ状態から集計します。PM の Agent ウィンドウも対象です。
 シェルは集計対象外です。
 
@@ -2518,34 +2480,10 @@ project 固有の規約を明示的に渡すには、
 | Error | Block と Error |
 | Idle | Idle |
 
-**Team** は設定済み PM を含む有効な登録メンバー数です。**Busy** は稼働中の実装メンバーを数え、同時実行数から PM ロール保持者を除きます。メンバー ID・有効人数・確定した担当予定の再割当は、
-アプリの再起動後も保持します。
+`scheduler.status` は、使っている検証の枠と上限を `verification_capacity` で、人を待っている
+Issue の数を `needs_human_count` で返します。取得できない件数は `null` です。
 
-エージェント端末の一覧には Session に帰属する入力・キャッシュ・出力、直近30分の活動グラフ、
-ブランチと検証の状態を表示します。取得できない値は **—** とし、コンテキスト残量は
-provider の直接報告がある場合だけ表示します。Today はこのプロジェクトの実測会話を集計し、
-アカウント全体の使用量を転用しません。個別 PR 情報は表示しません。
-**Fleet tokens/min** は完了した UTC 5 分間の平均です。現在観測できるプロジェクトの
-稼働 Session を対象に、同じ開始時刻の 1 分バケットを足し合わせて 5 で割ります。
-各 Session の集計途中の 1 分を除き、直近 25 点の移動平均を描画します。
-対象 Session の利用量が未取得・取得不能の場合や、バケットが欠落・未計測
-（`null`）の場合は、該当する点を空白にします。最新点が空白なら **—**、
-5 分間すべてを計測しトークン使用量がゼロなら **0** と表示します。
-Today と Fleet には未取得・部分取得・取得エラー・実測済みの説明を表示します。
-不明な合計は **—**、実測ゼロは **0** として区別します。Landed PRs は、ホストの
-ローカル日付に実装先ブランチへマージされた PR 数を、新しく完全な観測がある場合に
-表示し、それ以外は **—** とします。Cost はデータソースが接続されるまで表示しません。
-
-ホスト全体の検証の枠は、使っている数と上限を Monitor に表示します。
-`scheduler.status` では同じ観測値を `verification_capacity` から取得できます。
-観測できない場合は、ゼロとは表示せず、出しません。
-
-Issues のステータスバーは Monitor の `needs_human_count` から **Needs human** を表示します。
-判断が必要な Issue と障害急増の対象 Issue を重複なく数えます。観測結果が空なら **0** を
-表示します。件数を取得できない場合は `null` となり、ステータスバーの件数表示を省きます。
-
-保存した Session は現在の各面へ復元します。旧端末タブ・grid・Columns 指定は再読み込みや
-再起動後も復活せず、名簿の Team/Past タブは維持します。
+保存した Session は再起動後も戻ります。旧端末タブ・grid・Columns 指定は復活しません。
 
 ## Agent の巡回
 
@@ -2553,41 +2491,22 @@ Issues のステータスバーは Monitor の `needs_human_count` から **Need
 状態順に選択します。PM と補助 Shell はスキップします。
 選択したネイティブ端末へ入力でき、一覧へ戻っても Session は動作を続けます。
 名前は1行に固定し、長い作業内容は横スクロールやホバーで全文を読めます。
-Issue の設定と Agents の Project Manager 欄は、ホバーとキーボードフォーカスで説明を表示します。登録メンバーの手動 Monitor 起動は最新のグローバルな実装既定値を使い、自動起動は選択された tier を使います。通常の手動 Work は起動フォームとツールごとの前回設定を使い、新しい PM は対象プロジェクトの保存済み PM プロファイルを使います。未指定値は各経路の既定値に従い、保存しても実行中・復元済み Session は変わりません。
+設定の画面は、ホバーとキーボードフォーカスで説明を表示します。登録メンバーの手動 Monitor 起動は最新のグローバルな実装既定値を使い、自動起動は選択された tier を使います。通常の手動 Work は起動フォームとツールごとの前回設定を使い、新しい PM は対象プロジェクトの保存済み PM プロファイルを使います。未指定値は各経路の既定値に従い、保存しても実行中・復元済み Session は変わりません。
 
 ## Operator デザイン言語 (SPEC-2356)
 
-Operator Design System 採用後、gwt は editorial-industrial 系タイポグラフィ
-(本文 `Mona Sans` / ディスプレイ `Hubot Sans Condensed` / 等幅 `JetBrains Mono`)
-を中核とした単一の mission-control サーフェスとして再設計されました。
-既定の type scale は開発時の可読性を優先し、terminal text、ID、path、
-counter、密度の高い作業サーフェスを長時間でも読み取りやすくします。
-一方で display typography は見出しと chrome label に限定して Operator らしさを
-保ちます。Project Bar / Command Rail / Status Strip /
-Hotkey Overlay / Drawer モーダル / サーフェスパネル の全クロームが
-共通トークンを参照し、 2 つの旗艦テーマで提供されます:
+見た目は暗い物と明るい物の 2 つです。色は OS の設定に従います。左の案内の下か、
+**gwt settings → General → Theme** で **Auto**、**Dark**、**Light** を選べます。選んだ物は
+ブラウザに残ります。端末はいつも暗い色です。
 
-- **Dark Operator** (Mission Control / carbon + neon) — 既定、 長時間作業向け
-- **Light Operator** (Drafting Table / bone + ink) — 明るい環境向け
+`prefers-reduced-motion: reduce` を有効にすると、動く印は止まります。`forced-colors: active`
+（Windows High Contrast / macOS Increase Contrast）では、システムの色を使います。全部の画面が
+同じデザイントークンを使い、決まりは仕様と frontend UI contract test にあります。
 
-OS の `prefers-color-scheme` に追従しつつ、 Project Bar の **Theme** control で
-`auto` / `dark` / `light` を選べます。 選択はブラウザストレージに
-永続化され、 再起動後も維持されます。 xterm の端末本文は可読性のため
-Dark Operator palette に固定し、開発向けに大きめの font metrics を使います。
-端末 window の chrome は overall theme に追従します。
-Workspace Overview と Release Notes のような Quiet Work UI サーフェスでは、
-status-board レイアウト、個別 fixed overlay、本文への display font 適用を避けます。
-Workspace Overview は List + Detail の作業サーフェス、Release Notes は画面の下の
-版の表示から開く `gwt updates` 画面（使っている版、更新の状態、版ごとの変更点）の
-一部です。このルールは SPEC-2356 と frontend UI contract
-test で検証されます。
 左の案内の **Report a gwt bug** では、gwt の不具合を自分で報告できます。`akiojin/gwt` に
 載る題名と本文を、伏せ字にした後の形でそのまま見せ、**Send this report** を押すまで
 何も送りません（**Work without asking** がオンでも同じです）。**History** には、自分・担当・自動の
 報告が並びます。届いたか分からない報告は、送り直す前に GitHub で確かめられます。
-`prefers-reduced-motion: reduce` を有効にすると Living Telemetry
-の pulse rim・Status Strip の ticking が静止表現に縮退します。
-`forced-colors: active` (Windows High Contrast / macOS Increase Contrast) では system colors にフォールバックします。
 
 ### ホットキー
 
@@ -2605,11 +2524,9 @@ test で検証されます。
 | `Esc` | 開いている窓やメニューを閉じる |
 
 Windows と Linux では `⌘` の代わりに `Ctrl` を使います。端末の中では、`Ctrl` の組み合わせは端末に
-届きます。よくある疑問の答えは **Settings → General → How to use gwt** で読めます。
+届きます。よくある疑問の答えは **gwt settings → General → How to use gwt** で読めます。
 
-プロジェクトのレールには **Themes**、**Issues**、**Agent history**、**Settings**、
-**Logs**、**Index**、**Env vars** が並びます。選択した画面は固定ペインに表示します。Status Strip は
-コンテンツ領域の下に表示します。その他の操作はレールまたはホットキーから使えます。
+画面そのものは [画面構成](#画面構成) を参照してください。
 
 ### アクセシビリティ
 
@@ -2625,7 +2542,8 @@ text/surface 組合せでテストレイヤーに pin されています。
 
 ## SPEC と runtime クイックリファレンス
 
-- SPEC の正本: `gwt-spec` ラベル付き GitHub Issue
+- SPEC の正本: プロジェクトに `specs/` があればそのファイル、無ければ `gwt-spec` ラベル付き
+  GitHub Issue
 - Issue-backed Work Item は `gwt-execute #N` で実行します。design-required な Issue
   は implementation 前に `plan` と `tasks` が必要です。
 - ローカルキャッシュ:
@@ -3243,8 +3161,8 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 ## SPEC
 
-詳細仕様は `gwt-spec` ラベル付き GitHub Issue にあります。ローカルキャッシュ経由で
-JSON operation `issue.spec.read` を使って確認できます。
+gwt 自身の仕様は [`specs/`](specs/README.md) の Markdown ファイルです。仕様を `gwt-spec` ラベル付きの
+GitHub Issue に置くプロジェクトでは、JSON operation `issue.spec.read` でローカルキャッシュから読めます。
 
 ## ライセンス
 
