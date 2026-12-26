@@ -14,13 +14,14 @@ const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
 // The states an issue stays in until someone puts it back into the queue.
 const FAILED = new Set(["launch_failed", "agent_failed"]);
 
+const text = value => typeof value === "string" ? value.trim() : "";
+export const toolName = id => TOOLS[id] ?? text(id);
 // Agents are told apart by the tool they run on, and a reviewer says so.
-const toolOf = (id, review, toolName) => {
-  const tool = toolName?.(id) || (TOOLS[id] ?? text(id));
+const toolOf = (id, review, nameOf) => {
+  const tool = nameOf?.(id) || toolName(id);
   return { tool: tool || "This tool", name: `${tool || "Agent"}${review ? " · Review" : ""}` };
 };
 
-const text = value => typeof value === "string" ? value.trim() : "";
 const starting = value => value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
@@ -60,8 +61,10 @@ function activeOf(minutes) {
 // Its newest check: how it stands in a few words, and why it keeps the work
 // open. The wait is told by its start, so nothing has to count along.
 const TURNS = { worktree_claim: "another check runs in the same folder", cargo_target: "another check or a clean-up uses the same build folder",
-  host_admission: "every check slot of this computer is taken" };
+  host_admission: "every check slot of this computer is taken", disk_space: "this computer has too little free disk space for it" };
 const CHECKED = { running: "Running", passed: "Passed", failed: "Failed", interrupted: "Interrupted", outdated: "Out of date" };
+// The agent looks busy or still, and only this says that it waits.
+const WAITS_FOR_CHECK = new Set(["waiting", "deferred"]);
 const howLong = seconds => seconds % 60 || seconds < 60 ? `${seconds} seconds` : seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
 function checkOf(check) {
   if (!check) return { fact: "", open: "" };
@@ -90,7 +93,7 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, 
     ["Model", model], ["Tool and account", measured.environment ?? record?.environment],
     ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
     ["Branch", at], ["Verification", check || measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
-    ["Tokens", tokens], ["Last action", measured.last_action], ["Started", clockTime(measured.started_at ?? startedAt)],
+    ["Tokens", tokens], ["Last action", lastActionOf(measured.last_action)], ["Started", clockTime(measured.started_at ?? startedAt)],
     ["Session", sessionId]].filter(([, value]) => value);
 }
 
@@ -119,6 +122,11 @@ export function howItRuns(work, { open = false, agents = [], toolName, formatTim
 // Verification and hook states that need nobody's attention.
 const QUIET_CHECKS = new Set(["", "fresh", "fresh_with_quarantine", "missing_record", "running", "not_evaluated"]);
 const QUIET_HOOKS = new Set(["", "ready", "self_healed", "waiting_for_first_hook_event"]);
+// gwt sends what the agent posted last and when, as "status · <time>".
+function lastActionOf(value) {
+  const [, kind, at] = /^(.*) · (\d{4}-\d\d-\d\dT\S+)$/.exec(text(value)) ?? [];
+  return at ? `${starting(kind)} at ${clockTime(at)}` : value;
+}
 const plain = value => starting(String(value || "").replaceAll("_", " ").trim());
 
 // What an agent's record still lacks: why its work is not finished.
@@ -129,10 +137,16 @@ function workOf(sessionId, works) {
   return { row, child: row?.works?.find(owns) };
 }
 // How far the agent says it is, and what it does next. The words gwt fills in
-// before the agent has said anything are not among them.
-const FILLED_IN = /^(?:- )?(?:.+ is running|\d+ active agents|Check Board for latest updates)$/;
+// itself, when an agent starts and stops, are not among them. gwt collects what
+// was said as a list, and its last line is the newest.
+const FILLED_IN = /^(?:.+ is running|\d+ active agents|Check Board for latest updates|\.\.\. \d+ earlier updates omitted|.+ started (?:work|review) on .+|.+ is ready for the next instruction on .+)$/;
+function said(value) {
+  const lines = String(value ?? "").split("\n").map(text).filter(Boolean);
+  if (!lines.every(line => line.startsWith("- "))) return FILLED_IN.test(text(value)) ? "" : text(value);
+  return lines.map(line => line.slice(2)).filter(line => !FILLED_IN.test(line)).at(-1) ?? "";
+}
 function progressOf(sessionId, works) {
-  const { row } = workOf(sessionId, works), said = value => FILLED_IN.test(text(value)) ? "" : text(value);
+  const { row } = workOf(sessionId, works);
   return [["Now", said(row?.progress_summary)], ["Next", said(row?.next_action)]].filter(([, value]) => value);
 }
 // What it said it waits for. An agent that works again waits for nothing.
@@ -162,7 +176,7 @@ function openOf(sessionId, works, automatic, check) {
     ["Work record", broken && [plain(diagnosis.binding_state), plain(diagnosis.binding_cause)].filter(Boolean).join(": ")],
     ["Merge waits for", automatic?.gate], ["Review", automatic?.review],
     ["Repair", diagnosis.repair?.outcome && plain(diagnosis.repair.outcome)],
-    ["Still open", (diagnosis.open_obligations || []).map(plain).join(", ")],
+    ["Still open", (diagnosis.open_obligations || []).map(name => name === "pr" ? "Pull request" : plain(name)).join(", ")],
     ["Hooks", !QUIET_HOOKS.has(String(hooks?.status || "")) && [plain(hooks.status), ...(hooks.issues || [])].filter(Boolean).join(": ")],
     ["What fixes it", diagnosis.blocked_reason || diagnosis.missing_verification || broken
       ? [...new Set((diagnosis.available_recoveries || []).map(name => RECOVERIES[name]).filter(Boolean))].join(". ") : ""],
@@ -239,7 +253,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
-      open: openOf(sessionId, works, review ? null : automatic, check.open), progress: progressOf(sessionId, works),
+      open: openOf(sessionId, works, review ? null : automatic, check.open), progress: [...WAITS_FOR_CHECK.has(agent?.verification?.state) ? [["Checks", check.open]] : [], ...progressOf(sessionId, works)],
     } }];
   });
   let sessions = open.map(item => item.session).filter(Boolean);

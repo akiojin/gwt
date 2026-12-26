@@ -256,7 +256,7 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
       || "The issue has no acceptance criteria or plan yet. It starts once they are written." };
   }
   if (counts?.maxActive > 0 && counts.active >= counts.maxActive) {
-    return project(`All ${counts.maxActive} places are in use. The next issue starts when one of them finishes.`);
+    return { ...project(`${counts.maxActive === 1 ? "The one place is" : `All ${counts.maxActive} places are`} in use. The next task starts when ${counts.maxActive === 1 ? "its task" : "one of them"} finishes.`), code: "slots_full" };
   }
   return null;
 }
@@ -977,10 +977,11 @@ export function createKnowledgeKanbanSurface({
           ]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
       }
       let issueWorkAssociationKey = workAssociationKey(getActiveWorkProjection?.());
-      function schedulerCounts(status = {}) {
+      function schedulerCounts(status = {}, inboxByIssue = {}) {
         const count = value => Number.isInteger(value) && value >= 0 ? value : 0;
         // The queue of this computer counts too; a task that started is not in line.
-        const line = (status.terminal_queue || []).filter(entry => entry.number !== status.active_issue_number).length;
+        const line = (status.terminal_queue || []).filter(entry => entry.number !== status.active_issue_number
+          && !["launching", "launched"].includes(inboxByIssue[entry.number]?.state)).length;
         return { queue: Math.max(count(status.queue_len), line), active: count(status.active_count),
           maxActive: count(status.max_active_agents ?? 1) };
       }
@@ -1265,7 +1266,7 @@ export function createKnowledgeKanbanSurface({
             update_drain: nextStatus?.update_drain ?? null,
             autonomous_issues: Array.isArray(nextStatus?.autonomous_issues) ? nextStatus.autonomous_issues : [],
           };
-          return withMonitorAttention({ ...model, status, statusObserved: true, counts: schedulerCounts(status) });
+          return withMonitorAttention({ ...model, status, statusObserved: true, counts: schedulerCounts(status, model.inboxByIssue) });
         });
       }
 
@@ -1281,7 +1282,7 @@ export function createKnowledgeKanbanSurface({
           .map(item => [item.issue.number, {
             reason: String(item.error_message || "").trim() || "Human decision required",
           }]));
-        schedulerModel.update(model => withMonitorAttention({ ...model, inboxByIssue, inboxObserved: true,
+        schedulerModel.update(model => withMonitorAttention({ ...model, inboxByIssue, inboxObserved: true, counts: schedulerCounts(model.status, inboxByIssue),
           humanAttention: { ...model.humanAttention, byIssue } }));
       }
 
@@ -3417,7 +3418,9 @@ export function createKnowledgeKanbanSurface({
       function issueRunView(queued, running) {
         const { status, statusObserved, counts } = schedulerModel.read();
         const { autonomy, pmKind } = projectAutonomy();
-        const held = autonomy?.monitor_enabled ? queuedIssueWaitReason(null)?.text || "" : "";
+        const wait = autonomy?.monitor_enabled ? queuedIssueWaitReason(null) : null;
+        // Full places hold nothing while no task waits for one.
+        const held = wait && (queued > 0 || wait.code !== "slots_full") ? wait.text : "";
         const capacity = schedulerCapacityNotice();
         const diagnostics = schedulerDiagnosticsKey(effectiveSchedulerState(status, normalizedSchedulerQuotaHold(status)));
         const { completedToday } = issueThemes();
@@ -3455,7 +3458,8 @@ export function createKnowledgeKanbanSurface({
           ready: !state.loading && !state.error, searchGap: state.semanticGap });
         return { ...list, loose, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
-          run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
+          // A task keeps its place in line while its agent works; it no longer waits.
+          run: issueRunView(queue.filter(number => !tasks.some(task => task.number === number && task.group === "active")).length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
           held: state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
             ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null,
@@ -3473,7 +3477,8 @@ export function createKnowledgeKanbanSurface({
         const change = apply => (...values) => { apply(...values); issueWindowViewModel.update(() => ({ windowId })); };
         const openNotice = (key, report) => { if (key && !openSurfaceNotice(key)) { report(); openSurfaceNotice(key); } };
         return {
-          open: number => openTask(number) || requestKnowledgeDetail(windowId, state.kind, number),
+          open: number => openTask(number, { title: filteredIssueEntries(state).find(entry => entry.number === number)?.title })
+            || requestKnowledgeDetail(windowId, state.kind, number),
           openTheme, openShell, openReports, openWindow, openLoneAgent,
           closeWindow: id => send({ kind: "close_window", id }),
           startByHand,

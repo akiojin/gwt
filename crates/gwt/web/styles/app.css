@@ -6918,6 +6918,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   min-height: 0;
   margin: 0 auto;
 }
+/* The body of a project page is no flex column. Without a height the talk
+   grew past the screen and took the message box with it. */
+.split-pane__body .gwt-home { height: 100%; }
 
 .gwt-home__head {
   display: flex;
@@ -7374,6 +7377,18 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   color: var(--color-text);
   font: inherit;
   resize: vertical;
+}
+
+/* On a phone the text has a row of its own, and the buttons share the next. */
+@media (max-width: 600px) {
+  .gwt-home__draft {
+    flex-basis: 100%;
+    order: -1;
+  }
+
+  .gwt-home__compose-row [data-home-send] {
+    margin-inline-start: auto;
+  }
 }
 
 .gwt-home__project {

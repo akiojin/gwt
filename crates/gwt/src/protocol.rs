@@ -3226,6 +3226,8 @@ pub enum AgentVerificationWaitReason {
     CargoTarget,
     /// Every check slot of this computer is taken.
     HostAdmission,
+    /// The disk has no room for what the check builds.
+    DiskSpace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3953,6 +3955,12 @@ pub enum BackendEvent {
     },
     OrphanDaemonResult {
         message: String,
+    },
+    /// Why the project did not start, for the person who pressed Start.
+    ProjectStartRefused {
+        message: String,
+        /// An account has to be added first.
+        needs_account: bool,
     },
     HubState {
         hub: HubStateView,
@@ -5710,6 +5718,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
+        "project_start_refused",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "hub_state",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -6389,6 +6402,7 @@ impl BackendEvent {
             BackendEvent::NativeNotificationPermission { .. } => "native_notification_permission",
             BackendEvent::NotificationSettings { .. } => "notification_settings",
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
+            BackendEvent::ProjectStartRefused { .. } => "project_start_refused",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
             BackendEvent::NoticeList { .. } => "notice_list",

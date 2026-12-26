@@ -76,7 +76,7 @@ const COPY = {
     lead: "Setup is complete. The Project Manager starts when a project opens, and you talk to it on Home.",
     tools: count => `${count} tool${count === 1 ? "" : "s"} registered.`,
     pm: name => `${name} serves as Project Manager.`,
-    project: "Open one any time from Projects in the header.",
+    project: "Open one any time with Open a project, under Projects at the left.",
     doneBadge: "Done",
     laterBadge: "Any time",
     home: "Go to Home",

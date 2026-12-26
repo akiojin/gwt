@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { toolName } from "./task-sessions.js";
 
 // The project's finished tasks and how its work ended
 // (issue-window-sole-work-surface FR-065, FR-066). They are read when the
@@ -51,7 +52,7 @@ function finishedDays(finished = [], { query = "", now = Date.now() } = {}) {
     const label = day === today ? "Today" : day === yesterday ? "Yesterday" : Number.isNaN(day) ? "Earlier" : DAY.format(day);
     if (!days.has(label)) days.set(label, []);
     days.get(label).push({ number: task.issue_number, title, at: clock(task.landed_at),
-      work: [task.tool, task.model].filter(Boolean).join(" · "), time: workTime(task.minutes) });
+      work: [toolName(task.tool), task.model].filter(Boolean).join(" · "), time: workTime(task.minutes) });
   }
   return [...days].map(([label, rows]) => ({ label, rows }));
 }
@@ -81,7 +82,7 @@ export function resultsView({ rows, error, loading }, now) {
     || String(right.level || "").localeCompare(String(left.level || "")) || right.done - left.done
     || String(left.model || left.tool).localeCompare(String(right.model || right.tool)))
     .map(row => ({ id: [row.kind, row.level, row.tool, row.model].join(":"), kind: KINDS[row.kind] || "Kind not set", level: LEVELS[row.level] || "No level",
-      model: row.model || "Tool default", tool: row.tool,
+      model: row.model || "Tool default", tool: toolName(row.tool),
       counts: [["Finished", row.done], ["First try", row.first_try], ["Returned", row.sent_back], ["Raised", row.raised], ["Gave up", row.gave_up]],
       time: workTime(row.median_minutes) || "—" })) };
 }

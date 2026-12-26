@@ -752,6 +752,9 @@ test("Issues renders the JSON gui_status contract and follows updated limits", a
   surface.applySchedulerInbox([{ issue: { number: 44, title: "Running issue", state: "open" }, state: "launched" }]);
   assert.deepEqual(surface.schedulerModel.read().counts,
     { queue: response.queue.length, active: response.active_launches.length, maxActive: response.max_active });
+  surface.applySchedulerStatus({ ...response.gui_status, queue_len: 0, active_count: 2, terminal_queue: [{ number: 44 }, { number: 45 }, { number: 46 }] });
+  surface.applySchedulerInbox([44, 45].map(number => ({ issue: { number, title: "Running issue", state: "open" }, state: "launched" })));
+  assert.equal(surface.schedulerModel.read().counts.queue, 1, "every task that started has left the line, not only the first");
   assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Up to 4 at once");
   surface.applySchedulerStatus({ ...response.gui_status, max_active_agents: 5 });
   assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Up to 5 at once");
@@ -1168,6 +1171,13 @@ test("the bar on top holds the switch, the counts and the limit", async (t) => {
   assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Up to 3 at once");
   assert.equal(runNote(body), "Tasks start in the PM's order as places open.");
   assert.equal(body.querySelector('[role="switch"]').getAttribute("aria-checked"), "true");
+  // A started task keeps its place in the queue of this computer.
+  surface.applySchedulerStatus({enabled:true,state:"idle",active_count:1,max_active_agents:1,terminal_queue:[{number:1},{number:2}]});
+  assert.equal(count("queued"), "1");
+  assert.equal(runNote(body), "The one place is in use. The next task starts when its task finishes.");
+  surface.applySchedulerStatus({enabled:true,state:"idle",active_count:1,max_active_agents:1,terminal_queue:[{number:1}]});
+  assert.equal(count("queued"), "0");
+  assert.equal(runNote(body), "Tasks start in the PM's order. Nothing is queued now.", "nothing waits for a place");
 });
 
 test("a section shows four waiting tasks and the rest on one press", async (t) => {

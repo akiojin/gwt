@@ -1695,6 +1695,12 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     bottom: 22px;
   }
 
+  /* Alone, it takes the count's place, where it does not lie on the name. */
+  .app-tabs .app-head__count[hidden] + .app-head__error {
+    top: var(--space-1);
+    bottom: auto;
+  }
+
   .app-tabs .task-mark {
     position: absolute;
     top: var(--space-1);
@@ -2330,6 +2336,14 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 @container status-strip (max-width: 600px) {
   .app-foot .op-status-strip__cell {
     padding-inline: var(--space-0-5);
+  }
+
+  /* Every cell at once cuts each word to its first letters. What is well and
+     what Tasks counts too give way, so that the rest can be read. */
+  .app-foot .op-status-strip__cell--running,
+  .app-foot .project-owner-health[data-state="healthy"],
+  .app-foot .op-status-strip__cell--runtime-health[data-state="ok"] {
+    display: none;
   }
 }
 

@@ -115,6 +115,7 @@ const NOW_EVENT_KINDS = new Set(["today", "side_list", "provider_usage", "machin
 const HUB_RESULT_KINDS = new Set([
   "hub_state",
   "orphan_daemon_result",
+  "project_start_refused",
   "issue_monitor_toast",
   "project_open_error",
   "project_opened",
@@ -475,7 +476,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     // An error of the open screen is said there.
     if (result.kind === "project_open_error" && isOpenProjectRequest(result.request_id)) return;
     if (result.kind === "project_opened") showNotice(result);
-    else if (result.kind === "orphan_daemon_result") showError(result.message);
+    else if (result.kind === "orphan_daemon_result" || result.kind === "project_start_refused") showError(result.message);
     else if (result.kind === "issue_monitor_toast") {
       showError("Something gwt did for the tasks failed. Open the project to see its tasks.");
     } else if (/not a git repository/i.test(result.message)) {
@@ -507,7 +508,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (!event || !HUB_RESULT_KINDS.has(event.kind)) return;
     if (event.kind === "issue_monitor_toast" && event.level === "error") {
       openResults.update(() => ({ ...event }));
-    } else if (event.kind === "orphan_daemon_result") {
+    } else if (event.kind === "orphan_daemon_result" || event.kind === "project_start_refused") {
       openResults.update(() => ({ ...event }));
     } else if (event.kind === "hub_state") {
       catalogResults.update(() => ({ ...event.hub }));
