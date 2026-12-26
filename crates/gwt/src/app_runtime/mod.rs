@@ -2675,6 +2675,8 @@ pub struct AppRuntime {
     /// 30s throttle for tab-change / post-launch triggers.
     pub(crate) last_work_events_ingest: std::cell::RefCell<HashMap<PathBuf, std::time::Instant>>,
     pub(crate) work_events_ingest_queue: Arc<crate::work_events_ingest::WorkEventsIngestQueue>,
+    /// Projects that were opened and whose AI summaries were not asked for yet.
+    pub(crate) work_ai_summaries_due: std::cell::RefCell<HashSet<PathBuf>>,
     /// Issue #3604: last full PR-title enumeration per project. Kept separate
     /// from `last_work_events_ingest` because the local part of that ingest is
     /// cheap while this one costs a repository-wide `gh pr list`.
@@ -5396,6 +5398,9 @@ impl AppRuntime {
             .retain(|root, _| !same_worktree_path(root, project_root));
         self.work_ai_summaries
             .retain(|root, _| !same_worktree_path(root, project_root));
+        self.work_ai_summaries_due
+            .borrow_mut()
+            .retain(|root| !same_worktree_path(root, project_root));
         self.last_work_events_ingest
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
@@ -5775,6 +5780,7 @@ impl AppRuntime {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
             window_pty_statuses: HashMap::new(),
@@ -5938,6 +5944,9 @@ impl AppRuntime {
         // summary would actually be noticed, so they reopen the PR-title window
         // that the frequent triggers (tab switch, every launch) must respect.
         if force {
+            self.work_ai_summaries_due
+                .borrow_mut()
+                .insert(project_root.clone());
             self.reopen_work_pr_titles_window(&project_root);
         }
         let Some(context) = self.project_context_for_root(&project_root) else {
@@ -6068,7 +6077,14 @@ impl AppRuntime {
         }
         let scan_pr_titles = self.note_work_pr_titles_scan_attempt(&project_root);
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.clone(), scan_pr_titles);
-        self.spawn_work_ai_summaries_scan(project_root.clone());
+        // The summaries cost a model call: once for each time it is opened.
+        if self
+            .work_ai_summaries_due
+            .borrow_mut()
+            .remove(&project_root)
+        {
+            self.spawn_work_ai_summaries_scan(project_root.clone());
+        }
         if changed {
             self.refresh_active_work_projection_for_project_root(&project_root)
         } else {
@@ -6116,6 +6132,8 @@ impl AppRuntime {
             return;
         }
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.to_path_buf(), false);
+        // A fetch may have brought what other computers wrote in the meantime.
+        self.spawn_work_events_ingest(project_root.to_path_buf(), false);
     }
 
     #[cfg(test)]

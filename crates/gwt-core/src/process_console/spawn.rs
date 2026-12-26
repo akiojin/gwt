@@ -173,7 +173,7 @@ pub struct SpawnOptions {
 impl SpawnOptions {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            label: label.into(),
+            label: super::redact_line(&label.into()),
             github_caller: None,
             github_repository: None,
             current_dir: None,
@@ -1771,6 +1771,42 @@ mod tests {
         fn make_writer(&'writer self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    /// Every place a command is shown in: the log and the Console.
+    #[test]
+    fn a_command_is_shown_without_the_secrets_in_it() {
+        let secret = "not-a-real-one";
+        let url = format!("https://name:{secret}@host.invalid/owner/repo.git");
+        let trace = CapturedTrace::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(trace.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // `check-ref-format` reads no repository and contacts nobody.
+            let args = ["check-ref-format", url.as_str()];
+            crate::process::run_git_logged(&args, None).unwrap();
+            crate::process::run_git_logged_with_stdin(&args, None, b"").unwrap();
+            spawn_logged_blocking(
+                &crate::process_console::global(),
+                ProcessKind::Git,
+                "git",
+                &args,
+                SpawnOptions::new(format!("git {}", args.join(" "))),
+            )
+            .unwrap();
+        });
+        let mut shown = trace.contents();
+        // Another test's subscriber can switch single events off, so the number
+        // of them is not fixed; none may show the secret.
+        assert!(shown.contains("check-ref-format"), "{shown}");
+        for line in crate::process_console::global().snapshot_kind(ProcessKind::Git) {
+            shown.push_str(&line.message);
+        }
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(shown.contains("host.invalid/owner/repo.git"), "{shown}");
     }
 
     #[tokio::test(start_paused = true)]
