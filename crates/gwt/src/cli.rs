@@ -42,7 +42,10 @@ pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
 pub use mobile::MobileCommand;
-pub use {feedback::user_report, issue::force_stop_project_launch};
+pub use {
+    feedback::user_report,
+    issue::{force_stop_project_launch, stop_task_launch},
+};
 mod issue_spec;
 mod json_envelope;
 pub mod launch_packet;

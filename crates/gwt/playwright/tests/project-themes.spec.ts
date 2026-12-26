@@ -91,14 +91,14 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
         const view = () => ({ themes: current, completed_today: 5, truncated: false });
         if (message.kind === "frontend_ready") {
           if (location.pathname === "/") {
-            const projectKey = new URLSearchParams(location.search).get("project");
+            const projectKey = location.pathname.split("/").at(-1);
             this.emit({ kind: "hub_state", hub: { app_version: "playwright", recent_projects: [], projects: [{
               id: "tab-1", title: "Themes Fixture", project_key: projectKey, kind: "git",
             }] } });
           } else this.emit(workspaceState);
         }
         if (message.kind === "load_home_conversation") {
-          const projectKey = new URLSearchParams(location.search).get("project");
+          const projectKey = location.pathname.split("/").at(-1);
           const messages = current.filter(theme => theme.recorded_from).map(theme => ({
             id: theme.recorded_from.message_id, role: "user", text: theme.summary,
           }));
@@ -264,9 +264,8 @@ test.describe("Themes", () => {
     await expect(screen.locator("[data-theme-no-issues]")).toContainText("No issues sit under this theme yet.");
     await page.screenshot({ path: info.outputPath("theme-recorded.png"), fullPage: true });
 
-    const projectKey = new URL(page.url()).pathname.split("/").at(-1)!;
     await origin.getByRole("button", { name: "Show in conversation" }).click();
-    await expect(page).toHaveURL(new URL(`/?project=${projectKey}&message=native-turn`, APP_URL).href);
+    await expect(page.locator('.project-screens__tab[aria-current="page"]')).toHaveText("PM");
     await expect(page.locator(".gwt-home__msg.is-highlighted")).toContainText(recorded.summary);
     await expect(page.locator(".gwt-home__msg.is-highlighted")).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
