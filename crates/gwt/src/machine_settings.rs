@@ -23,7 +23,7 @@ const MAX_RETENTION_DAYS: u32 = 3_650;
 
 /// The most tasks at once that this setting accepts. A larger number that an
 /// earlier version saved stays until another one is chosen.
-const MAX_WORKERS: usize = 32;
+pub(crate) const MAX_WORKERS: usize = 32;
 
 const INTERACTIVE_SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "ksh", "dash", "nu", "pwsh"];
 
