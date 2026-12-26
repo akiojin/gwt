@@ -3087,6 +3087,10 @@ fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
                 number: IssueNumber(sub["number"].as_u64()?),
                 title: text(sub, "title"),
                 state: parse_issue_state(sub["state"].as_str().unwrap_or_default()),
+                cancelled: matches!(
+                    sub["stateReason"].as_str(),
+                    Some("NOT_PLANNED" | "DUPLICATE")
+                ),
                 url: text(sub, "url"),
                 in_repository: sub["repository"]["nameWithOwner"]
                     .as_str()
@@ -3635,7 +3639,7 @@ fragment theme on Issue{
   number title body url
   labels(first:20){ nodes{ name } }
   subIssuesSummary{ total completed }
-  subIssues(first:100){ nodes{ number title state url repository{ nameWithOwner } } }
+  subIssues(first:100){ nodes{ number title state stateReason url repository{ nameWithOwner } } }
 }
 "#;
 
