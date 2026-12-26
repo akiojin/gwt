@@ -1335,7 +1335,7 @@ async fn one_fixed_port_is_enough_for_phones_the_pc_cannot_reach() {
                     let _ = stranger.send_to(datagram, &address).await;
                 }
                 assert!(stranger.try_recv_from(&mut reply).is_err(), "no answer");
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         });
         line.open(sdp).await;
