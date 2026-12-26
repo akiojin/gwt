@@ -434,6 +434,7 @@ mod tests {
             worktree,
             "build-spec",
             &SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3590),

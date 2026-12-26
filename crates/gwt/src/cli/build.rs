@@ -303,6 +303,7 @@ fn admit_build_phase<E: CliEnv>(env: &E, spec: u64, out: &mut String) -> Option<
         BuildLifecycleOwnership::Inherited => {
             let inherited = gwt_core::skill_state::SkillState {
                 session_id: current_session_id.to_string(),
+                conversation_id: gwt_agent::ambient_conversation_id(),
                 ..state
             };
             if let Err(error) = gwt_core::skill_state::save(&worktree, SKILL_NAME, &inherited) {
@@ -1873,6 +1874,7 @@ mod tests {
             &fixture.repo,
             SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3327),
@@ -2049,6 +2051,7 @@ mod tests {
                 &git.repo,
                 SKILL_NAME,
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(OWNER_NUMBER),
@@ -2331,6 +2334,7 @@ mod tests {
                 &worktree,
                 SKILL_NAME,
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(OWNER_NUMBER),
@@ -2435,6 +2439,7 @@ mod tests {
             &fixture.repo,
             SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3327),
@@ -2709,6 +2714,7 @@ format_version: Some(1),
             repo.path(),
             SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3248),
@@ -3191,6 +3197,7 @@ format_version: Some(1),
             &git.repo,
             SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3431),
@@ -5381,6 +5388,7 @@ format_version: Some(1),
             &fixture.repo,
             SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec,
@@ -6357,6 +6365,7 @@ format_version: Some(1),
         let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "start-bridge-session");
         for holder in ["gone-predecessor", "start-bridge-session"] {
             let state = gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3403),
@@ -6529,6 +6538,7 @@ format_version: Some(1),
             &git.repo,
             SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: None,

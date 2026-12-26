@@ -364,6 +364,7 @@ fn event_dispatcher_keeps_blocked_stop_runtime_state_running() {
         tmp.path(),
         "build-spec",
         &SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(2077),

@@ -130,6 +130,7 @@ mod tests {
 
     fn active_state(session: &str, phase: &str) -> SkillState {
         SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(1935),

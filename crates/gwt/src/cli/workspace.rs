@@ -10276,6 +10276,7 @@ pub(crate) mod tests {
             &worktree,
             crate::cli::build::SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3587),

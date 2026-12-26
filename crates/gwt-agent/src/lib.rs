@@ -55,7 +55,9 @@ pub use codex_shared_state::{
 };
 pub use custom::CustomCodingAgent;
 pub use detect::{AgentDetector, DetectedAgent};
-pub use environment::{CodexAuthRoot, CodexAuthRootOrigin, LaunchEnvironment};
+pub use environment::{
+    ambient_conversation_id, CodexAuthRoot, CodexAuthRootOrigin, LaunchEnvironment,
+};
 pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,
     AgentLaunchBuilder, CodexSpeed, ExecutionLaunchIntent, LaunchConfig,

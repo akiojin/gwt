@@ -3992,6 +3992,7 @@ mod tests {
             worktree.path(),
             "build-spec",
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(7),
