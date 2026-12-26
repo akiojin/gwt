@@ -2186,11 +2186,14 @@ impl UpdateManager {
         fs::create_dir_all(&update_dir).map_err(|e| format!("Failed to create update dir: {e}"))?;
 
         let helper_name = helper_file_name(
-            cfg!(windows),
+            std::env::consts::OS,
             current_exe.file_name().and_then(|s| s.to_str()),
         );
         let helper_path = update_dir.join(helper_name);
 
+        // macOS stops a program whose file was written over, so a helper left by
+        // an earlier try is replaced, never rewritten.
+        let _ = fs::remove_file(&helper_path);
         fs::copy(current_exe, &helper_path)
             .map_err(|e| format!("Failed to copy update helper: {e}"))?;
         Ok(helper_path)
@@ -2708,6 +2711,7 @@ fn internal_run_installer_stages(
                             target_exe,
                             restart.allow_elevation,
                             executor,
+                            &run_shell_with_admin_privileges,
                         )?;
                         app_bundle_executable_path(&target_app, target_exe)
                             .unwrap_or_else(|| target_exe.to_path_buf())
@@ -2720,7 +2724,10 @@ fn internal_run_installer_stages(
                 InstallerKind::MacPkg => {
                     #[cfg(target_os = "macos")]
                     {
-                        run_macos_pkg_installer_with_privileges(installer, executor)?;
+                        run_macos_pkg_installer_with_privileges(
+                            installer,
+                            &run_shell_with_admin_privileges,
+                        )?;
                         resolve_macos_restart_executable(
                             Path::new("/Applications"),
                             target_exe,
@@ -2811,14 +2818,13 @@ fn finish_cli_update_apply(marker: Option<UpdateResumeMarker>) -> Result<(), Str
 /// CreateProcess, which cannot elevate, so a keyword match on a
 /// manifest-less executable fails with ERROR_ELEVATION_REQUIRED (os error
 /// 740) on machines where EnableInstallerDetection is on (Windows Home
-/// default).
-fn helper_file_name(windows: bool, current_exe_file_name: Option<&str>) -> String {
-    if windows {
-        "gwt-restart-helper.exe".to_string()
-    } else {
-        current_exe_file_name
-            .map(|s| format!("{s}.update-helper"))
-            .unwrap_or_else(|| "gwt.update-helper".to_string())
+/// default). macOS shows the file name in the window that asks for an
+/// administrator, so there it reads as a name (installer-and-update FR-081).
+fn helper_file_name(os: &str, current_exe_file_name: Option<&str>) -> String {
+    match os {
+        "windows" => "gwt-restart-helper.exe".to_string(),
+        "macos" => "GWT Update Helper".to_string(),
+        _ => format!("{}.update-helper", current_exe_file_name.unwrap_or("gwt")),
     }
 }
 
@@ -3323,30 +3329,66 @@ fn escape_applescript_string(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\"', "\\\"")
 }
 
+/// Runs one shell command with the administrator's permission. gwt alone writes
+/// the command; no caller outside this file can supply one.
 #[cfg(any(test, target_os = "macos"))]
-fn run_shell_with_admin_privileges(
-    shell_cmd: &str,
-    executor: &dyn ProcessExecutor,
-) -> Result<(), String> {
-    let applescript_cmd = format!(
-        "do shell script \"{}\" with administrator privileges",
+type Elevate<'a> = &'a dyn Fn(&str) -> Result<(), String>;
+
+#[cfg(any(test, target_os = "macos"))]
+fn admin_applescript(shell_cmd: &str) -> String {
+    format!(
+        "do shell script \"{}\" with prompt \"gwt needs an administrator to replace the installed version with the new one.\" with administrator privileges",
         escape_applescript_string(shell_cmd)
-    );
-    let output = executor
-        .run(
-            ProcessRequest::new("osascript")
-                .arg("-e")
-                .arg(applescript_cmd)
-                .mode(ExecutionMode::Status),
-        )
-        .map_err(|e| format!("Failed to run privileged command via osascript: {e}"))?;
-    if !output.success {
-        return Err(format!(
-            "osascript command exited with {}",
-            output.status_display
-        ));
+    )
+}
+
+/// macOS names the asking process in its window, so the script runs in this
+/// process and not in `osascript`, which nobody can tie to gwt
+/// (installer-and-update FR-078, FR-081). Call on the main thread.
+#[cfg(target_os = "macos")]
+fn run_shell_with_admin_privileges(shell_cmd: &str) -> Result<(), String> {
+    use objc2::AnyThread;
+    use objc2_foundation::{
+        NSAppleScript, NSAppleScriptErrorMessage, NSAppleScriptErrorNumber, NSNumber, NSString,
+    };
+
+    let source = NSString::from_str(&admin_applescript(shell_cmd));
+    let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &source)
+        .ok_or("macOS could not read the install command")?;
+    let mut error = None;
+    // SAFETY: `error` outlives the call, and the update helper has no other
+    // thread that uses AppleScript.
+    unsafe { script.executeAndReturnError(Some(&mut error)) };
+    let Some(error) = error else {
+        return Ok(());
+    };
+    // SAFETY: both keys are constant strings of Foundation.
+    let (number, message) = unsafe { (NSAppleScriptErrorNumber, NSAppleScriptErrorMessage) };
+    let number = error
+        .objectForKey(number)
+        .and_then(|value| value.downcast::<NSNumber>().ok())
+        .map(|value| value.as_i64());
+    let message = error
+        .objectForKey(message)
+        .and_then(|value| value.downcast::<NSString>().ok())
+        .map(|value| value.to_string());
+    Err(admin_failure(number, message.as_deref()))
+}
+
+/// What the update record says when the command did not run or failed. There is
+/// no second way to ask: the installed version stays as it is (FR-082).
+#[cfg(any(test, target_os = "macos"))]
+fn admin_failure(number: Option<i64>, message: Option<&str>) -> String {
+    const USER_CANCELED: i64 = -128;
+    if number == Some(USER_CANCELED) {
+        return "The administrator's permission was not given, so the installed version was kept."
+            .into();
     }
-    Ok(())
+    let detail = message.unwrap_or("macOS gave no reason");
+    match number {
+        Some(number) => format!("The install command failed ({number}): {detail}"),
+        None => format!("The install command failed: {detail}"),
+    }
 }
 
 fn app_bundle_from_executable(target_exe: &Path) -> Option<PathBuf> {
@@ -3501,14 +3543,14 @@ fn find_first_app_bundle(root: &Path) -> Result<Option<PathBuf>, String> {
 #[cfg(any(test, target_os = "macos"))]
 fn run_macos_pkg_installer_with_privileges(
     installer: &Path,
-    executor: &dyn ProcessExecutor,
+    elevate: Elevate<'_>,
 ) -> Result<(), String> {
     let installer_path = installer.to_string_lossy().to_string();
     let shell_cmd = format!(
         "/usr/sbin/installer -pkg {} -target /",
         sh_single_quote(&installer_path)
     );
-    run_shell_with_admin_privileges(&shell_cmd, executor)
+    elevate(&shell_cmd)
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -3517,6 +3559,7 @@ fn run_macos_dmg_installer_with_privileges(
     target_exe: &Path,
     allow_elevation: bool,
     executor: &dyn ProcessExecutor,
+    elevate: Elevate<'_>,
 ) -> Result<PathBuf, String> {
     let mount_dir = std::env::temp_dir().join(format!("gwt-update-dmg-{}", std::process::id()));
     let _ = fs::remove_dir_all(&mount_dir);
@@ -3564,7 +3607,7 @@ fn run_macos_dmg_installer_with_privileges(
                         .to_string(),
                 );
             }
-            run_shell_with_admin_privileges(&shell_cmd, executor)?;
+            elevate(&shell_cmd)?;
         } else {
             let output = executor
                 .run(ProcessRequest::new("/bin/sh").arg("-c").arg(shell_cmd))
@@ -5092,53 +5135,60 @@ mod tests {
         );
     }
 
-    #[test]
-    fn run_shell_with_admin_privileges_wraps_command_in_osascript() {
-        let mock = MockProcessExecutor::new();
-        mock.push_program_response("osascript", ProcessOutput::succeeded());
+    /// Stands in for the administrator's window and keeps the commands.
+    #[derive(Default)]
+    struct Administrator {
+        asked: std::cell::RefCell<Vec<String>>,
+    }
 
-        run_shell_with_admin_privileges("echo \"hi\"", &mock).expect("privileged run");
+    impl Administrator {
+        fn allow(&self, shell_cmd: &str) -> Result<(), String> {
+            self.asked.borrow_mut().push(shell_cmd.to_string());
+            Ok(())
+        }
 
-        let requests = mock.requests_for("osascript");
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].mode, ExecutionMode::Status);
-        let args = requests[0].args_lossy();
-        assert_eq!(args[0], "-e");
-        assert!(
-            args[1].starts_with("do shell script \""),
-            "got: {}",
-            args[1]
-        );
-        assert!(
-            args[1].ends_with("\" with administrator privileges"),
-            "got: {}",
-            args[1]
-        );
-        assert!(args[1].contains("echo \\\"hi\\\""), "got: {}", args[1]);
+        fn times_asked(&self) -> usize {
+            self.asked.borrow().len()
+        }
     }
 
     #[test]
-    fn run_shell_with_admin_privileges_reports_nonzero_exit() {
-        let mock = MockProcessExecutor::new();
-        mock.push_program_response("osascript", ProcessOutput::failed(1));
+    fn the_administrators_window_says_what_it_is_for() {
+        let script = admin_applescript("echo \"hi\"");
+        assert!(
+            script.starts_with("do shell script \"echo \\\"hi\\\"\" with prompt \"gwt needs"),
+            "got: {script}"
+        );
+        assert!(
+            script.ends_with("\" with administrator privileges"),
+            "got: {script}"
+        );
+    }
 
-        let err = run_shell_with_admin_privileges("true", &mock).unwrap_err();
-        assert_eq!(err, "osascript command exited with exit status: 1");
+    #[test]
+    fn a_refused_or_failed_administrator_command_says_so() {
+        assert!(
+            admin_failure(Some(-128), Some("User canceled.")).contains("permission was not given")
+        );
+        assert_eq!(
+            admin_failure(Some(1), Some("ditto: no space left")),
+            "The install command failed (1): ditto: no space left"
+        );
+        assert!(admin_failure(None, None).contains("gave no reason"));
     }
 
     #[test]
     fn run_macos_pkg_installer_invokes_macos_installer_with_quoted_path() {
-        let mock = MockProcessExecutor::new();
-        mock.push_program_response("osascript", ProcessOutput::succeeded());
+        let administrator = Administrator::default();
 
-        run_macos_pkg_installer_with_privileges(Path::new("/tmp/My Update.pkg"), &mock)
-            .expect("pkg install");
+        run_macos_pkg_installer_with_privileges(Path::new("/tmp/My Update.pkg"), &|command| {
+            administrator.allow(command)
+        })
+        .expect("pkg install");
 
-        let args = mock.requests_for("osascript")[0].args_lossy();
-        assert!(
-            args[1].contains("/usr/sbin/installer -pkg '/tmp/My Update.pkg' -target /"),
-            "got: {}",
-            args[1]
+        assert_eq!(
+            *administrator.asked.borrow(),
+            ["/usr/sbin/installer -pkg '/tmp/My Update.pkg' -target /"]
         );
     }
 
@@ -5153,11 +5203,13 @@ mod tests {
         let mock = MockProcessExecutor::new();
         mock.push_program_response("hdiutil", ProcessOutput::failed(1));
 
+        let administrator = Administrator::default();
         let err = run_macos_dmg_installer_with_privileges(
             &installer,
             Path::new("/Applications/GWT.app/Contents/MacOS/gwt"),
             true,
             &mock,
+            &|command| administrator.allow(command),
         )
         .unwrap_err();
 
@@ -5188,11 +5240,13 @@ mod tests {
         mock.push_program_response("hdiutil", ProcessOutput::succeeded());
         mock.push_program_response("hdiutil", ProcessOutput::succeeded());
 
+        let administrator = Administrator::default();
         let err = run_macos_dmg_installer_with_privileges(
             &installer,
             Path::new("/usr/local/bin/gwt"),
             true,
             &mock,
+            &|command| administrator.allow(command),
         )
         .unwrap_err();
 
@@ -5205,7 +5259,7 @@ mod tests {
         let detach_args = hdiutil[1].args_lossy();
         assert_eq!(detach_args[0], "detach");
         assert!(detach_args.contains(&"-force".to_string()));
-        assert!(mock.requests_for("osascript").is_empty());
+        assert_eq!(administrator.times_asked(), 0);
     }
 
     #[test]
@@ -5225,16 +5279,18 @@ mod tests {
             .mock
             .set_default_response(ProcessOutput::succeeded());
 
+        let administrator = Administrator::default();
         let installed = run_macos_dmg_installer_with_privileges(
             &temp.path().join("gwt.dmg"),
             &target_app.join("Contents/MacOS/gwt"),
             false,
             &executor,
+            &|command| administrator.allow(command),
         )
         .unwrap();
 
         assert_eq!(installed, target_app);
-        assert!(executor.mock.requests_for("osascript").is_empty());
+        assert_eq!(administrator.times_asked(), 0);
         let requests = executor.mock.requests_for("/bin/sh");
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].args_lossy()[0], "-c");
@@ -5274,11 +5330,13 @@ mod tests {
             .mock
             .push_program_response("hdiutil", ProcessOutput::failed(1));
 
+        let administrator = Administrator::default();
         let installed = run_macos_dmg_installer_with_privileges(
             &temp.path().join("gwt.dmg"),
             &target_app.join("Contents/MacOS/gwt"),
             false,
             &executor,
+            &|command| administrator.allow(command),
         );
 
         assert_eq!(installed, Ok(target_app));
@@ -5309,16 +5367,20 @@ mod tests {
             .mock
             .set_default_response(ProcessOutput::succeeded());
 
+        let administrator = Administrator::default();
         let result = run_macos_dmg_installer_with_privileges(
             &temp.path().join("gwt.dmg"),
             &target_app.join("Contents/MacOS/gwt"),
             true,
             &executor,
+            &|command| administrator.allow(command),
         );
         fs::set_permissions(&applications, fs::Permissions::from_mode(0o755)).unwrap();
 
         result.unwrap();
-        assert_eq!(executor.mock.requests_for("osascript").len(), 1);
+        assert_eq!(administrator.times_asked(), 1);
+        assert!(administrator.asked.borrow()[0].contains("/usr/bin/ditto"));
+        assert!(executor.mock.requests_for("osascript").is_empty());
         assert!(executor.mock.requests_for("/bin/sh").is_empty());
     }
 
@@ -5366,7 +5428,6 @@ mod tests {
         assert!(result
             .unwrap_err()
             .contains("requires elevated permissions"));
-        assert!(executor.mock.requests_for("osascript").is_empty());
         assert_eq!(
             executor.mock.requests_for("hdiutil").len(),
             2,
@@ -5758,7 +5819,7 @@ mod tests {
     fn windows_helper_file_name_avoids_uac_installer_detection_keywords() {
         // #3018: spawning a manifest-less exe whose name matches UAC
         // installer-detection keywords fails with os error 740.
-        let name = helper_file_name(true, Some("gwt.exe")).to_lowercase();
+        let name = helper_file_name("windows", Some("gwt.exe")).to_lowercase();
         for keyword in ["update", "setup", "install", "patch"] {
             assert!(
                 !name.contains(keyword),
@@ -5771,11 +5832,11 @@ mod tests {
     #[test]
     fn non_windows_helper_file_name_derives_from_current_exe() {
         assert_eq!(
-            helper_file_name(false, Some("gwt")),
+            helper_file_name("linux", Some("gwt")),
             "gwt.update-helper".to_string()
         );
         assert_eq!(
-            helper_file_name(false, None),
+            helper_file_name("linux", None),
             "gwt.update-helper".to_string()
         );
     }
