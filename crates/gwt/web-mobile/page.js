@@ -13,6 +13,8 @@ let attempt = null;
 let session = null;
 // What the person typed and has not sent, for as long as the page is open.
 let kept = null;
+// The computer this page connected to, once it is known.
+let remembered = null;
 
 function element(name, properties = {}, ...children) {
   const node = Object.assign(document.createElement(name), properties);
@@ -20,7 +22,6 @@ function element(name, properties = {}, ...children) {
   return node;
 }
 
-/// One message with what to do about it. `actions` are [label, act, quiet].
 // Drawn, because a phone's font has no sign that looks like these.
 const DRAWINGS = {
   qr: "M3 3h8v8H3zm2 2v4h4V5zm1 1h2v2H6zM13 3h8v8h-8zm2 2v4h4V5zm1 1h2v2h-2zM3 13h8v8H3zm2 2v4h4v-4zm1 1h2v2H6zM13 13h2v2h-2zM17 13h4v2h-2v2h-2zM15 15h2v2h-2zM13 17h2v4h-2zM19 17h2v2h-2zM17 19h2v2h-2z",
@@ -38,13 +39,29 @@ function drawing(name) {
   return svg;
 }
 
+/// What stands in the sign of a screen: a drawing, or three dots that move
+/// while gwt works or waits.
+function sign(mark) {
+  if (mark === "…") return ["•", "•", "•"].map(dot => element("i", {}, dot));
+  return [DRAWINGS[mark] ? drawing(mark) : mark];
+}
+
+/// One message with what to do about it. `actions` are [label, act, quiet].
 function screen({ tone = "", mark, title, text = [], checks = [], tips = [], steps = [], actions = [] }) {
   const lines = [].concat(text).map(line => element("p", {}, line));
   const body = [
-    element("span", { className: `mark ${tone}`, ariaHidden: "true" }, DRAWINGS[mark] ? drawing(mark) : mark),
+    element("span", { className: `mark ${tone}`, ariaHidden: "true" }, ...sign(mark)),
     element("h1", { tabIndex: -1 }, title),
     ...lines,
   ];
+  if (steps.length) {
+    body.push(element("ol", { className: "steps" }, ...steps.map(step => element("li", {}, step))));
+  }
+  // What to do comes before the details, which may need a scroll.
+  if (tips.length) {
+    body.push(element("h2", {}, "What to try"));
+    body.push(element("ul", { className: "tips" }, ...tips.map(tip => element("li", {}, tip))));
+  }
   if (checks.length) {
     const rows = checks.map(([state, name, detail]) =>
       element(
@@ -57,18 +74,12 @@ function screen({ tone = "", mark, title, text = [], checks = [], tips = [], ste
     );
     body.push(element("ul", { className: "checks" }, ...rows));
   }
-  if (steps.length) {
-    body.push(element("ol", { className: "steps" }, ...steps.map(step => element("li", {}, step))));
-  }
-  if (tips.length) {
-    body.push(element("h2", {}, "What to try"));
-    body.push(element("ul", { className: "tips" }, ...tips.map(tip => element("li", {}, tip))));
-  }
   const buttons = actions.map(([label, act, quiet]) => {
     const button = element("button", { type: "button", className: quiet ? "quiet" : "primary" }, label);
     button.onclick = act;
     return button;
   });
+  settle();
   root.replaceChildren(
     element("header", { className: "brand" }, "gwt"),
     element("main", { className: "message" }, ...body),
@@ -76,6 +87,16 @@ function screen({ tone = "", mark, title, text = [], checks = [], tips = [], ste
   );
   root.querySelector("h1").focus({ preventScroll: true });
 }
+
+/// The keyboard goes away with the field it was open for. iOS otherwise leaves
+/// the page moved, and a press then lands beside the button that is seen.
+function settle() {
+  if (document.activeElement !== document.body) document.activeElement?.blur();
+  scrollTo(0, 0);
+}
+visualViewport?.addEventListener("resize", () => {
+  if (!document.activeElement?.matches("input, select, textarea")) scrollTo(0, 0);
+});
 
 function stop() {
   attempt?.abort();
@@ -262,6 +283,7 @@ async function comeBack(asked) {
 
 async function pairWith(text) {
   stop();
+  remembered = null;
   const control = (attempt = new AbortController());
   let computer;
   let asked = null;
@@ -306,22 +328,17 @@ async function pairWith(text) {
   }
 }
 
-/// Connect to the remembered computer.
+/// Connect to the remembered computer. A press on "Try again" shows at once
+/// that it was taken, and needs no word from the phone's storage: iOS can leave
+/// a page waiting for that after it changed networks.
 async function resume(tries = RETRY_MS) {
   stop();
   const control = (attempt = new AbortController());
-  const asked = await loadAsked().catch(() => null);
-  if (control.signal.aborted) return;
-  if (asked) return comeBack(asked);
-  const computer = await loadComputer().catch(() => null);
-  if (control.signal.aborted) return;
-  if (!computer) return isApple() && !isInstalled() ? askToInstall() : askToScan();
-  if (Date.now() >= computer.expiresAt * 1000) return explain(new LinkFailure("ended"));
   const progress = step =>
     screen({
       tone: "run",
       mark: "…",
-      title: `Connecting to ${computer.title ?? "your computer"}`,
+      title: `Connecting to ${remembered?.title ?? "your computer"}`,
       text: "No code needed. This takes a few seconds.",
       checks: [
         [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
@@ -329,7 +346,22 @@ async function resume(tries = RETRY_MS) {
       ],
       actions: [["Cancel", rest, true]],
     });
-  progress("finding");
+  if (remembered) progress("finding");
+  else {
+    let asked;
+    try {
+      asked = await loadAsked();
+      remembered = asked ? null : await loadComputer();
+    } catch {
+      return control.signal.aborted ? undefined : explain(new LinkFailure("page"));
+    }
+    if (control.signal.aborted) return;
+    if (asked) return comeBack(asked);
+    if (!remembered) return isApple() && !isInstalled() ? askToInstall() : askToScan();
+    progress("finding");
+  }
+  const computer = remembered;
+  if (Date.now() >= computer.expiresAt * 1000) return explain(new LinkFailure("ended"));
   let failure;
   for (const wait of tries) {
     try {
@@ -373,6 +405,7 @@ async function enter(computer, connection) {
 }
 
 async function present(computer, connection) {
+  remembered = computer;
   const [{ TerminalScreen }, { Asks, ProjectScreen, keptWords }] = await Promise.all([
     import("./terminal.js"),
     import("./project.js"),
@@ -436,12 +469,14 @@ const FAILURES = {
   },
   direct: {
     title: "These networks do not allow a direct connection",
-    text: "Your computer answered, but the two could not reach each other. gwt never sends your screen through another place, so it cannot connect on these networks.",
-    checks: [
-      ["done", "Your computer", "Answered"],
+    text: "Your computer answered, but this phone could not reach it. gwt never sends your screen through another place.",
+    tips: ["Use the same Wi-Fi as your computer", "Or switch between Wi-Fi and mobile data"],
+    // Each side's kinds of address, which tell why; never an address itself.
+    checks: ({ phone, computer } = {}) => [
+      ["done", "This phone", phone || "Online"],
+      ["done", "Your computer", computer ? `Answered, ${computer}` : "Answered"],
       ["failed", "Direct connection", "Blocked"],
     ],
-    tips: ["Switch between Wi-Fi and mobile data", "Use the same Wi-Fi as your computer"],
   },
   expired: {
     title: "This code has expired",
@@ -477,8 +512,12 @@ function explain(error, pairing = false) {
   const known = FAILURES[error?.kind] ?? FAILURES.page;
   // GitHub refusing a code just read means that the code is no longer good.
   const failure = pairing && error?.kind === "ended" ? FAILURES.expired : known;
-  if (failure === FAILURES.ended) forgetComputer().catch(() => {});
+  if (failure === FAILURES.ended) {
+    remembered = null;
+    forgetComputer().catch(() => {});
+  }
   const { scan: rescan, ...shown } = failure;
+  if (typeof shown.checks === "function") shown.checks = shown.checks(error.networks);
   screen({
     tone: "warn",
     mark: "!",

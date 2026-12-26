@@ -72,7 +72,8 @@ pub fn build_mobile_snapshot(
         .workspace
         .windows
         .iter()
-        .filter(|pane| allows_pane(&pane.id))
+        // gwt's own screens, such as Settings, are for the computer alone.
+        .filter(|pane| pane.preset.requires_process() && allows_pane(&pane.id))
         .cloned()
         .map(|mut pane| {
             pane.placement = WindowPlacement::Surface;

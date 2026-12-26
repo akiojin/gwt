@@ -6,6 +6,7 @@ import path from "node:path";
 import { build } from "../build.mjs";
 import {
   Connection,
+  addressKinds,
   LinkFailure,
   checkCode,
   connect,
@@ -77,6 +78,13 @@ test("takes one SHA-256 certificate from an SDP", () => {
   for (const sdp of ["v=0\r\n", sdpWith(HOST_PRINT) + sdpWith(OWN_PRINT), "a=fingerprint:sha-1 AB:CD\r\n"]) {
     assert.throws(() => sdpFingerprint(sdp), failsAs("invalid"));
   }
+});
+
+test("tells the kinds of address a side offered, never an address", () => {
+  const line = (address, kind = "udp") => `a=candidate:1 1 ${kind} 5 ${address} 9 typ host\r\n`;
+  assert.equal(addressKinds(line("2001:db8::1") + line("192.0.2.1") + line("192.0.2.2")), "IPv4 and IPv6");
+  assert.equal(addressKinds(line("192.0.2.1", "UDP") + line("2001:db8::1", "tcp") + line("ab-cd.local")), "IPv4");
+  assert.equal(addressKinds(line("ab-cd.local")), "no address");
 });
 
 /// A computer that answers through the mailbox and then over the channel.

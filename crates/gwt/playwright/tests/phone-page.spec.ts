@@ -109,8 +109,11 @@ async function serveKnown(page: Page) {
     return route.fulfill(script(`${real.replace("export async function connect(", "async function unused(")}
       export async function connect() {
         const frames = [
-          { kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [{ id: "w1", title: "Shell", z_index: 1 }] } }] } },
-          { type: "pane_grid", id: "w1", cols: 40, rows: 10 },
+          { kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [
+            { id: "w1", title: "Shell", preset: "shell", z_index: 1 },
+            { id: "w2", title: "Settings", preset: "settings", z_index: 2 },
+          ] } }] } },
+          { type: "pane_grid", id: "w1", cols: 80, rows: 24 },
           { kind: "terminal_snapshot", id: "w1", data_base64: btoa("ready for you") },
         ];
         const channel = { readyState: "open", send() {}, close() {} };
@@ -121,10 +124,21 @@ async function serveKnown(page: Page) {
   });
 }
 
-test("a phone that is let in shows the terminal", async ({ page }) => {
+test("a phone that is let in shows the terminal", async ({ page }, info) => {
   await serveKnown(page);
+  await page.addInitScript(() => {
+    addEventListener("DOMContentLoaded", () => document.documentElement.style.setProperty("--edge-right", "84px"));
+  });
+  await page.setViewportSize({ width: 466, height: 678 });
   await page.goto(`${ORIGIN}/`);
   await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  // Settings is no terminal, so there is nothing to choose from.
+  await expect(page.getByRole("combobox", { name: "Terminal" })).toBeHidden();
+  const drawn = (await page.locator(".xterm-screen").boundingBox())!;
+  expect(drawn.x + drawn.width, "80 columns stay clear of the clock").toBeLessThanOrEqual(466 - 84);
+  const shot = info.outputPath("phone-terminal-466.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-terminal-466", { path: shot, contentType: "image/png" });
 });
 
 test("a page that cannot open does not blame the computer", async ({ page }, info) => {
@@ -138,6 +152,76 @@ test("a page that cannot open does not blame the computer", async ({ page }, inf
   const shot = info.outputPath("phone-page-failed-390.png");
   await page.screenshot({ path: shot });
   await info.attach("phone-page-failed-390", { path: shot, contentType: "image/png" });
+});
+
+test("the phone moves while it connects, and says what to try when it cannot", async ({ page }, info) => {
+  await serveKnown(page);
+  const connect = async (body: string) => {
+    await page.route(`${ORIGIN}/link.js`, async route => {
+      const real = await readFile(path.join(CRATE, "web-mobile/link.js"), "utf8");
+      return route.fulfill({
+        contentType: "text/javascript",
+        body: `${real.replace("export async function connect(", "async function unused(")}\nexport async function connect(_, { onStage }) { ${body} }`,
+      });
+    });
+    await page.goto(`${ORIGIN}/`);
+  };
+  const shoot = async (name: string) => {
+    const shot = info.outputPath(`phone-${name}-466.png`);
+    await page.screenshot({ path: shot });
+    await info.attach(`phone-${name}-466`, { path: shot, contentType: "image/png" });
+  };
+  const moving = (selector: string) =>
+    page.locator(selector).first().evaluate(node => node.getAnimations().map(animation => (animation as CSSAnimation).animationName));
+  await page.setViewportSize({ width: 466, height: 678 });
+  await connect('onStage("answered"); return new Promise(() => {});');
+  await expect(page.getByText("Connecting to your computer")).toBeVisible();
+  expect(await moving(".mark i")).toEqual(["dots"]);
+  expect(await moving(".checks .now i")).toEqual(["turn"]);
+  await shoot("connecting");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await moving(".checks .now i"), "less motion only fades").toEqual(["glow"]);
+
+  await connect('throw Object.assign(new LinkFailure("ended"), { kind: "computer" });');
+  await expect(page.getByText("Check that the date and time")).toBeInViewport({ ratio: 1 });
+  await shoot("no-answer");
+  await page.clock.install();
+  await connect('throw Object.assign(new LinkFailure("direct"), { networks: { phone: "IPv6", computer: "IPv4" } });');
+  await page.clock.runFor(20_000);
+  await expect(page.getByText("Or switch between Wi-Fi and mobile data")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("Answered, IPv4")).toBeVisible();
+  await shoot("blocked");
+  // Each press shows at once that it was taken, and lands on what is seen.
+  for (const [name, next] of [["Try again", "Connecting to your computer"], ["Cancel", "Not connected"], ["Connect", "Connecting to your computer"]]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByRole("heading", { name: next })).toBeVisible();
+  }
+});
+
+test("Try again needs no word from the phone's storage", async ({ page }) => {
+  await serveKnown(page);
+  await page.route(`${ORIGIN}/store.js`, route => route.fulfill({
+    contentType: "text/javascript",
+    body: `
+      const nothing = async () => {};
+      export const [forgetAsked, saveAsked, saveComputer, forgetComputer] = Array(4).fill(nothing);
+      let asked = 0;
+      const once = value => (asked++ < 2 ? Promise.resolve(value) : new Promise(() => {}));
+      export const loadAsked = () => once(null);
+      export const loadComputer = () => once({ hostId: "computer", expiresAt: 4e9 });`,
+  }));
+  await page.route(`${ORIGIN}/link.js`, async route => {
+    const real = await readFile(path.join(CRATE, "web-mobile/link.js"), "utf8");
+    return route.fulfill({
+      contentType: "text/javascript",
+      body: `${real.replace("export async function connect(", "async function unused(")}
+        let tries = 0;
+        export async function connect() { if (tries++) return new Promise(() => {}); throw new LinkFailure("computer"); }`,
+    });
+  });
+  await page.goto(`${ORIGIN}/`);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
 });
 
 // mobile-remote-access FR-034, AC-032: what a connected phone shows of its
