@@ -9564,6 +9564,26 @@ function Choice({ name, label, options, value, counts, onChange }) {
     id
   )) });
 }
+function Exported({ exported: { busy, error, fileName, text, records }, onClose }) {
+  const [href, setHref] = (0, import_react.useState)(null);
+  (0, import_react.useEffect)(() => {
+    if (!text) return void 0;
+    const url = URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" }));
+    setHref(url);
+    return () => URL.revokeObjectURL(url);
+  }, [text]);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-export", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: error ? "alert" : "status", className: error ? "logs-status error" : void 0, children: busy ? "Making the file..." : error ? `The file was not made: ${error}` : `The file holds ${records === 1 ? "1 record" : `${records} records`} of this list. Keys, tokens, sign-in values, mail addresses and personal folder names are taken out. The messages between agents are not in it.` }),
+    !busy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-export__actions", children: [
+      text && href ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button is-compact", href, download: fileName, children: "Save file" }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: onClose, children: "Close" })
+    ] }),
+    text ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "logs-export__contents", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "See what is in the file" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", tabIndex: 0, children: text })
+    ] }) : null
+  ] });
+}
 function Empty({ filtered, onClearFilters }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-empty", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: filtered ? "No matching records" : "No records yet" }),
@@ -9578,6 +9598,9 @@ function LogsWindow({
   error,
   unreadAlerts,
   scope,
+  projects = [],
+  otherProject = "",
+  exported,
   severity,
   levelCounts,
   processKind,
@@ -9588,6 +9611,9 @@ function LogsWindow({
   onRefresh,
   onUnread,
   onScope,
+  onProject,
+  onExport,
+  onCloseExport,
   onSeverity,
   onProcessKind,
   onQuery,
@@ -9602,6 +9628,16 @@ function LogsWindow({
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-root", onMouseDown: onFocusWindow, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "scope", label: "Log source", options: SCOPES, value: scope, onChange: onScope }),
+      scope === "project" && projects.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "select",
+        {
+          className: "logs-project-select settings-select",
+          "aria-label": "Project",
+          value: otherProject,
+          onChange: (event) => onProject(event.target.value),
+          children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: project.current ? "" : project.key, children: project.name }, project.key))
+        }
+      ) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "level", label: "Level", options: LEVELS, value: severity, counts: levelCounts, onChange: onSeverity }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "select",
@@ -9639,9 +9675,11 @@ function LogsWindow({
           }
         ),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "icon-button", "data-action": "refresh-logs", "aria-label": "Refresh logs", onClick: onRefresh, children: "↻" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "export-logs", disabled: loading || exported?.busy, onClick: onExport, children: "Export diagnostics" }),
         onReportBug ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "report-bug", onClick: onReportBug, children: "Report a gwt bug" }) : null
       ] })
     ] }),
+    exported ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Exported, { exported, onClose: onCloseExport }) : null,
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: error }),
     messagesError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: `The messages between agents could not be read: ${messagesError}` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "logs-timeline", "aria-label": "Log records", children: [
@@ -9662,7 +9700,10 @@ function LogsWindow({
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "logs-foot", children: [
       !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: loading ? "logs-status info" : "logs-status", role: "status", children: loading ? "Loading logs..." : `${entries.length} visible / ${total} total` }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Newest 1,000 of today (UTC). Records are deleted after 30 days." })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        "Newest 1,000 of today (UTC). Records are deleted after 30 days.",
+        otherProject ? " Press ↻ to read newer records of this project." : ""
+      ] })
     ] })
   ] });
 }

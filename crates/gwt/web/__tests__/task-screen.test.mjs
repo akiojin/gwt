@@ -11,14 +11,14 @@ globalThis.document ??= document;
 const agentWindow = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 
 // The page around the screen: its state, what it was asked, and its terminals.
-function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {}) {
+function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent" } = {}) {
   const frames = new Set();
   const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
-  const model = createUiStateStore({ windows, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
+  const model = createUiStateStore({ windows, launches, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
   const sent = [], terminals = [], calls = [];
   const screen = createTaskScreen({
     document, project: "p",
-    read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows } }] } },
+    read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
       activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
@@ -333,6 +333,19 @@ test("an agent that was started by hand has the same screen without an issue", (
   assert.match(at.host.querySelector("[data-message]").textContent, /Done\./, "what was said stays when the window is closed");
   at.screen.open(7);
   assert.equal(at.host.querySelector("h1").textContent, "Issue #7");
+  at.close();
+});
+
+test("an agent started by hand that failed before it had a conversation says why on the same screen", () => {
+  const at = page({ windows: [agentWindow("w1", { linked_issue_number: null, session_id: null, status: "error" })],
+    launches: [{ window_id: "w1", stage: "docker_image", failure: "No such image." }] });
+  assert.equal(at.screen.has(null, "w1"), true);
+  at.screen.open(null, { title: "Try the new parser", windowId: "w1" });
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelector("h1").textContent, "Try the new parser");
+  assert.match(at.host.querySelector("[data-task-failure]").textContent, /Could not start.*No such image\./);
+  assert.equal(at.host.querySelector('[data-action="retry"]'), null, "it is in no queue to be put back into");
+  assert.equal(at.asked("load_session_history").length, 0);
   at.close();
 });
 

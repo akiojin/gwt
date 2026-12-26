@@ -135,7 +135,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (!shown || (number ?? loneWindow) === null) return;
     const found = taskFor(number, { title, loneWindow });
     // What an agent without an issue said stays when its window is closed.
-    if (loneWindow && !found.sessions.length) return;
+    if (loneWindow && !found.sessions.length && !found.failure) return;
     drawn = number ?? loneWindow;
     const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.
@@ -153,6 +153,8 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // With `windowId`, whether that window's agent is one of the task's.
     has(number, windowId = null) {
       const task = taskFor(number, { loneWindow: number === null ? windowId : null });
+      // An agent without an issue can fail before it has a conversation.
+      if (number === null && task.failure) return true;
       return windowId ? task.sessions.some(session => session.windowId === windowId) : task.sessions.length > 0 || task.failure !== null || waitsForChecks(rowOf(number));
     },
     // `title` is what the caller knows, for a task the queue does not hold.

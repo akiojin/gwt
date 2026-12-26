@@ -12248,6 +12248,7 @@ impl AppRuntime {
             | FrontendEvent::LoadBoardHistory { id, .. }
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
+            | FrontendEvent::ExportLogs { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -12833,6 +12834,7 @@ impl AppRuntime {
             | FrontendEvent::LoadBoardHistory { id, .. }
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
+            | FrontendEvent::ExportLogs { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -13526,9 +13528,17 @@ impl AppRuntime {
                 all,
             ),
             FrontendEvent::LoadProfile { id } => self.load_profile_events(&client_id, &id),
-            FrontendEvent::LoadLogs { id, scope } => {
-                self.load_logs_scoped_events(&client_id, &id, scope)
-            }
+            FrontendEvent::LoadLogs {
+                id,
+                scope,
+                project_key,
+            } => self.load_logs_scoped_events(&client_id, &id, scope, project_key.as_deref()),
+            FrontendEvent::ExportLogs {
+                id,
+                request_id,
+                scope,
+                project_key,
+            } => self.export_logs_events(&client_id, &id, request_id, scope, project_key),
             FrontendEvent::CheckKnowledgeRevision { id, knowledge_kind } => {
                 self.check_knowledge_revision_events(&client_id, &id, knowledge_kind)
             }

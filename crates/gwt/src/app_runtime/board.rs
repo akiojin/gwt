@@ -1108,6 +1108,7 @@ pub(crate) fn run_board_projection_refresh(
             if window.logs {
                 BackendEvent::LogMessages {
                     id: window.window_id,
+                    project_key: None,
                     messages: log_messages(&entries),
                     error: None,
                 }

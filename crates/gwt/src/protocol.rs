@@ -1063,6 +1063,19 @@ pub enum FrontendEvent {
         id: String,
         #[serde(default)]
         scope: LogScopeSelection,
+        /// Another open project whose log is read; the page's own without it.
+        #[serde(default)]
+        project_key: Option<String>,
+    },
+    /// The records of one list as a file, with the values that open an account
+    /// or name a person taken out. Answered with [`BackendEvent::LogsExport`].
+    ExportLogs {
+        id: String,
+        request_id: u64,
+        #[serde(default)]
+        scope: LogScopeSelection,
+        #[serde(default)]
+        project_key: Option<String>,
     },
     CheckKnowledgeRevision {
         id: String,
@@ -4291,8 +4304,22 @@ pub enum BackendEvent {
     /// messages could not be read; the ones already shown stay.
     LogMessages {
         id: String,
+        /// The project they were read from, when it is not the page's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_key: Option<String>,
         messages: Vec<LogMessageView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::ExportLogs`]: what the file
+    /// holds, for the page to show and to save, or why there is none.
+    LogsExport {
+        id: String,
+        request_id: u64,
+        file_name: String,
+        text: String,
+        records: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
     /// Issue #5016 AC-14: this client's queue dropped one or more
@@ -6040,6 +6067,7 @@ impl BackendEvent {
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
             BackendEvent::LogMessages { .. } => "log_messages",
+            BackendEvent::LogsExport { .. } => "logs_export",
             BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
@@ -9199,6 +9227,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Project,
+                ..
             } if id == "logs-legacy"
         ));
     }
@@ -9217,6 +9246,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Global,
+                ..
             } if id == "logs-global"
         ));
     }
