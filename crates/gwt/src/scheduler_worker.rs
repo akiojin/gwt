@@ -113,6 +113,9 @@ fn read_review_diff<E: fmt::Display>(
 /// running waits before a timer-driven scan reads its gate evidence again.
 const SCHEDULER_CI_WAIT_RECHECK: Duration = Duration::from_secs(60);
 
+/// How long an answer that holds every start is kept.
+const UNPROTECTED_RECHECK: Duration = Duration::from_secs(60);
+
 /// Base-branch protection for the autonomous gate, cached per repository and
 /// branch within the scan's read max age. Failures are never cached.
 fn fetch_branch_protection_for_monitor(
@@ -120,11 +123,21 @@ fn fetch_branch_protection_for_monitor(
     repo_slug: &str,
     branch: &str,
 ) -> gwt_core::Result<gwt_git::branch_protection::BranchProtectionStatus> {
+    let key = format!("{}|{repo_slug}|{branch}", repo_path.display());
+    let (now, max_age) = (Instant::now(), monitor_read_max_age());
+    // Nothing starts until the owner protects the branch: see soon that they did.
+    let guarded = BRANCH_PROTECTION_READS
+        .get(&key, now, max_age)
+        .is_some_and(|protection| protection.is_verified());
     cached_remote_read(
         &BRANCH_PROTECTION_READS,
-        format!("{}|{repo_slug}|{branch}", repo_path.display()),
-        monitor_read_max_age(),
-        Instant::now(),
+        key,
+        if guarded {
+            max_age
+        } else {
+            max_age.map(|age| age.min(UNPROTECTED_RECHECK))
+        },
+        now,
         || gwt_git::branch_protection::try_fetch_branch_protection(repo_slug, branch),
     )
 }
@@ -7573,6 +7586,7 @@ pub(crate) mod tests {
         );
         monitor.inbox.push(crate::SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,

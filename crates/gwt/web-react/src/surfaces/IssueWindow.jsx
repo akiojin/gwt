@@ -39,7 +39,7 @@ export function IssueWindow({ view, actions }) {
             <OtherWork place={actions.placeOtherWork} />
           </div>
         </div>
-        <div ref={pane} className="knowledge-detail-pane modal-shell issue-preview-shell" role="dialog" aria-modal="false" aria-label="Issue preview" tabIndex={-1}
+        <div ref={pane} className="knowledge-detail-pane modal-shell issue-preview-shell" role="dialog" aria-modal="false" aria-label="Task preview" tabIndex={-1}
           hidden={view.detail?.hidden === true}
           onKeyDown={event => {
             if (event.key !== "Escape" || view.detailHidden || view.pairs) return;

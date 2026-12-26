@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const here = realpathSync(path.dirname(fileURLToPath(import.meta.url)));
 const root = path.resolve(here, "../../..");
-const OWN = ["index.html", "manifest.webmanifest", "page.css", "page.js", "link.js", "store.js", "camera.js", "terminal.js"];
+const OWN = ["index.html", "manifest.webmanifest", "page.css", "page.js", "link.js", "store.js", "camera.js", "terminal.js", "project.js", "project.css"];
 const SHARED = {
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),

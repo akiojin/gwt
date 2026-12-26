@@ -3,7 +3,8 @@
  *
  * AC-1: the scripts added for the project are listed, with what is wrong.
  * AC-2: a script is added from when it runs and where it is.
- * tools-and-accounts FR-030: what gwt could not repair is on the tool's row.
+ * tools-and-accounts FR-030: what gwt could not repair is on the tool's row,
+ * and what it leaves alone is on the tool's own page.
  *
  * Runs against the embedded frontend with a stub backend, in both themes,
  * with zero console / page errors.
@@ -79,8 +80,10 @@ async function installHookBackend(page: Page, hooks: Hook[]) {
           report: {
             configuration_audit: { configs: [
               { provider: "claude", path: "/fixture/.claude/settings.local.json", state: "invalid_json", error: "expected value at line 1 column 1" },
-              { provider: "codex", path: "/fixture/.codex/hooks.json", state: "present" },
+              { provider: "codex", path: "/fixture/.codex/hooks.json", state: "present",
+                unverified_hooks: [{ event: "Stop", group: 1, handler: 0, reason: "" }] },
             ] },
+            codex_hook_audit: { trust: { disabled_gwt_hooks: ["/fixture/.codex/hooks.json:pre_tool_use:0:0"] } },
             user_hooks: { hooks: current, error: null, change_error: changeError },
           },
         });
@@ -180,6 +183,29 @@ test.describe("The scripts of a project, and the tools gwt cannot follow", () =>
       const path = info.outputPath(`tool-problem-${width}-${theme}.png`);
       await page.screenshot({ path });
       await info.attach(`tool-problem-${width}`, { path, contentType: "image/png" });
+    }
+    expect(errors, "zero console and page errors").toEqual([]);
+  });
+
+  test("hooks gwt leaves alone are on the page of their tool, not on its row", async ({ page }, info) => {
+    const theme = themeOf(info.project.name);
+    const errors = await openPage(page, theme, []);
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await page.getByRole("navigation", { name: "Tool sections" }).getByText("Tools", { exact: true }).click();
+    const row = page.locator('[data-setup-check="codex"]');
+    await expect(row).not.toContainText("hook");
+    await row.getByRole("button", { name: "Details for Codex", exact: true }).click();
+    const left = page.getByRole("region", { name: "Hooks gwt leaves alone" });
+    await expect(left).toContainText("Stop · entry 2, hook 1 · /fixture/.codex/hooks.json");
+    await expect(left).toContainText("You turned these gwt hooks off in Codex.");
+    await expect(left).toContainText("PreToolUse · entry 1, hook 1 · /fixture/.codex/hooks.json");
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await left.scrollIntoViewIfNeeded();
+      expect(await left.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      const path = info.outputPath(`tool-hooks-left-${width}-${theme}.png`);
+      await page.screenshot({ path });
+      await info.attach(`tool-hooks-left-${width}`, { path, contentType: "image/png" });
     }
     expect(errors, "zero console and page errors").toEqual([]);
   });
