@@ -17026,6 +17026,28 @@ function Launch({ session }) {
     ] })
   ] });
 }
+function Unheard({ session, actions, askToStop }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": `${session.name} has not reported its start`, "data-unheard": session.unheard.cause, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
+      "No word from ",
+      session.name,
+      " yet"
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      session.tool,
+      " runs, but it has not told gwt that it started, so gwt cannot follow its work."
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: session.unheard.reason }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unheard-terminal", onClick: () => actions.showTerminal(session.id), children: "See its terminal" }),
+      session.unheard.cause === "busy" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unheard-stop", onClick: () => askToStop(session.id), children: "Stop…" })
+    ] })
+  ] });
+}
+const Typing = ({ agent }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "task-talk__message task-talk__message--agent", role: "status", "aria-label": `${agent.name} is answering`, "data-typing": "", children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ToolMark, {}),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__said", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__words", children: "…" }) })
+] });
 function Failure({ failure, actions }) {
   const facts = [
     ["Next try", failure.nextAt ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -17242,7 +17264,7 @@ function FollowUp({ followUp, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: error ? "task-talk__error" : "task-talk__quiet", "aria-live": "polite", children: error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.") })
   ] });
 }
-function Conversation({ view, actions }) {
+function Conversation({ view, actions, askToStop }) {
   const list = (0, import_react.useRef)(null);
   const following = (0, import_react.useRef)(true);
   const anchor = (0, import_react.useRef)(null);
@@ -17253,7 +17275,7 @@ function Conversation({ view, actions }) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
     if (actions.loadOlder()) anchor.current = { first, node, top: node?.getBoundingClientRect?.().top ?? 0 };
@@ -17278,6 +17300,8 @@ function Conversation({ view, actions }) {
         view.details.map((detail) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: detail }, detail)),
         !view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length && !view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet." }) : null,
         view.sessions.map((session) => session.launch && !session.launch.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { session }, session.id) : null),
+        view.typing.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Typing, { agent }, agent.id)),
+        view.sessions.map((session) => session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unheard, { session, actions, askToStop }, session.id) : null),
         view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it has not started", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "In the queue" }),
           view.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: wait }, wait))
@@ -17371,7 +17395,10 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
     selected?.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
-      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions }, view.key),
+      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, askToStop: (id) => {
+        actions.select(id);
+        setStopping(id);
+      } }, view.key),
       facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open }) }) : null
     ] }),
     view.followUp && view.tab === "conversation" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FollowUp, { followUp: view.followUp, actions }) : null,

@@ -1,4 +1,4 @@
-import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 
@@ -15,8 +15,8 @@ const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
 const FAILED = new Set(["launch_failed", "agent_failed"]);
 
 // Agents are told apart by the tool they run on, and a reviewer says so.
-const toolOf = (id, review) => {
-  const tool = TOOLS[id] ?? text(id);
+const toolOf = (id, review, toolName) => {
+  const tool = toolName?.(id) || (TOOLS[id] ?? text(id));
   return { tool: tool || "This tool", name: `${tool || "Agent"}${review ? " · Review" : ""}` };
 };
 
@@ -145,7 +145,7 @@ function heldOf(status, number, item, begun) {
 
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
-export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, status }) {
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, toolName, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -168,8 +168,9 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review", check = checkOf(agent?.verification);
     return [{ launch, running, session: sessionId && {
-      id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
+      id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
       reason: (!running && notResumed(left.get(sessionId))) || text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
+      unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
       open: openOf(sessionId, works, review ? null : automatic, check.open), progress: progressOf(sessionId, works),
@@ -180,7 +181,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   // Everyone who worked on it before, the last one first.
   let earlier = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number).map(record => ({ member, record })))
     .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))
-    .map(({ member, record }) => ({ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review"), running: false, state: "stopped", stateLabel: "Stopped",
+    .map(({ member, record }) => ({ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review", toolName), running: false, state: "stopped", stateLabel: "Stopped",
       reason: "", launch: null, facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }))
     .filter(({ id }, index, all) => all.findIndex(session => session.id === id) === index);
   // With nobody at work, the last one who was: its conversation can go on.

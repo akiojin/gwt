@@ -1667,7 +1667,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowViews\.get\(windowId\)\?\.set\("#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined,\s*unheardView\(effectiveDetail\) \? effectiveDetail : undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowViews\.get\(windowId\)\?\.set\("#,
         )
         .expect("valid regex");
 

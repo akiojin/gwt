@@ -73,6 +73,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAgentCompletionNotifier, projectNoticeName } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
       import { createGuide } from "/guide.js";
+      import { unheardView } from "/monitor-issues.js";
       import { createDeveloperMode } from "/developer-mode.js";
       import { createOwnComputers, createTeamSettings, sharingMark } from "/team-settings.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
@@ -562,27 +563,31 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
         const waitingDetails = Object.fromEntries([...detailMap].filter(([id]) => runtimeStates[id] === "waiting"));
         const haltDetails = Object.fromEntries([...detailMap].filter(([id]) => HALTED_RUNTIME_STATES.has(runtimeStates[id])));
+        const startDetails = Object.fromEntries([...detailMap].filter(([, detail]) => unheardView(detail)));
         windowCatalogModel.update(state => {
           if (state.catalog.focusedId === focusedId
+              && JSON.stringify(state.catalog.startDetails || {}) === JSON.stringify(startDetails)
               && JSON.stringify(state.catalog.waitingDetails || {}) === JSON.stringify(waitingDetails)
               && JSON.stringify(state.catalog.haltDetails || {}) === JSON.stringify(haltDetails)
               && JSON.stringify(state.catalog.appState) === JSON.stringify(catalogAppState)
               && JSON.stringify(state.catalog.runtimeStates) === JSON.stringify(runtimeStates)) return state;
           return { ...state, catalog: {
-            appState: catalogAppState, runtimeStates, waitingDetails, haltDetails, focusedId,
+            appState: catalogAppState, runtimeStates, waitingDetails, haltDetails, startDetails, focusedId,
             version: state.catalog.version + 1,
           } };
         });
       }
 
-      function publishWindowCatalogRuntime(windowId, status, waitingDetail, haltDetail) {
+      function publishWindowCatalogRuntime(windowId, status, waitingDetail, haltDetail, startDetail) {
         if (reconcilingWindowCatalog) return;
         windowCatalogModel.update(state => state.catalog.runtimeStates[windowId] === status
             && state.catalog.waitingDetails?.[windowId] === waitingDetail
-            && state.catalog.haltDetails?.[windowId] === haltDetail ? state : ({
+            && state.catalog.haltDetails?.[windowId] === haltDetail
+            && state.catalog.startDetails?.[windowId] === startDetail ? state : ({
           ...state, catalog: { ...state.catalog,
             waitingDetails: { ...state.catalog.waitingDetails, [windowId]: waitingDetail },
             haltDetails: { ...state.catalog.haltDetails, [windowId]: haltDetail },
+            startDetails: { ...state.catalog.startDetails, [windowId]: startDetail },
             runtimeStates: { ...state.catalog.runtimeStates, [windowId]: status },
             version: state.catalog.version + 1,
           },
@@ -1888,7 +1893,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // otherwise the live dynamic title detail.
       function windowActivityDetail(windowData) {
         const statusDetail = String(detailMap.get(windowData?.id) || "").trim();
-        if (statusDetail) return statusDetail;
+        if (statusDetail) return unheardView(statusDetail)?.reason ?? statusDetail;
         return String(windowData?.dynamic_title_detail || "").trim();
       }
 
@@ -2822,7 +2827,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }
             const effectiveDetail = detailMap.get(windowId) || "";
             publishWindowCatalogRuntime(windowId, status, runtimeState === "waiting" && effectiveDetail || undefined,
-              HALTED_RUNTIME_STATES.has(runtimeState) && effectiveDetail || undefined);
+              HALTED_RUNTIME_STATES.has(runtimeState) && effectiveDetail || undefined,
+              unheardView(effectiveDetail) ? effectiveDetail : undefined);
             const nextRuntimeStatusKey = windowRuntimeStatusRenderKey(
               windowId,
               runtimeState,
@@ -5647,7 +5653,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
           roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
           works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
-          themeOf: projectThemes.parentTheme, finishedOf: isFinished,
+          themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
         }),
         sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,

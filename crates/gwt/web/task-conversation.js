@@ -224,6 +224,12 @@ function taskConversationView(state) {
   for (const { id } of task.sessions) for (const text of state.sessions[id]?.sent || []) {
     items.push({ kind: "sent", key: `sent:${text.id}`, sessionId: id, agent: names.get(id), text: text.text, attached: writtenOf(text) });
   }
+  // From what a person sent until the agent says or does something
+  // (pm-conversation-home FR-020). One that stopped answers nothing any more.
+  const typing = task.sessions.filter(session => {
+    const last = items.findLast(item => item.sessionId === session.id);
+    return last?.kind === "sent" ? session.running : last?.kind === "person" && ["starting", "running"].includes(session.state);
+  }).map(({ id, name }) => ({ id, name }));
   const reads = shown.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
   const unread = read => !read.loaded && !read.error;
   const continuation = own?.record?.continuation;
@@ -237,7 +243,7 @@ function taskConversationView(state) {
     // An agent without a window says why it did not go on in its record.
     sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
-    items, notes: task.notes || [],
+    items, typing, notes: task.notes || [],
     loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))

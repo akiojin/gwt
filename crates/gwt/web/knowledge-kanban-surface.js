@@ -4,7 +4,7 @@ import { freeResetHint } from "./chat-notices.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
@@ -2589,7 +2589,7 @@ export function createKnowledgeKanbanSurface({
         const diagnosis = live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&
-          diagnosis.startsWith("SessionStart readiness pending:") ? diagnosis : null };
+          unheardView(diagnosis) ? "It has not told gwt yet that it started. Open the task to see why." : null };
         if (!Array.isArray(schedulerModel.read().status.terminal_queue)) return entry;
         const index = schedulerModel.read().status.terminal_queue.findIndex(item => item.number === entry.number);
         const queued = index < 0 ? null : schedulerModel.read().status.terminal_queue[index];

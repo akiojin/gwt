@@ -57,6 +57,42 @@ test("the conversation opens first, with what was done folded into one line betw
   page.close();
 });
 
+test("“…” stands from what a person sent until the agent says something (pm-conversation-home FR-020)", () => {
+  const page = screen(task([agent("a")]));
+  const typing = () => page.container.querySelectorAll("[data-typing]").length;
+  const asked = [words("m1", "assistant", "Done.", 1), words("m2", "user", "Now the footer.", 2)];
+  page.history("a", asked.slice(0, 1));
+  assert.equal(typing(), 0);
+  page.close();
+
+  const again = screen(task([agent("a")]));
+  again.history("a", asked);
+  assert.equal(again.container.querySelector("[data-typing]").getAttribute("aria-label"), "Agent a is answering");
+  again.model.show(task([agent("a", { state: "waiting", stateLabel: "Waiting" })]));
+  assert.equal(again.container.querySelector("[data-typing]"), null, "one that waits for the person answers nothing");
+  again.close();
+
+  const answered = screen(task([agent("a")]));
+  answered.history("a", [...asked, words("m3", "assistant", "On it.", 3)]);
+  assert.equal(answered.container.querySelector("[data-typing]"), null);
+  answered.close();
+});
+
+test("an agent that never reported its start says so, with what to do (session-start FR-010)", async () => {
+  const unheard = { cause: "unknown", reason: "It may wait for you in its terminal." };
+  const page = screen(task([agent("a", { unheard })]));
+  page.history("a", []);
+  assert.match(page.text("[data-unheard]")[0], /No word from Agent a yet.*has not told gwt that it started.*may wait for you in its terminal/);
+  page.click('[data-action="unheard-stop"]');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(page.container.querySelector(".task-talk__stop"), "stopping asks as always");
+  page.click('[data-action="unheard-terminal"]');
+  assert.equal(page.container.querySelector("[data-task]").dataset.tab, "terminal");
+  page.model.show(task([agent("a")]));
+  assert.equal(page.container.querySelector("[data-unheard]"), null, "it goes away once the agent is heard");
+  page.close();
+});
+
 test("an agent without a window says why gwt did not bring it back", () => {
   const page = screen(task([agent("a", { running: false, windowId: null })]));
   page.history("a", [words("m1", "assistant", "Half done.", 1)], { running: false, continuation: { available: true, keeps_conversation: true },
