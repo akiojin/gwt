@@ -106,6 +106,7 @@ const COPY = {
 const SAY = {
   account: account => `gwt's GitHub App for ${account}`,
   where: account => (account ? `Only under ${account}` : "Only under your own account"),
+  impossible: reason => `${reason} gwt writes with your own login.`,
   found: name => `Found ${name}, which you made on another computer.`,
   writes: name => `gwt writes as ${name}. You can approve its pull requests.`,
   otherOwner: account => `This repository belongs to ${account}. gwt's App is made under your own account, so gwt writes here with your own login.`,
@@ -222,8 +223,12 @@ function setupRow(state, row, cannot) {
   const ready = Boolean(row?.done);
   const none = !row || row.status === "not_created";
   const looking = none && state.signedIn && !state.looked;
+  // Without a place for the key, the setup goes on without the App.
+  if (!ready && state.view?.unavailable) {
+    return { ready, impossible: true, looking: false, text: SAY.impossible(state.view.unavailable), button: "", disabled: true, byId: false, error: "" };
+  }
   return {
-    ready, looking: looking && !cannot,
+    ready, impossible: false, looking: looking && !cannot,
     text: ready ? SAY.writes(row.bot) : !state.signedIn ? `${words.why} ${words.signIn}` : cannot || (looking ? words.looking
       : none ? `${words.why} ${words.none}` : row.needsKey ? SAY.found(row.bot || row.name) : row.text),
     button: ready || (looking && !cannot) ? "" : none ? words.create : row.needsKey ? COPY.useHere : words.go,
@@ -260,7 +265,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
   // Another computer may have made the App already: asked once, unprompted.
   function look() {
     const { view, signedIn, looked } = state.read();
-    if (!shown || !signedIn || !view) return;
+    if (!shown || !signedIn || !view || view.unavailable) return;
     if (view.mine.status !== "not_created") return;
     if (!asked) asked = request({ kind: "find" }, true);
     // What the App wrote in this repository names it too.
@@ -391,11 +396,15 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     /** Whose name this project writes with. */
     mountIdentity: container => mount("github-identity", container),
     /**
-     * The App's line of the first setup, with its dialogs. `onReady(ready)`
-     * says whether this computer can use the App, now and on every change.
+     * The App's line of the first setup, with its dialogs. `onReady(settled,
+     * possible)` says whether nothing is left to do for the App, and whether
+     * this computer can use one at all, now and on every change.
      */
     mountSetup(container, { onReady = () => {} } = {}) {
-      const stop = model.subscribe(current => Boolean(current.setup.ready), onReady);
+      const stop = model.subscribe(
+        ({ setup }) => (setup.ready ? "ready" : setup.impossible ? "impossible" : ""),
+        settled => onReady(Boolean(settled), settled !== "impossible"),
+      );
       const mounted = mount("github-app-setup", container);
       return Object.freeze({ unmount() { stop(); mounted.unmount(); } });
     },

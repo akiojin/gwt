@@ -25,6 +25,8 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
     ];
     // A computer with nothing yet, for the pages that ask for it.
     const bare = location.search.includes("bare=1");
+    // Linux: gwt has nowhere to keep the key of its GitHub App.
+    const noStore = location.search.includes("nostore=1");
     const missing = (id: string, reason: string, more = {}) => ({ id, state: "missing", reason, ...more });
     const found = !bare ? checks : [
       missing("claude", "not_installed", { tool: tool("Claude Code", { install: { command: "npm install -g @anthropic-ai/claude-code", source: "npm" } }) }),
@@ -126,7 +128,8 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         if (message.kind === "get_setup_checks") this.reply({ kind: "setup_checks", checks: found, can_continue: !bare });
         if (message.kind === "github_apps") this.reply({ kind: "github_apps", view: {
           repository: "", identity: { kind: "login" }, others: [], leftovers: [],
-          mine: { repository: "", missing_permissions: [], installed_on: [], used_by: [], ...(bare ? { account: "", status: "not_created" }
+          ...(noStore && { unavailable: "This computer has no credential store that gwt can use, so gwt's GitHub App cannot be used here." }),
+          mine: { repository: "", missing_permissions: [], installed_on: [], used_by: [], ...(bare || noStore ? { account: "", status: "not_created" }
             : { account: "example-dev", status: "created", record_id: "a1", name: "gwt-example-dev", bot_login: "gwt-example-dev[bot]" }) },
         } });
         if (message.kind === "get_machine_settings") this.reply({ kind: "machine_settings", projects_folder: "/home/dev/Workspace" });
@@ -201,6 +204,17 @@ test.describe("The first setup", () => {
     await expect(page.locator(".app-head")).toBeVisible();
     const started = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "start_first_run_setup"));
     expect(started).toEqual([{ kind: "start_first_run_setup", crew: { pm: { name: "Mio" }, agents: [{ name: "Ren" }, { name: "Sora", speed: "fast" }] } }]);
+  });
+
+  test("AC-033: a computer that cannot use the App starts without it", async ({ page }, info) => {
+    await openHub(page, info, "?nostore=1");
+    const setup = page.locator("[data-initial-setup]");
+    const app = setup.locator('[data-setup-check="github-app"]');
+    await expect(app).toHaveAttribute("data-state", "skipped");
+    await expect(app).toContainText("gwt writes with your own login.");
+    await expect(app.getByRole("button")).toHaveCount(0);
+    await expect(setup.getByRole("button", { name: "Start" })).toBeEnabled();
+    await picture(page, info, "setup-without-app");
   });
 
   test("AC-027: what is still needed stands on top, in order", async ({ page }, info) => {

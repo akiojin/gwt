@@ -382,6 +382,12 @@ pub fn set_up_here() -> bool {
     load(&ledger_path()).is_ok_and(|ledger| ledger.set_up())
 }
 
+/// Whether the first setup has nothing left to do for the App here: it is set
+/// up, or this computer cannot keep its key at all (FR-051).
+pub fn settled_here() -> bool {
+    keys::unavailable().is_some() || set_up_here()
+}
+
 /// A missing record means that no App was ever set up. An unreadable one is
 /// an error: guessing could make a second App or forget one to remove.
 pub fn load(path: &Path) -> io::Result<AppLedger> {

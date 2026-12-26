@@ -206,7 +206,7 @@ impl AppRuntime {
         };
         let found = checks::run(&checks::setup_tools(), probe, Arc::new(known));
         Ok(BackendEvent::SetupChecks {
-            can_continue: checks::can_continue(&found, gwt::github_apps::set_up_here()),
+            can_continue: checks::can_continue(&found, gwt::github_apps::settled_here()),
             checks: found,
         })
     }
