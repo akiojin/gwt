@@ -2449,6 +2449,9 @@ main:focus {
   flex: 0 0 auto;
 }
 
+/* The project's own state says nothing, and takes no room, until it is known. */
+.op-status-strip__cell[hidden] { display: none; }
+
 /* What can be pressed looks alike: quiet, until the pointer is on it. */
 .op-status-strip__tasks,
 button.op-status-strip__cell {
