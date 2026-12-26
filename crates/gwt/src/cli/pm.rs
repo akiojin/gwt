@@ -645,6 +645,9 @@ pub(super) fn run<E: CliEnv>(
                 /// How far each milestone, and each goal and link with a
                 /// theme, has come (Issue #9155).
                 progress: Vec<crate::pm_policy::theme_progress::RecordProgress>,
+                /// The queued Issues that wait, the longest first (Issue
+                /// #9157). `null` when Issues could not be read.
+                waiting: Option<Vec<crate::pm_policy::waits::WaitingIssue>>,
                 /// `pm.plan.receipts` reads the ones not listed here.
                 older_audit_receipts: bool,
                 policy: crate::pm_policy::PlanningAssessment,
@@ -653,27 +656,38 @@ pub(super) fn run<E: CliEnv>(
             let themes = theme_progress::PlanThemes::read(&state, env.client());
             let with_themes = themes.members_added(&state);
             let cache = gwt_github::Cache::new(env.cache_root());
+            let standing = |issue| {
+                let entry = cache.load_entry(gwt_github::IssueNumber(issue))?;
+                Some(match entry.snapshot.state {
+                    gwt_github::IssueState::Open => theme_progress::IssueStanding::Open,
+                    gwt_github::IssueState::Closed => theme_progress::IssueStanding::Closed,
+                })
+            };
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            let waiting = monitor.as_ref().map(|monitor| {
+                use crate::pm_policy::waits;
+                let times = waits::WaitTimes::load(env.repo_path()).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "the beginnings of the waits could not be read");
+                    waits::WaitTimes::default()
+                });
+                waits::waiting_issues(&with_themes, monitor, &times, &standing, now)
+            });
             let progress = theme_progress::theme_progress(
                 &with_themes,
                 &themes,
                 &theme_progress::Facts {
                     monitor: monitor.as_ref(),
-                    standing: &|issue| {
-                        let entry = cache.load_entry(gwt_github::IssueNumber(issue))?;
-                        Some(match entry.snapshot.state {
-                            gwt_github::IssueState::Open => theme_progress::IssueStanding::Open,
-                            gwt_github::IssueState::Closed => theme_progress::IssueStanding::Closed,
-                        })
-                    },
+                    standing: &standing,
                     accepted: &|issue| {
                         crate::scheduler_settlement::completed_by_acceptance(env.repo_path(), issue)
                     },
-                    today: gwt_core::timestamp::UtcTimestamp::now().utc_date(),
+                    today: now.utc_date(),
                 },
             );
             let status = PlanningStatus {
                 state: &state,
                 progress,
+                waiting,
                 older_audit_receipts: older_receipts,
                 policy: crate::pm_policy::assess_planning(&with_themes, monitor.as_ref()),
             };

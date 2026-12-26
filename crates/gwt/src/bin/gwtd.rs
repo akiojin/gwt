@@ -1017,6 +1017,8 @@ fn format_pm_help() -> String {
         "                 Params must be empty; no derived health or WIP projections.",
         "                 progress counts the Issues of each milestone, and of each goal and",
         "                 link that names a theme, and says when a milestone is late.",
+        "                 waiting lists the queued Issues that wait, the longest first, with",
+        "                 the reasons, their beginnings and the limits they have passed.",
         "                 Returns the 5 newest change receipts; older_audit_receipts says whether more exist.",
         "  pm.plan.receipts Read the receipts of past planning changes, newest first (read-only).",
         "                 Params: limit (1..200; default 50), before_revision (next_before_revision of a page).",
