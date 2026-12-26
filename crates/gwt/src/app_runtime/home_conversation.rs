@@ -37,6 +37,29 @@ impl AppRuntime {
         all_before: Option<String>,
         answers: gwt_core::decision_queue::AnswerSearch,
     ) -> Vec<OutboundEvent> {
+        let proxy = self.proxy.clone();
+        let reply_client = client_id.clone();
+        self.read_home_conversation(request_id, only, history, all_before, move |event| {
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                &reply_client,
+                event,
+            )]));
+        })
+        .map(|event| OutboundEvent::reply(&client_id, event))
+        .into_iter()
+        .collect()
+    }
+
+    /// Read it on a worker and hand it to `reply`. A read that cannot start
+    /// returns what is known without it.
+    pub(super) fn read_home_conversation(
+        &self,
+        request_id: u64,
+        only: Option<&str>,
+        history: std::collections::BTreeMap<String, String>,
+        all_before: Option<String>,
+        reply: impl FnOnce(BackendEvent) + Send + 'static,
+    ) -> Option<BackendEvent> {
         let tabs = || {
             self.listed_tabs().filter(|tab| {
                 only.is_none_or(|only| {
@@ -80,8 +103,6 @@ impl AppRuntime {
             })
             .collect();
         let sessions_dir = self.sessions_dir.clone();
-        let proxy = self.proxy.clone();
-        let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let mut projects: Vec<_> = projects
                 .into_iter()
@@ -164,39 +185,30 @@ impl AppRuntime {
                 .collect();
             read_held(&mut projects);
             let all = overall.map(|request| Box::new(request.read(&mut projects)));
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                &reply_client,
-                BackendEvent::HomeConversation {
-                    request_id,
-                    pm: home_pm(&open_projects).ok(),
-                    projects,
-                    all,
-                },
-            )]));
+            reply(BackendEvent::HomeConversation {
+                request_id,
+                pm: home_pm(&open_projects).ok(),
+                projects,
+                all,
+            });
         });
-        match spawn {
-            Ok(()) => Vec::new(),
-            // The read never started: answer with what is known without it, so
-            // the client is not left waiting on this request.
-            Err(error) => vec![OutboundEvent::reply(
-                &client_id,
-                BackendEvent::HomeConversation {
-                    request_id,
-                    pm: None,
-                    projects: tabs()
-                        .filter_map(|tab| {
-                            Some(gwt::HomeProjectConversationView::from_queue(
-                                self.project_key_for_tab(&tab.id)?.to_string(),
-                                tab.title.clone(),
-                                self.pm_session_for_root(&tab.project_root).is_some(),
-                                Err(error.clone()),
-                            ))
-                        })
-                        .collect(),
-                    all: None,
-                },
-            )],
-        }
+        // A read that never started: answer with what is known without it, so
+        // the client is not left waiting on this request.
+        spawn.err().map(|error| BackendEvent::HomeConversation {
+            request_id,
+            pm: None,
+            projects: tabs()
+                .filter_map(|tab| {
+                    Some(gwt::HomeProjectConversationView::from_queue(
+                        self.project_key_for_tab(&tab.id)?.to_string(),
+                        tab.title.clone(),
+                        self.pm_session_for_root(&tab.project_root).is_some(),
+                        Err(error.clone()),
+                    ))
+                })
+                .collect(),
+            all: None,
+        })
     }
 
     /// The merged tasks of a project that wait for the person's own checks.

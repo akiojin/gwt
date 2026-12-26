@@ -2727,6 +2727,7 @@ enum UserEvent {
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     MobileResync(gwt::mobile_transport::MobileResync),
+    MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
     MobilePanel(
@@ -12719,6 +12720,10 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobileResync(request)) => {
                 let events = app.mobile_resync_events(&request);
+                clients.dispatch(events);
+            }
+            Event::UserEvent(UserEvent::MobileProject(request)) => {
+                let events = app.mobile_project_events(request);
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
