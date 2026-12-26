@@ -4795,13 +4795,23 @@ fn try_apply_scheduler_control(
         return Some(false);
     }
     match control {
-        SchedulerControl::ProjectDrain => monitor.begin_project_drain().map(|_| true),
-        SchedulerControl::Enabled(enabled) => monitor
-            .set_enabled_with_effect_revocation(enabled)
-            .map(|_| true),
-        SchedulerControl::AutonomousMode(enabled) => monitor
-            .set_autonomous_mode_with_effect_revocation(enabled)
-            .map(|_| true),
+        // These three come from a person's press on the screen; every other
+        // caller sends `ConfigSet`.
+        SchedulerControl::ProjectDrain => {
+            monitor.begin_project_drain()?;
+            monitor.note_person_switch(Some(false), None, now);
+            Some(true)
+        }
+        SchedulerControl::Enabled(enabled) => {
+            monitor.set_enabled_with_effect_revocation(enabled)?;
+            monitor.note_person_switch(Some(enabled), None, now);
+            Some(true)
+        }
+        SchedulerControl::AutonomousMode(enabled) => {
+            monitor.set_autonomous_mode_with_effect_revocation(enabled)?;
+            monitor.note_person_switch(None, Some(enabled), now);
+            Some(true)
+        }
         SchedulerControl::ConfigSet {
             expected_config_token: _,
             enabled,
@@ -5939,9 +5949,21 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
             }
             if let SchedulerControl::ConfigSet {
                 expected_config_token,
+                enabled,
+                autonomous_mode,
                 ..
             } = &accepted.control
             {
+                // The caller checked this too; a person may have stopped the
+                // project since then.
+                if disk
+                    .person_stops
+                    .refusal(*enabled, *autonomous_mode)
+                    .is_some()
+                {
+                    rejected = Some(SchedulerControlCommit::Rejected);
+                    return Ok(());
+                }
                 if !crate::scheduler::machine_managed_monitor_prefs(prefs_path) {
                     if let Err(error) = crate::scheduler::check_expected_scheduler_config_token(
                         disk,
@@ -6997,6 +7019,7 @@ fn project_autonomy_drain_control_keeps_started_work_across_retries() {
     assert_eq!(first.targets[0].issue_number, 42);
     assert_eq!(first.unbound_issues, vec![43]);
     assert!(!monitor.prefs().enabled);
+    assert!(monitor.prefs().person_stops.project.is_some());
     assert_eq!(apply(&mut monitor), first);
     monitor.set_enabled_with_effect_revocation(true).unwrap();
     assert!(monitor.project_drain().is_none());
@@ -28967,6 +28990,65 @@ exit 1
         assert!(!persisted.autonomous_mode);
         assert_eq!(canonical.effect_authority_epoch(), 8);
         assert!(!canonical.autonomous_mode());
+    }
+
+    #[test]
+    fn a_persons_stop_refuses_every_start_but_a_persons_own() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("tempdir");
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let running = crate::SchedulerPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            ..crate::SchedulerPrefs::default()
+        };
+        crate::save_scheduler_prefs(&prefs_path, &running).expect("save prefs");
+        let mut monitor =
+            test_monitor_with_prefs(crate::SchedulerConfig::default(), running.clone());
+        let config = |enabled, autonomous_mode| SchedulerControl::ConfigSet {
+            expected_config_token: None,
+            enabled,
+            autonomous_mode,
+            max_active_agents: None,
+            max_active_auto: false,
+            auto_close_merged_issues: None,
+            launch_agent: None,
+            update_drain: None,
+        };
+        let mut send = |control| {
+            let answer = super::try_apply_scheduler_control_with_disk_migration(
+                &prefs_path,
+                &mut monitor,
+                control,
+            );
+            let saved = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
+            assert_eq!(monitor.prefs().person_stops, saved.person_stops);
+            (
+                matches!(answer, super::SchedulerControlCommit::Committed { .. }),
+                saved.enabled,
+                saved.autonomous_mode,
+            )
+        };
+
+        // What the PM turned off, it may turn on again.
+        assert_eq!(send(config(Some(false), None)), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (true, true, true));
+
+        assert_eq!(send(SchedulerControl::ProjectDrain), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (false, false, true));
+        assert_eq!(send(SchedulerControl::Enabled(true)), (true, true, true));
+
+        assert_eq!(
+            send(SchedulerControl::AutonomousMode(false)),
+            (true, true, false)
+        );
+        assert_eq!(send(config(None, Some(true))), (false, true, false));
+        assert_eq!(
+            send(SchedulerControl::AutonomousMode(true)),
+            (true, true, true)
+        );
+        assert_eq!(send(config(Some(false), None)), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (true, true, true));
     }
 
     #[test]

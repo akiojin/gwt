@@ -31,8 +31,8 @@ pub use ending::{
 
 mod links;
 pub use links::{
-    check_theme, find_registered_issue, link_issue, unlink_issue, IssueThemeCheck, ThemeLink,
-    THEME_CHECK_RECOVERY,
+    check_theme, find_registered_issue, link_issue, sits_in_another_theme, unlink_issue,
+    IssueThemeCheck, ThemeLink, THEME_CHECK_RECOVERY,
 };
 
 /// The longest theme description the list and the detail show.
