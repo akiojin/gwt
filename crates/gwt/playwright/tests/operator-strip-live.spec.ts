@@ -1,6 +1,7 @@
 /** The status strip and the notices it raises, on a live gwt. */
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { tellNotices } from "./_helpers/notices";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 
@@ -95,8 +96,11 @@ test("Issue #7620 shows how to correct an invalid fixed-tool candidate", async (
   })), guidance);
 
   await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("data-state", "error");
+  await tellNotices(page, { id: "settings", level: "error", state: "issues_failure", details: guidance,
+    message: "An Issues request failed. Issue information may be out of date. Check Issues before starting more work." });
   await page.getByRole("button", { name: /^Notifications(?: \(|$)/ }).click();
-  const notice = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]');
+  const notice = page.locator(".notification-center__item").filter({ hasText: guidance });
+  await notice.getByRole("button", { name: "Show details" }).click();
   await expect(notice.getByText(guidance, { exact: true })).toBeVisible();
   await page.locator("#op-notifications-button").click();
 

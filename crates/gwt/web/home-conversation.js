@@ -57,6 +57,8 @@ const COPY = {
   noManager: "Not sent: No Project Manager is running for this project. Open the project, then try again.",
   closed: "This decision is no longer open. Your answer was not recorded. Check the outcome in the project.",
   answerRefused: "The project rejected the answer. The decision may still be waiting. Check it in the project before trying again.",
+  reopening: "Putting the question back…",
+  reopenRefused: "The question was not put back. Check it in the project before trying again.",
   deferRefused: "The decision was not deferred. The queue order may be out of date. Check the decision in the project.",
   loadFailed: project => `Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
 };
@@ -218,8 +220,10 @@ function projectNotes(projects) {
 }
 
 function withProjects(state, projects) {
-  const live = new Set(projects.flatMap(project => project.decisions.map(item => topicId(project.key, item.id))));
-  return { ...state, projects, replyTo: live.has(state.replyTo) ? state.replyTo : null };
+  const live = new Map(projects.flatMap(project => project.decisions.map(item => [topicId(project.key, item.id), item.earlier?.length ?? 0])));
+  // An answer that was taken back, here or on another screen, settles nothing.
+  const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier));
+  return { ...state, projects, settled, replyTo: live.has(state.replyTo) ? state.replyTo : null };
 }
 
 // What the queue's reply to an answer or a deferral changes. The reply
@@ -233,16 +237,16 @@ function withDecisionResult(state, event) {
       answered: queue.answered || [], withdrawn: queue.withdrawn || [] })) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
-      message: pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
+      message: pending.reopen ? event.error || COPY.reopenRefused : pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
   }
-  if (pending.defer) return { ...next, pending: null, failure: null };
+  if (pending.defer || pending.reopen) return { ...next, pending: null, failure: null };
   return {
     ...next, pending: null, failure: null,
     sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
     replyTo: next.replyTo === pending.topicId ? null : next.replyTo,
-    settled: [...state.settled, {
+    settled: [...next.settled, {
       id: pending.topicId, project: pending.project, subject: pending.subject,
-      lines: pending.lines, answer: pending.answer, answeredAt: Date.now(),
+      lines: pending.lines, answer: pending.answer, answeredAt: Date.now(), earlier: pending.earlier,
     }],
   };
 }
@@ -448,7 +452,10 @@ function homeConversationView(state, route) {
     waitingIn: waitingIn(state, waiting),
     // Told where the chat is with one PM. With several, the box tells it.
     pmNotice: !route.decisions && state.projects.length === 1 ? pmStates.get(state.projects[0].key).notice : null,
-    needs: route.decisions ? needsYouView(waiting.map(topic => ({ ...topic, project: route.only ? null : topic.project })), state.projects) : null,
+    needs: route.decisions ? needsYouView(waiting.map(topic => ({ ...topic, project: route.only ? null : topic.project })), state.projects, {
+      status: pending?.reopen ? { [pending.topicId]: COPY.reopening } : {},
+      errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
+    }) : null,
     decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
@@ -646,6 +653,7 @@ export function createHomeConversation({
   function sendDecision(pending) {
     return issue(pending, requestId => (pending.defer
       ? { kind: "home_defer_decision", project_key: pending.projectKey, decision_id: pending.decisionId, request_id: requestId }
+      : pending.reopen ? { kind: "home_reopen_decision", project_key: pending.projectKey, decision_id: pending.decisionId, request_id: requestId }
       : { kind: "home_answer_decision", project_key: pending.projectKey, decision_id: pending.decisionId,
         answer: pending.answer, request_id: requestId }));
   }
@@ -672,7 +680,7 @@ export function createHomeConversation({
     if (!found || state.read().settled.some(entry => entry.id === id)) return false;
     return sendDecision({
       topicId: id, decisionId: found.item.id, projectKey: found.project.key, project: found.project.title,
-      subject: found.item.question, lines: decisionMessageLines(found.item), fromComposer,
+      subject: found.item.question, lines: decisionMessageLines(found.item), fromComposer, earlier: found.item.earlier.length,
       answer: optionIndex == null ? text : `${optionIndex + 1}. ${text}`,
     });
   }
@@ -739,6 +747,11 @@ export function createHomeConversation({
     defer(id) {
       const found = decision(id);
       if (found) sendDecision({ topicId: id, decisionId: found.item.id, projectKey: found.project.key, defer: true });
+    },
+    // Take back an own answer, or decide what the PM took back: the question
+    // waits again, and whoever went on without it is told.
+    reopen(projectKey, decisionId) {
+      sendDecision({ topicId: topicId(projectKey, decisionId), decisionId, projectKey, reopen: true });
     },
     reply(id) {
       if (decision(id)) state.update(current => ({ ...current, replyTo: id }));
@@ -884,5 +897,10 @@ export function createHomeConversation({
     onAskPm();
   }
 
-  return { element: container, receive, receiveCatalog, show, ask, connected, connectionLost, pmStartRefused, dispose, actions };
+  // Sent at once, without opening the chat.
+  function tell(text) {
+    if (!sendToPm({ topicId: null, projectKey, project: "", answer: text, fromComposer: false, previousIds: [] })) ask(text);
+  }
+
+  return { element: container, receive, receiveCatalog, show, ask, tell, connected, connectionLost, pmStartRefused, dispose, actions };
 }

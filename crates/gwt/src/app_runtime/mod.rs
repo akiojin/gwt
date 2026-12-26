@@ -1229,6 +1229,7 @@ enum WorktreeFormProjection {
     Resolve,
 }
 
+mod add_task;
 mod execution_environments;
 mod finished_work;
 mod follow_up_task;
@@ -1255,7 +1256,6 @@ mod team;
 use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
-mod home_sessions;
 mod launch_errors;
 mod loaders;
 mod merged_checks;
@@ -1296,6 +1296,7 @@ mod task_stop;
 pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
+mod today;
 mod ui_trace;
 pub(crate) mod waiting_decisions;
 mod window;
@@ -2588,8 +2589,6 @@ pub struct AppRuntime {
     pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
     pub(crate) overall_pm: overall_pm::OverallPmRuntime,
-    /// Theme names by Issue, as last read, for the work list on Home.
-    pub(crate) known_themes: home_sessions::KnownThemes,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
     /// terminal close, keyed by combined window id. Process-local only.
     /// Issue #4084: agent windows launched as independent review dispatches
@@ -5735,7 +5734,6 @@ impl AppRuntime {
             decision_answers_in_flight: HashMap::new(),
             waiting_decisions: Default::default(),
             overall_pm: Default::default(),
-            known_themes: Default::default(),
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
@@ -12503,9 +12501,7 @@ impl AppRuntime {
                 message_id,
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
-            FrontendEvent::LoadHomeSessions { request_id } => {
-                self.home_sessions_events(client_id, request_id)
-            }
+            FrontendEvent::LoadToday { request_id } => self.today_events(client_id, request_id),
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -13032,7 +13028,7 @@ impl AppRuntime {
             }
             // Issue #7639: the Home conversation belongs to the Hub connection.
             FrontendEvent::LoadHomeConversation { .. }
-            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::LoadToday { .. }
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. } => Vec::new(),
             FrontendEvent::LoadDecisionCounts { request_id } => {
@@ -14362,6 +14358,11 @@ impl AppRuntime {
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)
             }
+            FrontendEvent::AddTask {
+                request_id,
+                task,
+                queue,
+            } => self.add_task_events(client_id, context, request_id, task, queue),
             FrontendEvent::LoadFinishedWork { request_id } => {
                 self.finished_work_events(client_id, context, request_id)
             }
