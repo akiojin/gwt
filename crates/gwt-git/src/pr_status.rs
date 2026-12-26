@@ -3624,7 +3624,7 @@ where
 }
 
 /// `owner/repo` of the project's own `origin` on github.com.
-fn origin_github_repository(repo_path: &Path) -> Option<String> {
+pub fn origin_github_repository(repo_path: &Path) -> Option<String> {
     let url = gwt_core::repo_hash::configured_origin_url(repo_path)?;
     let normalized = gwt_core::repo_hash::normalize_origin_url(&url);
     let slug = normalized.strip_prefix("github.com/")?;
@@ -3637,7 +3637,7 @@ fn origin_github_repository(repo_path: &Path) -> Option<String> {
 /// Left to itself `gh` picks a repository from the remotes and prefers one
 /// named `upstream`, so in a fork a PR number would address the parent
 /// project's PR. The project is its `origin`: say so on every call.
-fn project_gh_options(
+pub fn project_gh_options(
     label: impl Into<String>,
     repo_path: &Path,
 ) -> gwt_core::process_console::SpawnOptions {

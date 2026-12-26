@@ -49,7 +49,7 @@ pub(super) fn command_name(word: &str) -> String {
 /// (SPEC core/runtime-daemon FR-054).
 pub(super) fn canonical_gwt_command(name: &str) -> &str {
     match name {
-        "gwtctl" | "gwtctl.cmd" => "gwtd",
+        "gwtctl" | "gwtctl.cmd" | "gwtctl.exe" | "gwtd.exe" => "gwtd",
         name => name,
     }
 }
