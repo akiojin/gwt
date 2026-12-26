@@ -3,6 +3,7 @@
  * Nothing here reaches GitHub. */
 import { expect, test } from "@playwright/test";
 import { APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { openSettingsTab } from "./_helpers/settings";
 
 type Message = Record<string, any>;
 
@@ -69,7 +70,7 @@ async function openSettings(page: any, info: any) {
   });
   await page.goto(`${THIS_COMPUTER}p/${APP_PROJECT_KEY}`);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  const tab = (name: string) => page.locator(`.settings-root [data-settings-tab="${name}"]`).click();
+  const tab = (name: string) => openSettingsTab(page, name);
   await tab("general");
   const row = page.locator('[data-github-app="mine"]');
   await expect(row).toBeVisible();

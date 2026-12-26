@@ -2,7 +2,7 @@
 id: lessons-semantic-search
 title: Lessons セマンティック検索 — Repo-scoped scope · pinpoint watcher allowlist · skill parity
 area: search
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -50,6 +50,7 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 - v1：既存 lesson の embedding 品質改善（chunk size tuning や cross-encoder rerank の導入）。
 - Memory 正本化 Amendment：Automatic memory entry generation。Stop-block enforcement for memory update decisions。A GUI memory browser。Retrofitting all migrated lesson bodies into the typed memory format in this phase。
 - memory writer Amendment：Automatic memory entry generation from conversation content。Editing or rewriting existing memory entries。GUI memory editor/browser。
+- （2026-12-26 に一部置き換え：v1 と 2 つの Amendment が対象外とした、画面での一覧と、今ある記録の直しは、FR-036〜FR-042 で対象に入れた。担当が今ある記録を書き換える操作は、引き続き対象外とする）
 
 ## 用語
 
@@ -132,6 +133,16 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 - **FR-034**: 読むときは FR-033 のファイルを使い、無い場合に限って、旧い置き場の `<repo>/.gwt/work/memory.md` を読む。書くときは、常に FR-033 のファイルへ書く。（同上）
 - **FR-035**: チームで共有する決まりや結論の正本は、このファイルではなく、GitHub の Issue とリポジトリの仕様ファイルとする。（同上。「覚えたこと」を残すことは、オーナー発言 2026-12-24「覚えたことはあっても良いかも。」による）
 
+### 画面で見て、直して、忘れさせる（2026-12-26 追加）
+
+- **FR-036**: プロジェクトの設定に「Project memory」を置き、覚えたことを新しい順に出す。1 件ごとに、題、分かったこと、残したタスクの番号と日付を出し、起きた時の様子と次にすることは「More」で開く。決まった欄を持たない古い記録は、本文をそのまま出す。初めは 20 件を出し、続きは押した時に読む。
+- **FR-037**: 一覧は、プロジェクトの設定を開いた時、つなぎ直した時、人が操作した時だけ読む。定期には読まない。21 件以上ある時は、書いた言葉をすべて含むものに絞れる。絞り込みと件数は、出していない分も含めて全件から求める。
+- **FR-038**: 人は、題と各欄の言葉を直せる。変えた言葉のほかは、ファイルの中身を変えない。題が空になる直し、本文がすべて空になる直し、1 件が 2 件に分かれる直しは断り、書いた言葉を残して理由を出す。
+- **FR-039**: 人が「Forget」を押した 1 件だけを、ファイルから外す。gwt と担当は、記録を自分から外さない。外した所には、その画面を開いている間「Undo」を残し、押すと元の場所へ元のまま戻す。
+- **FR-040**: `memory.add` は、書いた担当のタスクが分かる時、`Task: #番号` の行を足す。分からない時は足さない。前からある記録には足さない。
+- **FR-041**: 直しと忘れるは、FR-033 のロックを持ったまま、読んでから書き終える。押した後に担当がその記録を変えていた時は、何も変えずに断り、今の一覧を出す。読めないファイルには書かない。リポジトリの中の旧い置き場のファイルは変えない。
+- **FR-042**: 検索の画面で、記憶の結果を開くと、プロジェクトの設定の「Project memory」で、その題の記録を出す。人が PM に伝えた決まりは、記憶とは別のものなので、ここでは開かない。
+
 ## 受け入れ基準
 
 - **AC-001**: v1 シナリオ 1（default search に lessons が混ざる）の期待結果を満たす。
@@ -163,6 +174,12 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 - **AC-027**: memory writer Amendment シナリオ 2（`gwtd lessons add` が `tasks/memory.md` を作成し legacy へ append しない）を満たす。
 - **AC-028**: memory writer Amendment シナリオ 3（必須 field の空・欠落でファイル無変更 + parse/validation error）を満たす。
 - **AC-029**: memory writer Amendment シナリオ 4（hook reminder が `gwtd memory add` を優先経路として名指しする）を満たす。
+- **AC-030**: 決まった欄を持つ記録と、古い自由な形の記録が、同じ一覧に新しい順で並ぶ。タスクの番号を押すと、そのタスクが開く。（検証方法：`cargo test -p gwt-core project_memory`、frontend のテスト）
+- **AC-031**: 1 つの欄だけを直すと、ほかの行はバイト単位で変わらない。空の題、空の本文、`## ` で始まる行を含む直しは断られ、書いた言葉が画面に残る。（検証方法：同上）
+- **AC-032**: 忘れさせた記録だけがファイルから消え、「Undo」で元のファイルと同じ中身に戻る。同じ中身の記録が 2 件ある時は、1 件だけが消える。（検証方法：同上）
+- **AC-033**: 開いた後に変わった記録を直す、忘れさせると、何も変わらず、理由と今の一覧が出る。読めないファイルは、そのまま残る。（検証方法：`cargo test -p gwt project_memory`）
+- **AC-034**: 21 件以上ある時に、絞り込みと続きの読み込みが、全件に対して働く。（検証方法：frontend のテストとブラウザのテスト）
+- **AC-035**: 1440px と 390px の幅で、明暗とも、一覧、直す、忘れる、元に戻すがキーボードだけでもでき、横にあふれない。（検証方法：ブラウザのテスト）
 
 ## 非機能要件
 
@@ -176,5 +193,6 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 
 ## 変更履歴
 
+- v3 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。覚えたことを、人が画面で見て、直して、忘れさせられるようにした（FR-036〜FR-042、AC-030〜AC-035）。対象外としていた画面の一覧と直しを、対象に入れた。
 - v1（2026-12-04、#8148）：Issue #2805 から転記。シナリオ群と成功基準へ AC 番号を付番した。v1 の書き込み helper 禁止（FR-017）が同日の Amendment で置き換えられた経緯と、正本の lessons.md → memory.md 移行を差異注記に記録した。
 - v2 r1（2026-12-25、#8149）：意味変更。覚えたことの置き場を、現行の実装に合わせて `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に改めた（FR-033〜FR-035 を追加し、FR-019・FR-021・FR-024・FR-026〜FR-028・FR-030 に置き換えを明記）。
