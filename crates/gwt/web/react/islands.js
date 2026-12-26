@@ -17079,6 +17079,10 @@ const NOTES = {
   disagreement: "Agents disagree",
   stalled: "Stuck",
   settled: "Settled",
+  agreed: "Agreed",
+  one_agent: "Said by one agent",
+  disputed: "Agents disagree",
+  replaced: "Replaced",
   finding: "Found",
   blocked: "Blocked",
   notice: "Notice"
@@ -17233,7 +17237,8 @@ function Note({ note, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: part.at }),
         part.unsent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-unsent": "", children: part.unsent }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Words, { message: part })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Words, { message: part }),
+      index === 0 && note.checks?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "task-talk__checks", "data-checks": "", children: note.checks.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: line }, line)) }) : null
     ] }, index)),
     actions.replyTo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_NoteReply.NoteReply, { state: reply, onChange: (text) => setReply((current) => ({ ...current, text, error: "" })), onSend: send }) : null
   ] });

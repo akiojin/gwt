@@ -2950,6 +2950,17 @@ pub struct TaskDisagreement {
     pub stalled: bool,
 }
 
+/// What an agent concluded about a task (multi-agent-discussion-mode FR-061).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskConclusion {
+    pub entry_id: String,
+    pub state: gwt_core::coordination::ConclusionState,
+    /// Who checked it and agrees, and who found otherwise.
+    pub agreed: Vec<String>,
+    pub differed: Vec<String>,
+    pub open_points: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkItemView {
     /// Complete Issue association, independent of paginated Knowledge results.
@@ -4772,6 +4783,9 @@ pub enum BackendEvent {
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
+        /// The ones of `entries` that state a conclusion.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conclusions: Vec<TaskConclusion>,
         /// The ones of `entries` that are not on GitHub, while the Board is
         /// shared there.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -9697,6 +9711,7 @@ mod tests {
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
             discussion: None,
+            conclusion: None,
             sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");

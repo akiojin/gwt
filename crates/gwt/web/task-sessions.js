@@ -229,7 +229,15 @@ const NOTED = { decision: "decision", handoff: "handover", question: "question",
 // (board-remote-discussion-sync FR-013).
 const UNSENT = { held: "Goes to GitHub once it is settled", queued: "Not on GitHub yet", unconfirmed: "Not on GitHub yet", failed: "GitHub did not take it" };
 
-export function notesOf(number, entries, disagreements = [], unsent = []) {
+// What an agent concluded, and whether another one looked and agrees
+// (multi-agent-discussion-mode FR-061).
+const CONCLUDED = { agreed: "agreed", alone: "one_agent", disputed: "disputed", replaced: "replaced" };
+const confirmation = ({ state, agreed, differed, open_points: open }) => [
+  agreed.length ? `Checked by ${agreed.join(", ")}` : state === "alone" ? "No other agent has confirmed it" : "",
+  differed.length ? `${differed.join(", ")} found otherwise` : "", ...(open.length ? [`Still open: ${open.join("; ")}`] : []),
+].filter(Boolean);
+
+export function notesOf(number, entries, { disagreements = [], conclusions = [], unsent = [] } = {}) {
   const waiting = new Map(unsent.map(post => [post.entry_id, post.error === "other_repository" ? "Kept here: written for another repository" : UNSENT[post.state]]));
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
@@ -244,9 +252,10 @@ export function notesOf(number, entries, disagreements = [], unsent = []) {
   // Agents that disagree: still open, or open and with nothing new to say.
   const opened = new Map(entries.filter(entry => entry.discussion?.type === "open_disagreement").map(entry => [rootOf(entry).id, "settled"]));
   for (const { entry_id: id, stalled } of disagreements) if (byId.has(id)) opened.set(rootOf(byId.get(id)).id, stalled ? "stalled" : "disagreement");
+  const concluded = new Map(conclusions.filter(it => byId.has(it.entry_id)).map(it => [rootOf(byId.get(it.entry_id)).id, it]));
   for (const entry of entries) {
     const root = rootOf(entry);
-    if ((NOTED[root.kind] || opened.has(root.id)) && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
+    if ((concluded.has(root.id) || NOTED[root.kind] || opened.has(root.id)) && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
   }
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
@@ -257,6 +266,8 @@ export function notesOf(number, entries, disagreements = [], unsent = []) {
     const replies = posts.filter(entry => entry.id !== id);
     if (end && !replies.includes(end)) replies.push(end);
     replies.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
-    return { id, kind: opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...said(root), replies: replies.map(said) };
+    // A disagreement that nobody ended is said first.
+    const unsettled = opened.get(id) !== "settled" ? opened.get(id) : null, conclusion = concluded.get(id);
+    return { id, kind: unsettled ?? (conclusion && CONCLUDED[conclusion.state]) ?? opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...said(root), checks: conclusion ? confirmation(conclusion) : [], replies: replies.map(said) };
   });
 }

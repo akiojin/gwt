@@ -148,7 +148,11 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
           related_owners: ["#8231"], created_at: `2026-12-25T01:1${minute}:00Z`, updated_at: `2026-12-25T01:1${minute}:00Z`, ...extra });
         (window as any).__taskScreenNotes = { entries: [
           post("d1", "Codex", 0, "The tabs cannot keep the old output and stay fast.", { title: "Keep the old output, or stay fast", discussion: { type: "open_disagreement", finding_ids: ["a", "b"] } }),
-          post("d2", "Claude Code", 1, "They can: the output is cut at 5,000 lines.", { parent_id: "d1" })], disagreements: [{ entry_id: "d1", stalled: true }] };
+          post("d2", "Claude Code", 1, "They can: the output is cut at 5,000 lines.", { parent_id: "d1" }),
+          post("c1", "Codex", 2, "The scroll position is lost only when the tab is closed.", { title: "Why the scroll position is lost" }),
+          post("c2", "Codex", 3, "Two tabs with one name share their output.", { title: "Two tabs can share their output" }),
+          post("c3", "Claude Code", 4, "Read tabs.js and tried it: the same.", { parent_id: "c1" })], disagreements: [{ entry_id: "d1", stalled: true }],
+          conclusions: [{ entry_id: "c1", state: "agreed", agreed: ["Claude Code"], differed: [], open_points: ["Windows was not tried"] }, { entry_id: "c2", state: "alone", agreed: [], differed: [], open_points: [] }] };
       });
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');
@@ -157,6 +161,12 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(screen.locator("[data-progress=Next] dd")).toContainText("Add the keyboard");
       await expect(screen.locator(".task-talk__stalled")).toContainText("Keep the old output, or stay fast");
       await expect(screen.locator("[data-note=d1]")).toContainText("Stuck");
+      // multi-agent-discussion-mode FR-061 (AC-033).
+      await expect(screen.locator("[data-note=c2]")).toContainText("Said by one agent");
+      const agreed = screen.locator("[data-note=c1]");
+      await expect(agreed).toContainText("Agreed");
+      await agreed.locator("button, summary").first().click();
+      await expect(agreed.locator("[data-checks]")).toContainText("Checked by Claude Code");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-progress");
     });

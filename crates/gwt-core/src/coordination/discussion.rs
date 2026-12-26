@@ -14,7 +14,8 @@ use super::{AuthorKind, BoardEntry, BoardEntryKind};
 use crate::timestamp::UtcTimestamp;
 
 pub const DISCUSSION_INDEX_FILE_NAME: &str = "discussion-index.json";
-pub const DISCUSSION_STORE_VERSION: u32 = 1;
+/// 2 added the conclusions; an index of another version is rebuilt.
+pub const DISCUSSION_STORE_VERSION: u32 = 2;
 
 /// Exchanges without new evidence after which a disagreement goes to the
 /// decision maker (FR-027).
@@ -161,6 +162,84 @@ impl BoardDiscussionAct {
     }
 }
 
+/// What a post does to a conclusion of its Issue (FR-015, FR-019). A field of
+/// its own beside [`BoardDiscussionAct`], so a gwt that does not know it still
+/// reads the post.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BoardConclusionAct {
+    /// The body is the conclusion.
+    Propose {
+        #[serde(default)]
+        evidence: Vec<String>,
+        /// What is not known yet, each with who or what settles it (FR-018).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open_points: Vec<String>,
+        /// The conclusion this one takes the place of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
+    },
+    /// Another participant looked at the sources, not at the conclusion.
+    Check {
+        conclusion_id: String,
+        result: ConclusionCheck,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        evidence: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConclusionCheck {
+    Agrees,
+    Differs,
+    CannotCheck,
+}
+
+impl BoardConclusionAct {
+    pub fn normalized(self) -> std::result::Result<Self, String> {
+        let references = |values: Vec<String>| super::sanitize_board_terms(&values);
+        let id = |value: String, name: &str| match value.trim() {
+            "" => Err(format!("conclusion.{name} must not be empty")),
+            value => Ok(value.to_string()),
+        };
+        Ok(match self {
+            Self::Propose {
+                evidence,
+                open_points,
+                replaces,
+            } => {
+                let evidence = references(evidence);
+                if evidence.is_empty() {
+                    return Err("a conclusion needs conclusion.evidence".into());
+                }
+                Self::Propose {
+                    evidence,
+                    open_points: references(open_points),
+                    replaces: replaces.map(|value| id(value, "replaces")).transpose()?,
+                }
+            }
+            Self::Check {
+                conclusion_id,
+                result,
+                evidence,
+            } => {
+                let evidence = references(evidence);
+                if result != ConclusionCheck::CannotCheck && evidence.is_empty() {
+                    return Err(
+                        "a check needs conclusion.evidence: what you looked at yourself".into(),
+                    );
+                }
+                Self::Check {
+                    conclusion_id: id(conclusion_id, "conclusion_id")?,
+                    result,
+                    evidence,
+                }
+            }
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Closing<E> {
     pub entry_id: String,
@@ -197,6 +276,47 @@ impl PersonThread {
     pub fn replies_left(&self) -> usize {
         PERSON_QUESTION_REPLIES.saturating_sub(self.agent_replies)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BoardConclusion {
+    pub entry_id: String,
+    pub author: String,
+    /// Who said it; its own check does not count.
+    pub speaker: String,
+    pub owners: Vec<String>,
+    pub at: UtcTimestamp,
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub open_points: Vec<String>,
+    /// The latest one of each other participant.
+    #[serde(default)]
+    pub checks: Vec<CheckedConclusion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckedConclusion {
+    pub entry_id: String,
+    pub author: String,
+    pub speaker: String,
+    pub at: UtcTimestamp,
+    pub result: ConclusionCheck,
+    pub evidence: Vec<String>,
+}
+
+/// Whether the participants agree on a conclusion (FR-018, FR-019).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConclusionState {
+    /// One participant says so, and nobody else confirmed it.
+    Alone,
+    /// Another participant checked it and agrees, and nothing contradicts it.
+    Agreed,
+    /// Somebody found otherwise, or its Issue has an open disagreement.
+    Disputed,
+    Replaced,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,6 +366,8 @@ pub struct BoardDiscussionStore {
     pub questions: Vec<BoardQuestion>,
     #[serde(default)]
     pub disagreements: Vec<BoardDisagreement>,
+    #[serde(default)]
+    pub conclusions: Vec<BoardConclusion>,
 }
 
 impl Default for BoardDiscussionStore {
@@ -254,6 +376,7 @@ impl Default for BoardDiscussionStore {
             version: DISCUSSION_STORE_VERSION,
             questions: Vec::new(),
             disagreements: Vec::new(),
+            conclusions: Vec::new(),
         }
     }
 }
@@ -270,11 +393,120 @@ impl BoardDiscussionStore {
     /// Whether folding `entry` could change the store at all. Lets an ordinary
     /// post skip the index file entirely.
     pub fn concerns(entry: &BoardEntry) -> bool {
-        entry.discussion.is_some() || entry.parent_id.is_some()
+        entry.discussion.is_some() || entry.conclusion.is_some() || entry.parent_id.is_some()
     }
 
     /// Fold one entry; `true` when the store changed.
     pub fn apply_entry(&mut self, entry: &BoardEntry) -> bool {
+        let concluded = self.conclude(entry);
+        self.discuss(entry) || concluded
+    }
+
+    fn conclude(&mut self, entry: &BoardEntry) -> bool {
+        let (author, speaker) = (entry.author.clone(), speaker(entry).to_string());
+        match &entry.conclusion {
+            None => false,
+            Some(BoardConclusionAct::Propose {
+                evidence,
+                open_points,
+                replaces,
+            }) => {
+                if self.conclusion(&entry.id).is_some() {
+                    return false;
+                }
+                let before = self.conclusions.iter_mut();
+                if let Some(before) = before
+                    .filter(|it| it.replaced_by.is_none())
+                    .find(|it| Some(&it.entry_id) == replaces.as_ref())
+                {
+                    before.replaced_by = Some(entry.id.clone());
+                }
+                self.conclusions.push(BoardConclusion {
+                    entry_id: entry.id.clone(),
+                    author,
+                    speaker,
+                    owners: entry.related_owners.clone(),
+                    at: entry.created_at,
+                    evidence: evidence.clone(),
+                    open_points: open_points.clone(),
+                    checks: Vec::new(),
+                    replaced_by: None,
+                });
+                true
+            }
+            Some(BoardConclusionAct::Check {
+                conclusion_id,
+                result,
+                evidence,
+            }) => {
+                let Some(conclusion) = self.conclusions.iter_mut().find(|it| {
+                    &it.entry_id == conclusion_id
+                        && it.speaker != speaker
+                        && it.checks.iter().all(|check| check.entry_id != entry.id)
+                }) else {
+                    return false;
+                };
+                conclusion.checks.retain(|check| check.speaker != speaker);
+                conclusion.checks.push(CheckedConclusion {
+                    entry_id: entry.id.clone(),
+                    author,
+                    speaker,
+                    at: entry.created_at,
+                    result: *result,
+                    evidence: evidence.clone(),
+                });
+                true
+            }
+        }
+    }
+
+    pub fn conclusion(&self, id: &str) -> Option<&BoardConclusion> {
+        self.conclusions.iter().find(|it| it.entry_id == id)
+    }
+
+    pub fn state_of(&self, conclusion: &BoardConclusion) -> ConclusionState {
+        let found = |result| conclusion.checks.iter().any(|check| check.result == result);
+        let contradicted = self.open_disagreements().any(|open| {
+            open.finding_ids.contains(&conclusion.entry_id)
+                || open.owners.iter().any(|it| conclusion.owners.contains(it))
+        });
+        if conclusion.replaced_by.is_some() {
+            ConclusionState::Replaced
+        } else if contradicted || found(ConclusionCheck::Differs) {
+            ConclusionState::Disputed
+        } else if found(ConclusionCheck::Agrees) {
+            ConclusionState::Agreed
+        } else {
+            ConclusionState::Alone
+        }
+    }
+
+    /// As [`Self::check`], for the participant that is about to post `act`.
+    pub fn check_conclusion(
+        &self,
+        act: &BoardConclusionAct,
+        speaker: &str,
+    ) -> std::result::Result<(), String> {
+        let named = match act {
+            BoardConclusionAct::Propose { replaces, .. } => replaces.as_ref(),
+            BoardConclusionAct::Check { conclusion_id, .. } => Some(conclusion_id),
+        };
+        let Some(id) = named else { return Ok(()) };
+        let Some(conclusion) = self.conclusion(id) else {
+            return Err(format!("no conclusion {id} on the Board"));
+        };
+        if let Some(newer) = &conclusion.replaced_by {
+            return Err(format!("conclusion {id} was replaced by {newer}"));
+        }
+        if matches!(act, BoardConclusionAct::Check { .. }) && conclusion.speaker == speaker {
+            return Err(format!(
+                "conclusion {id} is your own; another participant has to check it"
+            ));
+        }
+        Ok(())
+    }
+
+    fn discuss(&mut self, entry: &BoardEntry) -> bool {
         match &entry.discussion {
             None => self.reply(entry),
             Some(BoardDiscussionAct::AskQuestion) => {
@@ -469,12 +701,24 @@ impl BoardDiscussionStore {
 
     /// Drop endings older than `cutoff`. Open items are kept at any age.
     pub fn prune_closed_before(&mut self, cutoff: UtcTimestamp) -> bool {
+        let kept: Vec<_> = self
+            .conclusions
+            .iter()
+            .filter(|it| {
+                let latest = it.checks.iter().map(|check| check.at).fold(it.at, Ord::max);
+                let over = [ConclusionState::Agreed, ConclusionState::Replaced];
+                latest >= cutoff || !over.contains(&self.state_of(it))
+            })
+            .cloned()
+            .collect();
+        let dropped = kept.len() != self.conclusions.len();
+        self.conclusions = kept;
         let before = self.questions.len() + self.disagreements.len();
         self.questions
             .retain(|q| q.closing.as_ref().is_none_or(|c| c.at >= cutoff));
         self.disagreements
             .retain(|d| d.closing.as_ref().is_none_or(|c| c.at >= cutoff));
-        before != self.questions.len() + self.disagreements.len()
+        dropped || before != self.questions.len() + self.disagreements.len()
     }
 }
 
@@ -705,5 +949,132 @@ mod tests {
         store.apply_entry(&close);
         assert!(store.prune_closed_before(UtcTimestamp::now()));
         assert!(store.questions.is_empty());
+    }
+
+    fn concludes(author: &str, act: BoardConclusionAct) -> BoardEntry {
+        let mut entry = entry(author, BoardEntryKind::Status, None);
+        entry.related_owners = vec!["7".into()];
+        entry.conclusion = Some(act.normalized().unwrap());
+        entry
+    }
+
+    fn proposal(replaces: Option<&BoardEntry>) -> BoardConclusionAct {
+        BoardConclusionAct::Propose {
+            evidence: vec!["a.rs:1".into()],
+            open_points: vec![],
+            replaces: replaces.map(|entry| entry.id.clone()),
+        }
+    }
+
+    fn check_of(entry: &BoardEntry, result: ConclusionCheck) -> BoardConclusionAct {
+        BoardConclusionAct::Check {
+            conclusion_id: entry.id.clone(),
+            result,
+            evidence: vec!["b.rs:2".into()],
+        }
+    }
+
+    /// FR-018, FR-019 (AC-002, AC-004): one participant never agrees alone.
+    #[test]
+    fn a_conclusion_is_agreed_only_when_another_participant_confirms_it() {
+        use ConclusionCheck::{Agrees, CannotCheck, Differs};
+        let said = concludes("a", proposal(None));
+        let mut entries = vec![said.clone()];
+        let mut state_after = |entry: BoardEntry| {
+            entries.push(entry);
+            let store = BoardDiscussionStore::from_entries(&entries);
+            store.state_of(store.conclusion(&said.id).unwrap())
+        };
+        assert_eq!(
+            state_after(concludes("a", check_of(&said, Agrees))),
+            ConclusionState::Alone
+        );
+        assert_eq!(
+            state_after(concludes("b", check_of(&said, CannotCheck))),
+            ConclusionState::Alone
+        );
+        assert_eq!(
+            state_after(concludes("b", check_of(&said, Agrees))),
+            ConclusionState::Agreed
+        );
+        assert_eq!(
+            state_after(concludes("c", check_of(&said, Differs))),
+            ConclusionState::Disputed
+        );
+        // The later check of the same participant is the one that counts.
+        assert_eq!(
+            state_after(concludes("c", check_of(&said, Agrees))),
+            ConclusionState::Agreed
+        );
+        let mut open = entry(
+            "b",
+            BoardEntryKind::Status,
+            Some(BoardDiscussionAct::OpenDisagreement {
+                finding_ids: ["left".into(), "right".into()],
+            }),
+        );
+        open.related_owners = vec!["7".into()];
+        let mut close = entry(
+            "b",
+            BoardEntryKind::Status,
+            Some(BoardDiscussionAct::CloseDisagreement {
+                disagreement_id: open.id.clone(),
+                ending: DisagreementEnding::Withdrawn,
+                evidence: vec![],
+            }),
+        );
+        close.related_owners = vec!["7".into()];
+        assert_eq!(state_after(open), ConclusionState::Disputed);
+        assert_eq!(state_after(close), ConclusionState::Agreed);
+        let newer = concludes("a", proposal(Some(&said)));
+        assert_eq!(state_after(newer), ConclusionState::Replaced);
+    }
+
+    #[test]
+    fn a_check_that_proves_nothing_is_refused() {
+        let said = concludes("a", proposal(None));
+        let mut store = BoardDiscussionStore::from_entries([&said]);
+        let agrees = check_of(&said, ConclusionCheck::Agrees);
+        store.check_conclusion(&agrees, "b").unwrap();
+        let own = store.check_conclusion(&agrees, "a").unwrap_err();
+        assert!(own.contains("your own"), "{own}");
+        let unknown = check_of(&concludes("a", proposal(None)), ConclusionCheck::Agrees);
+        assert!(store.check_conclusion(&unknown, "b").is_err());
+        store.apply_entry(&concludes("a", proposal(Some(&said))));
+        assert!(store.check_conclusion(&agrees, "b").is_err());
+
+        let bare = |result| BoardConclusionAct::Check {
+            conclusion_id: "c".into(),
+            result,
+            evidence: vec![" ".into()],
+        };
+        assert!(bare(ConclusionCheck::Agrees).normalized().is_err());
+        assert!(bare(ConclusionCheck::Differs).normalized().is_err());
+        bare(ConclusionCheck::CannotCheck).normalized().unwrap();
+        let unproven = BoardConclusionAct::Propose {
+            evidence: vec![],
+            open_points: vec![],
+            replaces: None,
+        };
+        assert!(unproven.normalized().is_err());
+    }
+
+    /// Another gwt may not know the act. The post itself stays readable, and
+    /// the index of a gwt that knows no conclusions is not trusted.
+    #[test]
+    fn a_conclusion_travels_beside_the_act_that_older_versions_know() {
+        let said = concludes("a", proposal(None));
+        let json = serde_json::to_value(&said).unwrap();
+        assert!(json.get("discussion").is_none());
+        assert_eq!(json["conclusion"]["type"], "propose");
+        let mut settled = concludes("b", check_of(&said, ConclusionCheck::Agrees));
+        settled.created_at = UtcTimestamp::UNIX_EPOCH;
+        let mut old = said.clone();
+        old.created_at = UtcTimestamp::UNIX_EPOCH;
+        let mut store = BoardDiscussionStore::from_entries([&old]);
+        assert!(!store.prune_closed_before(UtcTimestamp::now()));
+        store.apply_entry(&settled);
+        assert!(store.prune_closed_before(UtcTimestamp::now()));
+        assert!(store.conclusions.is_empty());
     }
 }

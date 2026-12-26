@@ -3290,6 +3290,12 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
                     .map_err(|error| CliParseError::InvalidJson(format!("discussion: {error}")))
             })
             .transpose()?,
+        conclusion: lookup(params, "conclusion")
+            .map(|act| {
+                serde_json::from_value(act.clone())
+                    .map_err(|error| CliParseError::InvalidJson(format!("conclusion: {error}")))
+            })
+            .transpose()?,
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
     });
     Ok(CliCommand::Board(match intent_id {
