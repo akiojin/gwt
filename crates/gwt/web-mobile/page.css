@@ -14,6 +14,7 @@ button, select, textarea { font: inherit; }
 ::placeholder { color: var(--color-text-muted); opacity: 1; }
 button { min-height: 48px; padding: 0 var(--space-4); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-weight: 600; touch-action: manipulation; }
 button.primary { border-color: transparent; background: var(--color-button-bg); color: var(--color-button-fg); }
+button:disabled, button.primary:disabled { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); }
 button.quiet { border-color: transparent; background: none; color: var(--color-link); }
 :is(button, select, textarea):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 16px/1.4 var(--font-mono); resize: none; }

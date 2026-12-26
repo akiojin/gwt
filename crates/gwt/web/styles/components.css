@@ -4458,6 +4458,7 @@ button.workspace-board-ref:focus-visible {
   background: var(--color-button-bg-hover);
 }
 /* What cannot be pressed does not look like the thing to press. */
+:root[data-theme] .wizard-button:disabled,
 :root[data-theme] .wizard-button:is(.primary, .destructive):disabled {
   border-color: var(--color-border);
   background: var(--color-surface-elevated);
