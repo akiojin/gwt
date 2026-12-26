@@ -555,7 +555,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator(".gwt-home__composer")).toBeInViewport();
     await expect(home.locator("[data-home-waitjump]")).toHaveText("3 decisions waiting");
     await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("3");
-    await expect(page.locator('[data-destination="pm"]')).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('[data-destination="home"]')).toHaveAttribute("aria-current", "page");
     // Nothing about a project beyond its name is on Home.
     await expect(page.locator("[data-hub-projects]")).toBeHidden();
     for (const selector of ["a[href^='/p/']", "[data-hub-list]", "[data-project-execution]", "[data-project-health]", "[data-close-project]"]) {

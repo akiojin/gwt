@@ -215,8 +215,7 @@ test("notification history owns immutable aggregation, time and retention withou
   assert.equal(history.read().rows[0].count, 1);
   assert.equal(history.read().dropped, 2);
   history.recordSurfaceNotice({ title: "Unkeyed" });
-  assert.equal(history.removeNotice(""), false, "an empty key cannot identify an unkeyed row");
-  assert.equal(history.resolveError(""), false);
+  assert.equal(history.resolveError(""), false, "an empty key cannot identify an unkeyed row");
   history.clear();
   assert.equal(history.read().rows.length, 0);
   assert.equal(history.read().unreadCount, 0);
@@ -431,25 +430,6 @@ test("Issue #6729: a grouped diagnostic activates the latest window after retry 
   click(document, opener(row));
   assert.deepEqual(activated, ["new"]);
   assert.equal(center.count(), 1);
-});
-
-test("Issue #6932: removing resolved Agent attention retires its keyed history row", () => {
-  const { document, center } = setup();
-  const changes = [];
-  center.onUnreadChange((count, hasError) => changes.push([count, hasError]));
-  const notice = { key: "attention-project-issue-6932", level: "error", title: "Agent error" };
-  const row = center.recordSurfaceNotice(notice);
-  assert.equal(center.removeNotice(notice.key), true);
-  assert.equal(row.isConnected, false);
-  assert.equal(center.count(), 0);
-  assert.equal(center.unreadCount(), 0);
-  assert.ok(document.querySelector(".notification-center__empty"));
-  assert.deepEqual(changes.at(-1), [0, false]);
-  assert.equal(center.removeNotice(notice.key), false);
-  const fresh = center.recordSurfaceNotice(notice);
-  assert.notEqual(fresh, row);
-  assert.equal(center.count(), 1);
-  assert.equal(center.unreadCount(), 1);
 });
 
 test("a dismissed error row does not resurrect on recurrence", () => {

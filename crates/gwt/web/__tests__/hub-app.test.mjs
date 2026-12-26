@@ -27,6 +27,8 @@ function fixture(action = "", popupBlocked = false, storage = {}) {
       this.readyState = 0;
       this.handlers = {};
       this.sent = [];
+      // What the list of projects reads when it shows; its own test covers it.
+      this.todays = [];
       sockets.push(this);
     }
     addEventListener(kind, handler) { this.handlers[kind] = handler; }
@@ -36,6 +38,7 @@ function fixture(action = "", popupBlocked = false, storage = {}) {
     send(raw) {
       const message = JSON.parse(raw);
       if (message.kind === "get_machine_settings" && this.opening && !this.asked) { this.asked = true; return; }
+      if (message.kind === "load_today") { this.todays.push(message); return; }
       if (!["load_home_conversation", "get_first_run_setup"].includes(message.kind)) this.sent.push(message);
     }
     open() { this.readyState = 1; this.opening = true; this.handlers.open(); this.opening = false; }
@@ -812,6 +815,42 @@ test("unnamed projects keep their links without displaying their keys", () => {
   sockets[0].deliver({ ...unnamed, kind: "project_opened" });
   assert.match(document.querySelector(".gwt-hub__notice").textContent, /Opened Untitled project/);
   assert.doesNotMatch(document.body.textContent, /0123456789abcdef|fedcba9876543210/);
+});
+
+test("the list of projects says what today brought, how many tasks run and what starts next", async () => {
+  const { app, document, sockets } = fixture();
+  const settle = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+  const [socket] = sockets;
+  socket.open();
+  socket.deliver(hubState([projectA, projectB]));
+  const row = (project, more) => ({ project_key: project.project_key, title: project.title, running: 0, error: false, pm_error: false, disconnected: false, next: [], ...more });
+  socket.deliver({ kind: "side_list", full: true, tasks: [], removed: [], pm: "running", projects: [
+    row(projectA, { running: 2, next: [{ issue_number: 7, title: "Faster start", position: 1 }] }), row(projectB)] });
+  assert.deepEqual(socket.todays, [], "nothing is read before the list shows");
+  app.showView("projects");
+  assert.deepEqual(socket.todays, [{ kind: "load_today", request_id: 1 }]);
+  socket.deliver({ kind: "today", request_id: 1, finished: { count: 3, unread_projects: 0 }, landed: { count: 2, unread_projects: 0 } });
+  socket.deliver({ kind: "machine_settings", worker_count: 3 });
+  await settle();
+  assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today3 tasks finished2 pull requests landed");
+  assert.match(document.querySelector("[data-at-once]").textContent, /2 of 3.*1 more can start/);
+  assert.equal(document.querySelectorAll(".gwt-hub__places [data-on]").length, 2);
+  const next = document.querySelector('[data-hub-list="next"] a');
+  assert.equal(next.getAttribute("href"), `/p/${projectA.project_key}?issue=7`);
+  assert.equal(next.textContent, "#7 Faster startAlpha · No. 1 in line");
+});
+
+test("a newer gwt is marked on this page too, and a failed check changes nothing", async () => {
+  const { document, sockets } = fixture();
+  const pill = () => document.querySelector('[data-destination="updates"] .app-head__pill')?.textContent ?? null;
+  const say = async state => { sockets[0].deliver({ kind: "update_state", ...state }); await new Promise(resolve => setImmediate(() => setImmediate(resolve))); };
+  sockets[0].open();
+  await say({ state: "available", current: "9.9.9", latest: "9.9.10" });
+  assert.equal(pill(), "Update");
+  await say({ state: "failed", message: "offline" });
+  assert.equal(pill(), "Update");
+  await say({ state: "up_to_date" });
+  assert.equal(pill(), null);
 });
 
 test("the shortcuts of Home open its own views, and a project's screens on its page", () => {

@@ -1477,6 +1477,19 @@ impl ClientHub {
         self.register_with_broadcasts(client_id, false, false, ClientScope::Hub)
     }
 
+    /// The project a page shows. Home and a PM operation show none.
+    fn project_of_page(&self, client_id: &str) -> Option<gwt_core::repo_hash::ProjectKey> {
+        let clients = self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let page = clients.get(client_id).filter(|page| page.browser)?;
+        match &page.scope {
+            ClientScope::Project(key) => Some(key.clone()),
+            ClientScope::Hub => None,
+        }
+    }
+
     fn register_with_broadcasts(
         &self,
         client_id: String,
@@ -1673,7 +1686,9 @@ impl ClientHub {
             }
             if let Some(signals) = &self.notice_signals {
                 if let Some(signal) =
-                    crate::notices::NoticeSignal::of(&outbound.target, &outbound.event)
+                    crate::notices::NoticeSignal::of(&target, &outbound.event, |id| {
+                        self.project_of_page(id)
+                    })
                 {
                     signals
                         .lock()

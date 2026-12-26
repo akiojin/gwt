@@ -113,7 +113,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `CompletePmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 完了のドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
 | `HomeMessageMove` | 人だけ | — | 利用者が、全体の PM へ送った発言の渡し先を直す。利用者の選択なので、PM の操作（`pm.forward`）とは分ける。 |
 | `HomeMessageCancel` | 人だけ | — | 利用者が、全体の PM へ送った発言を取り消す。元の発言は記録に残る。 |
-| `LoadHomeSessions` | 読み取り | — | 開いている全プロジェクトの、Issue ごとのセッションの一覧をホームへ返す。 |
+| `LoadToday` | 読み取り | — | 開いている全プロジェクトの、今日終わったタスクと今日取り込んだPRの件数を、プロジェクトの一覧へ返す。 |
 | `HomeAnswerDecision` | 対応 | `decision.answer` | ホームからプロジェクトを指定して、そのプロジェクトの判断キューの判断へ回答する。PM が動いていなくても記録され、gwtd が待機セッションへ配送する。 |
 | `HomeDeferDecision` | 対応 | `decision.defer` | ホームから、判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `ReopenDecision` | 人だけ | — | プロジェクトの画面から同じことをする。 |
@@ -230,6 +230,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SchedulerQueueMove` | 対応 | `scheduler.queue.move` | 指定 Issue をキュー内で移動する。 |
 | `OpenScheduler` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
 | `ListScheduler` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
+| `AddTask` | 対応 | `issue.create`, `pm.theme.link`, `scheduler.queue.push` | タスクを、内容とテーマを付けて足し、望めば待ち行列に入れる（specs/gui/theme-management.md FR-025）。 |
 | `QuickRegisterIssue` | 一部対応 | `issue.create` | Issue の作成を行える。GUI には作成後に起動ウィザードへ進む選択がある。 |
 | `SchedulerLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
 | `SchedulerRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |

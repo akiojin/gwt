@@ -1,22 +1,11 @@
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { NOTIFICATION_CATEGORIES, CATEGORY_LABEL, countByCategory } from "./notification-center.js";
-import { createUiStateStore } from "./ui-state-store.js";
+import { NOTIFICATION_CATEGORIES, CATEGORY_LABEL, countNotices } from "./notification-center.js";
+import { createNoticeList, shownNotice } from "./notice-list.js";
 
-// The notices of every open project and of this machine
-// (notification-toast-center FR-033 to FR-037). gwt keeps the list and sends
-// it whole once and then only what changed; this keeps it, counts it for the
-// bell and draws it. Reading or dismissing a row asks gwt, whose answer every
-// page gets, so no page counts on its own.
+// The Notifications screen of Home: the notices of every open project and of
+// this machine (notification-toast-center FR-037).
 
 const LEAD = "What the PM and the agents reported in every open project.";
-
-function withChange(list, { full, notices = [], removed = [], dropped = 0 }) {
-  if (!full && !list.loaded) return list;
-  const rows = new Map(full ? [] : list.rows.map(row => [row.id, row]));
-  for (const id of removed) rows.delete(id);
-  for (const row of notices) rows.set(row.id, row);
-  return { loaded: true, dropped, rows: [...rows.values()].sort((a, b) => Date.parse(b.latest_at) - Date.parse(a.latest_at)) };
-}
 
 /**
  * @param {object} opts
@@ -29,69 +18,50 @@ function withChange(list, { full, notices = [], removed = [], dropped = 0 }) {
  */
 export function createAllNotices({ document, send, projectName, open, openSettings, onCount, now = () => new Date() }) {
   const element = createDetachedIslandContainer(document);
-  const store = createUiStateStore({ loaded: false, dropped: 0, rows: [] });
+  const list = createNoticeList({ send });
   let filter = "all";
   let shown = false;
   let island = null;
 
-  const mark = (ids, action) => { if (ids.length) send({ kind: "mark_notices", ids, action }); };
-  const find = id => store.read().rows.find(row => row.id === id);
-  const unread = () => store.read().rows.filter(row => row.unread);
-
-  function shownRow(row) {
-    return {
-      id: row.id, level: row.level, category: row.category, kind: row.window_id ? "attention" : "issue-monitor",
-      surface: false, key: "", title: row.title ?? "Issues", genericTitle: !row.title, message: row.message,
-      project: row.project_key === null ? null : projectName(row.project_key), issueNumber: row.issue_number,
-      count: row.count, occurrences: row.times.map(at => ({ at })), latestAt: row.latest_at,
-      details: row.details, hadDetails: row.had_details, unread: row.unread, resolved: row.resolved, activatable: true,
-    };
-  }
+  const ids = () => list.read().rows.map(row => row.id);
 
   function draw() {
     if (!shown) return;
-    const { rows, dropped } = store.read();
+    const { rows, dropped } = list.read();
+    const { unreadCount, categoryCounts } = countNotices(rows);
     const view = {
-      rows: rows.map(shownRow), dropped, filter, now: now(), unread: unread().length, lead: LEAD, openSettings,
-      categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL, categoryCounts: countByCategory(rows),
+      rows: rows.map(row => shownNotice(row, row.project_key === null ? null : projectName(row.project_key))),
+      dropped, filter, now: now(), unread: unreadCount, lead: LEAD, openSettings,
+      categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL, categoryCounts,
       ...actions,
     };
     if (island) island.update(view);
     else island = mountIsland("notification-center", element, view);
   }
 
-  const markRead = id => { if (find(id)?.unread) mark([id], "read"); };
   const actions = {
     bindRow: () => {},
-    markRead,
+    markRead: id => list.markRead([id]),
     activate(id) {
-      const row = find(id);
-      markRead(id);
+      const row = list.find(id);
+      list.markRead([id]);
       if (row) open(row);
     },
-    markAllRead: () => mark(unread().map(row => row.id), "read"),
-    dismiss: id => mark([id], "dismiss"),
-    clear: () => mark(store.read().rows.filter(row => filter === "all" || row.category === filter).map(row => row.id), "dismiss"),
+    markAllRead: () => list.markRead(ids()),
+    dismiss: id => list.dismiss([id]),
+    clear: () => list.dismiss(list.read().rows.filter(row => filter === "all" || row.category === filter).map(row => row.id)),
     setFilter(next) { filter = next; draw(); },
   };
 
-  store.subscribe(state => state.rows, () => {
-    const waiting = unread();
-    onCount({
-      count: waiting.length,
-      decisions: waiting.filter(row => row.category === "decision").length,
-      hasError: waiting.some(row => row.level === "error"),
-    });
+  list.subscribe(rows => {
+    const { unreadCount, unreadDecisions, unreadHasError } = countNotices(rows);
+    onCount({ count: unreadCount, decisions: unreadDecisions, hasError: unreadHasError });
     draw();
   });
 
   return {
     element,
-    receive(event) {
-      if (event?.kind !== "notice_list") return false;
-      store.update(list => withChange(list, event));
-      return true;
-    },
+    receive: list.receive,
     // The screen is drawn only while it shows.
     setShown(next) {
       shown = next;
