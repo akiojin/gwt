@@ -229,6 +229,17 @@ pub fn rows_from_cache_file(path: &Path) -> Option<Vec<CodexModelRow>> {
     parse_models_cache(&std::fs::read_to_string(path).ok()?)
 }
 
+/// Every model Codex lists for the account signed in to `home`, hidden ones
+/// included, or `None` before Codex has written the list there.
+pub(crate) fn listed_models(home: Option<&Path>) -> Option<Vec<String>> {
+    let path = match home {
+        Some(home) => home.join("models_cache.json"),
+        None => models_cache_path()?,
+    };
+    let cache: CacheFile = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some(cache.models.into_iter().map(|model| model.slug).collect())
+}
+
 type CacheKey = (PathBuf, SystemTime, u64);
 static MEMO: Mutex<Option<(CacheKey, Arc<Vec<CodexModelRow>>)>> = Mutex::new(None);
 

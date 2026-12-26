@@ -163,6 +163,16 @@ fn handle_with_observation(
             .flatten();
         append_boundary_advisory(output, event, advisory)
     });
+    let result = result.map(|output| {
+        let call = matches!(event, "UserPromptSubmit" | "PreToolUse")
+            .then(|| {
+                run_value(event, "discussion-call", || {
+                    crate::discussion_call::look(current_session)
+                })
+            })
+            .flatten();
+        append_boundary_advisory(output, event, call)
+    });
     // Issue #7730: start the user's registered scripts once gwt's own handling
     // let the event through. A Stop that gwt blocks is not a stop.
     if matches!(&result, Ok(output) if !matches!(output, HookOutput::StopBlock { .. })) {
@@ -847,7 +857,7 @@ fn handle_stop(
     });
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.
-    let stop_checks: [(&str, StopCheck<'_>); 11] = [
+    let stop_checks: [(&str, StopCheck<'_>); 12] = [
         (
             "pm-reporting-stop-check",
             Box::new(|| super::pm_reporting::handle_stop(worktree_root, current_session)),
@@ -868,6 +878,15 @@ fn handle_stop(
             "pm-loop-stop-check",
             Box::new(|| {
                 pm_loop_stop_check::handle_with_input(worktree_root, input, current_session)
+            }),
+        ),
+        // agent-seat-and-conversation FR-041: whoever called this agent into a
+        // discussion waits for it.
+        (
+            "discussion-call-stop-check",
+            Box::new(|| {
+                crate::discussion_call::holds_stop(current_session)
+                    .map_or(HookOutput::Silent, HookOutput::stop_block)
             }),
         ),
         (
