@@ -5780,6 +5780,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onOpenFact: { Branch: () => openSurface("branches"), "Tool and account": () => openExecutionEnvironments() },
         onOpenTask: issue => openTask({ issue }),
         onReport: context => bugReport.open(context),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),

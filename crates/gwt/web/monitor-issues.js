@@ -97,11 +97,19 @@ const holdText = reason => text(reason).split("; ").map(part => HOLDS[part] ?? p
 
 // What automatic work recorded about one issue: how often it was tried, and
 // what keeps its finished work from being merged.
+// Every other task that shares one agent with this one, whichever of them
+// holds the agent (task-conversation-screen FR-082).
+export function sharedAgentOf(number, inbox) {
+  const lead = inbox?.[number]?.dependency?.bundled_with ?? number;
+  const members = Object.entries(inbox || {}).filter(([, item]) => item?.dependency?.bundled_with === lead).map(([member]) => Number(member));
+  return members.length ? [lead, ...members].filter(other => other !== number) : [];
+}
+
 export function issueRecord(status, number) {
   const record = (status?.autonomous_issues || []).find(item => item?.issue_number === number);
   if (!record) return null;
   const hold = record.gate_hold, since = clockTime(hold?.since);
-  return { attempts: Number.isInteger(record.attempts) ? record.attempts : 0,
+  return { attempts: Number.isInteger(record.attempts) ? record.attempts : 0, ...(record.tries?.length ? { tries: record.tries } : {}),
     gate: text(hold?.reason) && `${holdText(hold.reason)}${since ? ` (since ${since})` : ""}`,
     review: (record.review_failure?.findings || []).map(text).filter(Boolean).join("; ")
       || (record.review_failure?.criteria?.length ? `${record.review_failure.criteria.length} criteria not met` : "") || text(record.review_dispatch_hold?.reason) };

@@ -229,6 +229,7 @@
 .monitor-fact:last-child { border-bottom: 0; }
 .monitor-fact dt { color: var(--color-text-muted); }
 .monitor-fact dd { margin: 0; overflow-wrap: anywhere; }
+.monitor-fact .text-button { padding: 0; font-size: inherit; overflow-wrap: anywhere; text-align: left; text-decoration: underline; }
 .monitor-open { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--color-warning-soft); }
 .monitor-open h3 { margin: 0; font-size: var(--type-caption); }
 .work-results { display: grid; gap: var(--space-2); min-width: 0; }

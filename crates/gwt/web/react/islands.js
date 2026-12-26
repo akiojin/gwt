@@ -1423,7 +1423,7 @@ __export(SessionFacts_exports, {
 });
 module.exports = __toCommonJS(SessionFacts_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-function SessionFacts({ facts = [], open = [] }) {
+function SessionFacts({ facts = [], open = [], openFact = {} }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     open.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "monitor-open", "aria-label": "Why it is not finished", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: "Why it is not finished" }),
@@ -1434,7 +1434,7 @@ function SessionFacts({ facts = [], open = [] }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { className: "monitor-facts", children: facts.map(([label, value]) => value && value !== "—" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "monitor-fact", "data-fact": label, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: value })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: openFact[label] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "open-fact", onClick: openFact[label], children: value }) : value })
     ] }, label) : null) })
   ] });
 }
@@ -8789,14 +8789,17 @@ function ActionBand({ view, onRun }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueMenu, { number: view.number, actions: view.band.overflow, onRun })
   ] });
 }
+function Facts({ facts }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: facts.map(([term, text, pages = []]) => [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: term }, `${term}:term`), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
+    text,
+    pages.map((page) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-check-result", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ExternalLink, { href: page.url, children: `See the result of ${page.name}` }) }, page.name))
+  ] }, `${term}:text`)]) });
+}
 function StopTask({ stop, number, onStop, onClose }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     stop.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskConversation.Stop, { number, actions: { stop: onStop }, onClose }),
     stop.state && !stop.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskConversation.StopState, { stop: stop.state, actions: { stop: onStop } })
   ] });
-}
-function Facts({ facts }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: facts.map(([term, text]) => [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: term }, `${term}:term`), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: text }, `${term}:text`)]) });
 }
 const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
 function Tabs({ begun, actions }) {
@@ -8953,6 +8956,14 @@ function PullRequest({ view }) {
       url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ExternalLink, { href: url, children: `#${number}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `#${number}` })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts })
+  ] });
+}
+function Together({ view, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "knowledge-section issue-together", "aria-label": `Tasks done together with #${view.number}`, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-section-title", children: "Works together with" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.together.map((other) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "open-together", onClick: () => actions.openIssue(other), children: `#${other}` }, other)) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "One agent does these tasks in one piece of work. The Project Manager put them together, and can separate them." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-to-separate", onClick: () => actions.askToSeparate(view.together), children: "Ask the PM to separate them" })
   ] });
 }
 function Operation({ id, title, status, children }) {
@@ -9186,6 +9197,7 @@ function Body({ view, actions }) {
     view.agents.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Agents, { view, actions }),
     view.pullRequest && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PullRequest, { view }),
     view.run && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowItRuns, { rows: view.run, number: view.number, actions }),
+    view.together.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Together, { view, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Operations, { view, actions, onPastSessions: () => (0, import_focus.goToSection)(related.current) }),
     view.loading && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-empty", children: "Loading detail" }),
     view.theme && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThemeProgress, { theme: view.theme, actions }),
@@ -18326,6 +18338,13 @@ function Failure({ failure, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: value })
     ] }, label)) }) : null,
+    failure.tries?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "task-failed-tries", children: "Each try that failed" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "task-talk__tries", "aria-labelledby": "task-failed-tries", children: failure.tries.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { value: item.number, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-talk__quiet", children: [item.at, item.name].filter(Boolean).join(" · ") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: item.reason })
+      ] }, item.number)) })
+    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__failure-acts", children: [
       failure.canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-action": "retry", disabled: failure.retrying, onClick: actions.retry, children: failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again" }) : null,
       actions.reportFailure && (failure.canRetry || !failure.held) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "report-bug", title: "For a problem of gwt itself, not of this project", onClick: () => actions.reportFailure(failure), children: "Report a gwt bug" }) : null
@@ -18356,6 +18375,27 @@ function Unwatched({ session, number, actions, askToStop }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unwatched-terminal", onClick: () => actions.showTerminal(session.id), children: "See its terminal" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unwatched-stop", onClick: () => askToStop(session.id, "queue_front"), children: "Stop and start again…" })
     ] })
+  ] });
+}
+function StandIn({ session, number, askToStop }) {
+  const { asked, runs } = session.standsIn;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": `${session.name} runs another model`, "data-stands-in": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
+      session.name,
+      " runs another model"
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      "gwt asked for ",
+      asked,
+      ", and it runs ",
+      runs,
+      ". The tool changed it by itself and gave no reason."
+    ] }),
+    number ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "wizard-button is-compact", "data-action": "ask-model-again", onClick: () => askToStop(session.id, "queue_front"), children: [
+      "Start again with ",
+      asked,
+      "…"
+    ] }) }) : null
   ] });
 }
 function Choices({ legend, name, options, value, onChange }) {
@@ -18601,6 +18641,7 @@ function Conversation({ view, actions, askToStop }) {
         view.sessions.map((session) => session.launch && !session.launch.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { session }, session.id) : null),
         view.typing.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Typing, { agent }, agent.id)),
         view.sessions.map((session) => session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unheard, { session, actions, askToStop }, session.id) : null),
+        view.sessions.map((session) => session.standsIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StandIn, { session, number: view.number, askToStop }, session.id) : null),
         view.sessions.map((session) => session.unwatched && !session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unwatched, { session, number: view.number, actions, askToStop }, session.id) : null),
         view.place || view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_QueuePlace.QueuePlace, { place: view.place, waits: view.waits, actions }) : null,
         view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it is stuck", "data-stuck": view.stuck.kind ?? "", children: [
@@ -18724,6 +18765,17 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session })
     ] }, session.id)) }) : null,
     selected?.paused ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paused, { asked: selected.paused }) : null,
+    view.together?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__quiet", "data-together": "", children: [
+      "One agent does this task together with ",
+      view.together.map((other, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        index ? ", " : "",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "text-button", onClick: () => actions.openTask(other), children: [
+          "#",
+          other
+        ] })
+      ] }, other)),
+      "."
+    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
     selected?.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
@@ -18733,7 +18785,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         setAfterStop(next);
       } }, view.key),
       facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open, openFact: actions.openFact }),
         view.number && view.tokens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskTokens, { tokens: view.tokens }) : null
       ] }) : null
     ] }),

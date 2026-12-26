@@ -1,4 +1,4 @@
-import { clockTime, givenUp, issueRecord, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 
@@ -167,6 +167,9 @@ const RECOVERIES = {
   "execution.repair": "gwt repairs the record of this work", "execution.rebind": "gwt repairs the record of this work",
   "verify.plan": "The agent runs the checks again", "verify.run": "The agent runs the checks again", relaunch: "Start the task again",
 };
+// The model that runs in place of the one gwt asked for. The tool changed it by
+// itself and leaves no reason (task-conversation-screen FR-083).
+const standInOf = measured => measured?.substituted_for ? { asked: measured.substituted_for, runs: measured.model || "its own default" } : null;
 // gwt's own watch over an agent does not work: it goes on unseen.
 function unwatchedOf(sessionId, works) {
   const hooks = workOf(sessionId, works).row?.managed_hook_health;
@@ -228,6 +231,18 @@ function heldOf(status, number, item, begun) {
     automatic: false, canRetry };
 }
 
+// Every counted try that failed, the first one first, with the agent that worked
+// on it then (task-conversation-screen FR-080). One try alone is the reason
+// that already stands above.
+function triesOf(automatic, history) {
+  const tries = automatic?.tries || [];
+  if (tries.length < 2) return {};
+  const before = tries.map(item => Date.parse(item.failed_at) || 0);
+  return { tries: tries.map((item, index) => {
+    const who = history.find(({ at }) => at && at <= before[index] && !(index && at <= before[index - 1]));
+    return { number: item.number, at: clockTime(item.failed_at), name: who?.name ?? "", reason: text(item.reason) || "gwt recorded no reason." };
+  }) };
+}
 // Where a queued task stands: its turn, and the tasks next to it. The queue
 // keeps numbers alone, so a name comes from the task's own row.
 function placeOf(position, inbox, queue) {
@@ -271,6 +286,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
       reason: (!running && notResumed(left.get(sessionId))) || text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
+      standsIn: running && !launch ? standInOf(telemetry?.by_window?.[window.id]) : null,
       unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
@@ -288,13 +304,15 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   // With nobody at work, the last one who was: its conversation can go on.
   if (!sessions.length) sessions = earlier.slice(0, 1);
   earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
+  const history = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number && record.role !== "review"))
+    .map(record => ({ at: Date.parse(record.started_at) || 0, name: toolOf(record.provider, false, toolName).name })).sort((left, right) => right.at - left.at);
   const item = inbox?.[number], refused = open.find(entry => entry.launch?.failure);
   const failed = FAILED.has(item?.state) && item.issue?.state !== "closed";
   const failure = failed || refused ? {
     stopped: item?.state === "agent_failed",
     reason: text(item?.error_message) || text(refused?.launch.failure) || "gwt recorded no reason.",
     // It waits outside the queue until it is put back.
-    automatic: false, canRetry: failed, ...aroundOf(number, sessions, works, inbox, status),
+    automatic: false, canRetry: failed, ...triesOf(automatic, history), ...aroundOf(number, sessions, works, inbox, status),
   } : null;
   // gwt gave it up, and only a person or the Project Manager starts it again.
   // A task that was started again after a stop says no more of it.
@@ -302,7 +320,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const again = recorded?.state === "stopped" && open.some(item => item.running && item.startedAt > recorded.at);
   const stop = again ? null : recorded, unclosed = item?.issue?.state !== "closed";
   const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped"
-    ? { ...heldOf(status, number, item, sessions.length > 0), ...aroundOf(number, sessions, works, inbox, status) } : null;
+    ? { ...heldOf(status, number, item, sessions.length > 0), ...triesOf(automatic, history), ...aroundOf(number, sessions, works, inbox, status) } : null;
   // Nobody works on it yet, and this is what it waits for.
   const queue = status?.terminal_queue || [], position = queue.findIndex(entry => entry.number === number) + 1;
   const place = position && unclosed && !atWork && !failure && !held && stop?.state !== "stopped" ? placeOf(position, inbox, queue) : null;
@@ -310,11 +328,11 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   if (place && status.drain) waits = [DRAINS, ...waits];
   if (place && !waits.length) waits = position === 1 ? NEXT : IN_LINE;
   const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
-  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, together: [], theme: null, question: null, notes: [] };
   const finished = ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number);
   // A stop, a failure and a task that was given up say so themselves.
   const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
     theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedAtOf(number)) : "", position, place, ownChecks: item?.own_checks > 0, stop,
     question: null, notes: [] };
 }
