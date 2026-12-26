@@ -11324,11 +11324,16 @@ impl AppRuntime {
 
     /// The hours began: take up what waited for them. A release is announced
     /// once, so one found outside the hours is downloaded from here, and one
-    /// that was downloaded before they ended holds new tasks again.
+    /// that was downloaded before they ended holds new tasks again. One the
+    /// person called off stays off, and with automatic updates switched off
+    /// nothing begins by itself.
     fn update_hours_opened_events(
         &mut self,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
+        if !self.automatic_updates_enabled() {
+            return Vec::new();
+        }
         let Some(manifest) = gwt_core::update::load_pending_update_manifest() else {
             if self.update_download_in_flight.is_none() {
                 self.start_automatic_update_download_at(now);
@@ -11339,6 +11344,10 @@ impl AppRuntime {
         if manifest.origin != gwt_core::update::PendingUpdateOrigin::Automatic
             || manifest.auto_apply_deferred
             || !gwt_core::update::pending_version_is_newer(&manifest.version, &current)
+            || self
+                .project_states
+                .values()
+                .any(|state| state.update_auto_apply.is_cancelled(&manifest.version))
         {
             return Vec::new();
         }
