@@ -8108,6 +8108,41 @@ mod bounded_cache_merge_tests {
         assert_eq!(roster.members[0].name, "Updated member");
     }
 
+    /// work-slots FR-007: a place that only held a conversation without an
+    /// Issue is named by that conversation's record and by nothing else.
+    #[test]
+    fn a_place_that_a_conversation_names_is_not_taken_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        gwt::agent_names::ensure_places(6).unwrap();
+        let ids = || {
+            gwt::agent_names::read_project_roster(&root, &sessions)
+                .unwrap()
+                .members
+                .into_iter()
+                .map(|member| member.agent_member_id)
+                .collect::<Vec<_>>()
+        };
+        let all = ids();
+        // While the records cannot be read, nothing goes.
+        assert!(!sessions.exists());
+        std::fs::create_dir_all(sessions.parent().unwrap()).unwrap();
+        std::fs::write(&sessions, "").unwrap();
+        assert!(gwt::agent_names::ensure_places(2).is_err());
+        std::fs::remove_file(&sessions).unwrap();
+        assert_eq!(ids(), all);
+
+        let mut talk = gwt_agent::Session::new(&root, "work", gwt_agent::AgentId::Codex);
+        talk.agent_member_id = all.last().cloned();
+        talk.save(&sessions).unwrap();
+        gwt::agent_names::ensure_places(2).unwrap();
+        assert_eq!(ids(), [all[0].clone(), all[5].clone()]);
+    }
+
     #[test]
     fn roster_view_rejects_unreadable_registry_instead_of_fabricating_history() {
         let temp = tempfile::tempdir().unwrap();
