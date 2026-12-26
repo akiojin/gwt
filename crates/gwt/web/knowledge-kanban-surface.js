@@ -818,6 +818,7 @@ export function createKnowledgeKanbanSurface({
   resolveSurfaceError = () => {},
   reportSurfaceNotice = () => {},
   openSurfaceNotice = () => false,
+  openLastingNotice = () => false,
   // FR-050: the ways from an Issue to Home and to its theme.
   openHome = () => {},
   openDecisions = () => {},
@@ -972,10 +973,7 @@ export function createKnowledgeKanbanSurface({
           [root, new Map(labels.map(label => [label.name, label.color]))]));
         renderAllKnowledgeBridgeWindows();
       });
-      let ISSUE_MONITOR_ERROR_KEY = "issue-monitor:last_error";
-      let reportedIssueMonitorError = "";
-      let issueMonitorErrorSequence = 0;
-      let surfaceErrorSequence = 0;
+      let reportedIssueMonitorError = null;
 
       function issueMonitorErrorText() {
         return currentMonitorDiagnostic()?.message || "";
@@ -988,52 +986,23 @@ export function createKnowledgeKanbanSurface({
           stage: status?.last_error_source === "scan_failure" ? status.last_scan_error?.phase : undefined });
       }
 
-      // Issue #3628 (AC-5) / SPEC #3885 FR-022: the fleet outage used to be a
-      // banner row of its own; it now reaches the operator through the center
-      // under its own key, so it never competes with `last_error` for a slot.
       const ISSUE_MONITOR_BLACKOUT_KEY = "issue-monitor:agent_blackout";
-      let reportedIssueMonitorBlackout = "";
+      let reportedIssueMonitorBlackout = false;
       const ISSUE_MONITOR_CAPACITY_KEY = "issue-monitor:capacity";
       let reportedIssueMonitorCapacity = "";
 
-      function syncIssueMonitorBlackoutReport() {
-        const blackout =
-          typeof issueMonitorModel.read().status?.agent_blackout === "string"
-            ? issueMonitorModel.read().status.agent_blackout.trim()
-            : "";
-        if (blackout === reportedIssueMonitorBlackout) return;
-        reportedIssueMonitorBlackout = blackout;
-        if (blackout) {
-          reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues",
-            message: "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.",
-            details: blackout });
-        } else {
-          resolveSurfaceError(ISSUE_MONITOR_BLACKOUT_KEY);
-        }
-      }
-
+      // gwt keeps the notices of an outage and of a failure of Issues itself
+      // (notification-toast-center FR-036). A page has a row of its own only
+      // when the person removed gwt's and asked for the details again; it ends
+      // with what it tells of.
       function syncIssueMonitorErrorReport() {
-        syncIssueMonitorBlackoutReport();
         syncIssueMonitorCapacityReport();
-        const diagnostic = currentMonitorDiagnostic();
-        const status = issueMonitorModel.read().status;
-        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.stalled ? null : diagnostic.details,
-          !diagnostic.stalled && status.last_error_source === "scan_failure"
-            ? status.last_scan_error?.recorded_at || status.last_scan_at : ""]) : "";
-        if (occurrence === reportedIssueMonitorError) return;
-        const previousKey = reportedIssueMonitorError && ISSUE_MONITOR_ERROR_KEY;
-        reportedIssueMonitorError = occurrence;
-        if (diagnostic) {
-          if (previousKey && previousKey !== diagnostic.key) resolveSurfaceError(previousKey);
-          ISSUE_MONITOR_ERROR_KEY = diagnostic.key;
-          surfaceErrorSequence += 1;
-          issueMonitorErrorSequence = surfaceErrorSequence;
-          const notice = { key: ISSUE_MONITOR_ERROR_KEY, title: "Issues", message: diagnostic.message, details: diagnostic.details };
-          if (diagnostic.stalled) reportSurfaceNotice({ ...notice, level: "error" });
-          else reportSurfaceError(notice);
-        } else {
-          resolveSurfaceError(ISSUE_MONITOR_ERROR_KEY);
-        }
+        const blackout = Boolean(issueMonitorModel.read().status?.agent_blackout);
+        if (reportedIssueMonitorBlackout && !blackout) resolveSurfaceError(ISSUE_MONITOR_BLACKOUT_KEY);
+        reportedIssueMonitorBlackout = blackout;
+        const failure = currentMonitorDiagnostic()?.key ?? null;
+        if (reportedIssueMonitorError && reportedIssueMonitorError !== failure) resolveSurfaceError(reportedIssueMonitorError);
+        reportedIssueMonitorError = failure;
       }
 
       function issueWindowErrorKey(windowId) {
@@ -1045,8 +1014,6 @@ export function createKnowledgeKanbanSurface({
         if (message === (state.reportedError || "")) return;
         state.reportedError = message;
         if (message) {
-          surfaceErrorSequence += 1;
-          state.errorSequence = surfaceErrorSequence;
           reportSurfaceError({ key: issueWindowErrorKey(windowId), title: "Issue window", message });
         } else {
           resolveSurfaceError(issueWindowErrorKey(windowId));
@@ -1177,7 +1144,7 @@ export function createKnowledgeKanbanSurface({
         if (["disabled", "github_budget_hold", "quota_hold", "auth_required", "settings_required",
           "update_drain"].includes(state)) return "";
         if (issueMonitorModel.read().status.agent_blackout) return ISSUE_MONITOR_BLACKOUT_KEY;
-        return state === "error" && issueMonitorErrorText() ? ISSUE_MONITOR_ERROR_KEY : "";
+        return state === "error" && currentMonitorDiagnostic()?.key || "";
       }
 
       function issueMonitorCapacityNotice() {
@@ -3510,8 +3477,10 @@ export function createKnowledgeKanbanSurface({
           openDiagnostics: () => {
             const { status } = issueMonitorModel.read();
             const key = issueMonitorDiagnosticsKey(effectiveIssueMonitorState(status, normalizedIssueMonitorQuotaHold(status)));
-            openNotice(key, () => reportSurfaceError({ key, title: "Issues",
-              message: key === ISSUE_MONITOR_BLACKOUT_KEY ? status.agent_blackout : issueMonitorErrorText() }));
+            const blackout = key === ISSUE_MONITOR_BLACKOUT_KEY;
+            if (!key || openLastingNotice(blackout ? "no_agent" : "issues_failure")) return;
+            const { message, details } = blackout ? { message: status.agent_blackout } : currentMonitorDiagnostic();
+            openNotice(key, () => reportSurfaceError({ key, title: "Issues", message, details }));
           },
           openFailure: () => openNotice(issueWindowErrorKey(windowId),
             () => reportSurfaceError({ key: issueWindowErrorKey(windowId), title: "Issue window", message: state.error })),

@@ -22,8 +22,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    issue_monitor::MonitorNotificationTransition, project_notifications::NotificationCategory,
-    project_transport::DispatchTarget, protocol::BackendEvent, WindowProcessStatus,
+    issue_monitor::MonitorNotificationTransition,
+    project_notifications::NotificationCategory,
+    project_transport::{ClientScope, DispatchTarget},
+    protocol::BackendEvent,
+    WindowProcessStatus,
 };
 
 /// Rows kept for each project, and for the machine.
@@ -53,6 +56,9 @@ pub struct Notice {
     pub had_details: bool,
     pub issue_number: Option<u64>,
     pub window_id: Option<String>,
+    /// Set on the row of a state that lasts, so a page can lead to it.
+    #[serde(default)]
+    pub state: Option<NoticeState>,
     pub latest_at: UtcTimestamp,
     /// The latest times it happened, oldest first.
     pub times: Vec<UtcTimestamp>,
@@ -82,6 +88,7 @@ impl Notice {
             had_details: false,
             issue_number: None,
             window_id: None,
+            state: None,
             latest_at: now,
             times: Vec::new(),
             count: 0,
@@ -94,6 +101,16 @@ impl Notice {
         self.details = details.map(str::to_owned);
         self.had_details = details.is_some();
     }
+}
+
+/// What stands in the way of a project's Issues as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeState {
+    /// Issues could not do its own work, a scan for one.
+    IssuesFailure,
+    /// Work is ready, and no agent can take it.
+    NoAgent,
 }
 
 /// A person's change to some rows.
@@ -138,12 +155,22 @@ pub struct WindowEnd {
 }
 
 impl NoticeSignal {
-    /// What `event` tells a project or every page. An answer to one page is
-    /// that page's own.
-    pub(crate) fn of(target: &DispatchTarget, event: &BackendEvent) -> Option<Self> {
-        let project_key = match target {
-            DispatchTarget::Project(key) => Some(key.to_string()),
-            DispatchTarget::All => None,
+    /// What `event` tells a project or every page. `asked_by` is the scope of
+    /// the page a reply goes to: what a page of a project asked for and how it
+    /// ended belongs to the project, the rest of a reply is that page's own.
+    pub(crate) fn of(
+        target: &DispatchTarget,
+        asked_by: Option<&ClientScope>,
+        event: &BackendEvent,
+    ) -> Option<Self> {
+        let project_key = match (target, asked_by) {
+            (DispatchTarget::Project(key), _) => Some(key.to_string()),
+            (DispatchTarget::All, _) => None,
+            (DispatchTarget::Client(_), Some(ClientScope::Project(key)))
+                if matches!(event, BackendEvent::IssueMonitorToast { .. }) =>
+            {
+                Some(key.to_string())
+            }
             _ => return None,
         };
         match event {
@@ -271,6 +298,8 @@ struct SavedNotices {
     dropped: u64,
     notices: Vec<Notice>,
 }
+
+const LAUNCH_REQUESTED: &str = "Issues launch requested";
 
 /// Times, durations and the number of a repeated request vary between
 /// occurrences of one cause. The page's `normalizeMonitorText` follows the
@@ -467,6 +496,14 @@ impl NoticeList {
         row.title = waits.then(|| "Needs your attention".to_owned());
         row.set_details(failed.then_some(text));
         row.issue_number = issue_number;
+        // The same stall, and one more try to start the same issue, are no
+        // news once they were read.
+        if text.starts_with("Issues scan stalled") || (!waits && text == LAUNCH_REQUESTED) {
+            row.unread = !self
+                .rows
+                .iter()
+                .any(|kept| kept.id == row.id && !kept.unread && !kept.resolved);
+        }
         self.record(row);
     }
 
@@ -502,6 +539,7 @@ impl NoticeList {
                         now,
                     );
                     row.set_details(Some(text));
+                    row.state = Some(NoticeState::NoAgent);
                     self.record(row);
                 }
             }
@@ -514,7 +552,7 @@ impl NoticeList {
             if let Some(text) = last_error.as_deref().filter(|text| !scan_went_on(text)) {
                 let id = row_id(Some(&project_key), &["issues", "error", "", &cause(text)]);
                 // The same failure usually arrived as a notice of its own.
-                let told = self.rows.iter().any(|row| {
+                let told = self.rows.iter().find(|row| {
                     row.project_key.as_ref() == Some(&project_key)
                         && !row.resolved
                         && (row.id == id
@@ -523,7 +561,16 @@ impl NoticeList {
                                 .as_deref()
                                 .is_some_and(|told| text.ends_with(told)))
                 });
-                if !told {
+                let id = told.map_or(id, |row| row.id.clone());
+                if told.is_some() {
+                    self.update(|row| {
+                        let first = row.id == id && row.state.is_none();
+                        if first {
+                            row.state = Some(NoticeState::IssuesFailure);
+                        }
+                        first
+                    });
+                } else {
                     let mut row = Notice::new(
                         id.clone(),
                         Some(project_key.clone()),
@@ -533,6 +580,7 @@ impl NoticeList {
                         now,
                     );
                     row.set_details(Some(text));
+                    row.state = Some(NoticeState::IssuesFailure);
                     self.record(row);
                 }
                 standing.error_row = Some(id);
@@ -671,6 +719,7 @@ impl NoticeList {
             let kept = self.rows.remove(index);
             row.count = kept.count;
             row.times = kept.times;
+            row.state = row.state.or(kept.state.filter(|_| !kept.resolved));
         }
         row.count += 1;
         row.times.push(row.latest_at);

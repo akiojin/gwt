@@ -42,6 +42,7 @@ const ROOT_MODULES = new Set([
   "task-sessions.js",
   "side-list.js",
   "all-notices.js",
+  "notice-list.js",
   "tasks-view.js",
   "finished-work.js",
   "needs-you.js",

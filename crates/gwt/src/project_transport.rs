@@ -1594,12 +1594,14 @@ impl ClientHub {
     }
 
     pub fn take_notice_signals(&self) -> Vec<crate::notices::NoticeSignal> {
-        self.notice_signals.as_ref().map_or_else(Vec::new, |signals| {
-            signals
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-        })
+        self.notice_signals
+            .as_ref()
+            .map_or_else(Vec::new, |signals| {
+                signals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            })
     }
 
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
@@ -1664,8 +1666,15 @@ impl ClientHub {
                     "Issue cache response dispatch queue wait");
             }
             if let Some(signals) = &self.notice_signals {
+                let asked_by = client_id.and_then(|asked| {
+                    // A PM operation is answered to the PM, not to a page.
+                    snapshot
+                        .iter()
+                        .find(|(id, _, is_page, _)| *is_page && id == asked)
+                        .map(|(.., scope)| scope)
+                });
                 if let Some(signal) =
-                    crate::notices::NoticeSignal::of(&outbound.target, &outbound.event)
+                    crate::notices::NoticeSignal::of(&target, asked_by, &outbound.event)
                 {
                     signals
                         .lock()

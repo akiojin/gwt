@@ -3,6 +3,7 @@
 // one offer of this computer's notifications, and rows that survive a reload.
 import { expect, test, type Page } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { tellNotices } from "./_helpers/notices";
 
 const SETTINGS = { decision: true, report: true, info: true, sound: true, quiet_hours: { enabled: true, start: "22:00", end: "07:00" } };
 
@@ -53,19 +54,16 @@ async function open(page: Page, theme: string) {
   await expect(page.locator("#op-notifications-button")).toBeVisible();
 }
 
-const toast = (page: Page, detail: Record<string, unknown>) => page.evaluate(detail => {
-  window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: { kind: "issue_monitor_toast", level: "info", notice_category: "info", ...detail } }));
-}, detail);
+const SCAN_FAILED = { level: "error", message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
+  details: "Issues scan failed at candidate-load stage: GitHub connection failed" };
 
-async function fill(page: Page) {
-  await toast(page, { issue_number: 8240, message: "Issues launch requested" });
-  await toast(page, { host_notice: true, message: "Host update ready" });
-  await toast(page, { issue_number: 8240, level: "error", message: "Issues scan failed at candidate-load stage: GitHub connection failed" });
-  await toast(page, { issue_number: 8240, level: "error", message: "Issues scan failed at candidate-load stage: GitHub connection failed" });
-  await toast(page, { issue_number: 8262, level: "done", notice_category: "report", message: "Issue #8262 completed: delete logs after 30 days" });
-  await toast(page, { issue_number: 8210, level: "warn", notice_category: "decision", notification_transition: "needs_human",
+const fill = (page: Page) => tellNotices(page,
+  { id: "launch", issue_number: 8240, message: "Issues launch requested" },
+  { id: "host", project_key: null, message: "Host update ready" },
+  { id: "scan", issue_number: 8240, count: 2, ...SCAN_FAILED },
+  { id: "done", issue_number: 8262, level: "done", category: "report", message: "Issue #8262 completed: delete logs after 30 days" },
+  { id: "decide", issue_number: 8210, level: "warn", category: "decision", title: "Needs your attention",
     message: "Issue #8210 needs human attention: how to handle a settings file with a-very-long-name-that-has-no-place-to-break.toml" });
-}
 
 let errors: string[] = [];
 test.beforeEach(async ({ page }, info) => {
@@ -86,7 +84,7 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
   await screen.getByRole("button", { name: "Choose what notifies you" }).click();
   await expect(screen.getByRole("switch")).toHaveCount(5);
   // Opening the details read the only failure; a new one marks the bell again.
-  await toast(page, { issue_number: 8301, level: "error", message: "Issues scan failed at candidate-load stage: GitHub connection failed" });
+  await tellNotices(page, { id: "scan-again", issue_number: 8301, ...SCAN_FAILED });
   for (const width of [1440, 1024, 390, 360, 320]) {
     await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
     await screen.evaluate(node => { node.scrollTop = 0; });
@@ -128,7 +126,7 @@ test("AC-029 / AC-030: kinds narrow the list, and a row opens its issue and is r
 });
 
 test("AC-032 / AC-033: a waiting question shows a card and one offer that asks only when pressed", async ({ page }, info) => {
-  await toast(page, { issue_number: 1, message: "Issues launch requested" });
+  await tellNotices(page, { id: "first", issue_number: 1, message: "Issues launch requested" });
   await expect(page.locator(".toast-alerts__item, .notification-offer")).toHaveCount(0);
   await fill(page);
   await expect(page.locator(".toast-alerts__item")).toHaveCount(2);
@@ -143,13 +141,17 @@ test("AC-032 / AC-033: a waiting question shows a card and one offer that asks o
     .toBe("granted");
 });
 
-test("AC-035: the history is there after a reload", async ({ page }) => {
-  await fill(page);
+test("AC-035: what the page itself recorded is there after a reload", async ({ page }) => {
+  const refused = { kind: "window_command_error", id: "p::agent-1", operation: "resize", message: "Refresh the project connection and try again." };
+  for (let i = 0; i < 2; i += 1) {
+    await page.evaluate(detail => { window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail })); }, refused);
+  }
+  await expect(page.locator("#op-notifications-button")).toHaveAttribute("data-unread", "1");
   await page.reload();
   const bell = page.locator("#op-notifications-button");
-  await expect(bell).toHaveAttribute("data-unread", "5");
+  await expect(bell).toHaveAttribute("data-unread", "1");
   await bell.click();
-  const rows = page.locator("#notification-center .notification-center__item");
-  await expect(rows).toHaveCount(5);
-  await expect(rows.filter({ hasText: "scan failed" }).locator(".notification-center__count")).toHaveText("×2");
+  const row = page.locator("#notification-center .notification-center__item");
+  await expect(row).toContainText("Resize failed");
+  await expect(row.locator(".notification-center__count")).toHaveText("×2");
 });

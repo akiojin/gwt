@@ -13,8 +13,8 @@
  */
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
-import { gotoLiveGwt, readLiveHubCatalog } from "./_helpers/live-gwt";
-import { clearNotifications } from "./_helpers/notifications";
+import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { tellNotices } from "./_helpers/notices";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 test("Issue #5333: Issues naming across Issues, Settings and notifications (isolated checkout)", async ({ page }, info) => {
@@ -49,8 +49,8 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
   await expect(settings.locator('[data-settings-panel="issues"]')).toBeVisible();
   await capture("settings");
 
-  await inject(page, { kind: "issue_monitor_toast", level: "error",
-    message: "Issues scan stalled; last scan at 2026-11-10T00:00:00Z", issue_number: 5333 });
+  await tellNotices(page, { id: "stall", level: "error", issue_number: 5333, details: "Issues scan stalled; last scan at 2026-11-10T00:00:00Z",
+    message: "The Issues scan stalled. Issue information may be out of date. Check Issues before starting more work." });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toBeVisible();
   await expect(page.locator("#notification-center")).toContainText("Issues");
@@ -59,400 +59,6 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
   const retiredName = new RegExp(["issue", "monitor"].join("\\s+"), "i");
   expect(await page.locator("body").innerText()).not.toMatch(retiredName);
   expect(errors, "zero console and page errors across the renamed surfaces").toEqual([]);
-});
-
-test("Issue #6659 / Issue #6932 removes resolved Agent Error rows for unmounted and mounted windows (isolated checkout)", async ({ page }, testInfo) => {
-  const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
-  test.skip(!base || !process.env.GWT_PLAYWRIGHT_CHECK_HOME, "requires browser-check checkout and fresh HOME");
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-  const catalog = await readLiveHubCatalog(page, base!);
-  const primary = catalog.projects[0];
-  expect(primary).toBeTruthy();
-  const theme = testInfo.project.name.includes("light") ? "light" : "dark";
-  const agent = (id: string) => ({
-    id, title: id, preset: "codex", status: "error", agent_id: "codex",
-    geometry: { x: 40, y: 60, width: 800, height: 500 }, z_index: 1,
-    minimized: false, maximized: false, persist: true,
-  });
-  const orphan = agent("issue-6659-unmounted");
-  const keeper = agent("issue-6659-retained");
-  const mounted = agent("issue-6659-mounted");
-  const snapshot = {
-    app_version: "playwright",
-    tabs: [
-      { ...primary, project_root: process.env.GWT_PLAYWRIGHT_PROJECT_ROOT, kind: "git", workspace: {
-        viewport: { x: 0, y: 0, zoom: 1 }, windows: [] as ReturnType<typeof agent>[],
-      } },
-      { id: "issue-6659-background", project_key: "6659665966596659", title: "Background fixture", project_root: "/fixture/background", kind: "git", workspace: {
-        viewport: { x: 0, y: 0, zoom: 1 }, windows: [orphan, keeper],
-      } },
-    ],
-    active_tab_id: primary.id,
-    recent_projects: [],
-  };
-  // Only transport is deterministic: HTML/JS/CSS still come from the fresh
-  // checkout binary. No window is launched and no backend state is rewritten.
-  await page.addInitScript(({ selectedTheme, initial }) => {
-    localStorage.setItem("gwt:ui:theme", selectedTheme);
-    class SnapshotSocket extends EventTarget {
-      static CONNECTING = 0;
-      static OPEN = 1;
-      static CLOSING = 2;
-      static CLOSED = 3;
-      readyState = 0;
-      constructor(_url: string) {
-        super();
-        setTimeout(() => {
-          this.readyState = SnapshotSocket.OPEN;
-          this.dispatchEvent(new Event("open"));
-        }, 0);
-      }
-      send(raw: string) {
-        if (JSON.parse(raw).kind !== "frontend_ready") return;
-        for (const payload of [
-          { kind: "hub_state", hub: { app_version: initial.app_version, projects: initial.tabs, recent_projects: [] } },
-          { kind: "workspace_state", workspace: initial },
-        ]) {
-          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
-        }
-      }
-      close() { this.readyState = SnapshotSocket.CLOSED; }
-    }
-    // @ts-ignore - deterministic transport over binary-served frontend assets.
-    window.WebSocket = SnapshotSocket;
-  }, { selectedTheme: theme, initial: snapshot });
-  await gotoLiveGwt(page, new URL(`/p/${primary.project_key}`, base!).href);
-  await expect(page.locator("#app-version")).toHaveText("vplaywright");
-  const toast = (id: string) => page.locator(`.toast-alerts__item[data-toast-id="attention-${id}"]`);
-  const alerts = page.locator(".toast-alerts__item");
-  const rows = page.locator("#notification-center .notification-center__item");
-  const publish = () => inject(page, { kind: "workspace_state", workspace: snapshot });
-  const diagnose = (id: string) => inject(page, { kind: "terminal_status", id, status: "error", detail: "Local runtime failed" });
-
-  // Saved status alone is not evidence that this machine ran the Agent.
-  await expect(alerts).toHaveCount(0);
-  await diagnose(orphan.id);
-  await diagnose(keeper.id);
-  await expect(toast(orphan.id)).toHaveCount(1);
-  await expect(toast(keeper.id)).toHaveAttribute("data-level", "error");
-  await expect(page.locator(`.workspace-window[data-id="${orphan.id}"]`)).toHaveCount(0);
-  await expect(rows).toHaveCount(2);
-  await publish();
-  await expect(alerts).toHaveCount(2);
-  await expect(rows).toHaveCount(2);
-
-  snapshot.tabs[1].workspace.windows = [keeper];
-  await publish();
-  await expect(toast(orphan.id)).toHaveCount(0);
-  await expect(toast(keeper.id)).toHaveCount(1);
-  await expect(rows).toHaveCount(1);
-
-  snapshot.tabs[0].workspace.windows = [mounted];
-  await publish();
-  await diagnose(mounted.id);
-  await expect(page.locator(`.workspace-window[data-id="${mounted.id}"]`)).toHaveCount(1);
-  await expect(toast(mounted.id)).toHaveCount(1);
-  await publish();
-  await expect(rows).toHaveCount(2);
-  snapshot.tabs[0].workspace.windows = [];
-  await publish();
-  await expect(toast(mounted.id)).toHaveCount(0);
-  await expect(rows).toHaveCount(1);
-
-  for (let cycle = 0; cycle < 3; cycle += 1) {
-    snapshot.tabs[1].workspace.windows = [orphan, keeper];
-    await publish();
-    await diagnose(orphan.id);
-    await expect(toast(orphan.id)).toHaveCount(1);
-    await expect(rows).toHaveCount(2);
-    await publish();
-    await expect(rows).toHaveCount(2);
-    snapshot.tabs[1].workspace.windows = [keeper];
-    await publish();
-    await expect(toast(orphan.id)).toHaveCount(0);
-    await expect(toast(keeper.id)).toHaveCount(1);
-  }
-  // Removing the inactive Project from the authoritative catalog is also
-  // removal authority, even without a new runtime-status snapshot.
-  await inject(page, { kind: "hub_state", hub: {
-    app_version: snapshot.app_version, projects: [snapshot.tabs[0]], recent_projects: [],
-  } });
-  await expect(alerts).toHaveCount(0);
-  await page.locator("#op-notifications-button").click();
-  await expect(rows).toHaveCount(0);
-  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  const screenshot = testInfo.outputPath(`removed-window-attention-${theme}.png`);
-  await page.screenshot({ path: screenshot, fullPage: true });
-  await testInfo.attach(`removed-window-attention-${theme}`, { path: screenshot, contentType: "image/png" });
-  expect(errors).toEqual([]);
-});
-
-test("Issue #6729 keeps only unresolved local errors across launch retry and foreign snapshots (isolated checkout)", async ({ page }, testInfo) => {
-  const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
-  test.skip(!base || !process.env.GWT_PLAYWRIGHT_CHECK_HOME, "requires browser-check checkout and fresh HOME");
-  const theme = testInfo.project.name.includes("light") ? "light" : "dark";
-  const soakSeconds = theme === "dark" ? Number(process.env.GWT_PLAYWRIGHT_ATTENTION_SOAK_SECONDS || 0) : 0;
-  test.setTimeout((soakSeconds + 120) * 1000);
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-  const catalog = await readLiveHubCatalog(page, base!);
-  const primary = catalog.projects[0];
-  expect(primary).toBeTruthy();
-  const agent = (id: string, issue: number, startedAt?: number | null) => ({
-    id, linked_issue_number: issue, title: id, preset: "codex", status: "error", agent_id: "codex",
-    runtime_started_at_ms: startedAt,
-    geometry: { x: 40, y: 60, width: 800, height: 500 }, z_index: 1,
-    minimized: false, maximized: false, persist: true,
-  });
-  const first = agent("timeout-first", 6729, 1000);
-  const successor = agent("timeout-successor", 6729);
-  const real = agent("real-local-error", 6730, null);
-  const unprovenSuccessor = { ...agent("unknown-order-successor", 6730), status: "running" };
-  const recoveredOld = agent("recovered-old", 6731, 1000);
-  const recoveredNew = { ...agent("recovered-new", 6731, 2000), status: "running" };
-  const snapshot = {
-    app_version: "playwright", active_tab_id: primary.id, recent_projects: [],
-    tabs: [
-      { ...primary, kind: "git", workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } },
-      { id: "notifications-background", project_key: "6729672967296729", title: "Issues Off", project_root: "/fixture/foreign",
-        kind: "git", workspace: { viewport: { x: 0, y: 0, zoom: 1 },
-          windows: [first, successor, real, unprovenSuccessor, agent("foreign-machine", 9999), recoveredOld, recoveredNew] } },
-    ],
-  };
-  // Use binary-served assets with a deterministic runtime stream. No Agent is
-  // launched and the isolated Issues remains Off throughout the measurement.
-  await page.addInitScript(({ theme, snapshot }) => {
-    localStorage.setItem("gwt:ui:theme", theme);
-    class SnapshotSocket extends EventTarget {
-      static OPEN = 1;
-      static CLOSED = 3;
-      readyState = 0;
-      constructor() {
-        super();
-        setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event("open")); }, 0);
-      }
-      send(raw: string) {
-        if (JSON.parse(raw).kind !== "frontend_ready") return;
-        for (const payload of [
-          { kind: "hub_state", hub: { app_version: snapshot.app_version, projects: snapshot.tabs, recent_projects: [] } },
-          { kind: "workspace_state", workspace: snapshot },
-        ]) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
-      }
-      close() { this.readyState = 3; }
-    }
-    // @ts-ignore - deterministic transport; frontend assets come from the owned checkout GUI.
-    window.WebSocket = SnapshotSocket;
-  }, { theme, snapshot });
-  await gotoLiveGwt(page, new URL(`/p/${primary.project_key}`, base!).href);
-  await expect(page.locator("#app-version")).toHaveText("vplaywright");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  const alerts = page.locator(".toast-alerts__item");
-  const rows = page.locator("#notification-center .notification-center__item");
-  // Errors are grouped by project and Issue. The diagnostic distinguishes successive launches.
-  const expectError = async (window: typeof real, detail: string) => {
-    await expect(alerts).toHaveCount(1);
-    await expect(alerts).toHaveAttribute("data-toast-id", `attention-${snapshot.tabs[1].project_key}-issue-${window.linked_issue_number}`);
-    await expect(alerts).toContainText(detail);
-  };
-  const status = (id: string, state: string, detail: string | null, retryable?: boolean) =>
-    inject(page, { kind: "terminal_status", id, status: state, detail, retryable });
-  await expect(alerts).toHaveCount(0);
-  await expect(rows).toHaveCount(0);
-  await status(recoveredOld.id, "error", "Retained old local diagnostic");
-  await expect(alerts).toHaveCount(0);
-  snapshot.tabs[1].workspace.windows = snapshot.tabs[1].workspace.windows.filter(w => w.id !== recoveredNew.id);
-  await inject(page, { kind: "workspace_state", workspace: snapshot });
-  await status(recoveredOld.id, "error", "Retained old local diagnostic");
-  await expect(alerts).toHaveCount(0);
-  await page.reload();
-  await expect(page.locator("#app-version")).toHaveText("vplaywright");
-  await status(recoveredOld.id, "error", "Retained old local diagnostic");
-  await expect(alerts).toHaveCount(0);
-  await status(first.id, "starting", "Launching...");
-  await inject(page, { kind: "window_state", window_id: first.id, state: "error" });
-  await expect(alerts).toHaveCount(0);
-  await status(first.id, "error", "Launch timed out: no window was created within 120s");
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText("Launch timed out");
-  await expect(alerts).not.toContainText("Launching...");
-  successor.runtime_started_at_ms = 2000;
-  await inject(page, { kind: "workspace_state", workspace: snapshot });
-  await status(successor.id, "error", "Second local launch failed");
-  await expectError(successor, "Second local launch failed");
-  await expect(rows).toHaveCount(1);
-  await status(first.id, "stopped", "Late old window exit");
-  await status(first.id, "running", null);
-  await expectError(successor, "Second local launch failed");
-  await status(successor.id, "error", "Retry scheduled", true);
-  await expect(alerts).toHaveCount(0);
-  await expect(rows).toHaveCount(0);
-  await status(real.id, "error", "Process exited with status 1");
-  unprovenSuccessor.runtime_started_at_ms = 3000;
-  await inject(page, { kind: "workspace_state", workspace: snapshot });
-  await expectError(real, "Process exited with status 1");
-  await status(successor.id, "error", "Retry attempt failed");
-  await status(successor.id, "running", null);
-  await expectError(real, "Process exited with status 1");
-  await expect(rows).toHaveCount(1);
-  await expect(page.locator("#op-notifications-button")).toHaveAttribute("data-unread", "1");
-
-  const startedAt = new Date().toISOString();
-  const started = performance.now();
-  let cycles = 0;
-  do {
-    await inject(page, { kind: "workspace_state", workspace: snapshot });
-    await status(successor.id, "starting", "Launching...");
-    await inject(page, { kind: "window_state", window_id: successor.id, state: "error" });
-    await status(successor.id, "error", "Automatic retry pending", true);
-    await status(successor.id, "running", null);
-    await status(first.id, "error", "Launch timed out: no window was created within 120s");
-    await status(recoveredOld.id, "error", "Retained old local diagnostic");
-    await expectError(real, "Process exited with status 1");
-    await expect(rows).toHaveCount(1);
-    expect(errors, "console and page errors").toEqual([]);
-    cycles++;
-    if (soakSeconds > 0 && cycles % 6 === 0) {
-      console.log(`Issue #6729 soak: ${Math.floor((performance.now() - started) / 1000)}s, ${cycles} checked cycles, zero spurious toasts`);
-    }
-    const remaining = soakSeconds * 1000 - (performance.now() - started);
-    if (remaining > 0) await page.waitForTimeout(Math.min(10_000, remaining));
-  } while (performance.now() - started < soakSeconds * 1000);
-  await testInfo.attach("attention-soak", { body: JSON.stringify({
-    theme, startedAt, finishedAt: new Date().toISOString(), elapsedMs: performance.now() - started,
-    cycles, spuriousToasts: 0, unresolvedRealErrors: 1, consoleAndPageErrors: errors,
-  }), contentType: "application/json" });
-  await page.screenshot({ path: testInfo.outputPath(`local-error-attention-${theme}.png`), fullPage: true });
-  expect(errors).toEqual([]);
-});
-
-test("Issue #6932 Issues notifications group repeated failures and continued/stalled diagnoses (isolated checkout)", async ({ page }, testInfo) => {
-  const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
-  test.skip(!base || !process.env.GWT_PLAYWRIGHT_CHECK_HOME, "requires browser-check checkout and fresh HOME");
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-  const theme = testInfo.project.name.includes("light") ? "light" : "dark";
-  const catalog = await readLiveHubCatalog(page, base!);
-  const primary = catalog.projects[0];
-  expect(primary).toBeTruthy();
-  const snapshot = { app_version: "playwright", active_tab_id: primary.id, recent_projects: [],
-    tabs: [{ ...primary, kind: "git", workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } }] };
-  // Keep the binary-served app connected, but let only this case's injected
-  // notifications reach it; live capacity updates are independent events.
-  await page.addInitScript(({ theme, snapshot }) => {
-    localStorage.setItem("gwt:ui:theme", theme);
-    class SnapshotSocket extends EventTarget {
-      static OPEN = 1;
-      static CLOSED = 3;
-      readyState = 0;
-      constructor() {
-        super();
-        setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event("open")); }, 0);
-      }
-      send(raw: string) {
-        if (JSON.parse(raw).kind !== "frontend_ready") return;
-        for (const payload of [
-          { kind: "hub_state", hub: { app_version: snapshot.app_version, projects: snapshot.tabs, recent_projects: [] } },
-          { kind: "workspace_state", workspace: snapshot },
-        ]) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
-      }
-      close() { this.readyState = 3; }
-    }
-    // @ts-ignore - controlled transport, actual checkout-served frontend.
-    window.WebSocket = SnapshotSocket;
-  }, { theme, snapshot });
-  await gotoLiveGwt(page, base!);
-  await expect(page.locator("#app-version")).toHaveText("vplaywright");
-  expect(await (await page.request.get(new URL("/app.js", base!).href)).text())
-    .toContain("issueMonitorNotificationModel.update(() => ({ ...event }))");
-  const bell = page.locator("#op-notifications-button");
-  const badge = bell.locator(".app-head__count");
-  const drawer = page.locator("#notification-center");
-  const rows = drawer.locator(".notification-center__item");
-  await bell.click();
-  await clearNotifications(drawer);
-  await page.locator("#op-notifications-button").click();
-  // Deterministic receive events exercise binary-served app wiring, without
-  // triggering real autonomous launches or changing the backend protocol.
-  await page.evaluate(() => {
-    const launch = { kind: "issue_monitor_toast", level: "info", message: "Issues launch requested", issue_number: 5016 };
-    for (let i = 0; i < 4; i += 1) {
-      window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: launch }));
-    }
-  });
-  await expect(bell).toHaveAttribute("data-unread", "1");
-  await expect(badge).toBeHidden();
-  await page.evaluate(() => {
-    const notice = { kind: "issue_monitor_toast", level: "warn", message: "Repeated notice", issue_number: 5016 };
-    for (const payload of [
-      { ...notice, level: "info", message: "Issues launch requested", issue_number: 5017 },
-      notice, notice,
-      { ...notice, level: "error", message: "Issues launch requested" },
-      { ...notice, notification_transition: "needs_human", notice_category: "decision", level: "error", message: "Decision needed" },
-    ]) {
-      window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
-    }
-  });
-  await expect(bell).toHaveAttribute("data-unread", "5");
-  await expect(badge).toHaveText("1");
-  await expect(bell.locator(".app-head__error")).toBeVisible();
-  await bell.click();
-  await expect(rows).toHaveCount(5);
-  await expect(rows.first()).toContainText("Needs your attention");
-  await expect(rows.first().locator(".notification-center__source")).toContainText("#5016");
-  await expect(rows.first()).toHaveAttribute("data-level", "error");
-  await expect(rows.filter({ hasText: "Repeated notice" })).toHaveCount(1);
-  await expect(rows.filter({ hasText: "Repeated notice" }).locator(".notification-center__count")).toHaveText("×2");
-  await expect(rows.filter({ hasText: "Issues launch requested" })).toHaveCount(3);
-  await expect(rows.last().locator(".notification-center__source")).toContainText("#5016");
-  await expect(badge, "showing the screen reads nothing").toHaveText("1");
-  const launchRow = drawer.locator('[data-error-key="issue-monitor:launch-requested:5016"]');
-  await expect(launchRow).toHaveCount(1);
-  await launchRow.locator(".notification-center__dismiss").click();
-  await expect(rows).toHaveCount(4);
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
-    detail: { kind: "issue_monitor_toast", level: "info", message: "Issues launch requested", issue_number: 5016 },
-  })));
-  await expect(launchRow).toHaveCount(1);
-  await expect(rows).toHaveCount(5);
-  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  const screenshot = testInfo.outputPath(`monitor-notifications-${theme}.png`);
-  await page.screenshot({ path: screenshot, fullPage: true });
-  await testInfo.attach(`monitor-notifications-${theme}`, { path: screenshot, contentType: "image/png" });
-  await drawer.getByRole("button", { name: "Clear all", exact: true }).click();
-  await expect(rows).toHaveCount(0);
-  await page.locator("#op-notifications-button").click();
-  await expect(drawer).toBeHidden();
-  const failure = { kind: "issue_monitor_toast", level: "error",
-    message: "Issues scan failed at open-pr-readback stage: GitHub connection failed" };
-  for (let i = 0; i < 5; i++) await inject(page, failure);
-  await expect(rows).toHaveCount(1);
-  await expect(rows.locator(".notification-center__count")).toHaveText("×5");
-  await bell.click();
-  await clearNotifications(drawer);
-  await page.locator("#op-notifications-button").click();
-  for (const disposition of ["stale_readback", "previous_candidates"]) {
-    const message = `scan continued: candidate-load failed (continued_with_${disposition}): offline`;
-    await inject(page, { ...failure, message });
-    await inject(page, { kind: "issue_monitor_status", status: { enabled: true, state: "error",
-      queue_len: 0, active_count: 0, max_active_agents: 1, last_error: message } });
-  }
-  await expect(rows).toHaveCount(0);
-  const stalled = "Issues scan stalled; last scan at 2026-11-09T00:00:00Z; previous failure: issue #42: needs_human: decision needed";
-  await inject(page, { ...failure, message: stalled });
-  await bell.click();
-  await drawer.getByRole("button", { name: "Mark 1 as read", exact: true }).click();
-  await page.locator("#op-notifications-button").click();
-  await inject(page, { ...failure, message: stalled.replace("00:00:00Z", "00:01:00Z") });
-  await expect(rows).toHaveCount(1);
-  await expect(badge).toBeHidden();
-  await inject(page, { ...failure, message: stalled.replace("#42", "#43") });
-  await expect(rows).toHaveCount(2);
-  await expect(badge).toHaveText("1");
-  expect(errors).toEqual([]);
 });
 
 test.describe("toast-host alerts region (real browser, SPEC #3206 P1)", () => {
@@ -918,12 +524,8 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
         send.call(this, data);
       };
     });
-    await inject(page, {
-      kind: "issue_monitor_toast",
-      level: "error",
-      issue_number: null,
-      message: "Update to v9.99.0 failed: still running v9.98.0 (attempt 1). Click the version label to open Release Notes and retry.",
-    });
+    await tellNotices(page, { id: "update", project_key: null, level: "error", message: "An Issues request failed.",
+      details: "Update to v9.99.0 failed: still running v9.98.0 (attempt 1). Click the version label to open Release Notes and retry." });
     await page.locator("#op-notifications-button").click();
     const drawer = page.locator("#notification-center");
     await expect(drawer).toContainText("Update to v9.99.0 failed: still running v9.98.0");
@@ -983,14 +585,9 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     const badge = bell.locator(".app-head__count");
     await expect(badge).toBeHidden();
 
-    for (let i = 0; i < 12; i += 1) {
-      await inject(page, {
-        kind: "issue_monitor_toast",
-        level: i === 11 ? "error" : i % 2 ? "success" : "info",
-        message: `autonomous event ${i}`,
-        issue_number: 3000 + i,
-      });
-    }
+    await tellNotices(page, ...Array.from({ length: 12 }, (_, i) => ({
+      id: `event-${i}`, level: i === 11 ? "error" : i % 2 ? "success" : "info", message: `autonomous event ${i}`, issue_number: 3000 + i,
+    })));
 
     // FR-012 / Sc 6: no floating top-right region anywhere in the page.
     await expect(page.locator(".autonomous-notifications")).toHaveCount(0);
@@ -1082,8 +679,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
   });
 
   test("per-row dismiss and clear-all work on real clicks; the bell goes back", async ({ page }) => {
-    await inject(page, { kind: "issue_monitor_toast", level: "info", message: "first", issue_number: 1 });
-    await inject(page, { kind: "issue_monitor_toast", level: "warn", message: "second", issue_number: 2 });
+    await tellNotices(page, { id: "first", message: "first", issue_number: 1 }, { id: "second", level: "warn", message: "second", issue_number: 2 });
     await page.locator("#op-notifications-button").click();
     const drawer = page.locator("#notification-center");
     const rows = drawer.locator(".notification-center__item");
@@ -1110,7 +706,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(issueWindow.locator(".knowledge-monitor-error")).toHaveCount(0);
     await expect(issueWindow.locator(".surface-error-indicator")).toHaveCount(0);
 
-    const status = (lastError: string | null, recordedAt = "2026-11-09T00:00:00Z") => ({
+    const status = (lastError: string | null) => ({
       kind: "issue_monitor_status",
       status: {
         enabled: true,
@@ -1124,11 +720,15 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
         launch_profile_summary: "codex / host",
         last_error: lastError,
         last_error_source: lastError ? "scan_failure" : null,
-        last_scan_error: lastError ? { message: lastError, phase: "candidate-load", recorded_at: recordedAt } : null,
+        last_scan_error: lastError ? { message: lastError, phase: "candidate-load", recorded_at: "2026-11-09T00:00:00Z" } : null,
       },
     });
 
-    await inject(page, status("issue #3785: gh issue list: github_rate_limited (retry)"));
+    const cause = "issue #3785: gh issue list: github_rate_limited (retry)";
+    const failure = { id: "scan", level: "error", state: "issues_failure" as const, details: cause,
+      message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work." };
+    await inject(page, status(cause));
+    await tellNotices(page, failure);
     const bell = page.locator("#op-notifications-button");
     await expect(bell).toHaveAttribute("data-unread", "1");
     await expect(bell.locator(".app-head__error")).toBeVisible();
@@ -1136,16 +736,15 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(issueWindow.locator(".surface-error-indicator")).toHaveCount(0);
     await expect(issueWindow.locator(".knowledge-status.error")).toHaveCount(0);
 
-    // A later scan failure with the same cause updates one row to x2.
-    await inject(page, status("issue #3785: gh issue list: github_rate_limited (retry)", "2026-11-09T00:01:00Z"));
-    await page.locator("#op-notifications-button").click();
+    // Details leads to the row that gwt keeps, and adds none.
+    await issueWindow.locator('[data-action="monitor-diagnostics"]').click();
     const drawer = page.locator("#notification-center");
     await expect(drawer).toBeVisible();
-    const row = drawer.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "issue #3785: gh issue list: github_rate_limited (retry)" });
-    await expect(row).toHaveCount(1);
+    const row = drawer.locator(".notification-center__item").filter({ hasText: cause });
+    await expect(row).toBeFocused();
+    await expect(drawer.locator(".notification-center__item")).toHaveCount(1);
     await expect(row).toHaveAttribute("data-level", "error");
-    await expect(row.locator(".notification-center__count")).toHaveText("\u00d72");
-    const summary = row.locator(".notification-center__message");
+    const summary = row.locator(".notification-center__title");
     await expect(summary).toBeVisible();
     await expect(summary).toContainText(/scan failed.*out of date.*Check Issues/);
     await expect(summary).not.toContainText("github_rate_limited");
@@ -1158,7 +757,8 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
 
     // Recovery: the row falls to read/resolved and the badge clears.
     await inject(page, status(null));
-    await expect(row).toHaveAttribute("data-resolved", "true");
+    await tellNotices(page, { ...failure, unread: false, resolved: true });
+    await expect(row).toContainText("Resolved");
     await expect(bell).toHaveAttribute("data-unread", "0");
     await expect(bell.locator(".app-head__error")).toBeHidden();
 
