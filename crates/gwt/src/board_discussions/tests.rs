@@ -39,6 +39,7 @@ struct GitHub {
     refuse: RefCell<Option<ApiError>>,
     refuse_writes: RefCell<Option<ApiError>>,
     disabled: Cell<bool>,
+    private: Cell<bool>,
     read_only: Cell<bool>,
     /// The activity order does not notice new replies.
     blind: Cell<bool>,
@@ -199,7 +200,12 @@ impl Remote for &GitHub {
         Ok(BoardProbe {
             repository: BoardRepository {
                 id: "R".into(),
-                visibility: "PUBLIC".into(),
+                visibility: if self.private.get() {
+                    "PRIVATE"
+                } else {
+                    PUBLIC
+                }
+                .into(),
                 discussions_enabled: !self.disabled.get(),
                 can_write: !self.read_only.get(),
             },
@@ -365,7 +371,7 @@ impl Machine {
     }
 
     fn outbox(&self) -> Outbox {
-        Outbox::at(outbox::directory(self.root()))
+        outbox_for(self.root(), &Self::target())
     }
 
     fn draft(kind: BoardEntryKind, body: &str, parent: Option<&BoardEntry>) -> BoardEntryDraft {
@@ -1156,7 +1162,10 @@ fn settings_say_where_posts_would_go_before_the_switch_is_on() {
     let config = Settings::global_config_path().unwrap();
     crate::system_settings::write_board_discussions(&config, Some(true), Some("Ideas".into()))
         .unwrap();
-    let outbox = Outbox::at(outbox::directory(repo.path()));
+    let Some(Ok(target)) = target(repo.path()) else {
+        panic!("shared");
+    };
+    let outbox = outbox_for(repo.path(), &target);
     let post = |body: &str| {
         let entry = Machine::draft(BoardEntryKind::Decision, body, None)
             .finalize()
@@ -1172,9 +1181,6 @@ fn settings_say_where_posts_would_go_before_the_switch_is_on() {
         .unwrap();
     item.state = OutboxState::Failed;
     outbox.update(&item).unwrap();
-    let Some(Ok(target)) = target(repo.path()) else {
-        panic!("shared");
-    };
     let store = store_for(repo.path(), &target);
     let mut state = store.state();
     state.visibility = Some("PUBLIC".into());
@@ -1196,4 +1202,127 @@ fn settings_say_where_posts_would_go_before_the_switch_is_on() {
     assert_eq!(view.problem, None, "nothing is tried while it is off");
     assert_eq!(view.unsent, 1, "it would go out once sharing is back on");
     assert_eq!(view.visibility.as_deref(), Some("PUBLIC"));
+}
+
+#[test]
+fn a_waiting_post_never_goes_to_another_repository() {
+    let (old, new, a) = (GitHub::default(), GitHub::default(), Machine::new());
+    let asked = Machine::draft(BoardEntryKind::Question, "asked for the old place", None);
+    let mut asked = asked;
+    asked.discussion = Some(BoardDiscussionAct::AskQuestion);
+    let asked = a.write(asked);
+    a.post(BoardEntryKind::Decision, "for the old place", None);
+    // `origin` points somewhere else now.
+    let mut moved = Machine::target();
+    moved.repo = "public-app".into();
+    let sync = |target: &Target, github: &GitHub, retry| {
+        let store = store_for(a.root(), target);
+        let mut state = store.state();
+        state.next_attempt = None;
+        store.save_state(&state).unwrap();
+        sync_with(a.root(), target, retry, || Ok(github))
+    };
+    // The question ends there; what was asked before stays behind.
+    let mut close = Machine::draft(BoardEntryKind::Decision, "settled", None);
+    close.discussion = Some(BoardDiscussionAct::CloseQuestion {
+        question_id: asked.id,
+        ending: QuestionEnding::Resolved,
+        evidence: vec!["crates/a.rs:1".into()],
+    });
+    let close = close.finalize().unwrap();
+    outbox_for(a.root(), &moved).file_post(&close).unwrap();
+    let report = sync(&moved, &new, true);
+    assert_eq!((report.status, report.sent), ("synced", 1));
+    assert_eq!(new.shape()[0].1, [("decision".to_string(), vec![])]);
+    let elsewhere = report.sharing.waiting;
+    assert_eq!(elsewhere.len(), 2);
+    assert!(elsewhere.iter().all(WaitingPost::is_elsewhere));
+
+    // An outbox of an older gwt names no repository, so it goes nowhere.
+    let unnamed = Machine::draft(BoardEntryKind::Decision, "who knows", None);
+    Outbox::at(outbox::directory(a.root()))
+        .file_post(&unnamed.finalize().unwrap())
+        .unwrap();
+    assert_eq!(sync(&moved, &new, true).sent, 0);
+
+    // Back at the old one, spelled another way, its own posts go on.
+    let mut back = Machine::target();
+    back.owner = "Octo".into();
+    assert_eq!(sync(&back, &old, false).sent, 1);
+    assert_eq!((old.posts(), new.posts()), (1, 1));
+}
+
+#[test]
+fn a_repository_that_turns_public_gets_nothing_until_the_person_agrees() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let config = Settings::global_config_path().unwrap();
+    crate::system_settings::write_board_discussions(&config, Some(true), None).unwrap();
+    let (github, a) = (GitHub::default(), Machine::new());
+    std::fs::create_dir_all(a.root().join(".git")).unwrap();
+    std::fs::write(a.root().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let origin = |repository: &str| {
+        let url = format!("[remote \"origin\"]\n\turl = https://github.com/{repository}.git\n");
+        std::fs::write(a.root().join(".git/config"), url).unwrap();
+    };
+    origin("octo/app");
+    github.private.set(true);
+    a.post(BoardEntryKind::Decision, "among us", None);
+    a.settle(&github);
+    assert_eq!(github.posts(), 1);
+
+    github.private.set(false);
+    a.post(BoardEntryKind::Decision, "still among us", None);
+    for retry in [false, true] {
+        a.due();
+        let report = sync_with(a.root(), &Machine::target(), retry, || Ok(&github));
+        assert_eq!((report.status, report.sent), ("blocked", 0));
+        let problem = report.sharing.problem.unwrap();
+        assert_eq!(problem.reason, Reason::BecamePublic);
+    }
+    let view = settings_view(a.root());
+    assert_eq!(view.problem, Some(Reason::BecamePublic));
+    assert_eq!((view.unsent, view.visibility.as_deref()), (1, Some(PUBLIC)));
+
+    // The answer counts only for the repository that was shown.
+    origin("octo/other");
+    assert!(allow_public(a.root(), "octo/app").is_err());
+    origin("octo/app");
+    assert!(allow_public(a.root(), "octo/other").is_err());
+    let turn = Turn::take(a.root()).unwrap();
+    assert!(
+        allow_public(a.root(), "octo/app").is_err(),
+        "a round is under way"
+    );
+    drop(turn);
+    a.sync(&github);
+    assert_eq!(github.posts(), 1);
+    allow_public(a.root(), "octo/app").unwrap();
+    assert_eq!(settings_view(a.root()).problem, None);
+    a.settle(&github);
+    assert_eq!(github.posts(), 2);
+
+    // Private again and public again asks again.
+    github.private.set(true);
+    a.sync(&github);
+    github.private.set(false);
+    assert_eq!(a.sync(&github).status, "blocked");
+}
+
+#[test]
+fn moving_from_a_private_repository_to_a_public_one_asks_first() {
+    let (private, public, a) = (GitHub::default(), GitHub::default(), Machine::new());
+    private.private.set(true);
+    a.sync(&private);
+    let mut moved = Machine::target();
+    moved.repo = "public-app".into();
+    let sync = || sync_with(a.root(), &moved, false, || Ok(&public));
+    let problem = sync().sharing.problem.unwrap();
+    assert_eq!(problem.reason, Reason::BecamePublic);
+
+    // One that was public from the start was agreed to with the switch.
+    let b = Machine::new();
+    b.post(BoardEntryKind::Decision, "hello", None);
+    b.settle(&public);
+    assert_eq!(public.posts(), 1);
 }

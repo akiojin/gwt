@@ -5,7 +5,7 @@ import { mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
-const NOT_SHARED = { enabled: false, category: "General", unsent: 0, refused: 0 };
+const NOT_SHARED = { enabled: false, category: "General", unsent: 0, refused: 0, elsewhere: 0 };
 
 // - send(message): forward a frontend event over the WebSocket bridge.
 // - projectRoot(): the open project's folder, or "" when there is none.
@@ -42,6 +42,8 @@ export function createMessageStorage({ send, projectRoot }) {
         keepHere: () => ask("save", { kind: "update_project_board_config", project_root: root, provider: "local" }),
         share: enabled => ask("save", { kind: "update_board_discussions", enabled }),
         setCategory: category => ask("save", { kind: "update_board_discussions", category }),
+        // Names what the person read, so that a project moved since is asked again.
+        allowPublic: repository => ask("retry", { kind: "retry_board_sharing", project_root: root, allow_public: repository }),
         tryAgain: () => ask("retry", { kind: "retry_board_sharing", project_root: root }),
       }),
     });
