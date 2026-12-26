@@ -971,6 +971,11 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-head :is(small, time) { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .need-head time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
+.need-answered__line { display: flex; align-items: center; }
+.need-answered__line > .need-head { flex: 1 1 0; width: auto; min-width: 0; }
+.need-answered__line > .text-button { flex: none; margin-right: var(--space-4); }
+.need-answered > p { padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 16px + var(--space-3)); }
+
 .need-card__body {
   display: grid;
   justify-items: start;
@@ -1698,6 +1703,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .needs-you { padding: var(--space-3) var(--space-3) var(--space-6); }
   .needs-you :is(.text-button, .wizard-button, .need-head) { min-height: 44px; }
   .need-card__body { padding-left: var(--space-4); }
+  .need-answered__line { flex-wrap: wrap; }
+  .need-answered__line > .need-head { flex-basis: 100%; }
+  .need-answered__line > .text-button { margin: 0 0 0 calc(var(--space-4) + 16px); }
   .need-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .knowledge-row-select { padding: var(--space-3); gap: var(--space-0-5) var(--space-2); }
 }
