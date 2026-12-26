@@ -14303,7 +14303,10 @@ function Consumption({ data }) {
       ["in", "out", "cached"].map((label) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-cgrid__colh", children: label }, label)),
       [["Today", data.today], ["Week", data.this_week]].flatMap(([label, values]) => [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-cgrid__rowh", children: label }, label),
-        ...["input", "output", "cached"].map((field) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-cgrid__num", children: usageFmtTokens(values?.[field] || 0) }, label + field))
+        ...["input", "output", "cached"].map((field) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "op-usage-cgrid__num", children: [
+          usageFmtTokens(values?.[field] || 0),
+          data.partial ? "+" : ""
+        ] }, label + field))
       ])
     ] }),
     days.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-chart", children: days.map((day, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-chart__col", "data-today": i === days.length - 1 || void 0, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -14501,13 +14504,16 @@ const COPY = {
 };
 function compareVersions(a, b) {
   const parse = (value) => {
-    const parts = String(value ?? "").trim().replace(/^v/, "").split(".").slice(0, 3).map((part) => Number.parseInt(part, 10));
-    return parts.length < 3 || parts.some(Number.isNaN) ? null : parts;
+    const [core, ...rest] = String(value ?? "").trim().replace(/^v/, "").split("-");
+    const parts = core.split(".").slice(0, 3).map((part) => Number.parseInt(part, 10));
+    if (parts.length < 3) return null;
+    const candidate = rest.length ? Number.parseInt(rest.join("-").replace(/^\D*/, ""), 10) : Infinity;
+    return [...parts, candidate].some(Number.isNaN) ? null : [...parts, candidate];
   };
   const left = parse(a);
   const right = parse(b);
   if (!left || !right) return null;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < left.length; i++) {
     if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
   }
   return 0;
