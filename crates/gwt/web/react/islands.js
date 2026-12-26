@@ -6742,7 +6742,8 @@ const COPY = {
   others: "Another project",
   passOn: (count) => count > 1 ? `Pass on to ${count} projects` : "Pass on",
   cancelMessage: "Cancel message",
-  report: (project) => `Open ${project} report`
+  report: (project) => `Open ${project} report`,
+  present: { next: "Then", ask: "Needs from you", updated: "Updated" }
 };
 const maxRouteButtons = 3;
 function Time({ iso }) {
@@ -6755,6 +6756,47 @@ function PmFace({ avatar }) {
 }
 function Lines({ lines }) {
   return lines.map((line, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: line }, index));
+}
+function PmPresent({ present: { items: [first, ...others], next, ask, stale, updatedAt } }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "pm-present", "data-pm-present": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "pm-present__line", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: first.label }),
+        " ",
+        first.text,
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: first.since })
+      ] }),
+      others.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "pm-present__more", children: [
+        "+",
+        others.length
+      ] }) : null,
+      stale ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "pm-present__stale", "data-pm-present-stale": "", children: stale }) : null,
+      ask ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "pm-present__ask", "data-pm-present-ask": "", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: COPY.present.ask }),
+        " ",
+        ask
+      ] }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", { children: [
+      others.map(({ label, text, since }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
+          text,
+          " ",
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: since })
+        ] })
+      ] }, index)),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: COPY.present.next }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: next })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: COPY.present.updated }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: updatedAt }) })
+      ] })
+    ] })
+  ] });
 }
 function Notice({ notice, onAction }) {
   const buttons = notice.actions ?? (notice.action ? [notice.action] : []);
@@ -7123,6 +7165,7 @@ function HomeConversation({ store, actions, drafts }) {
         }
       ) : null
     ] }),
+    view.present ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmPresent, { present: view.present }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__timeline", role: "log", "aria-label": COPY.conversation, ref: logRef, tabIndex: 0, onScroll: scrollTimeline, children: [
       view.resolved.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__resolved", "data-home-resolved": true, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(

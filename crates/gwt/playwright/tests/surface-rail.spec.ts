@@ -404,6 +404,39 @@ test.describe("Surface rail", () => {
     });
   }
 
+  // SPEC pm-conversation-home FR-050 (AC-050).
+  for (const width of [1440, 390, 320]) {
+    test(`the PM tab says what the PM is on and how old that is at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const present = {
+        items: [{ kind: "working", text: "Splitting the export work into three tasks, so that two agents can start today", started_at: ago(52) },
+          { kind: "waiting", text: "The checks of #42", started_at: ago(47) }],
+        next_trigger: "The checks of #42 end", user_action: "Look at the two pictures in #42", updated_at: ago(41), stale_minutes: 41,
+      };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, { decisions: [], pm_present: present });
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const line = chat.locator("[data-pm-present]");
+      await expect(line).toContainText("Splitting the export work");
+      await expect(line.locator("[data-pm-present-stale]")).toHaveText("No update for 41 min");
+      await expect(line.locator("[data-pm-present-ask]")).toContainText("Look at the two pictures in #42");
+      await expect(line.locator("dl")).toBeHidden();
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-${width}.png`) });
+      await line.locator("summary").click();
+      await expect(line.locator("dl")).toContainText("Waiting for");
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-open-${width}.png`) });
+      expect(errors).toEqual([]);
+    });
+  }
+
   test("PM owns only its terminal, and Settings opens it across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });

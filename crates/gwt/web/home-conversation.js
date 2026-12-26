@@ -62,6 +62,7 @@ const COPY = {
   reopenRefused: "The question was not put back. Check it in the project before trying again.",
   deferRefused: "The decision was not deferred. The queue order may be out of date. Check the decision in the project.",
   newConversation: project => `The PM${project ? ` of ${project}` : ""} started a new conversation`,
+  present: { working: "Working on", waiting: "Waiting for", stale: age => `No update for ${age}` },
   loadFailed: project => `Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
 };
 
@@ -145,7 +146,7 @@ function withDecisions(state, event, olderPage = false) {
     const name = projectDisplayName(project, "");
     return {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
-      pmAvailable: Boolean(project.pm_available), pmLimit: project.pm_limit ?? null, pmHold: project.pm_hold ?? null,
+      pmAvailable: Boolean(project.pm_available), pmLimit: project.pm_limit ?? null, pmHold: project.pm_hold ?? null, pmPresent: project.pm_present ?? null,
       windowId: project.pm_window_id ?? null, held: project.held || [], newConversations: project.new_conversations || [], pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
       decisions: project.decisions || [], waitingCount: project.waiting_count,
       answered: project.answered || [], withdrawn: project.withdrawn || [],
@@ -602,6 +603,19 @@ function overallView(state) {
   };
 }
 
+// What the PM says it is on (pm-agent FR-3431-R3). Only the PM writes it, and
+// only when it changes, so the page says how old it is once that is long.
+function presentView(present) {
+  if (!present?.items?.length) return null;
+  const { stale_minutes: minutes } = present;
+  const age = minutes == null ? "" : minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} days`;
+  return {
+    items: present.items.map(({ kind, text, started_at: since }) => ({ label: COPY.present[kind] ?? COPY.present.working, text, since })),
+    next: present.next_trigger, ask: present.user_action ?? "", updatedAt: present.updated_at,
+    stale: age && COPY.present.stale(age),
+  };
+}
+
 // A project's own page: the conversation narrowed to that project.
 function projectView(state, route) {
   const key = route.only;
@@ -612,7 +626,7 @@ function projectView(state, route) {
     settled: state.settled.filter(entry => entry.id.startsWith(`${key}:`)),
   }, { decisions: false, project: key, message: route.message, inProject: true });
   return { ...view, pm: { name: OVERALL_COPY.channelPm(project.title), role: OVERALL_COPY.channelRole, avatar: agentAvatar({ name: project.title }) },
-    terminal: { windowId: project.windowId } };
+    terminal: { windowId: project.windowId }, present: presentView(project.pmPresent) };
 }
 
 // A project's own page shows its PM's chat, or the decisions waiting in it.

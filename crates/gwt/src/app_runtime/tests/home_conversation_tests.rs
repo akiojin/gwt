@@ -269,7 +269,18 @@ fn a_read_that_names_a_project_returns_that_project_alone() {
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let two = runtime.project_key_for_tab("two").unwrap().to_string();
-    let mut read = |project: Option<&str>| -> Vec<(String, usize)> {
+    let status = gwt_core::pm_status::PmStatusInput {
+        items: vec![gwt_core::pm_status::PmStatusItem {
+            kind: gwt_core::pm_status::PmStatusItemKind::Working,
+            text: "The guide".into(),
+            started_at: gwt_core::timestamp::UtcTimestamp::now(),
+        }],
+        next_trigger: "The checks end".into(),
+        user_action: None,
+        stale_after_minutes: 15,
+    };
+    gwt_core::pm_status::set_status(&root, status, None).unwrap();
+    let mut read = |project: Option<&str>| -> Vec<(String, usize, bool)> {
         hub_event(
             &mut runtime,
             serde_json::json!({"kind": "load_home_conversation", "request_id": 1,
@@ -292,16 +303,20 @@ fn a_read_that_names_a_project_returns_that_project_alone() {
             })
             .expect("the conversation")
             .into_iter()
-            .map(|project| (project.project_key, project.answered.len()))
+            .map(|project| {
+                let present = project.pm_present.is_some();
+                (project.project_key, project.answered.len(), present)
+            })
             .collect()
     };
-    // Home reads every project and draws no list of answers.
+    // Home reads every project and draws neither answers nor what a PM is on.
     assert_eq!(
-        read(None).iter().map(|(_, answers)| answers).sum::<usize>(),
+        read(None).iter().map(|(_, answers, _)| answers).sum::<usize>(),
         0
     );
     assert_eq!(read(None).len(), 2);
-    assert_eq!(read(Some(&two)), [(two.clone(), 1)]);
+    assert!(read(None).iter().all(|(_, _, present)| !present));
+    assert_eq!(read(Some(&two)), [(two.clone(), 1, true)]);
     assert!(read(Some("ffffffffffffffff")).is_empty());
 }
 

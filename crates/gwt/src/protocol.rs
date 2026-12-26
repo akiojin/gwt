@@ -2502,6 +2502,9 @@ pub struct HomeProjectConversationView {
     /// Why the PM does not answer, when it is not the quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_hold: Option<crate::pm_hold::PmHold>,
+    /// What the PM says it is on. Only a project's own page reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_present: Option<crate::pm_current::PmPresent>,
     /// When the PM went on without its earlier conversation, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_conversations: Vec<crate::pm_registry::PmNewConversation>,
@@ -2550,6 +2553,7 @@ impl HomeProjectConversationView {
             pm_interrupted: false,
             pm_limit: None,
             pm_hold: None,
+            pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
             waiting_count: queue.waiting_count,

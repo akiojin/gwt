@@ -223,3 +223,33 @@ test("the PM's terminal opens from the top of its conversation", async () => {
   await settle();
   assert.equal(shown.needsHost.querySelector("[data-home-terminal]"), null);
 });
+
+test("the PM says what it is on under its name, and how old that is", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  shown.chat.connected();
+  answer(shown);
+  await settle();
+  const present = () => shown.chatHost.querySelector("[data-pm-present]");
+  assert.equal(present(), null, "a PM that said nothing has no line");
+  const since = new Date(Date.now() - 40 * 60_000).toISOString();
+  const said = { items: [{ kind: "waiting", text: "the checks of #12", started_at: since }, { kind: "working", text: "The guide", started_at: since }],
+    next_trigger: "The checks end", updated_at: since };
+  shown.chat.connected();
+  answer(shown, { pm_present: { ...said, stale_minutes: 40, user_action: "Look at the two pictures" } });
+  await settle();
+  const line = present().querySelector("summary");
+  assert.match(line.textContent, /^Waiting for the checks of #12 40 minutes ago\+1No update for 40 minNeeds from you Look at the two pictures$/);
+  assert.match(present().querySelector("dl").textContent, /Working onThe guide.*ThenThe checks endUpdated40 minutes ago/);
+  shown.chat.connected();
+  answer(shown, { pm_present: said });
+  await settle();
+  assert.equal(present().querySelector("[data-pm-present-stale], [data-pm-present-ask]"), null);
+  shown.chat.connected();
+  answer(shown, { pm_present: { ...said, stale_minutes: 200 } });
+  await settle();
+  assert.equal(present().querySelector("[data-pm-present-stale]").textContent, "No update for 3 h");
+  shown.chat.setHost("needs", shown.needsHost);
+  await settle();
+  assert.equal(shown.needsHost.querySelector("[data-pm-present]"), null, "Needs you holds decisions alone");
+});

@@ -104,6 +104,11 @@ impl AppRuntime {
                         if !in_project {
                             project.withdrawn = Vec::new();
                             project.answered = Vec::new();
+                        } else {
+                            project.pm_present = gwt::pm_current::PmPresent::read(
+                                &root,
+                                gwt_core::timestamp::UtcTimestamp::now(),
+                            );
                         }
                         project.pm_window_id = pm_window;
                         project.pm_limit = pm_limit;
