@@ -1385,6 +1385,12 @@ pub enum FrontendEvent {
     SetUpdateHours {
         hours: crate::update_settings::UpdateHours,
     },
+    /// The mark of this project in the navigation; none goes back to the one
+    /// from its name. Answered by [`BackendEvent::ProjectMark`].
+    SetProjectMark {
+        #[serde(default)]
+        mark: Option<String>,
+    },
     /// Read the current project's complete saved launch profile pool.
     GetIssueMonitorProfiles,
     /// Issue #7731: read what the first-run setup shows. Hub connections
@@ -2194,6 +2200,9 @@ pub struct ProjectOwnerHealthView {
 pub struct SideProjectView {
     pub project_key: String,
     pub title: String,
+    /// The mark a person chose; none is made from the title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
     pub error: bool,
@@ -3526,6 +3535,12 @@ pub enum BackendEvent {
         /// Ids of the tasks that are no longer listed.
         removed: Vec<String>,
     },
+    /// Whether the mark of a project was saved. The mark itself comes with the
+    /// list above, to every page.
+    ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
     ProjectNotFound {
@@ -4639,6 +4654,8 @@ pub enum BackendEvent {
         /// What to know about that folder, when it can cause trouble later.
         #[serde(skip_serializing_if = "Option::is_none")]
         projects_folder_note: Option<String>,
+        /// What gwt shows when it is opened.
+        open_screen: gwt_config::OpenScreen,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,
@@ -5854,6 +5871,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",

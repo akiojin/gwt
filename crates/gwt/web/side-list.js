@@ -35,14 +35,50 @@ function withChange(list, { full, projects = [], tasks = [], removed = [] }) {
   };
 }
 
-function projectRow(project, waiting, current) {
+// A mark is up to two letters or one emoji, as a person counts them.
+const segmenter = typeof Intl === "undefined" || !Intl.Segmenter ? null : new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const letters = text => segmenter ? Array.from(segmenter.segment(text), part => part.segment) : Array.from(text);
+export function cleanMark(text) {
+  const typed = letters(String(text ?? "").replace(/\s+/gu, ""));
+  return typed.slice(0, /\p{Extended_Pictographic}/u.test(typed[0] ?? "") ? 1 : 2).join("").toUpperCase();
+}
+
+const firstLetter = name => (letters(name)[0] ?? "?").toUpperCase();
+// The heads of the first two words, or the first two letters of one word.
+function twoLetters(name) {
+  const words = name.split(/[-_./\s]+|(?<=[a-z0-9])(?=[A-Z])/u).filter(Boolean);
+  return (words.length > 1 ? firstLetter(words[0]) + firstLetter(words[1]) : letters(name).slice(0, 2).join("")).toUpperCase();
+}
+
+// The mark of every open project. The first letter does until two projects
+// share it; both then get two letters, and a number where those are the same.
+// A mark that a person chose stays, and the others make way for it.
+function projectMarks(projects) {
+  const named = projects.map(project => ({ project, name: projectDisplayName(project) }));
+  const taken = new Set(projects.map(project => project.mark).filter(Boolean));
+  const marks = new Map(projects.filter(project => project.mark).map(project => [project.project_key, project.mark]));
+  const heads = new Map();
+  for (const { name } of named) heads.set(firstLetter(name), (heads.get(firstLetter(name)) ?? 0) + 1);
+  for (const { project, name } of named) {
+    if (marks.has(project.project_key)) continue;
+    const head = firstLetter(name);
+    const wanted = [...(heads.get(head) > 1 ? [] : [head]), twoLetters(name)];
+    for (let number = 2; wanted.every(mark => taken.has(mark)); number += 1) wanted.push(`${head}${number}`);
+    const mark = wanted.find(mark => !taken.has(mark));
+    taken.add(mark);
+    marks.set(project.project_key, mark);
+  }
+  return marks;
+}
+
+function projectRow(project, waiting, current, icon) {
   const name = projectDisplayName(project);
   const needs = Number.isSafeInteger(waiting) && waiting > 0 && !project.disconnected ? waiting : 0;
   const [mark, note] = project.disconnected ? ["error", "Not connected"]
     : project.error ? ["error", "Has an error"]
       : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
   return {
-    key: project.project_key, name, initial: Array.from(name)[0].toUpperCase(),
+    key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, ownIcon: Boolean(project.mark),
     url: `${projectUrlPath(project.project_key)}?view=chat`,
     mark, note, needs, needsLabel: needs ? `${plural(needs, "decision")} waiting` : "",
     current: project.project_key === current,
@@ -52,7 +88,8 @@ function projectRow(project, waiting, current) {
 // Every row a page draws, from the list, the waiting decisions of each project
 // and the project the page shows.
 function sideView({ list, waiting, currentKey }) {
-  const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey));
+  const marks = projectMarks(list.projects);
+  const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey, marks.get(project.project_key)));
   const byKey = new Map(projects.map(project => [project.key, project]));
   const rows = list.tasks
     .map(task => ({ task, order: ORDER.indexOf(task.state) }))
@@ -61,7 +98,7 @@ function sideView({ list, waiting, currentKey }) {
       const project = byKey.get(task.project_key);
       const title = task.issue_number == null ? task.title : `#${task.issue_number} ${task.title}`;
       return {
-        id: task.id, projectKey: task.project_key, project: project?.name ?? "", initial: project?.initial ?? "",
+        id: task.id, projectKey: task.project_key, project: project?.name ?? "", icon: project?.icon ?? "", wideIcon: project?.wideIcon ?? false,
         issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title,
         state: task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),

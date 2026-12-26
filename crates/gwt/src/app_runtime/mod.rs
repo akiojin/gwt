@@ -2562,6 +2562,7 @@ pub struct AppRuntime {
     pub(crate) terminal_convergence_scan_in_flight: bool,
     pub(crate) update_drain_scan_in_flight: bool,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
+    pub(crate) project_marks: std::cell::OnceCell<BTreeMap<String, String>>,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
@@ -5726,6 +5727,7 @@ impl AppRuntime {
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
             update_hours: Default::default(),
+            project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
@@ -14039,6 +14041,9 @@ impl AppRuntime {
             }
             FrontendEvent::SetUpdateHours { hours } => {
                 self.set_update_hours_events(&client_id, hours)
+            }
+            FrontendEvent::SetProjectMark { mark } => {
+                self.set_project_mark_events(context, &client_id, mark.as_deref())
             }
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)

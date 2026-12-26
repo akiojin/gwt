@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
@@ -135,7 +136,7 @@ function TaskRow({ task, onFollow }) {
   return (
     <li>
       <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`} onClick={event => onFollow(task, event)}>
-        <span className="side-row__icon side-row__icon--small" aria-hidden="true">{task.initial}</span>
+        <ProjectIcon project={task} small />
         <span className="task-mark__label">{task.project}</span>
         <span className="side-row__name">{task.title}</span>
         <TaskMark state={task.state} label={task.stateLabel} />
@@ -154,7 +155,7 @@ function SideProjects({ store, onFollow }) {
         <li key={project.key}>
           <a className="side-row" href={project.url} data-side-project={project.key} title={project.name}
             aria-current={project.current ? "page" : undefined} onClick={event => onFollow(project, event)}>
-            <span className="side-row__icon" aria-hidden="true">{project.initial}</span>
+            <ProjectIcon project={project} />
             <span className="side-row__name">{project.name}</span>
             <TaskMark state={project.mark} label={project.note} />
             <Badge project={project} />

@@ -818,6 +818,14 @@ body {
   height: 18px;
 }
 
+/* Two letters, or a letter and a number. The names beside it stay in line. */
+.side-row__icon--wide {
+  width: 26px;
+  margin-inline: -3px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
 .side-fold {
   min-height: 30px;
   font-size: var(--type-xs);

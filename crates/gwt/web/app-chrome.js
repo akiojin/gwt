@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland, setNavigationHidden } from "./react/islands.js";
 import { createSideList } from "./side-list.js";
+import { keepLastPlace } from "./frontend-route.js";
 
 // Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
 // the navigation on the left, the footer, and the tabs of a phone.
@@ -248,6 +249,9 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     event.preventDefault();
     inPlace(row);
   };
+  // Of several browser tabs, the one looked at last counts.
+  const keepPlace = surface => { if (surface) keepLastPlace(document.defaultView, currentKey, surface); };
+  document.defaultView.addEventListener?.("focus", () => keepPlace(state.surface));
   const closeOnEscape = () => document.addEventListener("keydown", event => {
     if (event.key === "Escape") setNavigationOpen(false);
   });
@@ -273,6 +277,8 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       return { header: part("app-header"), side: part("app-side", { theme }), footer: part("app-footer"), tabs: part("app-tabs") };
     },
     toggleNavigation,
+    // The projects as the navigation draws them, with their marks.
+    side: sideList.store,
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
@@ -291,7 +297,10 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     },
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
-    setActiveSurface: surface => set({ surface }),
+    setActiveSurface: surface => {
+      if (surface !== state.surface) keepPlace(surface);
+      set({ surface });
+    },
     setConnection: connection => set({ connection }),
     setNotice: notice => { if (JSON.stringify(notice) !== JSON.stringify(state.notice)) set({ notice }); },
     setVersion: version => set({ version: version || "" }),

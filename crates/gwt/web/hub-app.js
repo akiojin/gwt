@@ -15,7 +15,7 @@ import { createDetachedIslandContainer, createDialogShell, createPageMain, focus
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController } from "./project-clone-modal.js";
-import { HUB_DECISIONS_URL_PATH, HUB_TALK_URL_PATH, HUB_URL_PATH, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -205,6 +205,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   let view = "home", placed = null;
   // `/?view=decisions` is Home narrowed to what waits for the user.
   const decisionsRoute = new URL(win.location.href).searchParams.get("view") === "decisions";
+  // Read before this page counts as the last place itself.
+  let lastPlace = new URL(win.location.href).searchParams.get("view") === HUB_LAST_VIEW ? readLastPlace(win) : null;
   const tasksRefresh = createUiStateStore(null);
   let lastTasksHomeRequest = 0;
   tasksRefresh.subscribe(value => value, requestId => {
@@ -446,7 +448,15 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     setDevice(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
     receiveCatalog(hub);
+    returnToLastPlace(hub.projects);
   });
+
+  // A project that was closed since then is not opened again: Home stays.
+  function returnToLastPlace(projects) {
+    const place = lastPlace;
+    lastPlace = null;
+    if (place?.url && !setupOnly && projects?.some(project => project.project_key === place.projectKey)) win.location.replace(place.url);
+  }
 
   function beginOpenRequest() {
     said.update(state => ({ ...state, opened: null, error: "" }));
@@ -737,6 +747,11 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function openInitialAction() {
     const params = new URL(win.location.href).searchParams;
     const action = params.get("action");
+    if (lastPlace) {
+      win.history?.replaceState?.(null, "", HUB_URL_PATH);
+      if (!lastPlace.projectKey) showView(lastPlace.screen);
+      return;
+    }
     // An action link opens the picker's own flow, so it lands on Projects.
     showView(action === "open-folder" || action === "clone" ? "projects" : params.get("view"));
     if (params.get("focus") === "message") {

@@ -226,6 +226,42 @@ test.describe("Machine settings", () => {
     await marked("project-settings");
   });
 
+  // FR-040 and project-per-browser-tab FR-045.
+  test("the mark of a project is chosen in its settings and follows everywhere", async ({ page }, info) => {
+    const key = await page.evaluate(() => location.pathname.split("/").filter(Boolean).at(-1)!);
+    const list = (mark?: string) => page.evaluate(({ key, mark }) => (window as any).__settingsEmit({ kind: "side_list", full: true, removed: [],
+      projects: [["0", "game-server"], [key, "gwt", mark], ["2", "game-tools"], ["3", "browser-terminal"]].map(([id, title, mark]) => ({
+        project_key: String(id).padStart(16, "0"), title, mark, running: 0, error: false, disconnected: false })),
+      tasks: [{ id: "t1", project_key: key, title: "Keep the relay open", state: "running", issue_number: 7, window_id: null, started_at_ms: 1 }],
+    }), { key, mark });
+    await list();
+    const icons = page.locator("[data-side-projects] .side-row__icon");
+    await expect(icons).toHaveText(["GS", "GW", "GT", "B"]);
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const row = page.locator("[data-settings-mark]"), field = row.getByLabel("Up to two letters, or one emoji", { exact: true });
+    await row.getByRole("button", { name: "Change", exact: true }).click();
+    await expect(field).toBeFocused();
+    await field.fill("gs");
+    await expect(row.getByRole("alert")).toHaveText("game-server has this mark now.");
+    await expect(row.getByRole("button", { name: "Use this mark", exact: true })).toBeDisabled();
+    await field.fill("x");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await row.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-mark-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await field.press("Enter");
+    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: "X" }]);
+    await page.evaluate(() => (window as any).__settingsEmit({ kind: "project_mark" }));
+    await list("X");
+    await expect(field).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Change", exact: true })).toBeFocused();
+    await expect(icons).toHaveText(["GS", "X", "GT", "B"]);
+    await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
+  });
+
   // worktree-cleanup FR-022.
   test("cleaning up finished tasks by itself is asked first", async ({ page }, info) => {
     await openSettingsTab(page, "work");

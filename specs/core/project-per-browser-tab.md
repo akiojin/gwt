@@ -2,7 +2,7 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on:
@@ -120,7 +120,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-029**: システムは保存済み port が占有されている場合、別の空き port へフォールバックして bind し、保存を新しい port に更新し、フォールバックした旨の警告ログを出力しなければならない。
 - **FR-030**: システムは CLI の `--port` 明示指定を保存済み port より優先しなければならず、`--port` 指定時に保存済み port を bind 決定へ用いてはならず、保存値を上書きしてはならない。`--port` は常に transient として扱い、保存値が未存在の初回起動時であっても保存値を seed してはならない。安定 port の保存は `--port` 非指定時の初回確保でのみ行わなければならない。
 - **FR-031**: システムは `gwt open [path]` を提供しなければならない。`path` 指定時は該当プロジェクトの per-project URL を既定ブラウザで開き、そのプロジェクトが未 open ならサーバー側で open してから開かなければならない。
-- **FR-032**: システムは `gwt open` を引数なしで実行した場合、従来どおり tray lock file（`TrayLockFile.url`）のハブ URL（root `/`）を既定ブラウザで開かなければならない。
+- **FR-032**: システムは `gwt open` を引数なしで実行した場合、従来どおり tray lock file（`TrayLockFile.url`）のハブ URL（root `/`）を既定ブラウザで開かなければならない。「前に見ていた画面」を選んである時は `/?view=last` を開く（settings-and-profiles FR-041）。
 - **FR-033**: システムは gwt 起動時、前回 open していたプロジェクト群を `session.json` 踏襲でサーバー側に自動ロードしなければならない。workspace 復元処理自体は Agent PTY を spawn しない。Issue #4535 AC-5 の PM 裁定に従い、別の資格・admission 検証を行う既存 Session auto-resume、更新回復、PM 復元は維持する。
 - **FR-034**: システムは手動起動・autostart のいずれでもブラウザを自動オープンしてはならない（SPEC-2920 FR-012 の原則を維持）。
 - **FR-035**: システムは `session.json` を移行しなければならない。サーバーグローバル `active_tab_id`（`persistence.rs:184` `PersistedSessionState.active_tab_id`）を廃し、`tabs`（`PersistedSessionTabState`, `persistence.rs:176`）を open 中プロジェクト集合へ写像する後方互換の読み込みを提供し、旧形式の `session.json` からエラーなくロードできなければならない。
@@ -138,6 +138,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
   - プロジェクト：プロジェクトの番号（FR-001）、名前、動いているタスクの数、エラーがあるか、今つながらないか。
   - タスク：Issue 番号（あれば）と題名、プロジェクトの番号、状態（人を待っている、エラーで止まっている、動いている、止まっている、手が空いている）、始めた時刻、開く window（あれば）。同じプロジェクトの同じ Issue の window は 1 つのタスクにまとめ、状態は、いま挙げた順で先のものにする。動いている window の無い Issue は、起動の失敗と異常終了（エラー）、人の確認待ち（人を待っている）の時だけ並べる。PM とシェルは並べない。
 - **FR-044**（一覧を送る時）: FR-043 の一覧は、つないだ時に全体を 1 回送り、その後は変わった分だけを送る。変わっていない時は何も送らない。このための定期の問い合わせも、専用の周期も足さない。プロジェクトが増えた、減った、並びが変わった時は、全体を送り直す。
+- **FR-045**（プロジェクトの印）: 左の案内のプロジェクトとタスクの行に出す印は、開いているプロジェクトの間で重ならないようにする。ふだんは名前の頭の 1 文字とし、頭文字が重なったプロジェクトだけを 2 文字（語の頭の 2 つ。語が 1 つなら先頭の 2 文字）にし、それも重なれば頭文字と番号にする。本人が選んだ印（settings-and-profiles FR-040）はそのまま使い、自動の印の方が避ける。本人が選んだ印は、この端末の設定（`[project_marks]`、鍵はプロジェクトの番号）に保存し、FR-043 の一覧のプロジェクトの値に足して全ページへ渡す。2 文字を超える文字、空白、ほかの開いているプロジェクトに本人が選んだ印は、保存せずに理由を返す。
 裁定83（2026-12-23、#8115、#8153 O-3）は FR-011 と以下の PW1 の新規起動制限に対する限定例外とする。Monitor が有効かつ自律運転オンで、その端末に予約済みの Issue に限り、実ビューがなくても担当権の取得とその起動依頼の実行を許可する。担当権取得と起動時に対象と予約の一致を再確認する。明示 Stop を優先し、状態を確認できなければ例外を適用しない。表示済みの証明や Continue は生成しない。手動起動、PM、シェル、CI 再実行、自動マージ、Issue 精算は現行の許可条件を維持する。GUI 切断中の使用量取得は増やさない（provider-usage-and-rate-limits FR-007）。
 
 - **FR-PW-001**: cold/new start の入力は、正規 ProjectKey/generation に bind した実 Project view の render 完了・初回 visible-ready を Host が受理した open receipt とする。保存 tab、backend ProjectContext、WebSocket 接続だけを open に代用しない。一度 open した画面の minimize/非表示は close ではない。単なる bool/任意 project 入力で権限を生成しない。
@@ -238,6 +239,8 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-065**: プロジェクト B のタスクの状態が変わると、Hub の接続に、B の数と、そのタスクの行だけが届く。変わらない間は何も届かない（FR-043、FR-044。検証方法：Rust の単体テスト）。
 - **AC-066**: 渡した一覧に、フォルダーの場所が含まれない。PM の window とシェルが、タスクの行に含まれない（FR-043。検証方法：Rust の単体テスト）。
 - **AC-067**: 後からつないだ client には、その時点の全体が届き、以後は、先につないでいた client と同じ差分で同じ一覧になる（FR-044。検証方法：Rust の単体テスト）。
+- **AC-068**: 頭文字が同じ 2 つのプロジェクトには違う印が出て、頭文字が違うプロジェクトは 1 文字のままになる。本人が選んだ印は変わらない（FR-045。検証方法：frontend のテスト）。
+- **AC-069**: 印を保存すると、全ページの一覧にそのプロジェクトの行だけが 1 回届き、設定に残る。ほかの開いているプロジェクトと同じ印は、保存されず理由が返る（FR-045。検証方法：Rust の単体テスト）。
 
 ### 2026-12-06 追記: native 実機確認を受け入れ基準として明示（non-behavioral） ＞ 受け入れ基準（原典）
 
@@ -290,3 +293,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 - v6 r1（2026-12-24、#3287）：意味変更。EC-007 に、OS が保存済みの port を予約している場合も別の port へ移ることを加えた。
 - v8 r1（2026-12-25、#7007、全体のモックの反映）：全ページの左の案内に出す、プロジェクトとタスクの一覧の渡し方を FR-043・FR-044、AC-065〜AC-067 として加えた。
 - v9 r1（2026-12-25、#7007、左でプロジェクトを選ぶ形）：意味変更。プロジェクトのリンクを同じタブで開くよう、FR-005・AC-017・AC-035 を改め、FR-016・FR-038 に注記を付けた。
+- v10 r1（2026-12-26、全体のモックの反映）：意味変更。左の案内に出すプロジェクトの印の決め方と保存を FR-045、AC-068・AC-069 として加えた。FR-032 に、前に見ていた画面を開く時の URL を足した。

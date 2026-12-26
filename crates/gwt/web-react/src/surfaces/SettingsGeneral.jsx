@@ -10,6 +10,7 @@ const selectState = state => state;
 const FRAME = { frame: true };
 const LANGUAGES = [["auto", "Auto (OS locale)"], ["en", "English"], ["ja", "日本語"]];
 const THEMES = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]];
+const OPEN_SCREENS = [["home", "Home"], ["last", "The last screen"]];
 const UPDATE_HOURS = [["any", "Any time"], ["night", "At night only"]];
 const themeButton = choice => ({ "data-theme-choice": choice });
 
@@ -73,6 +74,10 @@ function Machine({ store, save }) {
   const state = useStoreSelector(store, selectState);
   const { choices, missing } = shellChoices(state);
   return <>
+    <SettingsRow title="When gwt opens" help="What Open in browser in the gwt menu shows. If that project is closed by then, Home opens.">
+      <SettingsSelect data-machine-setting="open-screen" aria-label="When gwt opens" disabled={!state.loaded} choices={OPEN_SCREENS}
+        value={state.draft.open_screen ?? state.openScreen} onChoose={value => save({ open_screen: value })} />
+    </SettingsRow>
     <SettingsRow title="Terminal shell" help="Used by the next terminal you open. Terminals and agents already running keep theirs."
       details={<p className="settings-help settings-row-reason" data-machine-setting="shell-note" hidden={!missing}>
         {missing ? `${state.terminalShell} is not on this computer now, so new terminals use Automatic.` : ""}</p>}>

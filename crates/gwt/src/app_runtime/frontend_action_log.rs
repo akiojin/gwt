@@ -878,6 +878,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::update_settings::UpdateHours::Night => "night",
             })
         }
+        FrontendEvent::SetProjectMark { mark } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if mark.is_some() {
+                "own"
+            } else {
+                "automatic"
+            })
+        }
         FrontendEvent::SetAutoApplyUpdates { enabled } => {
             FrontendUserActionLog::new("set_auto_apply_updates", "update").mode(if *enabled {
                 "on"

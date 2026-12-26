@@ -390,6 +390,16 @@ impl Default for PrInventoryConfig {
     }
 }
 
+/// What gwt shows when it is opened from the tray or with `gwt open`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenScreen {
+    #[default]
+    Home,
+    /// The screen the browser showed last.
+    Last,
+}
+
 /// Top-level application settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -406,6 +416,8 @@ pub struct Settings {
     /// Where this computer puts new projects. None follows the project used
     /// last. A project that is already here never moves.
     pub projects_folder: Option<PathBuf>,
+    /// What gwt shows when it is opened.
+    pub open_screen: OpenScreen,
     /// Branches that cannot be deleted.
     pub protected_branches: Vec<String>,
     /// Default base branch for new worktrees.
@@ -439,6 +451,10 @@ pub struct Settings {
     pub server: ServerConfig,
     /// GitHub API budget throttle knobs (SPEC #4093 FR-007).
     pub github_budget: crate::GitHubBudgetConfig,
+    /// The mark a person chose for a project, by project key. A project
+    /// without one gets its mark from its name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_marks: BTreeMap<String, String>,
     /// Workflow filenames allowed for `actions.dispatch`, keyed by `owner/repository`.
     /// An empty map denies every workflow (SPEC #4249 FR-006).
     pub allowed_workflows: BTreeMap<String, Vec<String>>,
@@ -471,6 +487,7 @@ impl Default for Settings {
             update_channel: None,
             update_hours: None,
             projects_folder: None,
+            open_screen: OpenScreen::Home,
             protected_branches: vec![
                 "main".to_string(),
                 "master".to_string(),
@@ -490,6 +507,7 @@ impl Default for Settings {
             usage: UsageConfig::default(),
             server: ServerConfig::default(),
             github_budget: crate::GitHubBudgetConfig::default(),
+            project_marks: BTreeMap::new(),
             allowed_workflows: BTreeMap::new(),
             pr_inventory: PrInventoryConfig::default(),
             build_artifact_gc: crate::BuildArtifactGcConfig::default(),

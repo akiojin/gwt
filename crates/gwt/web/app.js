@@ -4347,6 +4347,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyUpdateApplyFailure,
         applyUpdateCheckLabel,
         applyMachineSettings,
+        applyProjectMark,
         applySetupChecks,
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
@@ -4380,6 +4381,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         mountEnvironmentSets: mountProfileWindow,
         mountNotificationSettings: host => notificationSettings.mount(host),
         mountMessageStorage,
+        sideStore: appChrome.side,
         mountGithubApps: host => githubApps.mountApps(host),
         mountGithubIdentity: host => githubApps.mountIdentity(host),
         getThemeManager: () => window.__operatorShell?.themeManager,
@@ -5341,6 +5343,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "system_settings_error":
             applyGlobalUpdateSettings(event);
             applySystemSettingsEvent(event);
+            break;
+          case "project_mark":
+            applyProjectMark(event);
             break;
           case "machine_settings":
             // The folder's own row says what became of it.
