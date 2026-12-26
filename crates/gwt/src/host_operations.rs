@@ -548,6 +548,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Choose the accounts this project uses in gwt's Settings, under This project.",
     ),
     (
+        "SetSchedulerDeliveryLimits",
+        "Choose how long gwt waits for a merge and how often it corrects a pull request in gwt's Settings, under This project.",
+    ),
+    (
         "SaveGitIdentity",
         "Set the name and email Git records in gwt's settings, under General.",
     ),

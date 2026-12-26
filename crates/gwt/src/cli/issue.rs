@@ -1061,6 +1061,16 @@ fn run_monitor_status<E: CliEnv>(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
             .map_err(io_as_api_error)?;
+    output["delivery_limits"] = serde_json::json!(crate::scheduler::DeliveryLimitsView::of(
+        &prefs.autonomous_tuning
+    ));
+    let queued_elsewhere = crate::scheduler::queue_places::known(
+        &project_root,
+        gwt_core::timestamp::UtcTimestamp::now(),
+    );
+    if !queued_elsewhere.is_empty() {
+        output["queued_elsewhere"] = serde_json::json!(queued_elsewhere);
+    }
     output["priority_order"] = serde_json::json!(prefs.priority_order);
     attach_priority_reason_note(&mut output, &prefs);
     output["monitor_runtime_stop_requests"] =
@@ -2355,7 +2365,7 @@ fn run_monitor_queue_push<E: CliEnv>(
     };
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let queued_expires_at =
-        (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(15)).to_rfc3339();
+        crate::scheduler::queue_places::place_until(gwt_core::timestamp::UtcTimestamp::now());
     let mut accepted_numbers = Vec::new();
     let mut outcomes: Vec<QueuePushOutcome> = Vec::new();
     let mut urgent_observations = Vec::new();
@@ -2419,7 +2429,7 @@ fn run_monitor_queue_push<E: CliEnv>(
             // exactly like three successes.
             //
             // An *expired* claim is not a refusal. The queue claim carries the
-            // 15-minute lease written as `queued_expires_at` below, and a lease
+            // lease written as `queued_expires_at` below, and a lease
             // nobody renewed used to block `queue.push` forever while
             // `launch_now` kept admitting the same Issue — the asymmetry that
             // made this look like a defect in the queue store.
@@ -2464,6 +2474,17 @@ fn run_monitor_queue_push<E: CliEnv>(
                 });
                 continue;
             }
+            if force && !claims.is_empty() {
+                // Left in place, the other queue would still hold the start.
+                if let Err(error) = gwt_github::issue_auto_claim::take_queue_places(
+                    env.client(),
+                    IssueNumber(*number),
+                    &current_owner,
+                    &now,
+                ) {
+                    tracing::warn!(issue = *number, %error, "the other queue still has the Issue");
+                }
+            }
             if snapshot
                 .labels
                 .iter()
@@ -2496,10 +2517,13 @@ fn run_monitor_queue_push<E: CliEnv>(
                 launched_work_id: None,
             };
             let body = gwt_github::issue_auto_claim::render_claim_comment(&claim);
-            let _ = match renewed {
+            let written = match renewed {
                 Some((comment_id, _)) => env.client().patch_comment(comment_id, &body),
                 None => env.client().create_comment(IssueNumber(*number), &body),
             };
+            if written.is_ok() {
+                crate::scheduler::queue_places::note_place(&root, *number, &queued_expires_at);
+            }
             if !snapshot
                 .labels
                 .iter()
@@ -14976,11 +15000,14 @@ mod tests {
             gwt_github::issue_auto_claim::extract_claim_comments(comments)
         };
         assert_eq!(claims(&first)[0].claim_id, claims(&second)[0].claim_id);
-        assert_ne!(claims(&first)[0].expires_at, claims(&second)[0].expires_at);
+        assert_ne!(
+            claims(&first)[0].heartbeat_at,
+            claims(&second)[0].heartbeat_at
+        );
     }
 
-    /// Issue #4819 AC-5: the queue claim carries a 15-minute lease, so an
-    /// expired one is not a refusal. This is the asymmetry that made
+    /// Issue #4819 AC-5: the queue claim carries a lease, so an expired one is
+    /// not a refusal. This is the asymmetry that made
     /// `launch_now` admit an Issue `queue.push` kept declining.
     #[test]
     fn queue_push_admits_an_issue_whose_foreign_claim_lease_ran_out() {
@@ -15014,6 +15041,16 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(payload["refused"], serde_json::json!([]));
         assert_eq!(queued_numbers(&repo), vec![4812]);
+        // FR-163: the other queue lets go, so it does not hold the start.
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+        let live: Vec<_> = gwt_github::issue_auto_claim::extract_claim_comments(
+            &env.client.comments(IssueNumber(4812)),
+        )
+        .into_iter()
+        .filter(|claim| gwt_github::issue_auto_claim::claim_is_queued(claim, &now))
+        .collect();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].owner, crate::process::current_claim_owner());
     }
 
     /// Issue #8531 AC-1/AC-2: a scan of better-ranked candidates replaces
@@ -16936,6 +16973,11 @@ mod tests {
                 "stall_reason": "unknown",
                 "project_root": dunce::canonicalize(&repo).expect("canonical project"),
                 "active_launches_incomplete": true,
+                "delivery_limits": {
+                    "merge_wait_minutes": 60,
+                    "fix_rounds": 5,
+                    "defaults": {"merge_wait_minutes": 60, "fix_rounds": 5},
+                },
                 "queue": [2, 1],
                 "urgent_queue": {
                     "entries": [
