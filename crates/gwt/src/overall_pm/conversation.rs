@@ -360,7 +360,19 @@ pub fn move_message(id: &str, projects: Vec<String>) -> io::Result<()> {
     })
 }
 
-/// Take back an owner message. The original stays in the record.
+/// Take back words held for a project's PM, and nothing else.
+pub fn cancel_held(id: &str) -> io::Result<()> {
+    if with_lock(|| delivery::drop_held(id))? {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "the message was already passed on",
+    ))
+}
+
+/// Take back an owner message, or words held for a project's PM. The original
+/// message stays in the record.
 pub fn cancel(id: &str) -> io::Result<()> {
     with_lock(|| {
         if delivery::drop_held(id)? {

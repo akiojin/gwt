@@ -525,6 +525,12 @@ pub enum FrontendEvent {
     UpdateNotificationSettings {
         settings: gwt_config::NotificationsConfig,
     },
+    /// notification-toast-center FR-036: a person read or dismissed rows of
+    /// [`BackendEvent::NoticeList`]. Every page hears the change.
+    MarkNotices {
+        ids: Vec<String>,
+        action: crate::notices::NoticeAction,
+    },
     RetryWorkspaceStateLoad,
     ProjectAggregateAck {
         revision: u64,
@@ -2392,6 +2398,9 @@ pub struct HomeProjectConversationView {
     /// The PM waits for its provider's quota. Messages are kept until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// Why the PM does not answer, when it is not the quota.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_hold: Option<crate::pm_hold::PmHold>,
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
@@ -2468,6 +2477,7 @@ impl HomeProjectConversationView {
             pm_window_id: None,
             pm_interrupted: false,
             pm_limit: None,
+            pm_hold: None,
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
@@ -3630,6 +3640,18 @@ pub enum BackendEvent {
         tasks: Vec<SideTaskView>,
         /// Ids of the tasks that are no longer listed.
         removed: Vec<String>,
+    },
+    /// The notices of the open projects and of this machine, for every page:
+    /// everything once, then only what changed (notification-toast-center
+    /// FR-034). The newest `latest_at` comes first.
+    NoticeList {
+        /// This is the whole list and replaces what the page has.
+        full: bool,
+        notices: Vec<crate::notices::Notice>,
+        /// Ids of the rows that are no longer listed.
+        removed: Vec<String>,
+        /// How many rows were dropped to make room.
+        dropped: u64,
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
@@ -5217,6 +5239,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
     BackendEventPolicy::new(
+        "notice_list",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "native_notification_permission",
         BackendEventDeliveryClass::EphemeralStatus,
         BackendEventBackpressurePolicy::PreserveOrder,
@@ -5905,6 +5932,7 @@ impl BackendEvent {
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
+            BackendEvent::NoticeList { .. } => "notice_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",
             BackendEvent::LocalAgentActivity { .. } => "local_agent_activity",
