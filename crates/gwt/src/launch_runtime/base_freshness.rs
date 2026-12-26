@@ -6,6 +6,15 @@ use gwt_core::coordination::{
     AuthorKind, BoardEntryDraft, BoardEntryKind, BoardMention, BoardMentionTargetKind,
 };
 
+/// `japanese` or `english`, whichever gwt writes.
+fn said<'a>(japanese: &'a str, english: &'a str) -> &'a str {
+    if crate::narrative::in_japanese() {
+        japanese
+    } else {
+        english
+    }
+}
+
 /// Called under the branch materialization lock, including preset working dirs.
 /// A freshness failure is diagnostic, never a reason to reset/stash or to hide
 /// an otherwise usable checkout from its agent.
@@ -14,8 +23,14 @@ pub(super) fn refresh_and_record(repo: &Path, branch: &str, worktree: &Path) {
         Ok(body) => (body, worktree),
         Err(error) => (
             format!(
-                "起動時の base 確認: branch={branch} base={}\n確認失敗: {error}\n鮮度は保証できません。担当が確認してください。",
-                gwt_git::integration_base_ref(repo)
+                "{}: branch={branch} base={}\n{}: {error}\n{}",
+                said("起動時の base 確認", "Base check at the start"),
+                gwt_git::integration_base_ref(repo),
+                said("確認失敗", "The check failed"),
+                said(
+                    "鮮度は保証できません。担当が確認してください。",
+                    "The checkout may be out of date. Check it before you work.",
+                ),
             ),
             repo,
         ),
@@ -114,23 +129,37 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
     // The branch may have moved on GitHub alone, as `pr.update_branch` does.
     let own_report = match own {
         Some(own) if own != head => {
-            let lag = gwt_git::git_divergence(worktree, &head, own)
-                .map_err(|error| error.to_string())?;
+            let lag =
+                gwt_git::git_divergence(worktree, &head, own).map_err(|error| error.to_string())?;
             if lag.behind == 0 {
                 None
             } else {
                 let decision = if lag.ahead > 0 {
-                    "diverged: 手元だけの commit があるため、取り込まずに保全しました".to_string()
+                    said(
+                        "diverged: 手元だけの commit があるため、取り込まずに保全しました",
+                        "diverged: there are commits only here, so nothing was taken in",
+                    )
+                    .to_string()
                 } else if let Some(reason) = checkout_hold(worktree)? {
                     reason.to_string()
                 } else {
-                    let decision = fast_forward(worktree, own, "push 済みの commit");
+                    let decision = fast_forward(
+                        worktree,
+                        own,
+                        said("push 済みの commit", "the pushed commit"),
+                    );
                     head = git_text(worktree, &["rev-parse", "HEAD"])?;
                     decision
                 };
                 Some(format!(
-                    "\nこの branch の push 済みの先端: {own_ref} ahead={} behind={}\nown_sha={own}\n判断: {decision}",
-                    lag.ahead, lag.behind,
+                    "\n{}: {own_ref} ahead={} behind={}\nown_sha={own}\n{}: {decision}",
+                    said(
+                        "この branch の push 済みの先端",
+                        "The pushed head of this branch"
+                    ),
+                    lag.ahead,
+                    lag.behind,
+                    said("判断", "Decision"),
                 ))
             }
         }
@@ -146,40 +175,62 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
         gwt_git::git_divergence(worktree, &head, base).map_err(|error| error.to_string())?
     };
     let decision = if divergence.ahead > 0 {
-        "unique_commits: 固有 commit を保全しました".to_string()
+        said(
+            "unique_commits: 固有 commit を保全しました",
+            "unique_commits: the commits of this branch were kept",
+        )
+        .to_string()
     } else if divergence.behind == 0 {
-        "up_to_date: base からの遅れはありません".to_string()
+        said(
+            "up_to_date: base からの遅れはありません",
+            "up_to_date: it is not behind the base",
+        )
+        .to_string()
     } else if let Some(reason) = checkout_hold(worktree)? {
         reason.to_string()
     } else {
         // Pin the observed SHA; another worktree may fetch while we hold this
         // branch's lock. Only our merge can change HEAD under that lock.
         // Preserve the actual post-attempt observation even when merge fails.
-        let decision = fast_forward(worktree, base, "観測した base");
+        let decision = fast_forward(
+            worktree,
+            base,
+            said("観測した base", "the base that was seen"),
+        );
         head = git_text(worktree, &["rev-parse", "HEAD"])?;
         decision
     };
     Ok(format!(
-        "起動時の base 確認: branch={branch} base={base_ref} ahead={} behind={}\nhead_before={before}\nhead_after={head}\nbase_sha={base}\n判断: {decision}{own_report}",
-        divergence.ahead, divergence.behind,
+        "{}: branch={branch} base={base_ref} ahead={} behind={}\nhead_before={before}\nhead_after={head}\nbase_sha={base}\n{}: {decision}{own_report}",
+        said("起動時の base 確認", "Base check at the start"),
+        divergence.ahead,
+        divergence.behind,
+        said("判断", "Decision"),
     ))
 }
 
 /// Why this checkout must stay as it is, if it must.
 fn checkout_hold(worktree: &Path) -> Result<Option<&'static str>, String> {
     if has_agent_changes(worktree)? {
-        return Ok(Some("agent_changes: 担当の未コミット変更を保全しました"));
+        return Ok(Some(said(
+            "agent_changes: 担当の未コミット変更を保全しました",
+            "agent_changes: the uncommitted changes of the agent were kept",
+        )));
     }
     Ok(
         super::live_session_holding_worktree(&gwt_core::paths::gwt_sessions_dir(), worktree)
             .is_some()
-            .then_some("live_session: 稼働中の担当の checkout を保全しました"),
+            .then_some(said(
+                "live_session: 稼働中の担当の checkout を保全しました",
+                "live_session: the checkout of an agent at work was kept",
+            )),
     )
 }
 
 fn fast_forward(worktree: &Path, target: &str, what: &str) -> String {
     match merge_fast_forward(worktree, target) {
-        Ok(()) => format!("fast-forward: {what}へ更新しました"),
+        Ok(()) if crate::narrative::in_japanese() => format!("fast-forward: {what}へ更新しました"),
+        Ok(()) => format!("fast-forward: updated to {what}"),
         Err(error) => format!("fast_forward_failed: {error}"),
     }
 }
