@@ -221,7 +221,7 @@ test("Issue #8522: the header tells the decision count from the presence of erro
   expect(await dot()).toBe(true);
   await shot("info");
 
-  await tellNotices(page, { id: "scan", level: "error", message: "The scheduler's scan failed." });
+  await tellNotices(page, { id: "scan", level: "error", message: "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself." });
   await expect(count).toBeHidden();
   await expect(error).toBeVisible();
   await expect(bell).toHaveAttribute("aria-label", "Notifications (2 unread, includes error notifications)");

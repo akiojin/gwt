@@ -1,6 +1,7 @@
 import { isContainedPlacement } from "./agent-kanban-surface.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { freeResetHint } from "./chat-notices.js";
+import { cleanupBlockedTitle, closeBlockedText } from "./issue-other-surface.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
@@ -2862,7 +2863,8 @@ export function createKnowledgeKanbanSurface({
           queuedBy: entry.queued_by ? { label: `Queued by: ${source}`,
             explained: { text: issueQueueSourceExplanation(entry), key: `provenance-${number}` } } : null,
           priority: queue ? { label: `Priority: ${issueQueuePriorityLabel(entry)}`,
-            assignment: `Priority assigned by: ${entry.assigned_by || "Unknown"} · Assigned at: ${entry.assigned_at || "Not observed"}` } : null,
+            assignment: entry.assigned_by ? { by: entry.assigned_by,
+              time: entry.assigned_at ? { at: entry.assigned_at, ...formatTime(entry.assigned_at) } : null } : null } : null,
           band: {
             phase: band.phase,
             actions: band.actions.map(action => action === "open-pr"
@@ -2923,7 +2925,7 @@ export function createKnowledgeKanbanSurface({
           return {
             id: work.id, title: work.title || "Untitled work", status: work.status_category || "",
             branch: work.branch, path: work.worktree_path,
-            close: closable ? { blocked: own.manual_close_allowed === true ? undefined : own.close_blocked_reason } : null,
+            close: closable ? { blocked: own.manual_close_allowed === true ? undefined : closeBlockedText(own.close_blocked_reason) } : null,
             agents: (Array.isArray(work.agents) ? work.agents : []).map(agent => {
               const tool = agent.display_name || agent.agent_id || "Agent";
               return { name: agent.agent_name ? `${agent.agent_name} (${tool})` : tool,
@@ -3392,7 +3394,7 @@ export function createKnowledgeKanbanSurface({
           // The backend owns cleanup eligibility (live agent / live process).
           // The row must never infer it from merged state alone.
           const blockedReason = work?.cleanup_blocked_reason || "";
-          return { ...view, disabled: true, blockedReason, title: `Cleanup unavailable: ${blockedReason}` };
+          return { ...view, disabled: true, blockedReason, title: cleanupBlockedTitle(blockedReason) };
         }
         return view;
       }

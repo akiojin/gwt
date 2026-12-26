@@ -1484,13 +1484,13 @@ test("queue priority displays canonical reasons and observed assignment without 
     const row = body.querySelector(`[data-issue-number="${number}"]`);
     assert.equal(row.querySelector('[data-key="queue-priority"]')?.textContent, label);
   }
-  for (const [number, actor, time] of [[1, "alice", "2026-10-03T01:00:00Z"], [2, "Unknown", "Not observed"]]) {
+  for (const [number, set] of [[1, "Set by alice · 2026-10-03T01:00:00Z"], [2, undefined]]) {
     body.querySelector(`[data-issue-number="${number}"] .knowledge-row-select`).click();
     const request = sent.findLast(message => message.kind === "select_knowledge_bridge_entry");
     surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
       detail: { number, title: `Issue ${number}`, state: "open", labels: [], sections: [], related_works: [] } });
     if (number === 1) assert.equal(body.querySelector(".issue-detail-provenance").textContent, "Queued by: Urgent label");
-    assert.equal(body.querySelector(".issue-detail-priority-assignment").textContent, `Priority assigned by: ${actor} · Assigned at: ${time}`);
+    assert.equal(body.querySelector(".issue-detail-priority-assignment")?.textContent, set);
   }
 });
 
@@ -1535,7 +1535,7 @@ test("Issue #4783: Related Work closes only an exact backend-approved child Work
   assert.equal(buttons(cards[1]).length, 2);
   for (const button of buttons(cards[1])) {
     assert.ok(button.disabled);
-    assert.equal(button.title, "live_agent");
+    assert.equal(button.title, "An agent still works on it. Stop the agent first.");
   }
   assert.equal(buttons(cards[2]).length, 0, "branch equality must not supply close authority");
 });

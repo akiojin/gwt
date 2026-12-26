@@ -8289,7 +8289,13 @@ function Header({ view, actions }) {
     view.queuedBy && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Provenance, { queuedBy: view.queuedBy }),
     view.priority && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-priority", children: view.priority.label }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-priority-assignment", children: view.priority.assignment })
+      view.priority.assignment && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-priority-assignment", children: [
+        `Set by ${view.priority.assignment.by}`,
+        view.priority.assignment.time && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          " · ",
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: view.priority.assignment.time.at, title: view.priority.assignment.time.title, children: view.priority.assignment.time.text })
+        ] })
+      ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ActionBand, { view, onRun: actions.run }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-home", children: [

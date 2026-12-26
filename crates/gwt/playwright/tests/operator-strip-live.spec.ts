@@ -97,7 +97,7 @@ test("Issue #7620 shows how to correct an invalid fixed-tool candidate", async (
 
   await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("data-state", "error");
   await tellNotices(page, { id: "settings", level: "error", state: "issues_failure", details: guidance,
-    message: "A request to the scheduler failed. The tasks may be out of date. Check Tasks before starting more work." });
+    message: "Something gwt did for the tasks failed. Open the details to see what went wrong." });
   await page.getByRole("button", { name: /^Notifications(?: \(|$)/ }).click();
   const notice = page.locator(".notification-center__item").filter({ hasText: guidance });
   await notice.getByRole("button", { name: "Show details" }).click();

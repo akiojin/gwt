@@ -120,7 +120,10 @@ function Header({ view, actions }) {
     {view.queuedBy && <Provenance queuedBy={view.queuedBy} />}
     {view.priority && <>
       <div className="issue-detail-priority">{view.priority.label}</div>
-      <div className="issue-detail-priority-assignment">{view.priority.assignment}</div>
+      {view.priority.assignment && <div className="issue-detail-priority-assignment">
+        {`Set by ${view.priority.assignment.by}`}
+        {view.priority.assignment.time && <> · <time dateTime={view.priority.assignment.time.at} title={view.priority.assignment.time.title}>{view.priority.assignment.time.text}</time></>}
+      </div>}
     </>}
     <ActionBand view={view} onRun={actions.run} />
     <div className="issue-detail-home">

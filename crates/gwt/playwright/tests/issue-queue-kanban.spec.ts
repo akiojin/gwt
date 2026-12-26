@@ -827,7 +827,7 @@ test("Issue #5415 failed initial startup requeues once and releases its Active s
   await expect(inGroup(page, "queued", 5)).toBeVisible();
   await expect(inGroup(page, "active", 5)).toHaveCount(0);
   await expect(row(page, 5)).toHaveCount(1);
-  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "A request to the scheduler failed.", details: diagnosis });
+  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "Something gwt did for the tasks failed. Open the details to see what went wrong.", details: diagnosis });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toContainText(diagnosis);
 });
@@ -1566,16 +1566,16 @@ test("the urgent mark and PM demotion preserve assignment provenance", async ({p
   ]});
   await expect.poll(() => group(page, "queued").evaluateAll(rows => rows.map(row => row.getAttribute("data-issue-number")))).toEqual(["3", "4", "1"]);
   await expect(row(page, 4).locator('[data-key="queue-priority"]')).toHaveCount(0);
-  for (const [number, label, actor, time] of [
-    [3, "Urgent", "alice", "2026-10-03T01:00:00Z"],
-    [1, "Normal · PM demoted", "pm-session", "2026-10-03T02:00:00Z"],
+  for (const [number, label, actor] of [
+    [3, "Urgent", "alice"],
+    [1, "Normal · PM demoted", "pm-session"],
   ] as const) {
     const card = row(page, number);
     const priority = card.locator('[data-key="queue-priority"]');
     await expect(priority).toHaveText(label);
     await openTaskIssue(page.locator(".surface-knowledge"), number);
     await expect(page.locator(".issue-detail-priority")).toHaveText(`Priority: ${label}`);
-    await expect(page.locator(".issue-detail-priority-assignment")).toHaveText(`Priority assigned by: ${actor} · Assigned at: ${time}`);
+    await expect(page.locator(".issue-detail-priority-assignment")).toContainText(`Set by ${actor} · `);
   }
 });
 

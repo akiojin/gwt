@@ -54,7 +54,7 @@ async function open(page: Page, theme: string) {
   await expect(page.locator("#op-notifications-button")).toBeVisible();
 }
 
-const SCAN_FAILED = { level: "error", message: "The scheduler's scan failed. The tasks may be out of date. Check Tasks before starting more work.",
+const SCAN_FAILED = { level: "error", message: "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.",
   details: "Issues scan failed at candidate-load stage: GitHub connection failed" };
 
 const fill = (page: Page) => tellNotices(page,

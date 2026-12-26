@@ -18,8 +18,8 @@
     "scan continued: candidate-load failed (continued_with_nothing): offline"
   ],
   "messages": {
-    "Issues scan stalled for 95s (poll interval 15s)": "The scheduler's scan stalled. The tasks may be out of date. Check Tasks before starting more work.",
-    "scan failed at readback stage: offline": "The scheduler's scan failed. The tasks may be out of date. Check Tasks before starting more work.",
-    "control publish refused": "A request to the scheduler failed. The tasks may be out of date. Check Tasks before starting more work."
+    "Issues scan stalled for 95s (poll interval 15s)": "gwt has not checked the tasks for a while. The task list may be out of date.",
+    "scan failed at readback stage: offline": "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.",
+    "control publish refused": "Something gwt did for the tasks failed. Open the details to see what went wrong."
   }
 }

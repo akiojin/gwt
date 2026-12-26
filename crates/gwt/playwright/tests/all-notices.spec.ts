@@ -20,7 +20,7 @@ async function open(page: Page, theme: string) {
       notice("n2", 5, { category: "report", level: "done", message: "Issue #8262 completed: delete logs after 30 days", issue_number: 8262 }),
       notice("n3", 9, { project_key: gamma, category: "decision", level: "warn", title: "Needs your attention",
         message: "Issue #55 needs human attention: how to handle a settings file with a-very-long-name-that-has-no-place-to-break.toml", issue_number: 55 }),
-      notice("n4", 14, { level: "error", message: "The scheduler's scan failed. The tasks may be out of date. Check Tasks before starting more work.",
+      notice("n4", 14, { level: "error", message: "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.",
         details: "scan failed at candidate-load stage: GitHub connection failed", had_details: true, count: 34, times: [26, 23, 20, 17, 14].map(at) }),
       notice("n5", 40, { project_key: gamma, category: "decision", level: "warn", title: "Waiting for input", message: "Start from the tray is waiting for your input.", issue_number: 52, unread: false, resolved: true }),
       notice("n6", 1500, { project_key: null, message: "Host update ready", unread: false }),
