@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { scrollIntoCenter } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
 // The Needs you tab of a project, and the same list for every project at
@@ -105,12 +106,21 @@ export function Answer({ card, busy, onAsk, actions }) {
   );
 }
 
-const Card = ({ card, busy, inProject, actions }) => (
-  <article className="need-card" data-home-topic={card.id} data-decision-waiting="" aria-label={card.question}>
-    <Head row={card} mark={<TaskMark state="waiting" />} note={[card.kind, card.project].filter(Boolean).join(" · ")} actions={actions} />
-    <Answer card={card} busy={busy} onAsk={inProject ? () => actions.askAbout(card.id) : null} actions={actions} />
-  </article>
-);
+function Card({ card, busy, inProject, asked, actions }) {
+  const cardRef = useRef(null);
+  // The one a link named is shown and takes the focus.
+  useEffect(() => {
+    if (!asked) return;
+    scrollIntoCenter(cardRef.current);
+    focusElement(cardRef.current);
+  }, [asked]);
+  return (
+    <article className="need-card" data-home-topic={card.id} data-decision-waiting="" aria-label={card.question} ref={cardRef} tabIndex={-1}>
+      <Head row={card} mark={<TaskMark state="waiting" />} note={[card.kind, card.project].filter(Boolean).join(" · ")} actions={actions} />
+      <Answer card={card} busy={busy} onAsk={inProject ? () => actions.askAbout(card.id) : null} actions={actions} />
+    </article>
+  );
+}
 
 function TakenBack({ row, actions }) {
   const [open, setOpen] = useState(false);
@@ -139,7 +149,7 @@ const Section = ({ id, title, count, children }) => (
 
 export function NeedsYou({ view, actions }) {
   const { needs, busy, inProject } = view;
-  const cards = list => list.map(card => <Card key={card.id} card={card} busy={busy} inProject={inProject} actions={actions} />);
+  const cards = list => list.map(card => <Card key={card.id} card={card} busy={busy} inProject={inProject} asked={card.id === view.openDecision} actions={actions} />);
   const Title = inProject ? "h2" : "h1";
   return (
     <section className="needs-you" data-home aria-label={COPY.title}>

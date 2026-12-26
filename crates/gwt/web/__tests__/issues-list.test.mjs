@@ -7,7 +7,6 @@ import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { shownIn, typeInto } from "./type-into.mjs";
-import { keepHomeQuote, takeHomeQuote } from "../home-quote.js";
 
 const url = path => new URL(path, import.meta.url).href;
 const importSurface = () => import("../knowledge-kanban-surface.js");
@@ -318,15 +317,6 @@ test("AC-043: the detail leads to Home and to the theme; nothing is sent from he
   for (const name of ["answer-on-home", "ask-pm", "open-theme"]) page.action(name).click();
   assert.deepEqual(calls, ["decisions", { number: 1, title: "Issue 1" }, 90]);
   assert.equal(page.sent.length, before);
-});
-
-test("AC-043: a quoted issue reaches Home once", () => {
-  const items = new Map();
-  const win = { sessionStorage: { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value), removeItem: key => items.delete(key) } };
-  assert.equal(takeHomeQuote(win), null);
-  keepHomeQuote(win, { project: "0123456789abcdef", number: 12, title: "Export fails" });
-  assert.deepEqual(takeHomeQuote(win), { project: "0123456789abcdef", text: "About issue #12 “Export fails”:\n" });
-  assert.equal(takeHomeQuote(win), null);
 });
 
 const markdown = body => ({ title: "Comment 1", body, body_tree: [{ kind: "paragraph", children: [{ kind: "text", text: body }] }] });

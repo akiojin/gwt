@@ -314,12 +314,12 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     document: doc, send, events: openEvents, definitions: environmentDefinitions,
     chooseFolder: () => beginFolder("open"),
     projectUrl: projectUrlPath,
-    onOpened: (project, { changesLayout }) => {
-      // The project's own page asks before its folder changes.
-      if (changesLayout) { win.location.assign(projectUrlPath(project.project_key)); return; }
-      home.actions.openChannel(project.project_key);
-      showView("home");
-      showNotice(project);
+    // On to the project's own page and the chat with its PM, or a notice for
+    // someone who is on another screen by now. Before its folder changes, that
+    // page asks first.
+    onOpened(project, { changesLayout }) {
+      if (view === "open") win.location.assign(`${projectUrlPath(project.project_key)}${changesLayout ? "" : "?view=chat"}`);
+      else showNotice(project);
     },
   });
   const { element: openView } = openProject;
