@@ -2,8 +2,8 @@
 id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -197,7 +197,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-029**: 移行成功後、`Model::reset(<branch_worktree_path>)` でアプリ状態を再起動なしに再読み込みする。
 - **FR-030**: Bare repo containers without default worktree must open as Git Workspace Home rather than forcing migration or default worktree creation.（2026-05-06 Update）
 - **FR-031**: Migration-created or legacy branch worktrees that are not `work/*` must not be deleted by Workspace cleanup.（2026-05-06 Update）
-- **FR-032**: マイグレーション確認モーダル（US-6/US-7 共通）は Accept ボタンのみを提供する。Cancel／Skip／Decline／Quit を含む既存ボタンは UI とキーバインド双方で削除する。（2026-05-13 Update）
+- **FR-032**: マイグレーション確認モーダル（US-6/US-7 共通）は Accept ボタンのみを提供する。Cancel／Skip／Decline／Quit を含む既存ボタンは UI とキーバインド双方で削除する。（2026-05-13 Update）（2026-12-26 一部置き換え：変えないまま続ける操作が無いことは変わらない。画面から出る操作は FR-064 で足した）
 - **FR-033**: マイグレーション executor は bare 化 phase と同時に、対象リポジトリの `remote.origin.fetch` を `+refs/heads/*:refs/remotes/origin/*` に書き換える。書き換え前の値はマイグレーションバックアップに記録し、ロールバック時に復元する。正規化後に `git fetch origin --prune` を実行して remote-tracking ref を全ブランチ分同期する。（2026-05-13 Update）
 - **FR-034**: Start Work／Launch Wizard／Materialize／Agent Prepare の各エントリポイントは、対象タブの `migration_pending` フラグを実行前に検査し、true の場合は `GwtError::Migration`（or 同等）で拒否する。raw な `GwtError::Git(stderr)` を user-facing にしてはいけない。（2026-05-13 Update）
 - **FR-035**: US-6 受け入れシナリオ 7 と SC-018 の旧挙動（`Skip` 後の継続起動と次回再表示）は本 Update で恒久廃止する。`Skip` ボタンが存在しないため再表示メカニズムも不要。（2026-05-13 Update）
@@ -225,7 +225,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 
 \#7007 のリポジトリ移行画面とプロジェクト追加フローの項目（131・204）を統合する。移行そのものの契約（Accept 必須モーダル、Skip 経路の廃止）は既存の US-6／US-7 と FR-032〜FR-035 が持ち、本統合は #7007 で確定した画面の形を重ねるものである。
 
-- **FR-055**: 通常の Git チェックアウト（Bare + Worktree 配置でないリポジトリ）を開いたときに検出し、移行の確認画面を出す。確認画面には、プロジェクトルート、現在のブランチ、未コミット変更の退避とサブモジュールの再初期化の注記、バックアップが `.gwt-migration-backup/` に保持される旨を出す。操作は「移行する」のみとし、Skip／Cancel は置かない（やめるときは画面を閉じる）。ワークツリーがロック中の場合は理由を出し、「移行する」を無効にする（#7007 項目131）。理由には、ロック中のフォルダーを全部と、それぞれを解く `git worktree unlock` の命令、解いた後にこの画面を読み直すことを書く
+- **FR-055**: 通常の Git チェックアウト（Bare + Worktree 配置でないリポジトリ）を開いたときに検出し、移行の確認画面を出す。確認画面には、プロジェクトルート、現在のブランチ、未コミット変更の退避とサブモジュールの再初期化の注記、バックアップが `.gwt-migration-backup/` に保持される旨を出す。操作は「移行する」のみとし、Skip／Cancel は置かない（やめるときは画面を閉じる）。ワークツリーがロック中の場合は理由を出し、「移行する」を無効にする（#7007 項目131）。理由には、ロック中のフォルダーを全部と、それぞれを解く `git worktree unlock` の命令、解いた後にこの画面を読み直すことを書く（2026-12-26 一部置き換え：操作と言葉は FR-064。ロック中の扱いは変わらない）
 - **FR-056**: 移行の実行中は、フェーズ（検証／バックアップ作成／Bare リポジトリ構築／ワークツリー設定／サブモジュール復元／上流追跡の復元／片付け）と進捗を出す（#7007 項目131）
 - **FR-057**: 移行の失敗時は、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）を示す。移行保留の状態は維持され、次に開いたときに再提示される（#7007 項目131）
 - **FR-058**: Git 管理されていないフォルダを開くときは、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面をプロジェクト追加フローに置く（#7007 項目204）
@@ -239,6 +239,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-061（作らない）**: gwt は、元のブランチになる `develop` を、remote に聞かずに作らない。clone と作業の開始で remote に書き込むのは、その作業のブランチ（`work/*`）だけとする。`develop` を作るのは、利用者がそう選んだ時だけとする
 - **FR-062（既定のブランチが分からない時）**: `develop` が無く、remote の既定のブランチも確かめられない時は、推測した名前で進めない。clone と作業の開始を、理由を示して止める。clone で作りかけたものは片付ける（FR-044）
 - **FR-063（前に作られた develop）**: 前の gwt が作った `develop` は、そのまま元のブランチとして使う。gwt は消さない
+- **FR-064（配置を変えない時の出口と、言葉）**: 配置を変える確認の画面に、「Change the layout」と「Not now」の 2 つを置く。「Not now」は、そのプロジェクトの画面を出て、プロジェクトの一覧へ戻るだけとし、フォルダーにも、配置を変える必要があるという記録にも触れない。次に開いた時に、もう一度同じ確認を出す。変えるまで、そのプロジェクトでエージェントを始めないこと（FR-032 の目的）は変わらない。画面には、何がどこへ動くか、コミットしていない変更が残ること、先に控えを取ること、失敗した時に元に戻すこと、変えるまで始まらないことを、Git の配置の名前（Bare、Worktree、Normal）を使わずに書く。ロック中で変えられない時も、「Not now」は押せる
 
 ## 受け入れ基準
 
@@ -261,7 +262,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-017**: マイグレーション失敗時、`.gwt-migration-backup/` から完全復元され、移行前の Normal Git レイアウトに戻る。（検証方法：実機検証。原典 SC-017）
 - **AC-018**: `Skip` 選択時は Normal Git のまま起動し、次回起動時に再度確認モーダルが表示される。（原典 SC-018。FR-035 により恒久廃止され、AC-023 が上位互換の現行基準）
 - **AC-019**: マイグレーション成功後、`~/.gwt/projects/<repo-hash>/` のデータ（`workspace.json`、`notes.json`、`coordination/`、`logs/`）が引き続き同じ repo-hash で参照できる（origin URL ベースの hash のため、移行前後で一致）。（検証方法：実機検証。原典 SC-019）
-- **AC-020**: Open Project on Normal layout で生成されるマイグレーション確認モーダルに Accept 以外のボタンが存在しないことを UI テスト／WebView スナップショットで保証する。（検証方法：テスト実行。原典 SC-020、2026-05-13 Update）
+- **AC-020**: Open Project on Normal layout で生成されるマイグレーション確認モーダルに Accept 以外のボタンが存在しないことを UI テスト／WebView スナップショットで保証する。（検証方法：テスト実行。原典 SC-020、2026-05-13 Update）（2026-12-26 置き換え：後継は AC-047）
 - **AC-021**: 単一ブランチ refspec の Normal repo をマイグレーションした後、`.git/config` の `[remote "origin"]` セクションの `fetch` 行が `+refs/heads/*:refs/remotes/origin/*` に正規化されている。（検証方法：設定確認。原典 SC-021）
 - **AC-022**: `migration_pending = true` タブから Start Work／Launch Wizard／Materialize／Agent Prepare を呼ぶと、いずれも `MigrationRequired` 相当のエラーが返り、`work/*` branch は作成されない。生 `fatal: invalid reference:...` がユーザーに到達しない。（検証方法：テスト実行。原典 SC-022）
 - **AC-023**: 過去に `Skip` を選んだ既存タブを持つユーザーが gwt を再起動して該当プロジェクトを Open し直すと、Accept 必須モーダルが再表示される（旧 AC-018 の動作の上位互換）。（検証方法：実機検証。原典 SC-023）
@@ -282,7 +283,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
 
-- **AC-038**: 通常の Git チェックアウトを開くと移行の確認画面が出て、プロジェクトルート・現在のブランチ・未コミット変更の退避とサブモジュールの再初期化の注記・バックアップの保持先（`.gwt-migration-backup/`）が表示され、操作は「移行する」だけで Skip／Cancel が無い。ワークツリーがロック中の場合は理由が表示され「移行する」が無効になる。ロック中のフォルダーと、それを解く命令が全部出る。（検証方法：実機検証、frontend unit）（#7007 項目131）
+- **AC-038**: 通常の Git チェックアウトを開くと移行の確認画面が出て、プロジェクトルート・現在のブランチ・未コミット変更の退避とサブモジュールの再初期化の注記・バックアップの保持先（`.gwt-migration-backup/`）が表示され、操作は「移行する」だけで Skip／Cancel が無い。ワークツリーがロック中の場合は理由が表示され「移行する」が無効になる。ロック中のフォルダーと、それを解く命令が全部出る。（検証方法：実機検証、frontend unit）（#7007 項目131）（2026-12-26 一部置き換え：操作と言葉は AC-047）
 - **AC-039**: 移行の実行中に、フェーズ（検証／バックアップ作成／Bare リポジトリ構築／ワークツリー設定／サブモジュール復元／上流追跡の復元／片付け）と進捗が表示される。（検証方法：実機検証）（#7007 項目131）
 - **AC-040**: 移行が失敗すると、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）が示され、移行保留のまま次に開いたときに確認画面が再提示される。（検証方法：実機検証）（#7007 項目131）
 - **AC-041**: Git 管理されていないフォルダを開くと、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面がプロジェクト追加フローに出る。（検証方法：実機検証）（#7007 項目204）
@@ -294,6 +295,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-044**: `develop` が無いリポジトリで作業を始めると、`work/*` が既定のブランチの先頭から作られ、remote に増えるのは `work/*` だけである。既定のブランチの名前が `main` でなくても同じである。（検証方法：実際の Git を使うテスト）（FR-060、FR-061）
 - **AC-045**: `develop` が無いリポジトリで、既定のブランチへマージされた PR が、作業が届いた記録として扱われる。`develop` があるリポジトリでは、これまでどおり `main` へのマージを届いた記録として扱わない。（検証方法：単体テスト）（FR-060）
 - **AC-046**: `develop` が無く、既定のブランチも確かめられない remote では、clone が理由を示して失敗し、作りかけのフォルダーが残らない。（検証方法：実際の Git を使うテスト）（FR-062）
+- **AC-047**: 配置を変える確認の画面に「Not now」と「Change the layout」だけがある。「Not now」を押すとプロジェクトの一覧へ移り、何も送られず、開き直すと同じ確認が出る。Esc では閉じない。ロック中は「Change the layout」だけが押せない。画面に Bare、Worktree、Normal Git、Migrate の言葉が無い。（検証方法：単体テストと画面の試験）（FR-064）
 
 ## 非機能要件
 
@@ -335,3 +337,4 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目131・204 を統合し、FR-055〜FR-059・AC-038〜AC-042 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-24、#1934）：意味変更。`develop` が無い remote に、聞かずに `develop` を作る動きをやめ、既定のブランチから始める形へ変えた。FR-060〜FR-063・AC-043〜AC-046 を追加し、食い違う FR-042・FR-047・AC-028・AC-031 と US-8（2026-05-13）シナリオ 5 に置き換えを、FR-004 に補足を明記した。元の文面は消していない。
 - v2 r2（2026-12-25、#7007）：移行の確認画面に、ロック中のフォルダーと解く命令を出すことを FR-055・AC-038 に加えた。
+- v3 r1（2026-12-26、#7007）：意味変更。配置を変える確認の画面に、やめる方法「Not now」と、やさしい言葉を足した（FR-064・AC-047）。食い違う FR-032・FR-055・AC-020 に置き換えを明記した。Skip（変えないまま続ける）を戻すものではない。初めて使う人の目で通した確認で、変えたくない人が進めなくなることが分かったため。

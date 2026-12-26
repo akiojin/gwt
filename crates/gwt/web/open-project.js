@@ -209,6 +209,8 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     inspect({ name: clean.split(/[/\\]/).at(-1) || clean, path: clean || path });
   };
 
+  const choose = () => { if (chooseFolder()) set({ choosing: true, error: "" }); };
+
   const actions = {
     source: source => set({ source, error: "" }),
     // Typing keeps the results of the last search until the next one.
@@ -226,7 +228,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         inspectFolder(path.trim());
       }
     },
-    choose: () => { if (chooseFolder()) set({ choosing: true, error: "" }); },
+    choose,
     select: inspectRepository,
     back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false }),
     again: () => inspect(state.read().target),
@@ -308,6 +310,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
       }
     },
     show(source) { if (SOURCES.includes(source)) set({ source }); },
+    chooseFolder: choose,
     connected: () => set({ connected: true }),
     // A reply to a request in flight does not come after a lost connection.
     connectionLost() {

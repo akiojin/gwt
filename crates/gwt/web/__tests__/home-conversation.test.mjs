@@ -360,19 +360,16 @@ test("a resolved topic is deleted only after a confirmation", async () => {
 });
 
 test("AC-3: with no project the PM guides to the ways of adding one", async () => {
-  const { document, home, load, socket } = fixture();
+  const { document, home, load } = fixture();
   load([], []);
   assert.match(home().querySelector("[data-home-greeting]").textContent, /There are no projects yet/);
-  assert.deepEqual([...home().querySelectorAll("[data-home-entry]")].map(entry => entry.dataset.homeEntry), ["github", "folder", "clone"]);
+  assert.deepEqual([...home().querySelectorAll("[data-home-entry]")].map(entry => entry.dataset.homeEntry), ["github", "folder", "url"]);
   assert.equal(home().querySelector("[data-home-waitjump]").disabled, true);
   assert.equal(home().querySelectorAll("[data-home-all-decisions]").length, 0);
   assert.equal(home().querySelector("[data-home-send]").disabled, true);
-  await click(home().querySelector('[data-home-entry="folder"]'));
-  assert.deepEqual(socket.sent.at(-1), { kind: "open_project_dialog" });
   await click(home().querySelector('[data-home-entry="github"]'));
-  const modal = document.getElementById("clone-project-modal");
-  assert.ok(modal.classList.contains("open"));
-  assert.ok(modal.querySelector("#clone-project-search-input"), "Import from GitHub opens the repository search");
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "open");
+  assert.equal(document.querySelector('[data-open-source="github"]').getAttribute("aria-pressed"), "true");
 });
 
 test("AC-3: with only recent projects the PM points to Projects", async () => {
