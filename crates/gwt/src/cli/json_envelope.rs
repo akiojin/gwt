@@ -1690,6 +1690,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
+        "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
+            project_root: optional_path(params, "project_root")?,
+        }),
         "scheduler.profiles" => CliCommand::Issue(IssueCommand::MonitorProfiles {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -8187,6 +8190,10 @@ mod tests {
         assert_eq!(
             ok("scheduler.questions", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
+        );
+        assert_eq!(
+            ok("scheduler.timing", json!({})),
+            CliCommand::Issue(IssueCommand::MonitorTiming { project_root: None })
         );
         assert_eq!(
             ok(

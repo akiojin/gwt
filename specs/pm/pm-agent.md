@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 26
+version: 27
 revision: 1
 status: current
 depends_on:
@@ -268,7 +268,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-055（incident / degraded mode）**: PM は incident severity、affected scope、freeze policy、safe degraded mode、recovery owner、communication cadence、exit criteria、postmortem action を管理する。authority/credential/data integrity の疑いでは destructive effect と release を fail closed に停止する。
 - **FR-056（security / privacy / compliance）**: PM は vulnerability、secret/credential exposure、privacy、dependency license、SBOM/provenance の signal を専用 scanner/owner から受け、severity と policy に従い triage、manual review、release block を行う。secret 値は Board/Issue/audit へ保存せず redaction と retention policy を適用する。
 - **FR-057（knowledge synchronization）**: PM は SPEC、Issue、plan/tasks、README.md/README.ja.md、PR、release note、work-notes Memory の required linkage と freshness を検査し、実装や policy と矛盾する artifact を owner task へ戻す。Memory は product requirement の正本にしない。
-- **FR-058（metrics / forecasting）**: PM は lead time、cycle time、queue age、blocked time、failure/retry rate、WIP、provider/token/cost budget を revision-aware に集計し、milestone forecast と confidence を提示する。標本不足・欠測・外れ値では精度を偽らず low confidence と根拠を示す。
+- **FR-058（metrics / forecasting）**: PM は lead time、cycle time、queue age、blocked time、failure/retry rate、WIP、provider/token/cost budget を revision-aware に集計し、milestone forecast と confidence を提示する。標本不足・欠測・外れ値では精度を偽らず low confidence と根拠を示す。（補足、2026-12-26、Issue #9161：課題ごとの時刻は `work-results.jsonl` に残す。gwt が課題を足した時、始めた時（順番に入れた時刻も同じ行に）、PR を出した時、取り込んだ時に1行足し、認定の時刻は認定の記録から読む。読み取りの操作 `scheduler.timing` は、足してから認定まで、始めてから取り込みまで、順番待ちの中央値と件数、取り込んだ課題のうちやり直した件数と割合、最後に動いた20件の時刻を返す。始まりの時刻が無い課題は計算から外し、外した件数を出す。GitHub で直接作った課題は、作成の時刻が残らないので外れる。終わりまで進んでいない課題は、まだ数えない。1件も無ければ値は無しで、0 とは出さない。計算した値はどこにも保存せず、予測は出さない）
 - **FR-059（notification policy）**: PM は event severity、audience、channel、quiet hours、timezone、digest cadence、dedupe key を管理する。critical incident/credential exposure の urgent override は理由と受信者を監査可能にし、それ以外は quiet hours と通知集約を尊重する。
 - **FR-060（protected-action audit）**: PM が行う privileged mutation は exact target、expected/current revision、reason、risk class、policy version、requested/acting identity、outcome、readback、correlation/idempotency key を残す。audit retention と redaction を定義し、secret/raw credential/prompt 内 private data を保存しない。（後続 slice: 既存 pm.plan.apply の Recurring upsert へ protected-action audit を拡張し、cadence、owner、next_run、miss_policy と冪等キーの変更事実を同一 lock/revision の change_impact receipt へ保存する。）
 - **FR-061（recurring work management）**: PM は dependency update、maintenance、architecture review、security review、release calendar 等を cadence、owner、next run、miss policy、idempotency key 付きで管理し、重複 Issue/launch を作らず priority と capacity へ統合する。（2026-12-26 追加：`next_run` の時刻が来たら、gwt がその予定の名前を付けて PM を 1 回起こす。PM は、何の日が来たかと、これから何をするかを利用者に伝え、次の `next_run` を保存する。止めているプロジェクトでは起こさず、動かした後に起こす。同じ時刻のままの予定では、2 回目は起こさない）
@@ -1257,6 +1257,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-137**: 伝言の記録に、古い形の行、壊れた行、送った行を失った返事の行があっても、送る・読む・返事・取り消しが動く。一覧の件数に読めない行は入らず、行番号が出る。新しい伝言を足した後も、読めない行の中身は変わらない。（検証方法：古い形の行を置いたテスト）（FR-211）
 - **AC-138**: 人が画面で止めたプロジェクトと、切った自動の作業は、登録済みの PM の `scheduler.config.set` で ON にできず、設定は1バイトも変わらない。確かめた後に人が止めても、常駐側が保存の直前に断る。PM が自分で切った物は、PM が戻せる。人が画面で始めると、その後は PM の操作が通る。（検証方法：設定の変更と常駐側の試験）（FR-216）
 - **AC-139**: 予定の `next_run` が来ると、その予定の名前を付けた起こしが 1 回だけ PM に届き、次の日時を保存するとその日にまた 1 回届く。届かなかった起こしは、次の機会に届く。（検証方法：時計を進める試験）（FR-061）
+- **AC-140**: 決まった時刻の記録から、中央値と件数がいつも同じに出る。始まりの時刻が欠けた課題は計算から外れ、外れた件数が出る。1件も無い時は値が無く、0 とは出ない。読んだ後に、計画と設定の記録は変わらない。（検証方法：自動テスト）（FR-058）
 - **AC-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode のどれを選んでも、PM の実行用ディレクトリの、そのツールが読む場所に PM のスキルがあり、最初の指示がそのツールの受け取り方で渡る。（検証方法：起動の設定と書き出したファイルの確認）（FR-PM-1224-2、FR-PM-1224-3）
 - **AC-PM-1224-2**: その 3 つのツールの PM と話した内容が、gwt が渡した最初の指示を除いて、順番どおりにホームの会話に出る。同じターンの終わりが 2 回届いても、答えは 1 つだけ出る。（検証方法：フックの記録と会話の読み取りの確認）（FR-PM-1224-4）
 
@@ -1302,6 +1303,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v27 r1（2026-12-26、#9161）：意味変更。課題ごとの時刻の残し方と、中央値と件数を返す `scheduler.timing` を FR-058 と AC-140 に足した。
 - v26 r1（2026-12-26、#8149）：意味変更。確かめる場面、完了の証明書、テーマとの関係、今のホームの形に、今の状態と後継を明記した。文面は変えていない。
 - v25 r1（2026-12-26、#3431、#8152）：意味変更。予定の日に PM を起こすことを FR-061 と AC-139 に、止まっていると見なす時間を FR-206 の決定に足した。AC-6722-3 に、全体の PM がオンの時は FR-026 に従うことを明記した。前は、2 つの仕様が食い違っていた。
 - v24 r1（2026-12-26、#3431）：意味変更。人が画面で止めた物を PM が ON に戻せないようにする FR-216 と AC-138 を足し、停止の3問の答えを記録した。FR-008 に補足を付けた。前は、FR-175 で「開始・停止は人の操作のみ」と決めていたのに、PM が止めた物を戻せた。
