@@ -2353,6 +2353,11 @@ body {
   background: transparent;
 }
 
+/* The space between the cards stays inside while the first is still empty. */
+[data-settings-panel="pm"] {
+  display: flow-root;
+}
+
 [data-settings-panel="pm"] > div + div {
   margin-top: var(--space-6);
 }
