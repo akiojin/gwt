@@ -480,6 +480,32 @@ test("a project's mark can be chosen, may not be another project's, and can go b
   assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null, picture: null });
 });
 
+test("a mark that the lost connection took says so and can be chosen again", async () => {
+  const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: true, current: true };
+  let delivery = "sent";
+  const { surface, body, show, sent } = createSettings({ sideStore: createUiStateStore({ projects: [mine] }), onSend: () => delivery });
+  show(body);
+  openTab(body, "issues");
+  const mark = () => body.querySelector("[data-settings-mark]");
+  const button = name => [...mark().querySelectorAll("button")].find(button => button.textContent === name);
+  button("Change").click();
+  await settle();
+  button("Back to automatic").click();
+  await settle();
+  assert.equal(button("Back to automatic").disabled, true);
+  surface.resyncSettings();
+  await settle();
+  assert.equal(button("Back to automatic").disabled, false);
+  assert.match(mark().querySelector('[role="alert"]').textContent, /connection was lost, so this change may not have been made/);
+  delivery = "queued";
+  button("Back to automatic").click();
+  surface.resyncSettings();
+  await settle();
+  assert.equal(button("Back to automatic").disabled, true, "one that waited for the connection is on its way now");
+  surface.applyProjectMark({});
+  assert.equal(sent.filter(message => message.kind === "set_project_mark").length, 2);
+});
+
 test("an image of the repository or of this computer can be the mark", async () => {
   const mine = { key: "a", name: "gwt", icon: "G", wideIcon: false, picture: null, ownIcon: false, current: true };
   const sideStore = createUiStateStore({ projects: [mine] });

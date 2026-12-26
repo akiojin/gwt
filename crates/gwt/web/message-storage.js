@@ -9,11 +9,22 @@ const NOT_SHARED = { enabled: false, category: "General", unsent: 0, refused: 0,
 
 // - send(message): forward a frontend event over the WebSocket bridge.
 // - projectRoot(): the open project's folder, or "" when there is none.
-export function createMessageStorage({ send, projectRoot }) {
+// - onSharingChanged(): sharing was switched on or off.
+export function createMessageStorage({ send, projectRoot, onSharingChanged = () => {} }) {
   const store = createUiStateStore({});
+  // The project whose answer is still awaited.
+  let awaited = null;
+
+  let known = {};
+  store.subscribe(state => state, state => {
+    const changed = Object.keys(state).some(root => known[root] && known[root].sharing.enabled !== state[root].sharing.enabled);
+    known = state;
+    if (changed) onSharingChanged();
+  });
 
   // The answer to every request of this page: `project_board_config`.
   function applyProjectMessagesConfig(event) {
+    if (event.project_root === awaited) awaited = null;
     store.update(state => ({ ...state, [event.project_root]: {
       resolvedProvider: event.resolved_provider || "",
       message: event.message || "",
@@ -23,17 +34,24 @@ export function createMessageStorage({ send, projectRoot }) {
     } }));
   }
 
+  const patchOf = root => more => store.update(state => (state[root] ? { ...state, [root]: { ...state[root], ...more } } : state));
+  function read(root) {
+    awaited = root;
+    patchOf(root)({ busy: "" });
+    send({ kind: "get_project_board_config", project_root: root });
+  }
+
   function mount(host) {
     const root = projectRoot();
     if (!root) return null;
-    const patch = more => store.update(state => (state[root] ? { ...state, [root]: { ...state[root], ...more } } : state));
+    const patch = patchOf(root);
     function ask(busy, message) {
+      awaited = root;
       patch({ busy, message: "" });
       if (send(message) === "unavailable") patch({ busy: "", message: NOT_CONNECTED });
     }
     // What an earlier page was waiting for may never have been answered.
-    patch({ busy: "" });
-    send({ kind: "get_project_board_config", project_root: root });
+    read(root);
     return mountIsland("message-storage", host, {
       store,
       root,
@@ -49,5 +67,10 @@ export function createMessageStorage({ send, projectRoot }) {
     });
   }
 
-  return { receive: applyProjectMessagesConfig, mount };
+  return {
+    receive: applyProjectMessagesConfig,
+    mount,
+    // What was on its way when the connection went is never answered.
+    connected() { if (awaited) read(awaited); },
+  };
 }

@@ -63,5 +63,11 @@ export function createDeveloperMode({
         removeIslandContainer(host);
       };
     },
+    /** What was on its way when the connection went is never answered. */
+    connected() {
+      if (!model.read().pending) return;
+      if (shown) ask({ action: "status" });
+      else model.update(state => ({ ...state, pending: false }));
+    },
   });
 }

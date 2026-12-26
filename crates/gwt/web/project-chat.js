@@ -1,5 +1,5 @@
 import { createHomeConversation } from "./home-conversation.js";
-import { placeIslandContainer, removeIslandContainer } from "./react/islands.js";
+import { focusWhenShown, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 
 // The PM and Needs you tabs of a project's page (pm-conversation-home FR-031):
 // Home's conversation, narrowed to this project. It talks over the page's Hub
@@ -46,8 +46,12 @@ export function createProjectChat({ document, window, projectKey, send, sendToPr
     openMessage(message, session = null) { home.show({ message, session }); onAskPm(); },
     openDecision(decision) { home.show({ decision }); onOpenNeeds(); },
     ask: ({ number, spec, theme, title, request = "" }) => home.ask(`About ${spec ? `the spec ${spec}` : theme ? `theme #${theme}` : `issue #${number}`} “${String(title || "").trim()}”:\n${request}`),
-    // What was typed where the PM no longer reads. It waits as a draft.
-    continueDraft: text => home.ask(text),
+    // What was typed where the PM no longer reads. It waits as a draft, and
+    // the next letters go there too.
+    continueDraft(text) {
+      home.ask(text);
+      focusWhenShown(document, "[data-home] .gwt-home__draft");
+    },
     // What a person just did on another screen. Whether it went shows in the
     // chat; while another message is on its way it waits there as a draft.
     tell: home.tell,

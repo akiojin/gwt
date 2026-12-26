@@ -158,6 +158,13 @@ export function createLogsSurface({
           if (!logs) continue;
           logs.loading = false;
           logs.pendingScope = null;
+          // One that waited for the connection goes out now; one that was on
+          // its way is never answered.
+          if (logs.exported?.queued) logs.exported = { busy: true, requestId: logs.exported.requestId };
+          else if (logs.exported?.busy) {
+            logs.exported = { error: "The connection was lost. Try again." };
+            renderLogs(windowId);
+          }
           requestLogs(windowId);
         }
       }
@@ -276,7 +283,7 @@ export function createLogsSurface({
         const requestId = ++exportRequests;
         const sent = send({ kind: "export_logs", id: windowId, request_id: requestId, ...shownList(state) });
         state.exported = sent === "unavailable"
-          ? { error: "gwt is not connected. Reconnect, then try again." } : { busy: true, requestId };
+          ? { error: "gwt is not connected. Reconnect, then try again." } : { busy: true, requestId, queued: sent === "queued" };
         renderLogs(windowId);
       }
 

@@ -70,6 +70,7 @@ function createFixture(createLogsSurface, options = {}) {
   const surface = createLogsSurface({
     send(message) {
       sent.push(message);
+      return options.delivery?.();
     },
     windowMap: new Map([["logs-1", windowElement]]),
     focusWindowLocally() {},
@@ -910,4 +911,27 @@ test("the records are exported as the file gwt made, and nothing is saved withou
   assert.match(save.getAttribute("href"), /^blob:/);
   panel().querySelector("button").click();
   assert.equal(panel(), null);
+});
+
+test("an export that the lost connection took says so and can be asked again", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  let delivery = "sent";
+  const { body, sent, surface } = createFixture(createLogsSurface, { delivery: () => delivery });
+  surface.mountLogsWindow({ id: "logs-1" }, body);
+  const press = () => {
+    surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+    body.querySelector('[data-action="export-logs"]').click();
+  };
+  const asked = () => sent.filter(message => message.kind === "export_logs").length;
+  press();
+  surface.resyncLogs(["logs-1"]);
+  assert.match(body.querySelector(".logs-export").textContent, /connection was lost/i);
+  press();
+  assert.equal(asked(), 2);
+  surface.applyLogsReceiveEvent({ kind: "logs_export", id: "logs-1", request_id: sent.at(-1).request_id, file_name: "a.txt", text: "x", records: 1 });
+  delivery = "queued";
+  press();
+  surface.resyncLogs(["logs-1"]);
+  press();
+  assert.equal(asked(), 3, "one that waited for the connection is on its way now");
 });
