@@ -187,7 +187,7 @@ const NOTED = { decision: "decision", handoff: "handover", question: "question",
 const UNSENT = { held: "Goes to GitHub once it is settled", queued: "Not on GitHub yet", unconfirmed: "Not on GitHub yet", failed: "GitHub did not take it" };
 
 export function notesOf(number, entries, disagreements = [], unsent = []) {
-  const waiting = new Map(unsent.map(post => [post.entry_id, UNSENT[post.state]]));
+  const waiting = new Map(unsent.map(post => [post.entry_id, post.error === "other_repository" ? "Kept here: written for another repository" : UNSENT[post.state]]));
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const rootOf = entry => {
