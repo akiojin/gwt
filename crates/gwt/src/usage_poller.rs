@@ -125,6 +125,9 @@ async fn run(
             observe_accounts(monitored);
         }
         clients.dispatch(usage_events(&snapshot, clients.browser_scopes(), &roots));
+        if let Some(message) = gwt::daily_tokens::due(&snapshot.consumption) {
+            clients.dispatch(vec![OutboundEvent::global_update_notice("info", message)]);
+        }
     }
 }
 

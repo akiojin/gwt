@@ -51,7 +51,7 @@ test("every machine setting has one place", () => {
   assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
-  assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for"]);
+  assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for", "Tell me when a day's tokens pass"]);
   assert.deepEqual(titles("system"), ["Menu bar icon", "Launch GWT at login", "Logs"]);
   // The number of Monitor output lines is not a setting (FR-031).
   assert.doesNotMatch(body.textContent, /output lines|Cargo build jobs/i);
@@ -341,6 +341,24 @@ test("cleaning up by itself is asked first, and the other choices are saved at o
   assert.deepEqual(saved().at(-1), { kind: "update_machine_settings", worktree_cleanup: "propose" });
 });
 
+test("the tokens a day to be told about are one number, and empty is off", () => {
+  const { surface, show, body, sent } = createSettings();
+  show(body);
+  const amount = machine(panel(body, "metrics"), "daily-tokens");
+  assert.ok(amount.disabled);
+  surface.applyMachineSettings(MACHINE);
+  assert.deepEqual([amount.disabled, amount.value, amount.getAttribute("placeholder")], [false, "", "Off"]);
+  enterNumber(amount, "500");
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", daily_tokens_millions: 500 });
+  surface.applyMachineSettings({ ...MACHINE, daily_tokens_millions: 500 });
+  assert.equal(amount.value, "500");
+  enterNumber(amount, "");
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", daily_tokens_millions: 0 });
+  const asked = sent.length;
+  enterNumber(amount, "-3");
+  assert.equal(sent.length, asked, "a number that is none is not sent");
+});
+
 test("how many tasks run at once is one number and one switch", async () => {
   const { surface, show, body, window, sent } = createSettings();
   show(body);
@@ -455,10 +473,10 @@ test("Developer Mode stands under Measurement and is read only while that tab is
   openTab(body, "metrics");
   assert.deepEqual(asked, ["status"]);
   const metrics = panel(body, "metrics");
-  assert.deepEqual(rowTitles(metrics).slice(2), ["Developer Mode", "Record for a while", "Record the next start"]);
+  assert.deepEqual(rowTitles(metrics).slice(3), ["Developer Mode", "Record for a while", "Record the next start"]);
   assert.match(metrics.textContent, /changes only what is recorded, not how gwt works/);
   openTab(body, "general");
-  assert.equal(rowTitles(metrics).length, 2);
+  assert.equal(rowTitles(metrics).length, 3);
 });
 
 test("components.css declares the settings tab and panel surfaces under :root[data-theme]", () => {

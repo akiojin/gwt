@@ -16,11 +16,11 @@ function tokensToday(consumption) {
   return AMOUNT.format(known.reduce((sum, { today }) => sum + (today.input || 0) + (today.output || 0) + (today.cached || 0), 0));
 }
 
-function nowView({ tokens, today, limit, running }) {
+function nowView({ tokens, daily, today, limit, running }) {
   const count = Number(running);
   return {
     today: [
-      ["tokens", tokens, "tokens"],
+      ["tokens", tokens, daily ? `of ${AMOUNT.format(daily * 1_000_000)} tokens` : "tokens"],
       ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? "task finished" : "tasks finished"],
       ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? "pull request landed" : "pull requests landed"],
     ].filter(([, value]) => value !== null).map(([kind, value, label]) => ({ kind, value, label })),
@@ -30,7 +30,7 @@ function nowView({ tokens, today, limit, running }) {
 }
 
 export function createProjectListNow({ send }) {
-  let known = { tokens: null, today: null, limit: null, running: null };
+  let known = { tokens: null, daily: null, today: null, limit: null, running: null };
   const store = createUiStateStore(nowView(known));
   let request = 0, shown = false, connected = false;
   const know = change => {
@@ -68,7 +68,8 @@ export function createProjectListNow({ send }) {
           know({ tokens: tokensToday(event.consumption) });
           break;
         case "machine_settings":
-          know({ limit: Number.isSafeInteger(event.worker_count) && event.worker_count > 0 ? event.worker_count : null });
+          know({ limit: Number.isSafeInteger(event.worker_count) && event.worker_count > 0 ? event.worker_count : null,
+            daily: Number.isSafeInteger(event.daily_tokens_millions) && event.daily_tokens_millions > 0 ? event.daily_tokens_millions : null });
           break;
       }
     },

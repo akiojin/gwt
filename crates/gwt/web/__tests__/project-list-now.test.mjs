@@ -48,6 +48,8 @@ test("a number nobody knows is left out, and one that is partly known is a minim
   now.receive({ kind: "provider_usage", consumption: [
     { provider: "claude_code", today: { input: 1_000_000, output: 200_000, cached: 40_000 } }, { provider: "codex", today: { input: 0, output: 1_000, cached: 0 } }] });
   assert.deepEqual(said(), ["1.2M tokens", "1 task finished", "1+ pull requests landed"]);
+  now.receive({ kind: "machine_settings", daily_tokens_millions: 500 });
+  assert.equal(said()[0], "1.2M of 500M tokens", "the amount the person set stands beside it");
 });
 
 test("the tasks at once need both the limit and the list, and never count below no place", () => {

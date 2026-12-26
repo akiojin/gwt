@@ -15001,6 +15001,24 @@ function SettingsBoard({ active, stores, actions, mounts }) {
     ] })
   ] });
 }
+function DailyTokens({ store, save }) {
+  const { loaded, draft, dailyTokens } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Tell me when a day's tokens pass", help: "In millions, for everything this computer runs. gwt tells you once that day, and work goes on. Empty is off.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsControls.SettingsNumber,
+    {
+      "data-machine-setting": "daily-tokens",
+      "aria-label": "Million tokens a day",
+      min: "1",
+      max: "1000000",
+      placeholder: "Off",
+      disabled: !loaded,
+      value: (draft.daily_tokens_millions ?? dailyTokens) || null,
+      onCommit: (text) => {
+        if (/^\d*$/.test(text.trim())) save({ daily_tokens_millions: Number(text) });
+      }
+    }
+  ) });
+}
 function SettingsMeasurement({ active, stores, actions, mounts }) {
   const { loaded, draft, measurementEnabled, measurementRetentionDays: days } = (0, import_useStoreSelector.useStoreSelector)(stores.machine, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -15040,7 +15058,8 @@ function SettingsMeasurement({ active, stores, actions, mounts }) {
             }
           )
         }
-      )
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DailyTokens, { store: stores.machine, save: actions.saveMachine })
     ] }),
     mounts.developerMode ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { className: "settings-card", mount: mounts.developerMode, active }) : null
   ] });

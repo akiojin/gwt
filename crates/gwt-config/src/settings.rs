@@ -403,6 +403,10 @@ pub struct Settings {
     /// Where this computer puts new projects. None follows the project used
     /// last. A project that is already here never moves.
     pub projects_folder: Option<PathBuf>,
+    /// Tell the person once a day when this computer used this many million
+    /// tokens. `None` tells nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_tokens_millions: Option<u32>,
     /// Branches that cannot be deleted.
     pub protected_branches: Vec<String>,
     /// Default base branch for new worktrees.
@@ -467,6 +471,7 @@ impl Default for Settings {
             auto_apply_updates: None,
             update_channel: None,
             projects_folder: None,
+            daily_tokens_millions: None,
             protected_branches: vec![
                 "main".to_string(),
                 "master".to_string(),
