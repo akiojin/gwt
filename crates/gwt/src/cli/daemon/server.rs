@@ -8726,6 +8726,7 @@ fn spawn_scheduler_scan_with_deadline(
     Result<crate::SchedulerState, crate::scheduler_worker::SchedulerScanFailure>,
 > {
     spawn_blocking_with_caller_env(move || {
+        let mut monitor = monitor;
         // Automatic scans and their retries share the bounded Monitor cache.
         let _read_max_age = read_max_age.map(gwt_git::gh_rest::ScopedMonitorReadMaxAge::enter);
         #[cfg(any(test, feature = "test-gh-guard"))]
@@ -8760,6 +8761,10 @@ fn spawn_scheduler_scan_with_deadline(
                 native_owner.as_ref(),
                 false,
             );
+        }
+        // Unit tests must not reach GitHub.
+        if !cfg!(test) {
+            crate::scheduler::queue_places::maintain(&scope.project_root, &mut monitor);
         }
         scan_scheduler_with_runtime_reconciliation(
             scope,

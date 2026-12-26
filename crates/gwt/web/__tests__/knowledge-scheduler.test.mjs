@@ -1166,9 +1166,9 @@ test("A failed task offers a requeue that returns it to the queue without launch
     refresh_enabled: true,
   });
 
-  for (const number of [3628, 3629]) {
+  for (const number of [3628, 3629, 3632]) {
     const requeue = openTask(page, number).querySelector('[data-action="requeue-issue"]');
-    assert.ok(requeue, `a failed launch of #${number} must offer the recovery`);
+    assert.ok(requeue, `#${number}, which waits outside the queue, must offer the recovery`);
     assert.equal(requeue.getAttribute("aria-label"), `Return to the queue Issue #${number}`,
       "the control must say it requeues rather than launches");
     requeue.click();
@@ -1177,7 +1177,7 @@ test("A failed task offers a requeue that returns it to the queue without launch
 
   // The recovery releases a failure hold. Offering it where no hold exists
   // would promise a state change that cannot happen.
-  for (const number of [3630, 3631, 3632]) {
+  for (const number of [3630, 3631]) {
     assert.equal(openTask(page, number).querySelector('[data-action="requeue-issue"]'), null,
       `#${number} holds no failure and must not offer the recovery`);
   }
@@ -1269,6 +1269,10 @@ test("Issue #4499 queue receipts show accepted changes and exact server refusal 
     error:"Queue change rejected: queue is unavailable" });
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*Queue change rejected: queue is unavailable/);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'));
+  surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[], error:null,
+    held:[{issue_number:1,machine:"studio",until:"2026-12-26T15:00:00Z"},{issue_number:2,machine:"laptop",until:"2026-12-26T10:00:00Z",working:true}] });
+  assert.equal(body.querySelector(".issue-queue-feedback").textContent,
+    "Issue #1 was not added: it is in the queue of studio. Issue #2 was not added: laptop is working on it.");
   surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1], error:null });
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*added to.*queue/i);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'), "the receipt does not invent membership");

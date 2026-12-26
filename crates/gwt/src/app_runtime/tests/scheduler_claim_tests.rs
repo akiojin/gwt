@@ -1248,6 +1248,7 @@ fn app_runtime_scheduler_queue_push_does_not_use_the_gui_hot_path_budget() {
             "client-1".to_string(),
             FrontendEvent::SchedulerQueuePush {
                 issue_numbers: vec![43],
+                force: false,
             },
         )
         .is_empty());
@@ -1299,6 +1300,7 @@ fn app_runtime_scheduler_queue_push_unknown_outcome_is_not_sent_again() {
             "client-1".to_string(),
             FrontendEvent::SchedulerQueuePush {
                 issue_numbers: vec![43],
+                force: false,
             },
         )
         .is_empty());
@@ -1386,6 +1388,7 @@ fn app_runtime_scheduler_queue_push_adds_only_to_the_local_terminal_queue() {
         "client-1".to_string(),
         FrontendEvent::SchedulerQueuePush {
             issue_numbers: vec![43],
+            force: false,
         },
     );
 
@@ -1585,7 +1588,7 @@ fn app_runtime_scheduler_queue_result_reports_daemon_and_local_commit_outcomes()
             .iter()
             .all(|event| event.target == DispatchTarget::Client("client-1".into())));
         assert!(events.iter().any(|event| matches!(&event.event,
-            BackendEvent::SchedulerQueueResult { operation, issue_numbers, error }
+            BackendEvent::SchedulerQueueResult { operation, issue_numbers, error, .. }
                 if operation == "move" && issue_numbers == &[42] && error.as_deref() == expected_error)));
         assert!(events.iter().all(|event| !matches!(
             event.event,
@@ -1599,6 +1602,7 @@ fn app_runtime_scheduler_queue_result_reports_daemon_and_local_commit_outcomes()
         &mut runtime,
         FrontendEvent::SchedulerQueuePush {
             issue_numbers: vec![42],
+            force: false,
         },
     );
     let events = runtime.scheduler_lane_control_prepared_events(*prepared);

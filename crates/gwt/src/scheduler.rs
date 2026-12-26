@@ -91,6 +91,7 @@ mod retention;
 use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
 mod delivery_limits;
+pub mod queue_places;
 mod start_wait;
 mod tiers;
 pub use bundle::{
@@ -3575,7 +3576,7 @@ pub struct SchedulerIssue {
 }
 
 impl SchedulerIssue {
-    fn is_spec(&self) -> bool {
+    pub(crate) fn is_spec(&self) -> bool {
         // A failed targeted read may omit the body. Retain the existing
         // readiness evidence until a refreshed body can classify the owner.
         match self.body.as_deref() {
@@ -4685,12 +4686,15 @@ pub struct SchedulerStatusView {
     pub terminal_queue: Vec<SchedulerTerminalQueueEntry>,
     #[serde(default)]
     pub unqueued_open_count: usize,
+    /// FR-166: the Issues other machines have in their queues.
     #[serde(default)]
     pub other_terminal_queue_count: usize,
     /// How long a merge may take and how often gwt corrects a pull request.
     /// Missing on older publishers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_limits: Option<DeliveryLimitsView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_elsewhere: Vec<queue_places::QueuedElsewhere>,
     pub active_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain: Option<ProjectDrain>,
@@ -6112,6 +6116,9 @@ pub struct SchedulerState {
     /// Machine observations are refreshed separately and never stored in prefs.
     #[serde(skip)]
     agent_capacity: AgentCapacity,
+    /// Issues other machines have, as the last scan knew it.
+    #[serde(skip)]
+    queued_elsewhere: Vec<queue_places::QueuedElsewhere>,
     /// Live worktree Sessions (including uncertain inventory); never persisted.
     #[serde(skip)]
     process_held_issues: BTreeSet<u64>,
@@ -9829,6 +9836,7 @@ impl SchedulerState {
             max_active_agents_mode: SchedulerMaxActiveMode::Manual,
             max_active_last_change: None,
             agent_capacity: AgentCapacity::default(),
+            queued_elsewhere: Vec::new(),
             gui_connected: false,
             gui_window_open: false,
             inbox: Vec::new(),
@@ -17584,8 +17592,10 @@ impl SchedulerState {
             .terminal_queues
             .iter()
             .filter(|(terminal, _)| *terminal != &host)
-            .map(|(_, queue)| queue.entries.len())
-            .sum();
+            .flat_map(|(_, queue)| queue.entries.iter().map(|entry| entry.number))
+            .chain(self.queued_elsewhere.iter().map(|held| held.issue_number))
+            .collect::<BTreeSet<_>>()
+            .len();
         SchedulerStatusView {
             verification_capacity: None,
             agent_roster_capacity: self
@@ -17629,6 +17639,7 @@ impl SchedulerState {
             unqueued_open_count,
             other_terminal_queue_count,
             delivery_limits: Some(self.delivery_limits()),
+            queued_elsewhere: self.queued_elsewhere.clone(),
             active_count: self.active_count(),
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
@@ -19335,7 +19346,7 @@ impl SchedulerState {
                 ),
                 Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
                     MonitorInboxState::AwaitingVerification,
-                    "Implementation delivered; only release or other-host verification remains. Update acceptance after verification or explicitly return to queue.",
+                    "Implementation delivered; only checks after the merge remain: on a release, on another host, or by the owner. Update acceptance after verification or explicitly return to queue.",
                     Some(unmet),
                 ),
                 _ => continue,

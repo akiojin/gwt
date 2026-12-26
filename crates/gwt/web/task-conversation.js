@@ -1,6 +1,7 @@
 import { conversationHistory } from "./home-conversation.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { createComposerFiles, withoutFiles } from "./composer-files.js";
 
 // The screen of one task: its conversation first, the raw terminal beside it.
 // The host names the task and its agents with `show`, passes every message
@@ -14,17 +15,27 @@ import { createUiStateStore } from "./ui-state-store.js";
 // A task, as the host gives it:
 //   { key, number, title,
 //     sessions: [{ id, name, tool, windowId, running, state, stateLabel, reason, facts, launch }],
+//     earlier: the same for those who worked on it before, the last one first,
+//     theme: { number, title } | null,
+//     stop: { state, line, detail, busy, error } | null,
+//     finished: whether its issue is closed or its change is in,
+//     answered: { id, question, answer, busy, error } | null, the last answer
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
-//     question: { id, text, options, recommended, status, error } | null,
+//     question: a card of `needs-you.js` with `busy` | null,
+//     checks: what the merged change waits for, from `task-answers.js` | null,
 //     notes: [{ id, kind, title, text, at, author, replies }] }
 
 const EMPTY_SESSION = Object.freeze({
   stale: true, loaded: false, loading: false, loadingOlder: false, error: "", record: null, conversation: null, history: [],
-  historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", sending: null, sendError: "",
+  historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", files: [], staged: null, sending: null, sendError: "",
 });
-const EMPTY = Object.freeze({ task: null, selected: null, tab: null, sessions: {}, retrying: false, retryError: "" });
+// What is written in a finished task becomes a new task that follows it.
+const NO_FOLLOW_UP = Object.freeze({ draft: "", asked: null, error: "", made: null });
+// `reached` counts the earlier agents whose conversation was asked for.
+const EMPTY = Object.freeze({ task: null, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "", followUp: NO_FOLLOW_UP });
 
 const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
+const FOLLOW_UP_LOST = "The connection to gwt was lost. Your text is kept; sending it again does not make a second task.";
 const NOT_READ = "Not connected to gwt. The conversation is read again when the connection is back.";
 
 const timeOf = value => { const at = Date.parse(value ?? ""); return Number.isNaN(at) ? null : at; };
@@ -91,9 +102,26 @@ function withWorkReply(session, workId, event) {
 
 function withSent(session, ok, message) {
   if (!session.sending) return session;
-  return ok ? { ...session, sending: null, sendError: "", draft: session.draft === session.sending.text ? "" : session.draft,
+  return ok ? { ...session, sending: null, sendError: "", draft: session.draft === session.sending.draft ? "" : session.draft, files: [], staged: null,
     sent: [...session.sent, session.sending], stale: true }
     : { ...session, sending: null, sendError: message || "The text did not reach the agent. It is kept here." };
+}
+
+function withFollowUp(current, event) {
+  const { followUp } = current;
+  if (!event.created) return { ...current, followUp: { ...followUp, asked: null, error: event.message || "No new task was made." } };
+  return { ...current, followUp: { ...NO_FOLLOW_UP, made: { number: event.created, title: event.title || "", warning: event.message || "" } } };
+}
+
+// Where the files of this very message were put, for sending it once more.
+const stagedFor = ({ staged, files }) => staged && staged.ids.length === files.length && files.every(({ id }, index) => staged.ids[index] === id) ? staged.prompt : null;
+
+// A message as the person wrote it, once per message: the same one keeps its
+// object, so its line is not drawn again.
+const written = new WeakMap();
+function writtenOf(message) {
+  if (!written.has(message)) written.set(message, withoutFiles(message.text));
+  return written.get(message);
 }
 
 function withSession(current, id, session) {
@@ -130,21 +158,36 @@ function sessionFeed(session, identity) {
   addWork(null);
   for (const message of session.history) {
     const kind = message.author === "gwt" ? "brief" : message.role === "user" ? "person" : "agent";
-    add({ kind, key: `${identity.id}:${message.id}`, message }, message.timestamp);
+    add({ kind, key: `${identity.id}:${message.id}`, message, ...(kind === "person" ? { attached: writtenOf(message) } : {}) }, message.timestamp);
     addWork(message.id);
   }
   return items;
 }
 
-function feedOf(task, sessions) {
-  const several = task.sessions.length > 1;
-  let items = task.sessions.flatMap(identity => {
+const withPlaces = (draft, prompt) => [draft.replace(/\s+$/, ""), prompt].filter(Boolean).join("\n\n");
+
+function withFilesReply(session, event) {
+  const { sending } = session;
+  if (!sending) return session;
+  if (event.prompt) return { ...session, staged: { ids: session.files.map(file => file.id), prompt: event.prompt },
+    sending: { ...sending, placed: true, text: withPlaces(sending.draft, event.prompt) } };
+  // What was added is used up by the try, so each has to be added again.
+  return { ...withSent(session, false, event.error || "The files could not be added. Nothing was sent."),
+    files: session.files.map(file => ({ ...file, state: "failed", error: "Not sent.", uploaded: null })) };
+}
+
+// Whose conversations stand on the screen.
+const shownSessions = ({ task, reached }) => task ? [...task.sessions, ...(task.earlier || []).slice(0, reached)] : [];
+
+function feedOf(task, shown, sessions) {
+  const several = shown.length > 1;
+  let items = shown.flatMap(identity => {
     const session = sessions[identity.id];
     return session?.loaded && !unsupported(session) ? sessionFeed(session, identity) : [];
   });
   // Two agents page on their own. Nothing older than the shortest loaded
   // record is shown, or the other agent would seem to have been silent.
-  const from = Math.max(0, ...task.sessions.map(({ id }) => sessions[id]?.hasOlder ? timeOf(sessions[id].history[0]?.timestamp) ?? 0 : 0));
+  const from = Math.max(0, ...shown.map(({ id }) => sessions[id]?.hasOlder ? timeOf(sessions[id].history[0]?.timestamp) ?? 0 : 0));
   if (several && from) items = items.filter(item => item.order >= from);
   for (const note of task.notes || []) {
     const order = timeOf(note.at) ?? 0;
@@ -159,14 +202,14 @@ function taskConversationView(state) {
   if (!task) return null;
   const selected = task.sessions.find(session => session.id === state.selected) ?? task.sessions[0] ?? null;
   const own = selected && (state.sessions[selected.id] ?? EMPTY_SESSION);
-  const several = task.sessions.length > 1;
+  const shown = shownSessions(state), several = shown.length > 1;
   const readable = !task.sessions.length || task.sessions.some(({ id }) => !unsupported(state.sessions[id]));
   // The conversation opens first, unless there is none to read.
   const tab = !selected ? "conversation" : !readable ? "terminal" : state.tab ?? "conversation";
-  const names = new Map(task.sessions.map(session => [session.id, session]));
+  const names = new Map(shown.map(session => [session.id, session]));
   const items = [];
   let previous = null;
-  for (const item of feedOf(task, state.sessions)) {
+  for (const item of feedOf(task, shown, state.sessions)) {
     const agent = item.sessionId ? names.get(item.sessionId) : null;
     const speaker = `${item.kind}:${item.sessionId ?? ""}`;
     const session = item.sessionId ? state.sessions[item.sessionId] : null;
@@ -177,37 +220,43 @@ function taskConversationView(state) {
     previous = speaker;
   }
   for (const { id } of task.sessions) for (const text of state.sessions[id]?.sent || []) {
-    items.push({ kind: "sent", key: `sent:${text.id}`, sessionId: id, agent: names.get(id), text: text.text });
+    items.push({ kind: "sent", key: `sent:${text.id}`, sessionId: id, agent: names.get(id), text: text.text, attached: writtenOf(text) });
   }
-  const reads = task.sessions.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
+  const reads = shown.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
+  const unread = read => !read.loaded && !read.error;
   const continuation = own?.record?.continuation;
   const running = Boolean(own?.record ? own.record.running : selected?.running);
+  // An agent still at work takes the text itself.
+  const followUp = task.finished && !running && !task.sessions.some(session => session.running) ? state.followUp : null;
   const refused = !running && own?.loaded && continuation && !continuation.available;
   return {
     key: task.key, number: task.number ?? null, title: task.title, tab, several,
     tabs: readable && selected ? ["conversation", "terminal"] : [],
     sessions: task.sessions, selected,
     unreadable: Boolean(selected && unsupported(own)),
-    items,
-    loading: reads.some(read => !read.loaded && !read.error) && task.sessions.length > 0,
+    items, notes: task.notes || [],
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean))],
-    hasOlder: reads.some(read => read.hasOlder), loadingOlder: reads.some(read => read.loadingOlder),
+    hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
+    loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
-    question: task.question ?? null,
+    waits: task.waits ?? [], question: task.question ?? null, checks: task.checks ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
-    composer: !selected ? null : {
+    followUp: followUp && { draft: followUp.draft, busy: followUp.asked !== null, error: followUp.error, made: followUp.made },
+    composer: !selected || followUp ? null : {
       sessionId: selected.id, name: selected.name, draft: own.draft, sending: own.sending !== null, error: own.sendError,
       blocked: refused ? continuation.unavailable : own.loaded || selected.running ? null : own.error ? "unread" : "loading",
       // Without its earlier conversation the agent starts from the record.
       fresh: !running && Boolean(continuation?.available) && !continuation.keeps_conversation,
-      resumes: !running,
+      resumes: !running, files: own.files,
+      ready: !refused && (own.loaded || selected.running) && own.sending === null && Boolean(own.draft.trim() || own.files.length) && own.files.every(file => file.state === "ready"),
     },
   };
 }
 
-export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onPutBack = () => {}, onAnswer = () => {}, onTakeBack = () => {}, onFollowUp = () => {}, upload = async () => { throw new Error("no upload"); }, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
   const state = createUiStateStore(EMPTY, { scheduleFrame });
   const store = createUiStateStore(null, { scheduleFrame });
   // Requests this screen is still waiting for. A reply nobody waits for, such
@@ -224,6 +273,22 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     return true;
   };
 
+  const files = createComposerFiles({ upload, read: id => sessionOf(id).files,
+    // Files that arrive after their task left the screen have no place.
+    write(id, update) { if (state.read().sessions[id]) change(id, session => ({ ...session, files: update(session.files) })); } });
+
+  // The words go into the terminal of a running agent, and start an ended one.
+  function deliver(sessionId) {
+    const { sending, record } = sessionOf(sessionId), identity = state.read().task.sessions.find(({ id }) => id === sessionId);
+    let asked;
+    if (record ? record.running : identity?.running) asked = ask({ kind: "pane_send_input", session_id: sessionId, text: `${sending.text}\r` }, { kind: "pane_send_result", sessionId });
+    else {
+      asked = send({ kind: "continue_session", operation_id: sending.id, session_id: sessionId, text: sending.text }) !== "unavailable";
+      if (asked) waiting.set(sending.id, { kind: "session_continue_result", sessionId });
+    }
+    if (!asked) change(sessionId, session => withSent(session, false, LOST));
+  }
+
   function readHistory(sessionId, output) {
     const asked = ask({ kind: "load_session_history", session_id: sessionId, ...(output ? { include_output: true } : {}) }, { kind: "session_history", sessionId, output });
     change(sessionId, session => ({ ...session, stale: false, loading: asked, error: asked || session.loaded ? session.error : NOT_READ,
@@ -238,9 +303,15 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
   }
   // What the state still lacks is asked for here, one read at a time each. A
   // change that arrives during a read is read once more after it.
-  function followUp({ task, tab, selected, sessions }) {
-    for (const identity of task?.sessions || []) {
+  function followUp({ task, reached, tab, selected, sessions }) {
+    for (const identity of shownSessions({ task, reached })) {
       const session = sessions[identity.id] ?? EMPTY_SESSION;
+      // Its files have their places, so the message goes now, once.
+      if (session.sending?.placed) {
+        change(identity.id, own => ({ ...own, sending: { ...own.sending, placed: false } }));
+        deliver(identity.id);
+        return;
+      }
       // The last output is large, so it is read when its terminal is looked at.
       const looked = (tab === "terminal" || unsupported(session)) && selected === identity.id;
       const output = looked && !session.output && !(session.record?.running ?? identity.running);
@@ -259,7 +330,9 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       }) };
     });
   }
-  const unsubscribe = [state.subscribe(current => current, present), state.subscribe(current => current, followUp)];
+  const unsubscribe = [state.subscribe(current => current, present), state.subscribe(current => current, followUp),
+    state.subscribe(current => current.followUp.made?.number ?? null, number => { if (number) onFollowUp(number); }),
+    state.subscribe(current => current.sessions, sessions => files.sweep(Object.values(sessions).flatMap(session => session.files)))];
 
   function show(task) {
     const previous = state.read().task;
@@ -268,16 +341,18 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     state.update(current => {
       if (!task) return EMPTY;
       const base = same ? current : EMPTY;
-      const shown = new Map((base.task?.sessions || []).map(session => [session.id, session]));
-      const sessions = Object.fromEntries(task.sessions.map(session => {
+      const shown = new Map(shownSessions(base).map(session => [session.id, session]));
+      // Who left keeps the place in the conversation when another agent starts.
+      const reached = Math.max(0, ...(task.earlier || []).map(({ id }, index) => shown.has(id) ? index + 1 : 0));
+      const sessions = Object.fromEntries(shownSessions({ task, reached }).map(session => {
         const own = base.sessions[session.id] ?? EMPTY_SESSION, before = shown.get(session.id);
         return [session.id, before && (before.running !== session.running || before.state !== session.state) ? { ...own, stale: true } : own];
       }));
       // A retry is over when the reason to retry changed.
       const retried = JSON.stringify(base.task?.failure ?? null) !== JSON.stringify(task.failure ?? null);
-      return { ...base, sessions, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
+      return { ...base, sessions, reached, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
         notes: (task.notes || []).map((note, index) => kept(base.task?.notes[index], note)) },
-        selected: shown.has(base.selected) && sessions[base.selected] ? base.selected : task.sessions[0]?.id ?? null,
+        selected: task.sessions.some(({ id }) => id === base.selected) ? base.selected : task.sessions[0]?.id ?? null,
         retrying: base.retrying && !retried, retryError: retried ? "" : base.retryError };
     });
   }
@@ -299,27 +374,52 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     select(id, tab) { look(tab ? { selected: id, tab } : { selected: id }); },
     showTerminal(sessionId) { look({ selected: sessionId, tab: "terminal" }); },
     edit(text) { const id = store.read()?.composer?.sessionId; if (id) change(id, session => ({ ...session, draft: text, sendError: "" })); },
+    addFiles(chosen) {
+      const id = store.read()?.composer?.sessionId;
+      if (!id || sessionOf(id).sending || !chosen.length) return;
+      const refused = files.choose(id, chosen);
+      change(id, session => ({ ...session, sendError: refused }));
+    },
+    retryFile(fileId) { const id = store.read()?.composer?.sessionId; if (id) files.retry(id, fileId); },
+    removeFile(fileId) {
+      const id = store.read()?.composer?.sessionId;
+      if (!id) return;
+      files.drop(id, fileId);
+      change(id, session => ({ ...session, sendError: "" }));
+    },
     submit() {
       const { composer } = store.read() ?? {};
-      if (!composer || composer.blocked || composer.sending || !composer.draft.trim()) return;
-      const { sessionId, draft: text, resumes } = composer, id = makeId();
-      change(sessionId, session => ({ ...session, sending: { id, text }, sendError: "" }));
-      let asked;
-      if (resumes) {
-        asked = send({ kind: "continue_session", operation_id: id, session_id: sessionId, text }) !== "unavailable";
-        if (asked) waiting.set(id, { kind: "session_continue_result", sessionId });
-      } else asked = ask({ kind: "pane_send_input", session_id: sessionId, text: `${text}\r` }, { kind: "pane_send_result", sessionId });
+      if (!composer?.ready) return;
+      const { sessionId, draft } = composer, session = sessionOf(sessionId), prompt = stagedFor(session);
+      const placed = !session.files.length || prompt !== null;
+      change(sessionId, session => ({ ...session, sendError: "", sending: { id: makeId(), draft, text: prompt === null ? draft : withPlaces(draft, prompt) } }));
+      if (placed) { deliver(sessionId); return; }
+      // The files go first: the message names the place each of them has.
+      const asked = ask({ kind: "stage_session_files", session_id: sessionId, files: session.files.map(({ uploaded }) => ({ ...uploaded, source: "uploaded" })) },
+        { kind: "session_files", sessionId });
       if (!asked) change(sessionId, session => withSent(session, false, LOST));
     },
+    editFollowUp(draft) { state.update(current => ({ ...current, followUp: { ...current.followUp, draft, error: "" } })); },
+    addFollowUp() {
+      const { task, followUp } = state.read(), text = followUp.draft.trim();
+      if (!text || followUp.asked !== null || !store.read()?.followUp) return;
+      const asked = ask({ kind: "add_follow_up_task", issue_number: task.number, text }, { kind: "follow_up_task_result" });
+      state.update(current => ({ ...current, followUp: { ...followUp, asked: asked ? sequence : null, error: asked ? "" : LOST } }));
+    },
     loadOlder() {
-      const { task, sessions } = state.read();
+      const { task, reached, sessions } = state.read(), shown = shownSessions({ task, reached });
       let any = false;
-      for (const { id } of task?.sessions || []) {
+      for (const { id } of shown) {
         const session = sessions[id];
         if (!session?.hasOlder || session.loadingOlder || !session.history.length) continue;
         const asked = ask({ kind: "load_session_history", session_id: id, before: session.history[0].id }, { kind: "session_history", sessionId: id, older: true });
         if (asked) change(id, current => ({ ...current, loadingOlder: true }));
         any ||= asked;
+      }
+      // Nothing older is left of these, so the one who worked before follows.
+      if (!shown.some(({ id }) => sessions[id]?.hasOlder) && reached < (task?.earlier?.length ?? 0)) {
+        state.update(current => ({ ...current, reached: reached + 1 }));
+        any = true;
       }
       return any;
     },
@@ -333,18 +433,34 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       const details = sessionOf(sessionId).opened[workId];
       if (details?.steps.length && !details.loading) readWork(sessionId, workId, true);
     },
-    stop(sessionId, hold) {
-      const { task } = state.read(), session = task?.sessions.find(({ id }) => id === sessionId);
-      if (session?.windowId) onStop(session.windowId, { holdIssue: hold ? task.number : null });
+    // A task is stopped as a whole; an agent without an issue, by its window.
+    stop(options) {
+      const { task, selected } = state.read(), session = task?.sessions.find(({ id }) => id === selected);
+      if (task?.number || session?.windowId) onStop(task, session, options);
     },
+    putBack() { const { task } = state.read(); if (task?.stop?.state === "stopped") onPutBack(task); },
+    takeBack() { const { task } = state.read(); if (task?.answered) onTakeBack(task.answered); },
     retry() {
       const { task, retrying } = state.read();
       if (!task?.failure || retrying) return;
       const sent = onRetry(task) !== "unavailable";
       state.update(current => ({ ...current, retrying: sent, retryError: sent ? "" : "Not connected to gwt. Try again when the connection is back." }));
     },
-    answer(index) { const { task } = state.read(); if (task?.question) onAnswer(task.question, index); },
+    // An option goes with its number, as the queue keeps it.
+    answer(_id, index) { const { question } = state.read().task ?? {}; if (question) onAnswer(question, `${index + 1}. ${question.options[index].value}`); },
+    answerText(_id, text) { const { question } = state.read().task ?? {}; if (question && text.trim()) onAnswer(question, text.trim()); },
+    defer() { const { question } = state.read().task ?? {}; if (question) onAnswer(question, null); },
   };
+
+  // A reply that was under way when the connection went never comes.
+  function lost() {
+    waiting.clear();
+    state.update(current => ({ ...current, followUp: current.followUp.asked === null ? current.followUp : { ...current.followUp, asked: null, error: FOLLOW_UP_LOST },
+      sessions: Object.fromEntries(Object.entries(current.sessions).map(([id, session]) => [id, {
+      ...withSent(session, false, "The connection was lost while this was sent. Look whether it arrived before you send it again."), loading: false, loadingOlder: false,
+      opened: Object.fromEntries(Object.entries(session.opened).map(([work, details]) => [work, { ...details, loading: false, stale: details.stale || details.loading }])),
+    }])) }));
+  }
 
   // A receive only commits state; what follows from it is asked for above.
   function receive(event) {
@@ -355,17 +471,22 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     // How this one ended comes with the work's own outcome.
     if (event.outcome === "continuing") return true;
     waiting.delete(id);
+    if (event.kind === "follow_up_task_result") {
+      state.update(current => withFollowUp(current, event));
+      return true;
+    }
     state.update(current => {
       const session = current.sessions[expected.sessionId];
       if (!session) return current;
       return withSession(current, expected.sessionId,
         event.kind === "session_history" ? withHistoryReply(session, event, expected)
           : event.kind === "session_work" ? withWorkReply(session, expected.workId, event)
+          : event.kind === "session_files" ? withFilesReply(session, event)
             : withSent(session, event.kind === "pane_send_result" ? Boolean(event.ok)
               : ["started", "continued_conversation", "started_with_handoff"].includes(event.outcome), event.error ?? event.message));
     });
     return true;
   }
 
-  return { store, actions, show, receive, refresh, dispose() { for (const stop of unsubscribe) stop(); waiting.clear(); state.dispose(); store.dispose(); } };
+  return { store, actions, show, receive, refresh, lost, dispose() { for (const stop of unsubscribe) stop(); waiting.clear(); state.dispose(); store.dispose(); } };
 }

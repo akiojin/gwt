@@ -1,11 +1,15 @@
 //! What agents and the Project Manager put on record about one task, for the
 //! conversation of that task, with the question it waits with (SPEC
-//! task-conversation-screen FR-005, FR-016).
+//! task-conversation-screen FR-005, FR-016), and what the user answers there
+//! (FR-029).
 
 use std::collections::{HashMap, HashSet};
 
 use gwt_core::{
-    coordination::{BoardDiscussionAct, BoardEntry},
+    coordination::{
+        AuthorKind, BoardDiscussionAct, BoardDiscussionStore, BoardEntry, BoardEntryDraft,
+        BoardEntryKind, BoardMention, BoardMentionTargetKind,
+    },
     timestamp::UtcTimestamp,
 };
 
@@ -21,7 +25,7 @@ impl AppRuntime {
         request_id: u64,
         issue_number: u64,
     ) -> Vec<OutboundEvent> {
-        let reply = move |entries, question, error| {
+        let reply = move |entries, question, disagreements, error| {
             OutboundEvent::reply(
                 &client_id,
                 BackendEvent::TaskNotes {
@@ -29,6 +33,7 @@ impl AppRuntime {
                     issue_number,
                     entries,
                     question,
+                    disagreements,
                     error,
                 },
             )
@@ -55,36 +60,137 @@ impl AppRuntime {
                     None
                 }
             };
+            let disagreements = match gwt_core::coordination::load_discussion_store(&project_root) {
+                Ok(store) => open_disagreements(&store, &entries),
+                Err(failed) => {
+                    error.get_or_insert_with(|| failed.to_string());
+                    Vec::new()
+                }
+            };
             proxy.send(UserEvent::Dispatch(vec![worker_reply(
-                entries, question, error,
+                entries,
+                question,
+                disagreements,
+                error,
             )]));
         });
         match spawn {
             Ok(()) => Vec::new(),
-            Err(error) => vec![reply(Vec::new(), None, Some(error.to_string()))],
+            Err(error) => vec![reply(Vec::new(), None, Vec::new(), Some(error.to_string()))],
         }
     }
+
+    /// The answer joins the thread as the user's own words and names the agents
+    /// that wrote there, so the ones that rest are told (FR-029).
+    pub(super) fn reply_to_task_note_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        request_id: u64,
+        issue_number: u64,
+        note_id: String,
+        text: String,
+    ) -> Vec<OutboundEvent> {
+        let reply = move |error| {
+            OutboundEvent::reply(
+                &client_id,
+                BackendEvent::TaskNoteReply {
+                    request_id,
+                    issue_number,
+                    error,
+                },
+            )
+        };
+        let worker_reply = reply.clone();
+        let project_root = context.project_root.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let spawn = self.blocking_tasks.try_spawn(move || {
+            let error = post_task_reply(&project_root, issue_number, &note_id, text).err();
+            proxy.send(UserEvent::Dispatch(vec![worker_reply(error)]));
+        });
+        match spawn {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![reply(Some(error))],
+        }
+    }
+}
+
+fn post_task_reply(
+    project_root: &Path,
+    issue_number: u64,
+    note_id: &str,
+    text: String,
+) -> Result<(), String> {
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("Write something for the agents to read first.".into());
+    }
+    if text.len() > super::session_history::MAX_MESSAGE_BYTES {
+        return Err("This text is too long. Put it in a file and name the file.".into());
+    }
+    let entries = gwt::board_provider::load_entries_since(project_root, UtcTimestamp::MIN)
+        .map_err(|error| error.to_string())?;
+    let roots = thread_roots(&entries);
+    let noted = task_entries(&entries, issue_number);
+    let Some(note) = noted.iter().find(|entry| entry.id == note_id) else {
+        return Err("This message is not on record for this task any more.".into());
+    };
+    let thread = roots.get(note_id);
+    let mentions: Vec<_> = entries
+        .iter()
+        .filter(|entry| roots.get(entry.id.as_str()) == thread)
+        .filter_map(|entry| entry.origin_session_id.as_deref())
+        .map(|session| BoardMention::new(BoardMentionTargetKind::Session, session))
+        .collect();
+    let mentions = gwt_core::coordination::normalize_board_mentions(&mentions);
+    let mut draft = BoardEntryDraft::new(AuthorKind::User, "You", BoardEntryKind::Request, text);
+    draft.parent_id = Some(note.id.clone());
+    draft.related_owners = vec![format!("#{issue_number}")];
+    // Whoever reads the message reads its answer, and so does everyone named.
+    if let Some(first) = note.audience.first() {
+        draft.audience = note.audience.clone();
+        draft.audience.extend(
+            gwt::board_audience::post_audience_for_gui(project_root, &mentions, Some(first), false)
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default(),
+        );
+    }
+    draft.mentions = mentions;
+    let entry = draft.finalize().map_err(|error| error.to_string())?;
+    let snapshot =
+        gwt::board_provider::post_entry(project_root, entry).map_err(|error| error.to_string())?;
+    super::board::publish_board_change(project_root, snapshot.board.entries.len());
+    Ok(())
+}
+
+/// The first post of the thread each post is in.
+fn thread_roots(entries: &[BoardEntry]) -> HashMap<&str, &str> {
+    let known: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    let parents: HashMap<&str, &str> = entries
+        .iter()
+        .filter_map(|entry| Some((entry.id.as_str(), entry.parent_id.as_deref()?)))
+        .filter(|(_, parent)| known.contains(parent))
+        .collect();
+    known
+        .iter()
+        .map(|&id| {
+            let mut seen = HashSet::new();
+            let mut root = id;
+            while let Some(&parent) = parents.get(root) {
+                if !seen.insert(root) {
+                    break;
+                }
+                root = parent;
+            }
+            (id, root)
+        })
+        .collect()
 }
 
 /// The threads in which any post names the task, whole, with the posts that
 /// closed one of their questions from elsewhere.
 fn task_entries(entries: &[BoardEntry], issue_number: u64) -> Vec<BoardEntry> {
-    let parents: HashMap<&str, &str> = entries
-        .iter()
-        .filter_map(|entry| Some((entry.id.as_str(), entry.parent_id.as_deref()?)))
-        .collect();
-    let known: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-    let root_of = |entry: &BoardEntry| {
-        let mut seen = HashSet::new();
-        let mut id = known.get(entry.id.as_str()).copied().unwrap_or_default();
-        while let Some(parent) = parents.get(id).copied().filter(|id| known.contains(id)) {
-            if !seen.insert(id) {
-                break;
-            }
-            id = parent;
-        }
-        id
-    };
+    let roots = thread_roots(entries);
+    let root_of = |entry: &BoardEntry| roots[entry.id.as_str()];
     let names_task = |entry: &BoardEntry| {
         entry
             .related_owners
@@ -107,10 +213,24 @@ fn task_entries(entries: &[BoardEntry], issue_number: u64) -> Vec<BoardEntry> {
         .collect()
 }
 
+fn open_disagreements(
+    store: &BoardDiscussionStore,
+    entries: &[BoardEntry],
+) -> Vec<gwt::TaskDisagreement> {
+    store
+        .open_disagreements()
+        .filter(|item| entries.iter().any(|entry| entry.id == item.entry_id))
+        .map(|item| gwt::TaskDisagreement {
+            entry_id: item.entry_id.clone(),
+            stalled: item.is_stalled(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::coordination::{AuthorKind, BoardEntryKind, QuestionEnding};
+    use gwt_core::coordination::{AuthorKind, BoardEntryKind, DisagreementEnding, QuestionEnding};
 
     fn post(id: &str, owner: Option<&str>, parent: Option<&str>) -> BoardEntry {
         let mut entry = BoardEntry::new(
@@ -162,5 +282,48 @@ mod tests {
             ]
         );
         assert!(task_entries(&entries, 70).is_empty());
+    }
+
+    #[test]
+    fn a_task_names_its_disagreements_until_somebody_ends_them() {
+        let said = |id: &str, author: &str, parent: Option<&str>, act| {
+            let mut entry = post(id, Some("#7"), parent);
+            entry.author = author.into();
+            entry.discussion = act;
+            entry
+        };
+        let opening = |id| {
+            let act = BoardDiscussionAct::OpenDisagreement {
+                finding_ids: ["left".into(), "right".into()],
+            };
+            said(id, "a", None, Some(act))
+        };
+        let mut entries = vec![
+            opening("stuck"),
+            said("1", "b", Some("stuck"), None),
+            said("2", "a", Some("stuck"), None),
+            said("3", "b", Some("stuck"), None),
+            said("4", "a", Some("stuck"), None),
+            opening("fresh"),
+            opening("ended"),
+        ];
+        entries.push(said(
+            "end",
+            "b",
+            Some("ended"),
+            Some(BoardDiscussionAct::CloseDisagreement {
+                disagreement_id: "ended".into(),
+                ending: DisagreementEnding::Corrected,
+                evidence: vec!["the log".into()],
+            }),
+        ));
+        let store = BoardDiscussionStore::from_entries(&entries);
+        let mut found: Vec<_> = open_disagreements(&store, &entries)
+            .into_iter()
+            .map(|item| (item.entry_id, item.stalled))
+            .collect();
+        found.sort();
+        assert_eq!(found, [("fresh".into(), false), ("stuck".into(), true)]);
+        assert!(open_disagreements(&store, &[]).is_empty());
     }
 }

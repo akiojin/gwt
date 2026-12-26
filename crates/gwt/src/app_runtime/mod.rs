@@ -169,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
         | UserEvent::MobilePanel(..)
+        | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -1257,6 +1258,7 @@ mod home_conversation;
 mod home_sessions;
 mod launch_errors;
 mod loaders;
+mod merged_checks;
 mod migration;
 mod native_project_picker;
 pub(crate) mod overall_pm;
@@ -1272,6 +1274,8 @@ fn scheduler_has_launch_profile(project_root: &Path) -> bool {
         .ok()
         .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
 }
+mod pm_overview;
+mod project_memory;
 mod project_notifications;
 mod project_route;
 mod project_specs;
@@ -1875,6 +1879,8 @@ pub(crate) enum SchedulerLaneControl {
     DeliveryLimits(gwt::scheduler::DeliveryLimitsChange),
     QueuePush {
         issue_numbers: Vec<u64>,
+        /// Take them from the queue of another machine.
+        force: bool,
         now: String,
     },
     QueueRemove {
@@ -1897,6 +1903,34 @@ impl SchedulerLaneControl {
             Self::QueueRemove { .. } => "queue-remove",
             Self::QueueMove { .. } => "queue-move",
         }
+    }
+
+    /// The control without the Issues another machine has, and those Issues.
+    /// `None` when nothing is left to do. It can ask GitHub.
+    fn without_held_elsewhere(
+        &self,
+        project_root: &Path,
+    ) -> (
+        Option<Self>,
+        Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
+    ) {
+        let mut control = self.clone();
+        let Self::QueuePush {
+            issue_numbers,
+            force,
+            ..
+        } = &mut control
+        else {
+            return (Some(control), Vec::new());
+        };
+        let held =
+            gwt::scheduler::queue_places::held_before_push(project_root, issue_numbers, *force);
+        if held.is_empty() {
+            return (Some(control), held);
+        }
+        issue_numbers.retain(|number| held.iter().all(|other| other.issue_number != *number));
+        let left = !issue_numbers.is_empty();
+        (left.then_some(control), held)
     }
 
     /// The reply a queue operation owes its origin client.
@@ -1928,6 +1962,8 @@ pub(crate) struct SchedulerControlLane {
 pub(crate) struct PreparedSchedulerLaneControl {
     context: ProjectContext,
     ticket: Arc<()>,
+    /// Issues a push left out, because another machine has them.
+    held: Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
     pub(crate) result: Result<
         Option<Box<gwt::SchedulerState>>,
         gwt::runtime_daemon_events::SchedulerControlPublishError,
@@ -8439,17 +8475,21 @@ impl AppRuntime {
         let worker_ticket = ticket.clone();
         let fallback_timeout = self.scheduler_fallback_commit_timeout;
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Self::commit_scheduler_lane_control(
-                    &worker_context.project_root,
-                    &request.control,
-                    fallback_timeout,
-                )
+            let (held, result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let root = &worker_context.project_root;
+                let (control, held) = request.control.without_held_elsewhere(root);
+                let result = control.map_or(Ok(None), |control| {
+                    Self::commit_scheduler_lane_control(root, &control, fallback_timeout)
+                });
+                (held, result)
             }))
             .unwrap_or_else(|_| {
-                Err(
-                    gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
-                        "Issues control worker panicked".to_string(),
+                (
+                    Vec::new(),
+                    Err(
+                        gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
+                            "Issues control worker panicked".to_string(),
+                        ),
                     ),
                 )
             });
@@ -8457,6 +8497,7 @@ impl AppRuntime {
                 PreparedSchedulerLaneControl {
                     context: worker_context,
                     ticket: worker_ticket,
+                    held,
                     result,
                 },
             )));
@@ -8467,6 +8508,7 @@ impl AppRuntime {
                 .scheduler_lane_control_prepared_events(PreparedSchedulerLaneControl {
                 context,
                 ticket,
+                held: Vec::new(),
                 result: Err(
                     gwt::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                         error,
@@ -8572,13 +8614,13 @@ impl AppRuntime {
                     },
                 )
             }
-            Control::QueuePush { issue_numbers, now } => {
-                Self::commit_local_scheduler_control_with_timeout(
-                    project_root,
-                    fallback_timeout,
-                    |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
-                )
-            }
+            Control::QueuePush {
+                issue_numbers, now, ..
+            } => Self::commit_local_scheduler_control_with_timeout(
+                project_root,
+                fallback_timeout,
+                |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
+            ),
             Control::QueueRemove { issue_numbers, now } => {
                 Self::commit_local_scheduler_control_with_timeout(
                     project_root,
@@ -8608,6 +8650,7 @@ impl AppRuntime {
         let PreparedSchedulerLaneControl {
             context,
             ticket,
+            held,
             result,
         } = prepared;
         let Some(lane) = self.scheduler_control_lanes.get_mut(&context.project_key) else {
@@ -8643,13 +8686,16 @@ impl AppRuntime {
                     None,
                 ),
             };
-            if let Some((operation, issue_numbers)) = request.control.queue_result() {
+            if let Some((operation, mut issue_numbers)) = request.control.queue_result() {
+                issue_numbers
+                    .retain(|number| held.iter().all(|other| other.issue_number != *number));
                 events.push(OutboundEvent::reply(
                     request.client_id.clone(),
                     BackendEvent::SchedulerQueueResult {
                         operation: operation.to_string(),
                         issue_numbers,
                         error: queue_error,
+                        held,
                     },
                 ));
             }
@@ -12217,6 +12263,10 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadMergedChecks { .. }
+            | FrontendEvent::ReportMergedCheck { .. }
+            | FrontendEvent::StageSessionFiles { .. }
             | FrontendEvent::StopTask { .. }
             | FrontendEvent::AddFollowUpTask { .. }
             | FrontendEvent::ContinueSession { .. }
@@ -12868,6 +12918,13 @@ impl AppRuntime {
             FrontendEvent::LoadDecisionCounts { request_id } => {
                 self.decision_counts_events(client_id, request_id)
             }
+            FrontendEvent::LoadPmOverview { request_id } => {
+                self.pm_overview_events(client_id, request_id)
+            }
+            FrontendEvent::StandingInstructions {
+                request_id,
+                request,
+            } => self.standing_instructions_events(context, client_id, request_id, request),
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
@@ -13698,6 +13755,52 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReplyToTaskNote {
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            } => self.reply_to_task_note_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            ),
+            FrontendEvent::LoadMergedChecks {
+                request_id,
+                issue_number,
+            } => self.merged_checks_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReportMergedCheck {
+                request_id,
+                issue_number,
+                criterion_id,
+                text,
+                works,
+                note,
+            } => match self.merged_check_report(
+                context,
+                issue_number,
+                &criterion_id,
+                &text,
+                works,
+                &note,
+            ) {
+                Ok(words) => self.home_pm_send_events(
+                    client_id,
+                    context.project_key.as_str(),
+                    &words,
+                    request_id,
+                    Vec::new(),
+                ),
+                Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
+            },
+            FrontendEvent::StageSessionFiles {
+                request_id,
+                session_id,
+                files,
+            } => self.stage_session_files_events(context, client_id, request_id, session_id, files),
             FrontendEvent::AddFollowUpTask {
                 request_id,
                 issue_number,
@@ -13930,15 +14033,18 @@ impl AppRuntime {
                     },
                 )
             }
-            FrontendEvent::SchedulerQueuePush { issue_numbers } => self
-                .enqueue_scheduler_lane_control(
-                    context,
-                    client_id,
-                    SchedulerLaneControl::QueuePush {
-                        issue_numbers,
-                        now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    },
-                ),
+            FrontendEvent::SchedulerQueuePush {
+                issue_numbers,
+                force,
+            } => self.enqueue_scheduler_lane_control(
+                context,
+                client_id,
+                SchedulerLaneControl::QueuePush {
+                    issue_numbers,
+                    force,
+                    now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                },
+            ),
             FrontendEvent::SchedulerQueueRemove { issue_numbers } => self
                 .enqueue_scheduler_lane_control(
                     context,
@@ -14148,6 +14254,12 @@ impl AppRuntime {
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }
+            FrontendEvent::ProjectMemory {
+                request_id,
+                query,
+                limit,
+                change,
+            } => self.project_memory_events(client_id, context, request_id, query, limit, change),
             FrontendEvent::LoadLandedMetric { request_id } => {
                 self.landed_metric_events(context, request_id)
             }
