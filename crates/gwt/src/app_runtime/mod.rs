@@ -4452,7 +4452,7 @@ impl PreparedScheduledSchedulerScan {
             let root = &self.project_root;
             let gone = &self.gone_question_issues;
             self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
-                pm::pm_has_standing_durable_work(root)
+                pm::pm_standing_durable_work(root)
             });
         }
         self

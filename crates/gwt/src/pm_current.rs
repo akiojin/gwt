@@ -897,6 +897,7 @@ mod tests {
                 review_state: Some(gwt_git::pr_status::PrReviewState {
                     unresolved_threads: 2,
                     coderabbit_review_complete: true,
+                    held_as_draft: Some(false),
                 }),
             },
         );

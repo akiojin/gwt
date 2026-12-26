@@ -2707,6 +2707,9 @@ quota:
   every kept worktree with its reason; rerun with `dry_run:false` (optionally
   `branches:[...]`) to remove them with their local branches. The agent's own
   records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+- When uncommitted work went missing with a worktree, read JSON operation
+  `worktree.saved_work` (optionally `branch`): a forced clean-up sets such work
+  aside first, and each row has the command that brings it back as a new branch.
 - gwt removes the worktree of a completed task by itself only when the user has
   switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
   `scheduler.status` lists the results under `worktree_cleanup`. Never
@@ -2723,8 +2726,9 @@ quota:
   relaunch the owner or escalate. Neither is a no-change cycle.
 - Classes and default actions:
   - `READY_TO_PROMOTE`: mark the Draft Ready (see below)
-  - `MERGE-CANDIDATE`: mark Ready if draft, otherwise propose merge. When the
-    row names `pr.auto_merge.enable`, the independent review of its head passed
+  - `MERGE-CANDIDATE`: propose merge; a Draft stays a Draft until its
+    `ready_to_promote_blocker` is gone. When the row names
+    `pr.auto_merge.enable`, the independent review of its head passed
     and nothing else will merge it: call it with the row's `number` and its
     `head_sha` as `reviewed_head_sha`. The task cannot end before the merge
   - `AUTO-MERGE-STALLED`: mergeable, green and `CLEAN` with auto-merge
@@ -2786,9 +2790,14 @@ do not recheck them:
 - `mergeable` is `MERGEABLE` and the PR is not `BEHIND`,
 - no unresolved review thread, and CodeRabbit has reviewed the current
   head,
+- nobody turned it back into a Draft since it was last Ready,
 - the body records `Agent Visual Check: pass` or `n/a (no UI surface)`.
 
 Draft PRs are prohibited; do not create one or demote a Ready PR.
+Turning a PR back into a Draft is how a merge is held. Leave such a PR a
+Draft, and one whose body or comments, or whose owner in conversation, says to
+hold it, until a person marks it Ready or tells you to. After that, promote it
+only when the row is `READY_TO_PROMOTE` again.
 `User Verification Result: deferred (autonomous execution)` is not a refusal.
 The `deferred_user_verification` field is diagnostic, not an owner request.
 User Verification Result is optional unless the owner explicitly requests
@@ -2809,6 +2818,9 @@ Draft that did not qualify, so a row never leaves you guessing why:
 - `unresolved_review_threads`: the owner answers review threads, not you.
 - `review_threads_unknown`: the probe is
   bounded to a few PRs per read, so the rest resolve next cycle. Wait.
+- `held_as_draft`: the PR was turned back into a Draft to hold the merge.
+  Do not run `pr.ready`; report it once and wait for a person to release it.
+- `draft_hold_unknown`: the same bounded probe has not read this yet. Wait.
 - `agent_visual_check_unknown`: the body was not hydrated, or the agent
   recorded no verdict. Never promote on an unknown UI state.
 - `agent_visual_check_failed` is the owner's work, never yours: a UI
@@ -2874,8 +2886,8 @@ measure; never leave a column out and never guess one.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
   only when the base policy requires synchronization, `pr.ready` for
-  a Draft `MERGE-CANDIDATE`, and `pr.auto_merge.enable` for one whose
-  independent review passed. A row with no
+  `READY_TO_PROMOTE`, and `pr.auto_merge.enable` for a `MERGE-CANDIDATE`
+  whose independent review passed. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
 <!-- gwt only -->
@@ -5368,7 +5380,7 @@ mod tests {
         for phrase in [
             "`default_action_operation` names the operation that performs `default_action`",
             "`pr.update_branch` for `BEHIND`",
-            "`pr.ready` for a Draft `MERGE-CANDIDATE`",
+            "`pr.ready` for `READY_TO_PROMOTE`",
             "Never invent an operation for a row that names none",
             "refuses a PR whose base would conflict and reports `CONFLICTED`",
             "never resolve a conflict yourself",
@@ -5393,6 +5405,9 @@ mod tests {
             "evidence belonging to another session does not by itself refuse the registered PM",
             "`ready_to_promote_blocker` names the one condition still missing",
             "`agent_visual_check_failed` is the owner's work, never yours",
+            "nobody turned it back into a Draft since it was last Ready",
+            "until a person marks it Ready or tells you to",
+            "`held_as_draft`: the PR was turned back into a Draft to hold the merge",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }

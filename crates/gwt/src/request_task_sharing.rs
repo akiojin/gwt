@@ -14,6 +14,7 @@
 //! used only after GitHub confirms that it is private.
 
 pub mod issue_work;
+mod on_github;
 pub mod own_machines;
 pub mod panel;
 pub mod questions;
@@ -398,20 +399,20 @@ fn apply(
     }
 }
 
-/// `owner/repository` of a GitHub remote, whatever way it is written.
-fn github_repository(remote: &str) -> Option<String> {
-    gwt_core::repo_hash::normalize_origin_url(remote)
-        .strip_prefix("github.com/")
-        .map(str::to_string)
-}
-
 fn is_private_on_github(repository: &str) -> Result<bool, String> {
     let endpoint = format!("repos/{repository}");
     let output = gwt_core::process_console::spawn_logged_blocking(
         &gwt_core::process_console::global(),
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
-        &["api", endpoint.as_str(), "--jq", ".visibility"],
+        &[
+            "api",
+            endpoint.as_str(),
+            "--hostname",
+            "github.com",
+            "--jq",
+            ".visibility",
+        ],
         gwt_core::process_console::SpawnOptions::new("gh api repository visibility"),
     )
     .map_err(|error| error.to_string())?;
@@ -428,16 +429,18 @@ fn confirm_private(
     now: UtcTimestamp,
     is_private: impl FnOnce(&str) -> Result<bool, String>,
 ) -> Result<(), SharingError> {
-    let Some(repository) = github_repository(&state.remote) else {
-        return Ok(());
-    };
     let age = state
         .private_confirmed_at
         .map(|at| now.whole_seconds_since(at));
     if age.is_some_and(|age| (0..PRIVATE_CHECK_SECONDS).contains(&age)) {
         return Ok(());
     }
-    match is_private(&repository) {
+    let answer = match on_github::repository(&state.remote) {
+        Ok(None) => return Ok(()),
+        Ok(Some(repository)) => is_private(&repository),
+        Err(reason) => Err(reason),
+    };
+    match answer {
         Ok(true) => {
             state.private_confirmed_at = Some(now);
             Ok(())

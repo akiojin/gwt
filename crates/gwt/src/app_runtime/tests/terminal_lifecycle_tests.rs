@@ -3102,8 +3102,14 @@ fn mobile_resync_answers_from_the_requested_project_only() {
     let mut request = gwt::mobile_transport::MobileResync {
         client_id: "mobile-1".into(),
         project: project.clone(),
+        screens: false,
         reply,
     };
+    // The list of terminals alone needs none of their screens.
+    assert!(runtime.mobile_resync_events(&request).is_empty());
+    let tab = tabs.try_recv().expect("the Project's tab");
+    assert_eq!(tab.workspace.windows[0].id, pane);
+    request.screens = true;
     let mut events = runtime.mobile_resync_events(&request);
     events.extend(drain_owner_snapshot_completions(&mut runtime));
     let tab = tabs.try_recv().expect("the Project's tab");
