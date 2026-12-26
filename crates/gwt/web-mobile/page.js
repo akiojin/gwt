@@ -344,11 +344,11 @@ function rest() {
 }
 
 async function enter(computer, connection) {
-  const [{ TerminalScreen }, { Asks, ProjectScreen, keptWords }] = await Promise.all([
+  const [{ TerminalScreen }, { Asks, ProjectScreen, wordsFor }] = await Promise.all([
     import("./terminal.js"),
     import("./project.js"),
   ]);
-  if (kept?.computer !== computer.hostId) kept = { computer: computer.hostId, words: keptWords() };
+  kept = wordsFor(kept, computer);
   const asks = new Asks(frame => connection.send(frame));
   let view;
   const project = new ProjectScreen(element, {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { Asks, ProjectScreen, keptWords, pmNote, timeLabel } from "../project.js";
+import { Asks, ProjectScreen, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -142,6 +142,36 @@ test("what was typed and where the person was outlive a lost connection", () => 
   const { screen } = open({ kept });
   assert.equal(screen.message.value, "Half a thou");
   assert.equal(screen.panes.questions.hidden, false);
+});
+
+test("words typed for one project never turn up in another", () => {
+  const first = wordsFor(null, { hostId: "pc", project: "a" });
+  first.words.message = "For project A";
+  assert.equal(wordsFor(first, { hostId: "pc", project: "a" }), first, "the same project after a lost connection");
+  assert.equal(wordsFor(first, { hostId: "pc", project: "b" }).words.message, "");
+  assert.equal(wordsFor(first, { hostId: "other", project: "a" }).words.message, "");
+});
+
+test("an answer outlives a list that could not be read", () => {
+  const { screen, press } = open();
+  press("Answer in your own words");
+  const field = screen.questions.querySelector("textarea");
+  field.value = "Neither";
+  field.oninput();
+  screen.receive(view({ questions: [], problem: "unreadable" }));
+  screen.receive(view());
+  assert.equal(screen.questions.querySelector("textarea").value, "Neither");
+  screen.receive(view({ questions: [] }));
+  assert.equal(screen.kept.answers.size, 0, "a whole list without the question ends it");
+});
+
+test("a message that waits for the PM stays in the talk and says so", () => {
+  const messages = [...view().messages, { id: "h1", pm: false, text: "Look at the footer", at: at(11), waits: true }];
+  const { screen } = open({ view: view({ messages }) });
+  const said = [...screen.log.children].at(-1);
+  assert.match(said.textContent, /Look at the footer/);
+  assert.match(said.querySelector("time").textContent, / · The PM reads this when it is back$/);
+  assert.doesNotMatch(screen.log.children[0].textContent, /when it is back/);
 });
 
 test("the PM's state is said in plain words", () => {

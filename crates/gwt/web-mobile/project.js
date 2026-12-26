@@ -79,6 +79,13 @@ export class Asks {
 /// What is typed and not yet sent. It outlives a lost connection.
 export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map() });
 
+/// What was typed for this project of this computer, or nothing yet: a new
+/// pairing can lead to another project of the same computer.
+export function wordsFor(kept, { hostId, project }) {
+  const place = JSON.stringify([hostId, project]);
+  return kept?.place === place ? kept : { place, words: keptWords() };
+}
+
 export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
   /// with an error whose `refused` says that the PC did not do it.
@@ -171,8 +178,8 @@ export class ProjectScreen {
   drawTalk() {
     const { element, view } = this;
     const now = this.now();
-    const messages = view.messages.map(({ pm, text, at }) => {
-      const time = timeLabel(at, now);
+    const messages = view.messages.map(({ pm, text, at, waits }) => {
+      const time = [timeLabel(at, now), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
@@ -234,7 +241,8 @@ export class ProjectScreen {
   drawQuestions() {
     const { element, view } = this;
     const open = new Set(view.questions.map(({ id }) => id));
-    for (const words of [this.kept.answers, this.kept.notes]) {
+    // A list that could not be read whole says nothing about what is missing.
+    for (const words of view.problem ? [] : [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
     }
     // Keep the caret where the person is writing.
