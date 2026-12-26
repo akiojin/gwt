@@ -323,6 +323,7 @@ fn fake_client_lists_seeded_themes() {
         fake.list_themes().unwrap(),
         ThemeListing {
             themes: vec![theme(7), theme(8)],
+            ended: Vec::new(),
             truncated: false
         }
     );
