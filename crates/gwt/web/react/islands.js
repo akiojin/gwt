@@ -5474,13 +5474,21 @@ __export(ConnectionOverlay_exports, {
 module.exports = __toCommonJS(ConnectionOverlay_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
-const selectVisible = (state) => state.visible;
+const selectState = (state) => state;
+const LOST = {
+  title: "Reconnecting...",
+  text: "Connection to the gwt server was lost. Retrying automatically. What you type or press now does not reach gwt.",
+  steps: []
+};
 function ConnectionOverlay({ store }) {
-  if (!(0, import_useStoreSelector.useStoreSelector)(store, selectVisible)) return null;
+  const { visible, long } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  if (!visible) return null;
+  const { title, text, steps } = long ?? LOST;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "connection-overlay", role: "alert", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "connection-overlay__panel", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "connection-overlay__spinner" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "connection-overlay__title", children: "Reconnecting..." }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "connection-overlay__detail", children: "Connection to the gwt server was lost. Retrying automatically. What you type or press now does not reach gwt." })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "connection-overlay__title", children: title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "connection-overlay__detail", children: text }),
+    steps.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "connection-overlay__steps", children: steps.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: step }, step)) }) : null
   ] }) });
 }
 });
