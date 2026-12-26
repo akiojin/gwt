@@ -446,7 +446,12 @@ test('a conversation keeps what is dropped on it, and a terminal shown in one st
     const chat = document.createElement('section');
     chat.setAttribute('data-takes-files', '');
     chat.innerHTML = '<p>Said before</p><div class="task-talk__terminal"><div class="terminal-root" data-window-id="agent"></div><footer></footer></div>';
-    document.body.appendChild(chat);
+    // The page keeps both in the window that draws the project's tasks.
+    const page = document.createElement('div');
+    page.className = 'workspace-window';
+    page.dataset.id = 'issues';
+    page.appendChild(chat);
+    document.body.appendChild(page);
     const drop = (node, kind) => {
       const event = new window.Event(kind, { bubbles: true, cancelable: true });
       event.dataTransfer = { types: ['Files'], files: [{ name: 'input.txt', size: 4 }], dropEffect: 'copy' };

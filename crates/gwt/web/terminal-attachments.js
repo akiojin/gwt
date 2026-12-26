@@ -755,7 +755,7 @@ export function createTerminalAttachments({
       // A conversation on the page takes what is dropped on it for its own
       // message. A terminal shown inside one stays the terminal's.
       function conversationTakesDrop(event) {
-        return Boolean(event.target?.closest?.("[data-takes-files]")) && !attachmentWindowIdFromElement(event.target);
+        return Boolean(event.target?.closest?.("[data-takes-files]")) && !event.target.closest(".task-talk__terminal");
       }
 
       function focusTerminalForWindow(windowId) {
