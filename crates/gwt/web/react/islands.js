@@ -18173,6 +18173,8 @@ const ACTS = {
   change_refused: (_who, _issue, to) => `A request did not change here, although ${to} asked`,
   questions_stopped: (who) => `${who} stopped the questions`,
   questions_resumed: (who) => `${who} let the questions go on`,
+  all_questions_stopped: (who) => `${who} stopped the questions in every project`,
+  all_questions_resumed: (who) => `${who} took back the stop for every project`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
   progress_hidden: (who) => `${who} turned off "Show how far my work is"`
 };
@@ -18286,9 +18288,18 @@ function View({ view, pending, error, actions, openSharing }) {
           help: questionsHelp(view),
           details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
             !view.board_shared && openSharing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openSharing, children: "Choose whether to share them" }) : null,
-            view.questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart." }) : null
+            view.all_questions_stopped ? null : view.questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart." }) : null
           ] }),
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop the questions", checked: view.questions_stopped, disabled: !!pending, onChange: actions.stopQuestions })
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsRow.SettingsRow,
+        {
+          title: "Stop them in every project",
+          help: "Applies to every project on this computer, also to those you add later. Your own work goes on.",
+          details: view.all_questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in any project until you turn this off, also after a restart. A project that you stopped on its own stays stopped." }) : null,
+          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop them in every project", checked: view.all_questions_stopped, disabled: !!pending, onChange: actions.stopAllQuestions })
         }
       ),
       questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: question.text, help: questionText(question) }, question.id))

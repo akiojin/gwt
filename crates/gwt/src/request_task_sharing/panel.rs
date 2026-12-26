@@ -28,6 +28,10 @@ pub enum Request {
     StopQuestions {
         stopped: bool,
     },
+    /// The same for every project of this machine, whatever each one says.
+    StopAllQuestions {
+        stopped: bool,
+    },
     /// Offer stopped work, take the offer back or say no to one.
     Change {
         issue: u64,
@@ -42,6 +46,7 @@ impl Request {
             Self::Sharing => "sharing",
             Self::ShareProgress { .. } => "share_progress",
             Self::StopQuestions { .. } => "stop_questions",
+            Self::StopAllQuestions { .. } => "stop_all_questions",
             Self::Change { .. } => "change",
         }
     }
@@ -56,7 +61,10 @@ pub struct Reply {
     /// The Board is shared, which questions need.
     pub board_shared: bool,
     pub share_progress: bool,
+    /// In this project.
     pub questions_stopped: bool,
+    /// In every project of this machine.
+    pub all_questions_stopped: bool,
     pub reply_limit: usize,
     pub questions: Vec<QuestionView>,
     /// The latest acts of both sides, newest first.
@@ -110,8 +118,18 @@ fn answer_with<C: IssueClient>(
             } else {
                 Act::QuestionsResumed
             };
-            let changed = questions::is_stopped(root) != *stopped;
+            let changed = questions::project_is_stopped(root) != *stopped;
             let saved = questions::set_stopped(root, *stopped).map_err(|error| error.to_string());
+            done(saved, changed, act);
+        }
+        Request::StopAllQuestions { stopped } => {
+            let act = if *stopped {
+                Act::AllQuestionsStopped
+            } else {
+                Act::AllQuestionsResumed
+            };
+            let changed = questions::all_are_stopped() != *stopped;
+            let saved = questions::set_all_stopped(*stopped).map_err(|error| error.to_string());
             done(saved, changed, act);
         }
     }
@@ -120,7 +138,8 @@ fn answer_with<C: IssueClient>(
             .as_ref()
             .map(|(owner, repo)| format!("{owner}/{repo}")),
         share_progress: shares_progress(),
-        questions_stopped: questions::is_stopped(root),
+        questions_stopped: questions::project_is_stopped(root),
+        all_questions_stopped: questions::all_are_stopped(),
         reply_limit: PERSON_QUESTION_REPLIES,
         ..Reply::default()
     };

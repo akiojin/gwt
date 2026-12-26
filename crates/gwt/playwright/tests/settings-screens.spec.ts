@@ -140,6 +140,7 @@ test.describe("Machine settings", () => {
         team: ({ request_id, action, enabled, stopped, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
+          if (action === "stop_all_questions") team.all_questions_stopped = stopped;
           if (action === "change") {
             people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
               from_this_machine: true, to: change.to, to_this_person: false, branch: change.branch ?? null, offered_at: "2026-12-25T01:00:00Z",
@@ -621,7 +622,7 @@ test.describe("Machine settings", () => {
     await expect(tasks).toHaveValue("6");
   });
 
-  test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {
+  test("the team is read when its tab opens, and the questions stop from there", async ({ page }, info) => {
     // The mark beside the project's name reads what is shared from this computer.
     const read = async () => (await sent(page, "team")).filter((message: any) => message.action !== "sharing");
     expect(await read()).toEqual([]);
@@ -635,7 +636,16 @@ test.describe("Machine settings", () => {
     await expect(stop).toBeChecked();
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
-    expect((await read()).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+    // team-work-on-github FR-036 (AC-025).
+    const everywhere = panel.getByRole("switch", { name: "Stop them in every project", exact: true });
+    await everywhere.click();
+    await expect(everywhere).toBeChecked();
+    await expect(panel.getByText(/in any project until you turn this off/)).toBeVisible();
+    expect((await read()).map((message: any) => message.action)).toEqual(["status", "stop_questions", "stop_all_questions"]);
+    await everywhere.scrollIntoViewIfNeeded();
+    const path = info.outputPath("team-stop-everywhere.png");
+    await page.screenshot({ path });
+    await info.attach("team-stop-everywhere", { path, contentType: "image/png" });
   });
 
   test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
