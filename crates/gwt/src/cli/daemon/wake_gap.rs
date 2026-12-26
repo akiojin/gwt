@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// Less than this is a clock correction, not a sleep.
 const SLEPT_AT_LEAST: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
 pub(super) type Clock = dyn Fn() -> (SystemTime, Instant) + Send + Sync;
 
 pub(super) struct WakeGapProbe {
