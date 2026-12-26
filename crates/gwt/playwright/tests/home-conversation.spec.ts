@@ -628,6 +628,7 @@ test.describe("Home conversation with the Project Manager", () => {
       await openHome(page, themeOf(testInfo.project.name), { ...twoProjects, conversation: [twoProjects.conversation[0], {
         ...twoProjects.conversation[1], decisions: [{ ...first, option_effects: ["The import goes on tonight.", "Nothing is imported until you say so."] }],
         checks: [{ issue_number: 412, title: "Split the output panel into tabs", count: 2 }],
+        asking: [{ window_id: "beta::agent-2", issue_number: 413, title: "Import the long customer names", detail: "Approval needed" }],
       }] });
       await page.goto(new URL("/?view=decisions", page.url()).href);
       const home = page.locator("[data-home]");
@@ -649,6 +650,8 @@ test.describe("Home conversation with the Project Manager", () => {
       await expect(check.locator(".need-head small")).toHaveText("Merged. 2 things are left for you to check · Beta · #412");
       await check.scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath(`needs-you-check-${width}.png`) });
+      // decision-queue FR-019 (AC-010): an agent that asks in its terminal.
+      await expect(home.locator('[data-need-asking="beta::agent-2"] .need-head')).toContainText(/Import the long customer names.*Approval needed · Beta · #413/s);
       await card.getByRole("button", { name: "Answer in your own words", exact: true }).click();
       const own = card.getByRole("textbox", { name: "Your answer" });
       await expect(own).toBeFocused();
@@ -656,7 +659,7 @@ test.describe("Home conversation with the Project Manager", () => {
       await page.screenshot({ path: testInfo.outputPath(`needs-you-own-words-${width}.png`) });
       await card.getByRole("button", { name: "Send answer", exact: true }).click();
       await expect(cards).toHaveCount(2);
-      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting · 1 merged task to check");
+      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting · 1 agent waiting in its terminal · 1 merged task to check");
       expect(await page.evaluate(() => (window as any).__homeSent.map((message: any) => [message.kind, message.project_key, message.answer])))
         .toEqual([["home_answer_decision", beta.project_key, "Fix it, then ask me before the import"]]);
       expect(errors).toEqual([]);

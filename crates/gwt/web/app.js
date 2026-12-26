@@ -2734,7 +2734,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
         sendToProject: message => send(message),
         onOpenThemes: () => openTasks(),
-        onOpenTask: (_key, issue) => openTask({ issue }),
+        onOpenTask: (_key, issue, windowId = null) => openTask({ issue, windowId, terminal: Boolean(windowId) }),
         onAskPm: () => openSurface("chat"),
         onOpenNeeds: () => openSurface("needs"),
         // What puts a PM right that does not answer (pm-conversation-home FR-042).
@@ -5568,8 +5568,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!Number.isSafeInteger(event.request_id) || event.request_id <= current.applied) return current;
         const projects = event.projects || [];
         const known = projects.filter(project => Number.isSafeInteger(project.waiting_count) && project.waiting_count >= 0);
-        // A merged task with a check that only the person makes waits as well.
-        const waitingIn = project => project.waiting_count + (project.checks_count || 0);
+        // A merged task with a check that only the person makes waits as well,
+        // and so does an agent that asks in its terminal (decision-queue FR-019).
+        const waitingIn = project => project.waiting_count + (project.checks_count || 0) + (project.asking_count || 0);
         const own = known.find(project => project.project_key === routeProjectKey);
         const atLeast = known.reduce((sum, project) => sum + waitingIn(project), 0);
         return {

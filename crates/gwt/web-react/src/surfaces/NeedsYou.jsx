@@ -19,6 +19,8 @@ const COPY = {
   unknownHint: "Some questions could not be read, so this list may be incomplete.",
   changed: "The PM changed these first",
   toCheck: count => `${count} to check`,
+  asking: "Waiting in a terminal",
+  openTerminal: "Open its terminal",
   checks: "Merged, ready for you to check",
   answered: "Answered",
   find: "Find an earlier answer",
@@ -86,8 +88,8 @@ function Head({ row, mark, note, actions }) {
     <span className="need-head__text"><b>{row.question}</b><small>{[note, row.issue ? `#${row.issue}` : null].filter(Boolean).join(" · ")}</small></span>
     <Time iso={row.at ?? row.createdAt} />
   </>;
-  return row.issue
-    ? <button type="button" className="need-head" data-need-task={row.issue} title={COPY.openTask(row.issue)} onClick={() => actions.openTask(row.projectKey, row.issue)}>{inside}<Chevron /></button>
+  return row.issue || row.windowId
+    ? <button type="button" className="need-head" data-need-task={row.issue ?? ""} title={row.windowId ? COPY.openTerminal : COPY.openTask(row.issue)} onClick={() => actions.openTask(row.projectKey, row.issue, row.windowId)}>{inside}<Chevron /></button>
     : <div className="need-head">{inside}</div>;
 }
 
@@ -227,10 +229,14 @@ export function NeedsYou({ view, actions }) {
       </header>
       {view.notices.map(notice => <p className="gwt-home__note gwt-home__note--error" role="alert" key={notice}>{notice}</p>)}
       {needs.waiting.length ? <div className="need-cards" aria-label={COPY.waiting}>{cards(needs.waiting)}</div>
-        : view.loaded && !needs.changed.length && !needs.checks.length ? <div className="task-empty" data-needs-empty>
+        : view.loaded && !needs.changed.length && !needs.checks.length && !needs.asking.length ? <div className="task-empty" data-needs-empty>
           <h2>{view.waiting === null ? COPY.unknown : COPY.empty}</h2>
           <p>{view.waiting === null ? COPY.unknownHint : COPY.emptyHint}</p>
         </div> : null}
+      {needs.asking.length ? <Section id="asking" title={COPY.asking} count={needs.asking.length}>
+        <div className="need-rows">{needs.asking.map(row => <div className="need-answered" key={row.id} data-need-asking={row.windowId}>
+          <Head row={row} mark={<TaskMark state="waiting" />} note={row.note} actions={actions} /></div>)}</div>
+      </Section> : null}
       {needs.checks.length ? <Section id="checks" title={COPY.checks} count={needs.checks.length}>
         <div className="need-rows">{needs.checks.map(row => <div className="need-answered" key={row.id} data-need-check={row.issue}>
           <Head row={row} mark={<TaskMark state="waiting" />} note={row.note} actions={actions} /></div>)}</div>

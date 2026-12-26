@@ -1,5 +1,5 @@
-//! The decisions that wait for the person, as the menu bar shows them
-//! (tray-only-browser-front-door FR-017). No page has to be open.
+//! What waits for the person, as the menu bar counts it: decisions, and agents
+//! that ask in their terminal (tray-only-browser-front-door FR-017). No page has to be open.
 
 use gwt::cli::tray::menu::WaitingDecisions;
 
@@ -17,25 +17,25 @@ impl AppRuntime {
     /// Count on a worker: the queues of the open projects, and the overall
     /// PM's own while it is on. These are the ones Home adds up.
     pub(crate) fn scan_waiting_decisions(&mut self) {
-        let mut roots: Vec<_> = self
-            .listed_tabs()
-            .map(|tab| tab.project_root.clone())
-            .collect();
-        roots.sort();
-        roots.dedup();
+        // Two tabs of one folder share its queue, and each has its own agents.
+        let mut roots = BTreeMap::<PathBuf, Vec<gwt::AskingAgentView>>::new();
+        for tab in self.listed_tabs() {
+            let asking = roots.entry(tab.project_root.clone()).or_default();
+            asking.extend(self.asking_agents_of(tab));
+        }
         self.waiting_decisions.asked += 1;
         let scan = self.waiting_decisions.asked;
         let proxy = self.proxy.clone();
         let _ = self.blocking_tasks.try_spawn(move || {
             if gwt::overall_pm::enabled() {
-                roots.push(gwt::overall_pm::home_root());
+                roots.entry(gwt::overall_pm::home_root()).or_default();
             }
             let mut waiting = WaitingDecisions::default();
-            for root in roots {
-                match gwt::pm_current::waiting_decisions(&root) {
-                    Some(count) => waiting.count += count,
-                    None => waiting.partial = true,
-                }
+            for (root, asking) in roots {
+                let queue = gwt::pm_current::waiting_queue(&root);
+                waiting.partial |= queue.is_none();
+                let queue = queue.unwrap_or_default();
+                waiting.count += queue.count + queue.without_its_own(asking).len();
             }
             proxy.send(UserEvent::WaitingDecisionsCounted { scan, waiting });
         });

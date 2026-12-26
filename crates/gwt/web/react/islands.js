@@ -11216,6 +11216,8 @@ const COPY = {
   unknownHint: "Some questions could not be read, so this list may be incomplete.",
   changed: "The PM changed these first",
   toCheck: (count) => `${count} to check`,
+  asking: "Waiting in a terminal",
+  openTerminal: "Open its terminal",
   checks: "Merged, ready for you to check",
   answered: "Answered",
   find: "Find an earlier answer",
@@ -11292,7 +11294,7 @@ function Head({ row, mark, note, actions }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: row.at ?? row.createdAt })
   ] });
-  return row.issue ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "need-head", "data-need-task": row.issue, title: COPY.openTask(row.issue), onClick: () => actions.openTask(row.projectKey, row.issue), children: [
+  return row.issue || row.windowId ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "need-head", "data-need-task": row.issue ?? "", title: row.windowId ? COPY.openTerminal : COPY.openTask(row.issue), onClick: () => actions.openTask(row.projectKey, row.issue, row.windowId), children: [
     inside,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, {})
   ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-head", children: inside });
@@ -11448,10 +11450,11 @@ function NeedsYou({ view, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-home-waitjump": true, role: "status", children: view.waitingLabel })
     ] }),
     view.notices.map((notice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__note gwt-home__note--error", role: "alert", children: notice }, notice)),
-    needs.waiting.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-cards", "aria-label": COPY.waiting, children: cards(needs.waiting) }) : view.loaded && !needs.changed.length && !needs.checks.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-empty", "data-needs-empty": true, children: [
+    needs.waiting.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-cards", "aria-label": COPY.waiting, children: cards(needs.waiting) }) : view.loaded && !needs.changed.length && !needs.checks.length && !needs.asking.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-empty", "data-needs-empty": true, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: view.waiting === null ? COPY.unknown : COPY.empty }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.waiting === null ? COPY.unknownHint : COPY.emptyHint })
     ] }) : null,
+    needs.asking.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "asking", title: COPY.asking, count: needs.asking.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: needs.asking.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-answered", "data-need-asking": row.windowId, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Head, { row, mark: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "waiting" }), note: row.note, actions }) }, row.id)) }) }) : null,
     needs.checks.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "checks", title: COPY.checks, count: needs.checks.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: needs.checks.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-answered", "data-need-check": row.issue, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Head, { row, mark: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "waiting" }), note: row.note, actions }) }, row.id)) }) }) : null,
     needs.changed.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "changed", title: COPY.changed, count: COPY.toCheck(needs.changed.length), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-cards", children: cards(needs.changed) }) }) : null,
     needs.answered.length || needs.find.words ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EarlierAnswers, { rows: needs.answered, find: needs.find, busy, actions }) : null,

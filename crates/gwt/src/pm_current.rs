@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 mod reports;
 mod tasks;
-pub use reports::{load_decisions, load_decisions_with, waiting_decisions, PmReportsReader};
+pub use reports::{
+    load_decisions, load_decisions_with, waiting_queue, PmReportsReader, WaitingQueue,
+};
 pub use tasks::{task_detail, PmTaskDetail, PmTaskOverview};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

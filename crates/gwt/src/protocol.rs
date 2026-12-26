@@ -2616,6 +2616,24 @@ pub struct DecisionCountView {
     pub waiting_count: Option<usize>,
     /// Merged tasks with a check that only the person makes.
     pub checks_count: usize,
+    /// Agents that wait in their terminal for the person.
+    pub asking_count: usize,
+}
+
+/// An agent that waits in its terminal for the person's answer, and not for a
+/// decision of the queue (decision-queue FR-019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AskingAgentView {
+    pub window_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    pub title: String,
+    /// What it waits for, when its tool says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The session, to tell it from one that waits for a decision.
+    #[serde(skip)]
+    pub session_id: Option<String>,
 }
 
 /// A merged task with checks that only the person makes
@@ -2664,6 +2682,8 @@ pub struct HomeProjectConversationView {
     /// Merged tasks that wait for the person's own checks.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<OwnChecksView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asking: Vec<AskingAgentView>,
     /// Cards the PM took back, with when and why. Not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2711,6 +2731,7 @@ impl HomeProjectConversationView {
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             checks: Vec::new(),
+            asking: Vec::new(),
             withdrawn: queue.withdrawn,
             answered: queue.answered,
             answered_count: queue.answered_count,
