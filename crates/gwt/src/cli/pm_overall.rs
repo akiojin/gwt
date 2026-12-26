@@ -478,6 +478,7 @@ mod tests {
                     title: "Project".into(),
                     project_root: root.clone(),
                     kind: crate::persistence::ProjectKind::Git,
+                    migration_pending: false,
                 }],
                 legacy_active_tab_id: None,
                 recent_projects: Vec::new(),
