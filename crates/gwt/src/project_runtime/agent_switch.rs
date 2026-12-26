@@ -451,7 +451,7 @@ fn source_idle_since(
 
 /// Give up a request to save that could not be typed, and send the seat, which
 /// ended its turn for it, back to its Issue (agent-seat-and-conversation
-/// FR-040).
+/// FR-043).
 fn give_up_save_request(
     root: &Path,
     sessions: &Path,

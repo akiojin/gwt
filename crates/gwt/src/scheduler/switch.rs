@@ -2132,7 +2132,7 @@ mod tests {
             .is_none());
     }
 
-    /// agent-seat-and-conversation FR-040: the seat waits a while with its turn
+    /// agent-seat-and-conversation FR-043: the seat waits a while with its turn
     /// ended, not for ever.
     #[test]
     fn a_save_request_nothing_lets_through_is_given_up() {

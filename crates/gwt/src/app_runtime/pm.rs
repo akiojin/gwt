@@ -844,8 +844,97 @@ impl AppRuntime {
             self.pending_pm_launch_retry_tabs
                 .push(context.tab_id.to_string());
         }
-        self.report_pm_launch_failure(context, window_id, detail);
+        if let Some(tool) = Self::missing_tool(detail) {
+            self.hold_pm_until_its_tool_is_installed(context, window_id, tool);
+        } else {
+            self.report_pm_launch_failure(context, window_id, detail);
+        }
         true
+    }
+
+    /// clean-environment-bootstrap FR-003: a tool that is not there yet is a
+    /// step still to take, not an error. It is said once, where the PM would
+    /// be, and the PM starts after the step.
+    fn hold_pm_until_its_tool_is_installed(
+        &mut self,
+        context: &super::ProjectContext,
+        window_id: &str,
+        tool: &gwt_agent::BuiltinAgentDescriptor,
+    ) {
+        if let Some(state) = self.project_state_mut(context) {
+            state.pending_pm_launches.remove(window_id);
+        }
+        tracing::info!(
+            project_root = %context.project_root.display(),
+            tool = tool.display_name,
+            "the Project Manager waits until its tool is installed"
+        );
+        let route = tool.distribution;
+        let by_hand = route
+            .install_shell_command()
+            .or_else(|| {
+                route
+                    .npm_package()
+                    .map(|package| format!("npm install -g {package}"))
+            })
+            .map(|command| format!(" Or run `{command}` and choose Try again."))
+            .unwrap_or_default();
+        Self::record_pm_start_block(
+            &context.project_root,
+            pm_registry::PmStartBlockKind::LaunchFailed,
+            format!(
+                "{} is not installed on this computer. Install it under Tools and accounts, and the PM starts by itself.{by_hand}",
+                tool.display_name
+            ),
+        );
+        if !self.pm_tabs_without_a_tool.contains(&context.tab_id) {
+            self.pm_tabs_without_a_tool.push(context.tab_id.to_string());
+        }
+    }
+
+    /// clean-environment-bootstrap FR-002 and AC-007: start the PMs that waited
+    /// for a tool this list shows as installed. Which tool a PM runs on can have
+    /// changed since, so it is asked again. The start is the automatic one, so
+    /// it honours the opt-out.
+    pub(super) fn start_pms_whose_tool_is_installed(
+        &mut self,
+        tools: &[gwt::protocol::SupportedAgentView],
+    ) {
+        let mut waiting = std::mem::take(&mut self.pm_tabs_without_a_tool);
+        let mut queued = false;
+        waiting.retain(|tab_id| {
+            let Some(root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
+                return false;
+            };
+            let Ok(prefs) =
+                pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root))
+            else {
+                return true;
+            };
+            let profile = prefs.settings.launch_profile_with_agent_defaults(&root);
+            let place = pm_registry::project_manager_place(&root, &profile.agent_id, None);
+            let needed = super::agent_maintenance::catalog_tool(Some(&place.tool));
+            if !tools
+                .iter()
+                .any(|tool| tool.installed && needed == Some(tool.id.as_str()))
+            {
+                return true;
+            }
+            if !self.pending_startup_pm_tabs.contains(tab_id) {
+                tracing::info!(
+                    project_root = %root.display(),
+                    tool = %place.tool,
+                    "PM ensure: its tool is installed now"
+                );
+                self.pending_startup_pm_tabs.push(tab_id.clone());
+                queued = true;
+            }
+            false
+        });
+        self.pm_tabs_without_a_tool = waiting;
+        if queued {
+            self.queue_gui_slice_continue();
+        }
     }
 
     /// Issue #8623: the automatic resume of the registered PM failed for a
@@ -868,8 +957,11 @@ impl AppRuntime {
     ) -> Option<PmEnsureTrigger> {
         let feedback = feedback
             .filter(|feedback| feedback.origin == super::startup::RestoreOrigin::Automatic)?;
+        // A tool that is not installed says nothing about the conversation,
+        // which goes on once the tool is back.
         if pm_launch_refusal_is_transient(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
+            || Self::missing_tool(detail).is_some()
         {
             return None;
         }
