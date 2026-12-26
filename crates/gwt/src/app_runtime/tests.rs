@@ -1405,7 +1405,7 @@ fn hook_center_registers_a_user_hook_into_the_project_audit() {
         }),
     );
     let listed = serde_json::json!([{
-        "timing": "stop", "script": script.to_string_lossy(), "state": "ready"
+        "timing": "stop", "script": script.to_string_lossy(), "on": true, "state": "ready"
     }]);
     assert_eq!(registered["hooks"], listed);
     assert!(registered["change_error"].is_null());
