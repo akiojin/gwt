@@ -9,6 +9,8 @@ pub const DISCUSSION_RELATIVE_PATH: &str = ".gwt/discussion.md";
 /// Entry-level metadata field that records which agent session opened the
 /// discussion entry (Issue #3465). Written by `discussion.update`.
 pub const ORIGIN_SESSION_FIELD: &str = "Origin Session";
+/// The agent CLI's own ID of the conversation that opened the entry.
+pub const ORIGIN_CONVERSATION_FIELD: &str = "Origin Conversation";
 pub const CANONICAL_DISCUSSIONS_DISPLAY_PATH: &str = ".gwt/work/discussions.md";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,12 +240,16 @@ fn writable_proposal(
 }
 
 fn proposal_origin_session(content: &str, header_line_index: usize) -> Option<String> {
+    proposal_entry_field(content, header_line_index, ORIGIN_SESSION_FIELD)
+}
+
+fn proposal_entry_field(content: &str, header_line_index: usize, field: &str) -> Option<String> {
     let lines: Vec<_> = content.lines().collect();
     let start = discussion_entry_heading_indices(&lines)
         .into_iter()
         .take_while(|index| *index < header_line_index)
         .last()?;
-    entry_field(&lines[start..header_line_index], ORIGIN_SESSION_FIELD)
+    entry_field(&lines[start..header_line_index], field)
 }
 
 /// Build the prospective home document without importing legacy sources.
@@ -630,7 +636,7 @@ fn active_discussion_entry_ranges_from_headings(
         .collect()
 }
 
-/// Issue #3465: an entry is visible to the Stop gate unless it names an
+/// Issue #3465: an entry's goal applies to the caller unless it names an
 /// `Origin Session` that differs from the caller's session. Both sides must
 /// be known before an entry is skipped, so pre-#3465 entries (no field) and
 /// sessions launched outside gwt (no `GWT_SESSION_ID`) keep the previous
@@ -767,18 +773,25 @@ pub fn proposal_evidence_blocker_by_label(
 /// scoped, so every session of the repository reads the same active
 /// proposals. Blocking Stop on a proposal another session owns leaves the
 /// unrelated session with no non-destructive exit (`discuss.park` /
-/// `resolve` / `reject` all rewrite the owner's state). `current_session_id`
-/// therefore scopes the gate: an entry that records an `Origin Session`
-/// different from the caller is invisible here. Entries without an
-/// `Origin Session` (pre-#3465 logs) and callers without a session id keep
-/// the previous fail-closed behaviour, mirroring the FR-014t precedent in
-/// `cli::hook::state_file_stop_check`.
+/// `resolve` / `reject` all rewrite the owner's state). `started` therefore
+/// scopes the gate: it gets the `Origin Session` and `Origin Conversation` an
+/// entry records and says whether the caller opened it. An entry that records
+/// neither belongs to nobody and holds nobody (hook-registration-ownership
+/// FR-052, hooks-redesign-gate-triage AC-058).
 pub fn discussion_stop_blocker(
     worktree: &Path,
-    current_session_id: Option<&str>,
+    started: impl Fn(Option<&str>, Option<&str>) -> bool,
 ) -> io::Result<Option<PendingDiscussionResume>> {
-    for document in read_discussion_documents(worktree, current_session_id)? {
-        let proposals = parse_document_proposals(&document, current_session_id);
+    for document in read_discussion_documents(worktree, None)? {
+        let mut proposals = parse_document_proposals(&document, None);
+        proposals.retain(|proposal| {
+            let field =
+                |name| proposal_entry_field(&document.content, proposal.header_line_index, name);
+            started(
+                field(ORIGIN_SESSION_FIELD).as_deref(),
+                field(ORIGIN_CONVERSATION_FIELD).as_deref(),
+            )
+        });
         if let Some(blocker) = select_pending_discussion_blocker(&proposals) {
             return Ok(Some(blocker));
         }
@@ -789,7 +802,7 @@ pub fn discussion_stop_blocker(
 /// The Goal Start this session has to settle before it changes anything.
 ///
 /// The discussion log is shared by every session of the project, so the caller
-/// is scoped exactly as in [`discussion_stop_blocker`]: a goal another session
+/// is scoped by `Origin Session`: a goal another session
 /// is about to start is that session's, and must not stop this one.
 pub fn load_pending_goal(
     worktree: &Path,
@@ -1208,6 +1221,10 @@ fn is_deferred_depth_gate(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn opened_by(id: &'static str) -> impl Fn(Option<&str>, Option<&str>) -> bool {
+        move |session, _| session == Some(id)
+    }
     use gwt_core::test_support::ScopedGwtHome;
 
     fn legacy_target(title: &str) -> ProposalTarget {
@@ -1305,7 +1322,7 @@ The discussion is still in progress.
                 next_question: Some("Which hook should resume this discussion?".to_string()),
             })
         );
-        let blocker = discussion_stop_blocker(dir.path(), None)
+        let blocker = discussion_stop_blocker(dir.path(), |_, _| true)
             .unwrap()
             .expect("canonical active proposal should block Stop");
         assert_eq!(blocker.proposal_label, "Proposal A");
@@ -1337,7 +1354,10 @@ Status: active
         );
 
         assert_eq!(load_pending_resume(dir.path()).unwrap(), None);
-        assert_eq!(discussion_stop_blocker(dir.path(), None).unwrap(), None);
+        assert_eq!(
+            discussion_stop_blocker(dir.path(), |_, _| true).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1358,7 +1378,10 @@ Status: completed
         );
 
         assert_eq!(load_pending_resume(dir.path()).unwrap(), None);
-        assert_eq!(discussion_stop_blocker(dir.path(), None).unwrap(), None);
+        assert_eq!(
+            discussion_stop_blocker(dir.path(), |_, _| true).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1431,7 +1454,10 @@ Status: completed
         assert!(canonical.contains("## Legacy gwt-discussion state"));
         assert!(canonical.contains("### Proposal A - Hook-driven resume [chosen]"));
         assert_eq!(load_pending_resume(dir.path()).unwrap(), None);
-        assert_eq!(discussion_stop_blocker(dir.path(), None).unwrap(), None);
+        assert_eq!(
+            discussion_stop_blocker(dir.path(), |_, _| true).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1505,7 +1531,10 @@ Status: active
         std::fs::write(&legacy_path, sample_discussion()).unwrap();
 
         assert_eq!(load_pending_resume(dir.path()).unwrap(), None);
-        assert_eq!(discussion_stop_blocker(dir.path(), None).unwrap(), None);
+        assert_eq!(
+            discussion_stop_blocker(dir.path(), |_, _| true).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1896,7 +1925,7 @@ Origin Session: s1
         )
         .unwrap();
 
-        let pending = discussion_stop_blocker(dir.path(), None)
+        let pending = discussion_stop_blocker(dir.path(), |_, _| true)
             .unwrap()
             .expect("exit blocker should keep discussion active");
         assert_eq!(pending.proposal_label, "Proposal A");
@@ -1932,7 +1961,10 @@ Origin Session: s1
         )
         .unwrap();
 
-        assert_eq!(discussion_stop_blocker(dir.path(), None).unwrap(), None);
+        assert_eq!(
+            discussion_stop_blocker(dir.path(), |_, _| true).unwrap(),
+            None
+        );
         assert_eq!(
             proposal_evidence_blocker_by_label(dir.path(), "Proposal A").unwrap(),
             None
@@ -1964,7 +1996,7 @@ Origin Session: s1
         )
         .unwrap();
 
-        let pending = discussion_stop_blocker(dir.path(), None)
+        let pending = discussion_stop_blocker(dir.path(), |_, _| true)
             .unwrap()
             .expect("depth blocker should keep discussion active");
         assert_eq!(pending.proposal_label, "Proposal A");
@@ -2158,8 +2190,7 @@ Origin Session: s1
 
     /// Issue #3465: the canonical discussion log is shared by every session
     /// of the project, so an entry owned by another session must not block
-    /// this session's Stop. Entries without an `Origin Session` keep
-    /// blocking (fail-closed, pre-#3465 logs).
+    /// this session's Stop.
     #[test]
     fn stop_blocker_ignores_entries_owned_by_another_session() {
         let dir = tempfile::tempdir().unwrap();
@@ -2183,18 +2214,14 @@ Owned by the work/issue-3460 session.
         );
 
         assert_eq!(
-            discussion_stop_blocker(dir.path(), Some("sess-unrelated")).unwrap(),
+            discussion_stop_blocker(dir.path(), opened_by("sess-unrelated")).unwrap(),
             None,
             "another session's proposal must not block this session's Stop"
         );
-        let owner = discussion_stop_blocker(dir.path(), Some("sess-owner"))
+        let owner = discussion_stop_blocker(dir.path(), opened_by("sess-owner"))
             .unwrap()
             .expect("the owning session must still be blocked");
         assert_eq!(owner.proposal_label, "Proposal 3460-A");
-        assert!(
-            discussion_stop_blocker(dir.path(), None).unwrap().is_some(),
-            "a caller without a session id stays fail-closed"
-        );
     }
 
     /// One session waiting for its goal to start must not stop the others.
@@ -2291,47 +2318,35 @@ Owned by the work/issue-3460 session.
         assert_eq!(load_pending_goal(dir.path(), me).unwrap(), None);
     }
 
-    /// An entry that predates the `Origin Session` field is unattributed and
-    /// keeps blocking every session, exactly as before Issue #3465.
+    /// hook-registration-ownership FR-052: an entry that names nobody holds
+    /// nobody, and one opened without gwt names its conversation.
     #[test]
-    fn stop_blocker_still_blocks_entries_without_origin_session() {
+    fn stop_blocker_hands_over_who_opened_the_entry() {
         let dir = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(dir.path().join("gwt-home"));
         write_canonical_discussion(dir.path(), active_canonical_discussion());
-
-        assert!(discussion_stop_blocker(dir.path(), Some("sess-any"))
-            .unwrap()
-            .is_some());
-    }
-
-    /// Session scoping must not hide a worktree-local legacy discussion:
-    /// when the only active canonical entry belongs to another session, the
-    /// legacy `.gwt/discussion.md` fallback still drives the gate.
-    #[test]
-    fn stop_blocker_falls_back_to_legacy_when_canonical_entry_is_another_sessions() {
-        let dir = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(dir.path().join("gwt-home"));
+        assert_eq!(
+            discussion_stop_blocker(dir.path(), opened_by("sess-any")).unwrap(),
+            None
+        );
         write_canonical_discussion(
             dir.path(),
-            r#"# Discussions
-
-## 2026-08-04 — other session
-
-Status: active
-Origin Session: sess-owner
-
-### Proposal Z - Other session work [active]
-- Next Question: Owned elsewhere.
-"#,
+            &active_canonical_discussion().replacen(
+                "Status: active\n",
+                "Status: active\nOrigin Conversation: talk-1\n",
+                1,
+            ),
         );
-        let legacy_path = dir.path().join(DISCUSSION_RELATIVE_PATH);
-        std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
-        std::fs::write(&legacy_path, sample_discussion()).unwrap();
-
-        let blocker = discussion_stop_blocker(dir.path(), Some("sess-unrelated"))
+        let held = |mine: &str| {
+            discussion_stop_blocker(dir.path(), |session, conversation| {
+                assert_eq!(session, None);
+                conversation == Some(mine)
+            })
             .unwrap()
-            .expect("worktree-local legacy discussion still blocks");
-        assert_eq!(blocker.proposal_label, "Proposal A");
+            .is_some()
+        };
+        assert!(held("talk-1"));
+        assert!(!held("talk-2"));
     }
 
     #[test]
