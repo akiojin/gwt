@@ -13314,6 +13314,8 @@ mod side_list_tests;
 #[cfg(test)]
 mod startup_status_tests;
 #[cfg(test)]
+mod task_stop_tests;
+#[cfg(test)]
 mod terminal_approval_tests;
 #[cfg(test)]
 mod terminal_lifecycle_tests;

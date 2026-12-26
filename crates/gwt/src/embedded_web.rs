@@ -224,8 +224,6 @@ root_js_modules! {
     "chat-notices.js" => "createChatNotices",
     "tasks-view.js" => "tasksView",
     "finished-work.js" => "createFinishedWork",
-    // The issue quoted into Home's message box; app.js imports it at top level.
-    "home-quote.js" => "takeHomeQuote",
     // The notices of every project; hub-app.js imports it at top level.
     "all-notices.js" => "createAllNotices",
     "notice-list.js" => "createNoticeList",
