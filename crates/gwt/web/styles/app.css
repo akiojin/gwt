@@ -3337,11 +3337,15 @@ summary.profile-group-title:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
+/* How pressing it is shows at the left edge alone, not all round (mock v4). */
+.toast-alerts__item:is([data-level="warn"], [data-level="error"]) {
+  border-left-width: 3px;
+}
 .toast-alerts__item[data-level="warn"] {
-  border-color: var(--color-state-needs-input);
+  border-left-color: var(--color-state-needs-input);
 }
 .toast-alerts__item[data-level="error"] {
-  border-color: var(--color-state-blocked);
+  border-left-color: var(--color-state-blocked);
 }
 .toast-alerts__item[data-leaving="true"] {
   max-height: 0;
