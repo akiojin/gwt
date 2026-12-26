@@ -147,6 +147,9 @@ ammonia = "4.1.4"
 lto = true
 codegen-units = 1
 strip = true
+# Becomes "unwind" when what the lanes of the terminal gwtd say is first used
+# (spec project-lanes, NF-003; costs in docs/build-profiles.md). Until then the
+# larger programs would buy nothing. `gwt::end_on_panic` is ready for it.
 panic = "abort"
 
 [profile.dev]
