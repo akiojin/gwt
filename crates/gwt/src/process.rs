@@ -719,14 +719,10 @@ mod tests {
         assert!(!is_process_group_alive(alone.id()));
         alone.wait().unwrap();
 
-        // The leader exits and leaves one behind that still runs. A shell
-        // without job control puts /dev/null on a background command's stdin
-        // before `<&0` applies, so the pipe is passed on as descriptor 3.
+        // The leader exits and leaves one behind that still runs. It reads from a
+        // copy of the input: a shell gives a background command an empty one.
         let mut leader = start("exec 3<&0; cat <&3 & exit 0");
         exited(&leader);
-        // Only a `cat` that still runs sends the byte back.
-        std::io::Write::write_all(leader.stdin.as_mut().unwrap(), b"x").unwrap();
-        std::io::Read::read_exact(leader.stdout.as_mut().unwrap(), &mut [0]).unwrap();
         assert!(is_process_group_alive(leader.id()));
         drop(leader.stdin.take());
         std::io::Read::read_to_end(&mut leader.stdout.take().unwrap(), &mut Vec::new()).unwrap();

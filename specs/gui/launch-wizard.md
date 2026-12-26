@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on:
@@ -75,6 +75,8 @@ gwt のエージェント起動は branch、agent、model、reasoning、runtime 
 5. `Shell` を選んだ場合、agent 固有 UI は非表示になる。
 
 ### US-3: エージェント・モデル・推論・実行モードを選択する（P0）
+
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
 
 ユーザーとして、agent 種別に応じた model / reasoning / version / permissions / fast mode を設定したい。
 
@@ -185,6 +187,8 @@ Windows ユーザーとして、複数プロジェクトや連続 Agent 起動�
 
 ### US-13: Agent 切替後に同一 Wizard 内の Agent 設定を復元する（P1、2026-05-07）
 
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
+
 ユーザーとして、Launch Agent の通常フォームで agent を切り替えても、同じ Wizard を開いている間は agent ごとの入力内容を失わないでほしい。
 
 1. Codex で model / reasoning / version / execution mode / skip permissions / Codex fast mode を設定し、Claude Code に切り替えてから Codex に戻ると、Codex の各設定は切替前の値に復元される。
@@ -195,6 +199,8 @@ Windows ユーザーとして、複数プロジェクトや連続 Agent 起動�
 エッジケース：Draft は現在開いている Launch Wizard 内だけで保持し、repo-local 永続設定や app restart 後の復元ストアは追加しない。Codex fast mode は Codex 以外の agent では view と launch config のどちらにも反映しない。previous profile / QuickStart 復元は開いた時点の初期値として維持し、agent 切替 draft はその上に同一 Wizard 内の一時状態として機能する。
 
 ### US-17（2026-05-11）: Agent 起動 preference を開発者ごとに復元する（P0）
+
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
 
 ユーザーとして、agent 起動 preference をプロジェクトを跨いで再利用したい。
 
@@ -425,6 +431,8 @@ US-3 は提示する選択肢を規定していたが、各入力をどの操作
 
 ### US-34: Claude Code Ultracode を起動時に選択できる（2026-05-30）
 
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
+
 ユーザーとして、Launch Wizard で Claude Code (Opus) を起動する時に、最上位 effort tier `ultracode` を選びたい。ultracode はモデルへ xhigh を送りつつ dynamic workflow orchestration を有効化する Claude Code 固有の session setting であり、effort level には含まれない。前提：利用可能なのは xhigh をサポートする Opus 4.7 / 4.8 のみ。Claude Code >= v2.1.154 かつ workflows 有効（`disableWorkflows:true` または env `CLAUDE_CODE_DISABLE_WORKFLOWS=1` で無効化される。キー不在=有効）。
 
 1. Claude Code (Opus) を選択し、installed Claude Code が v2.1.154 以上かつ workflows 有効である時、Reasoning ステップを表示すると reasoning 候補に `Ultracode` が `Max` の下（最上位）に opt-in として表示される（既定は xHigh のまま）。
@@ -505,6 +513,8 @@ Claude Code v2.1.170 で新モデル Fable 5（model ID `claude-fable-5`、CLI a
 対象外（本追記）：frontend の変更（model/reasoning options は backend から動的レンダリング）。`gwt-core` usage/context-limit 周りの fable 専用扱い。fast mode のモデル別 gating。
 
 ### US-3 への追記（2026-06-10）: Claude 既定 effort の追従と Auto への変更
+
+（一部置き換え、2026-12-26 に明記：モデルと推論は選ばせない。後継は FR-183。担当も選ばせない。後継は FR-189。削除せず明記して残す）
 
 同日に2段の改訂がある。前段「Claude 既定 effort を Claude Code model defaults に追従」は reasoning 既定を `high` としたが、後段「Claude reasoning 既定を Auto（Claude Code 既定への委譲）に変更」がこれを supersede し、既定を Auto（`CLAUDE_CODE_EFFORT_LEVEL` 非 export）として effort 既定の解決を Claude Code 自身へ委譲する。2026-05-29 追記の「xHigh effort の説明は Opus 4.8 default を指す」も後段で supersede される。現行は後段：
 
@@ -972,3 +982,4 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 15 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-156、AC-101、AC-103、FR-150、（ID なし）、FR-003a、FR-016、FR-018、FR-056、FR-170、AC-006、AC-064。文面は変えていない。
 - v4 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う FR-111・FR-112 に「置き換え」を明記した。 既存の文面は変えていない。
 - v5 r1（2026-12-23、#8925）：起動と設定で共有するツール別モデル候補を FR-182・AC-118 に定めた。
+- v10 r1（2026-12-26、#8149）：意味変更。モデルと担当を選ぶ昔のシナリオ（US-3・US-13・US-17・US-34）の頭に、FR-183・FR-189 への置き換えを明記した。文面は変えていない。
