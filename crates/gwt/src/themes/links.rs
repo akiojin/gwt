@@ -157,6 +157,16 @@ pub fn unlink_issue(
     })
 }
 
+/// Whether an Issue is in a theme already, and in another one than `theme`.
+pub fn sits_in_another_theme(
+    client: &dyn IssueClient,
+    issue: u64,
+    theme: u64,
+) -> Result<bool, ThemeRefusal> {
+    let parent = placement(client, issue)?.parent;
+    Ok(parent.is_some_and(|parent| !parent.in_repository || parent.number.0 != theme))
+}
+
 fn placement(client: &dyn IssueClient, number: u64) -> Result<IssuePlacement, ThemeRefusal> {
     client
         .fetch_issue_placement(IssueNumber(number))

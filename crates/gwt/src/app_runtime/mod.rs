@@ -2087,6 +2087,9 @@ pub(crate) struct ProjectRuntimeState {
     /// path has already seen. The first snapshot is a baseline; only signals
     /// beyond it can wake a quiet PM, so one event wakes at most once.
     pub(crate) pm_wake_seen: HashMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// Issues that are over while a question about them still waits, as the
+    /// last scheduled read found them (scheduler FR-024).
+    pub(crate) gone_question_issues: std::collections::BTreeSet<u64>,
     pub(crate) pm_agent_idle_wakes: pm::AgentIdleWakes,
     /// Issue #3702: one coalesced wake waiting for the PM composer to submit
     /// or clear. Keyed by the live PM window id.
@@ -2151,6 +2154,7 @@ pub(crate) fn initial_project_states(
                     )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
+                    gone_question_issues: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
                     pending_pm_worktree_preparations: Default::default(),
@@ -4381,6 +4385,7 @@ pub(crate) struct PreparedScheduledSchedulerScan {
     status: Option<gwt::SchedulerStatusView>,
     error: Option<String>,
     standing_durable_work: bool,
+    gone_question_issues: std::collections::BTreeSet<u64>,
 }
 
 /// Metadata fence for scheduled-scan projections, which publish observational
@@ -5315,6 +5320,7 @@ impl AppRuntime {
                     )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
+                    gone_question_issues: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
                     pending_pm_worktree_preparations: Default::default(),
@@ -9951,6 +9957,13 @@ impl AppRuntime {
                 status
             });
         let standing_durable_work = pm::pm_has_standing_durable_work(&project_root);
+        let gone_question_issues = gwt::decision_premises::gone(
+            &project_root,
+            monitor.as_ref().map_or(&[], |monitor| &monitor.inbox),
+        )
+        .into_iter()
+        .map(|question| question.issue)
+        .collect();
         PreparedScheduledSchedulerScan {
             project_root,
             prefs_path,
@@ -9962,6 +9975,7 @@ impl AppRuntime {
             status,
             error,
             standing_durable_work,
+            gone_question_issues,
         }
     }
 
@@ -9980,6 +9994,7 @@ impl AppRuntime {
             status,
             error,
             standing_durable_work,
+            gone_question_issues,
         } = prepared;
         let Some(context) = self
             .project_state_for_root(&project_root)
@@ -9992,6 +10007,9 @@ impl AppRuntime {
             .is_none_or(|tab| tab.kind != gwt::ProjectKind::Git || tab.migration_pending)
         {
             return Vec::new();
+        }
+        if let Some(state) = self.project_state_mut(&context) {
+            state.gone_question_issues = gone_question_issues;
         }
         if scheduler_prefs_metadata_stamp(&prefs_path) != prefs_stamp {
             return self.scheduler_scheduled_scan_complete_events(
