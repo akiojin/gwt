@@ -418,7 +418,7 @@ pub fn look_at_folder(folder: String) -> BackendEvent {
     let (note, error) = match chosen_folder(folder.trim(), home.as_deref()) {
         Ok(path) => {
             let made = (!path.exists())
-                .then(|| "This folder is not there yet. gwt makes it with the first project.");
+                .then_some("This folder is not there yet. gwt makes it with the first project.");
             let notes = [made.map(str::to_owned), folder_note(&path, home.as_deref())];
             let notes: Vec<_> = notes.into_iter().flatten().collect();
             ((!notes.is_empty()).then(|| notes.join(" ")), None)
