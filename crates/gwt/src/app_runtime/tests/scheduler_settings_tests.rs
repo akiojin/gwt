@@ -1719,6 +1719,7 @@ fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
                 linked_issue_kind: LinkedIssueKind::Issue,
                 slice: None,
                 design: None,
+                bundle: Vec::new(),
             },
         );
         let review = runtime.tabs[0]
