@@ -2766,7 +2766,7 @@ const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
-/// A client fixed to another cwd cannot supply upstream author evidence for
+/// A client fixed to another repository cannot supply upstream author evidence for
 /// the requested project. Ordinary projects keep their existing local path.
 fn monitor_client_source_repository<E: CliEnv>(
     env: &E,
@@ -2777,7 +2777,7 @@ fn monitor_client_source_repository<E: CliEnv>(
         && target.1.eq_ignore_ascii_case("gwt")
         && env.repo_path() != project_root
     {
-        let client = crate::scheduler_worker::github_remote_owner_and_repo(env.repo_path()).ok()?;
+        let client = env.client_repository()?;
         if !target.0.eq_ignore_ascii_case(&client.0) || !target.1.eq_ignore_ascii_case(&client.1) {
             tracing::warn!("Issues target/client repository mismatch; refusing source evidence");
             return None;
