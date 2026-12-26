@@ -23,7 +23,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderRouteNotFound,
         routeWebSocketUrl,
       } from "/frontend-route.js";
-      import { keepHomeQuote } from "/home-quote.js";
       import { createStartupMetrics } from "/startup-metrics.js";
 
       import {
@@ -2648,13 +2647,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenThemes: () => openSurface("issues"),
         onOpenTask: (_key, issue) => openTask({ issue }),
         onAskPm: () => openSurface("chat"),
+        onOpenNeeds: () => openSurface("needs"),
         onDecisionsChange: () => requestDecisionCounts(),
       }) : null;
-
-      function openPmMessage(messageId) {
-        const query = new URLSearchParams({ project: activeProjectKey(), message: messageId });
-        window.location.assign(`${HUB_URL_PATH}?${query}`);
-      }
 
       // SPEC #5016 AC-HS1: assigned once the project metadata owns the summary.
       let projectAgentSummaryModel = null;
@@ -3673,10 +3668,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openHome: () => window.location.assign(HUB_URL_PATH),
         openDecisions: () => openSurface("needs"),
-        askProjectManager: issue => {
-          keepHomeQuote(window, { project: activeProjectKey(), ...issue });
-          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
-        },
+        askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.
           openSurface("themes");
@@ -5612,7 +5604,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, send, repliesModel: themeRepliesModel, // An issue under a theme opens in the Issues screen, like an Issue link
         // in a window header.
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onOpenConversation: ({ messageId }) => openPmMessage(messageId),
+        onOpenConversation: ({ messageId }) => projectChat?.openMessage(messageId),
         getProjectKey: activeProjectKey,
         onHierarchyChange: renderAllKnowledgeBridgeWindows,
         onClose: ({ deleted }) => {
@@ -5646,10 +5638,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       projectSpecs = createProjectSpecs({
         document, send, repliesModel: specRepliesModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onAskProjectManager: ({ id, title }) => {
-          keepHomeQuote(window, { project: activeProjectKey(), spec: id, title });
-          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
-        },
+        onAskProjectManager: ({ id, title }) => projectChat?.ask({ spec: id, title }),
         onSpecsChange: renderAllKnowledgeBridgeWindows,
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
@@ -5758,12 +5747,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // The themes are on the Tasks screen; older links still name their own.
         const view = url.searchParams.get("view"), target = view === "themes" ? "issues" : view;
         if (target === "agents" || target === "settings" || PROJECT_SCREENS.includes(target)) {
-          url.searchParams.delete("view");
+          // The PM tab can open on one message, and Needs you on one decision.
+          const message = url.searchParams.get("message"), decision = url.searchParams.get("decision");
+          for (const name of ["view", "message", "decision"]) url.searchParams.delete(name);
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
           if (target === "agents") openSurface("agents");
           else if (target === "index") focusOrSpawnPreset("index");
           else if (target === "notifications") notificationCenter.open();
           else if (target === "bug") bugReport.open();
+          else if (target === "chat" && message) projectChat?.openMessage(message);
+          else if (target === "needs" && decision) projectChat?.openDecision(decision);
           else if (target !== "settings") openSurface(target);
           else openSurface("settings");
         }
