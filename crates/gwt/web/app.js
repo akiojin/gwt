@@ -150,7 +150,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/terminal-viewport-reflow.js";
       // Issue #7702: drop the compositionend echo of an IME commit xterm
       // already sent from keydown. Registered below, after terminal.open().
-      import { createTerminalInputCommitGate } from "/terminal-input-commit.js";
+      import { createTerminalInputCommitGate, typedText } from "/terminal-input-commit.js";
 
       import {
         createProjectionSpliceReceiver,
@@ -2647,25 +2647,45 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openSurface("issues");
       }
 
-      function openTask({ windowId, issue, name, terminal }) {
+      function openTask({ windowId, issue, name, terminal, draft }) {
         // The agent shortcut lands in the terminal, ready to type.
         terminalToFocus = terminal ? windowId : null;
         if (issue && taskScreen?.has(issue)) {
-          taskScreen.open(issue, { title: name, windowId, terminal });
+          taskScreen.open(issue, { title: name, windowId, terminal, draft });
           openSurface("task");
         } else if (!issue && windowId && taskScreen?.has(null, windowId)) {
           // An agent that was started by hand is a task without an issue.
-          taskScreen.open(null, { title: name || windowDisplayTitle(workspaceWindowById(windowId)), windowId, terminal });
+          taskScreen.open(null, { title: name || windowDisplayTitle(workspaceWindowById(windowId)), windowId, terminal, draft });
           openSurface("task");
         } else if (windowId && workspaceWindowById(windowId)) frameWindow(windowId);
         else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
       }
 
+      // An agent that ended reads nothing any more. What is typed into its
+      // terminal goes on in its conversation, which starts it again with it
+      // (agent-interruption-lifecycle FR-013).
+      function writeInConversation(windowId, data) {
+        const windowData = workspaceWindowById(windowId);
+        if (!isAgentWindowPreset(windowData?.preset) || !HALTED_RUNTIME_STATES.has(runtimeStateForWindow(windowData))) return false;
+        const draft = typedText(data);
+        if (draft === null) return true;
+        if (windowData.is_pm) projectChat?.write(draft);
+        else {
+          const issue = issueOfWindow(windowId) ?? null;
+          if (!taskScreen?.has(issue, windowId)) return false;
+          openTask({ issue, windowId, draft });
+        }
+        return true;
+      }
+
+      const issueOfWindow = windowId => agentActivityModel.read().agents.find(agent => agent.window_id === windowId)?.issue_number
+        ?? workspaceWindowById(windowId)?.linked_issue_number;
+
       // An agent's window belongs to its task's screen. One that works on no
       // task, such as a review or a tool started by hand, shows its own window.
       function openAgentWindow(windowId, options) {
         const data = workspaceWindowById(windowId);
-        const issue = agentActivityModel.read().agents.find(agent => agent.window_id === windowId)?.issue_number ?? data?.linked_issue_number;
+        const issue = issueOfWindow(windowId);
         if (issue && surfaceForWindow(data) === "agent" && taskScreen.has(issue, windowId)) openTask({ issue, windowId, ...options });
         else splitSurfaces.showWindow(windowId);
       }
@@ -2865,7 +2885,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // SPEC-2356 Anshin Addendum (FR-041/FR-044): a stopped/errored agent runtime
       // shows RESTART; a live one shows STOP. Non-agent windows hide both.
-      const STOPPED_RUNTIME_STATES = new Set(["stopped", "exited", "error"]);
+      const STOPPED_RUNTIME_STATES = new Set(["stopped", "exited", "error", "interrupted"]);
 
       function windowCanRestart(windowData, runtimeState) {
         return shouldShowRuntimeStatus(windowData) && !windowData.is_pm && windowData.preset !== "shell" && STOPPED_RUNTIME_STATES.has(runtimeState);
@@ -3288,7 +3308,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             windowId,
             wsState,
           });
-          send({ kind: "terminal_input", id: windowId, data: settled.data });
+          if (!writeInConversation(windowId, settled.data)) send({ kind: "terminal_input", id: windowId, data: settled.data });
         });
         const runtime = {
           nativeIdentity,

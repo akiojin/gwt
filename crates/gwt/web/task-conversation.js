@@ -34,7 +34,7 @@ const EMPTY_SESSION = Object.freeze({
 // What is written in a finished task becomes a new task that follows it.
 const NO_FOLLOW_UP = Object.freeze({ draft: "", asked: null, error: "", made: null });
 // `reached` counts the earlier agents whose conversation was asked for.
-const EMPTY = Object.freeze({ task: null, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "", followUp: NO_FOLLOW_UP });
+const EMPTY = Object.freeze({ task: null, writing: 0, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "", followUp: NO_FOLLOW_UP });
 
 const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
 const FOLLOW_UP_LOST = "The connection to gwt was lost. Your text is kept; sending it again does not make a second task.";
@@ -243,7 +243,7 @@ function taskConversationView(state) {
     // An agent without a window says why it did not go on in its record.
     sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
-    items, typing, notes: task.notes || [],
+    writing: state.writing, items, typing, notes: task.notes || [],
     loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
@@ -382,6 +382,12 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     openTab(tab) { look({ tab }); },
     select(id, tab) { look(tab ? { selected: id, tab } : { selected: id }); },
     showTerminal(sessionId) { look({ selected: sessionId, tab: "terminal" }); },
+    // A text that was begun elsewhere goes on in the box, after what stands there.
+    write(text) {
+      const { followUp, composer } = store.read() ?? {}, joined = before => [before, text].filter(Boolean).join(before && !/\s$/.test(before) ? "\n" : "");
+      state.update(current => ({ ...current, writing: current.writing + 1, ...(followUp ? { followUp: { ...current.followUp, draft: joined(current.followUp.draft), error: "" } } : {}) }));
+      if (composer) change(composer.sessionId, session => ({ ...session, draft: joined(session.draft), sendError: "" }));
+    },
     edit(text) { const id = store.read()?.composer?.sessionId; if (id) change(id, session => ({ ...session, draft: text, sendError: "" })); },
     addFiles(chosen) {
       const id = store.read()?.composer?.sessionId;

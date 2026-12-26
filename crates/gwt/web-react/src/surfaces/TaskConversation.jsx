@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { TerminalKeys } from "../components/TerminalKeys.jsx";
@@ -9,6 +9,7 @@ import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
 import { MergedChecks } from "../components/MergedChecks.jsx";
 import { NoteReply } from "../components/NoteReply.jsx";
+import { focusAtEnd } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
@@ -446,10 +447,13 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const view = useStoreSelector(store, selectView);
   const [facts, setFacts] = useState(false);
   const [stopping, setStopping] = useState(null);
+  const root = useRef(null);
+  // A text that was begun in the terminal goes on in the box.
+  useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
   if (!view) return null;
   const { selected } = view;
   return (
-    <section className="task-talk" data-task={view.key} data-tab={view.tab} aria-label={view.title}>
+    <section className="task-talk" ref={root} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>

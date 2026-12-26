@@ -1961,6 +1961,7 @@ function chooseFiles(document, onFiles) {
 define("src/hosts/focus.js", (module, require) => {
 var focus_exports = {};
 __export(focus_exports, {
+  focusAtEnd: () => focusAtEnd,
   focusElement: () => focusElement,
   focusFirstEnabledButton: () => focusFirstEnabledButton,
   focusWhenShown: () => focusWhenShown,
@@ -1972,6 +1973,11 @@ __export(focus_exports, {
 module.exports = __toCommonJS(focus_exports);
 function focusElement(element) {
   element?.focus();
+}
+function focusAtEnd(field) {
+  if (!field) return;
+  field.focus();
+  field.setSelectionRange?.(field.value.length, field.value.length);
 }
 function focusFirstEnabledButton(element) {
   if (!element) return;
@@ -16807,6 +16813,7 @@ var import_SessionFacts = require("src/components/SessionFacts.jsx");
 var import_ComposerFiles = require("src/components/ComposerFiles.jsx");
 var import_MergedChecks = require("src/components/MergedChecks.jsx");
 var import_NoteReply = require("src/components/NoteReply.jsx");
+var import_focus = require("src/hosts/focus.js");
 var import_keys = require("src/hosts/keys.js");
 var import_NeedsYou = require("src/surfaces/NeedsYou.jsx");
 var import_time_labels = require("src/surfaces/time-labels.js");
@@ -17354,9 +17361,13 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const [facts, setFacts] = (0, import_react.useState)(false);
   const [stopping, setStopping] = (0, import_react.useState)(null);
+  const root = (0, import_react.useRef)(null);
+  (0, import_react.useEffect)(() => {
+    if (view?.writing) (0, import_focus.focusAtEnd)(root.current?.querySelector(".task-talk__composer textarea"));
+  }, [view?.key, view?.writing]);
   if (!view) return null;
   const { selected } = view;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head", children: [
       onBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "back", onClick: onBack, children: "‹ Tasks" }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h1", { children: [

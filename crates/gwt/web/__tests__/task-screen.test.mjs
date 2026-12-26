@@ -35,6 +35,25 @@ const reply = (request, extra = {}) => ({ kind: "session_history", request_id: r
   record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } },
   conversation: { conversation_id: "c", availability: "ready", messages: [{ id: "m1", role: "assistant", text: "Done.", timestamp: "2026-12-25T01:00:00Z" }], older_messages: [], has_older: false }, ...extra } });
 
+test("a text begun in the terminal of an ended agent goes on in the conversation (agent-interruption-lifecycle FR-013)", async () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })] });
+  at.screen.open(7, { windowId: "w1", draft: "Please a" });
+  at.screen.setHost(at.host);
+  const box = () => at.host.querySelector(".task-talk__composer textarea");
+  const value = () => box()[Object.keys(box()).find(key => key.startsWith("__reactProps"))].value;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(at.host.querySelector("[data-task]").dataset.tab, "conversation");
+  assert.equal(value(), "Please a");
+  assert.deepEqual(at.asked("continue_session"), [], "nothing is sent by itself");
+  at.screen.open(7, { windowId: "w1", draft: "dd" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(value(), "Please a\ndd", "what stood there is kept");
+  at.screen.open(7, { windowId: "w1" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(value(), "Please a\ndd");
+  at.close();
+});
+
 test("a task has a screen while an agent worked on it or none could start", () => {
   const at = page({ inbox: { 8: { state: "launch_failed", error_message: "The disk is full." }, 9: { state: "queued" } } });
   assert.deepEqual([7, 8, 9].map(number => at.screen.has(number)), [true, true, false]);

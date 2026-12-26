@@ -2,7 +2,7 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on:
@@ -100,6 +100,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-070**（2026-12-25、FR-067 の続き）: 作業を読めるのは、はじめは Claude Code と Codex とする（Grok Build は FR-072）。ほかのツールの Session は「対応していない」と答え、画面は端末だけを出す。動いている Session も同じ口で読める。読み直しは増えた記録だけを読み、定期の問い合わせはしない。PM の会話の口は今のまま、言葉だけを渡す。
 - **FR-071**（2026-12-25、FR-063 の具体化）: Session の会話の記録は、会話の ID と、その Session の作業の場所から始まっていることで確かめる。Agent が途中で別のフォルダーへ移っても、同じ会話として読む。作業の場所が一度も出てこない記録は読まない。
 - **FR-072**（2026-12-26、FR-070 の続き）: Grok Build の Session も、言葉と、まとめた作業を読める。読むのは、Grok Build が会話を続ける時の正本にしている記録（`updates.jsonl`）とし、同じ所の `summary.json` にある会話の ID と作業の場所が、その Session と同じ時だけ読む。言葉は細かく分かれて書かれるので、同じ側の続きは 1 つの言葉にまとめる。考えている途中の言葉は出さない。PM が Grok Build の時のホームは、今までどおり端末を出す。GitHub Copilot と Antigravity は、gwt が会話の ID を受け取っていないので「対応していない」のままとする。
+- **FR-073**（2026-12-26、FR-012 と FR-013 の具体化）: 終わった担当（止まった、途中で落ちた、エラー）の端末に文を打つか貼ると、その担当のタスクの会話が開き、打った文が入力欄に入って、続けて書ける。送るまでは担当を始めない。PM の端末なら PM との会話の入力欄に入る。矢印など、動いているツールにしか意味の無いキーは、何も起こさない。続けられない時は、会話の欄がその理由を出す（FR-066）。会話の画面が無い窓では、届かなかったことと、会話に書けることを出す。`Restart agent` は、途中で落ちた担当にも出す。（文字ごとに担当を始めると、書き終わる前に送られてしまうため、送る操作を待つ）
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
 - **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -228,6 +229,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-064**（2026-12-25）: 記録に作業が足されると、まとめの ID は変わらずに件数が増え、前に読んだ記録は読み直さない（検証方法：自動テスト）。
 - **AC-065**（2026-12-25）: ほかの場所の会話、ほかのプロジェクトの Session、無いまとめの ID では、中身が返らず、読めないことが返る。PM の会話には作業が付かない（検証方法：自動テスト）。
 - **AC-066**: Grok Build の Session を開くと、細かく分かれた言葉が 1 つにまとまり、道具の呼び出しが言葉の間に畳まれ、失敗と結果を開いて読める。途中まで書かれた言葉は、次に読んだ時に続きが足される。別の作業の場所の会話は出ない（FR-072。検証方法：自動テスト）。
+- **AC-067**: 終わった担当の端末で打った文字が、会話の入力欄に残り、続きもそこに入る。前から書いてあった文は消えない。貼った複数行の文は、改行のまま入る。途中で落ちた担当の窓に `Restart agent` が出て、押すと同じ窓で始まる（検証方法：自動テスト）（FR-073）
 
 ## 非機能要件
 
@@ -288,3 +290,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v9 r1（2026-12-25、#7007）：意味変更。無くなった窓・タブ・ミニマップの表示を指す部分を、FR-013・FR-014・AC-001 に明記した。元の文面は変えていない。
 - v10 r1（2026-12-25、#7007、オーナー決定）：意味変更。Session の会話を、言葉と、1 つにまとめた作業に分けて渡すようにした（FR-067〜FR-071、AC-063〜AC-065）。画面の形は、直した全体のモックが決まってから agent-windows-tabs-split に書く。件数と量の上限は、任された範囲での決定であり、後から変えられる。
 - v11 r1（2026-12-26、#7007）：Grok Build の Session の会話と作業を読めるようにした（FR-072、AC-066）。
+- v12 r1（2026-12-26、#7007、#3340）：意味変更。終わった担当の端末に打った文の行き先と、途中で落ちた担当の `Restart agent` を FR-073・AC-067 に足した。
