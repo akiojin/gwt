@@ -172,6 +172,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       import { surfaceForWindow } from "/surface-rail.js";
       import { createSplitSurfaces } from "/split-surfaces.js";
+      import { knownToolName } from "/agent-avatar.js";
       import { createAgentsSurface } from "/agents-surface.js";
       import { createBrowserEnv } from "/theme-manager.js";
       import { createTerminalLinkProvider, opensLink } from "/terminal-links.js";
@@ -1768,52 +1769,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return labels[preset] || presetLabel(preset);
       }
 
-      const AGENT_ROLE_LABELS = Object.freeze({
-        claude: "Claude Code",
-        "claude-code": "Claude Code",
-        claudecode: "Claude Code",
-        "claude code": "Claude Code",
-        claude_code: "Claude Code",
-        codex: "Codex",
-        grok: "Grok Build",
-        "grok-build": "Grok Build",
-        "grok build": "Grok Build",
-        grok_build: "Grok Build",
-        agy: "Antigravity CLI",
-        antigravity: "Antigravity CLI",
-        "antigravity-cli": "Antigravity CLI",
-        "antigravity cli": "Antigravity CLI",
-        antigravity_cli: "Antigravity CLI",
-        opencode: "OpenCode",
-        "open-code": "OpenCode",
-        open_code: "OpenCode",
-        openclaw: "OpenClaw",
-        "open-claw": "OpenClaw",
-        open_claw: "OpenClaw",
-        hermes: "Hermes Agent",
-        "hermes-agent": "Hermes Agent",
-        "hermes agent": "Hermes Agent",
-        hermes_agent: "Hermes Agent",
-        gh: "GitHub Copilot",
-        copilot: "GitHub Copilot",
-        "github-copilot": "GitHub Copilot",
-        "github copilot": "GitHub Copilot",
-        github_copilot: "GitHub Copilot",
-        muse: "Muse Code",
-        musecode: "Muse Code",
-        "muse-code": "Muse Code",
-        "muse code": "Muse Code",
-        muse_code: "Muse Code",
-        qwen: "Qwen Code",
-        qwencode: "Qwen Code",
-        "qwen-code": "Qwen Code",
-        "qwen code": "Qwen Code",
-        qwen_code: "Qwen Code",
-        zcode: "ZCode",
-        "z-code": "ZCode",
-        "z code": "ZCode",
-      });
-
       const GENERIC_AGENT_ROLE_LABELS = new Set(["agent", "window"]);
 
       function normalizedAgentRoleKey(value) {
@@ -1829,11 +1784,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function agentRoleLabel(windowData) {
-        const agentIdLabel =
-          AGENT_ROLE_LABELS[normalizedAgentRoleKey(windowData?.agent_id)] || "";
+        const agentIdLabel = knownToolName(windowData?.agent_id);
         if (agentIdLabel) return agentIdLabel;
-        const presetLabel =
-          AGENT_ROLE_LABELS[normalizedAgentRoleKey(windowData?.preset)] || "";
+        const presetLabel = knownToolName(windowData?.preset);
         if (presetLabel) return presetLabel;
         const launchTitle = String(windowData?.title || "").trim();
         if (launchTitle && !isGenericAgentRoleLabel(launchTitle)) return launchTitle;
@@ -3739,7 +3692,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
-        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+        toolName: knownToolName,
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false, title } = {}) => {
           if (!taskScreen?.has(issue)) return false;
@@ -5776,7 +5729,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
         finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
-        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+        toolName: knownToolName,
       });
       readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({

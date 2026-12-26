@@ -57,7 +57,7 @@ test("AC-1: every agent's sessions are listed newest first with issue, environme
     // a model saved on the environment is never shown as the session's own.
     ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 18:00"],
     // Missing facts are named, never left blank.
-    ["Oda", "#7047", "codex (not one of this project's tools)", "Tool default", "Tool default", "Stopped", "2026-11-19 19:00"],
+    ["Oda", "#7047", "Codex (not one of this project's tools)", "Tool default", "Tool default", "Stopped", "2026-11-19 19:00"],
   ]);
   assert.equal(document.querySelector("tbody tr:nth-child(2)").dataset.role, "pm");
   // Issue #4777 AC-HIST2: what was recorded, and what is only today's setting.

@@ -1,4 +1,5 @@
 // What the settings say about the state they show.
+import { knownToolName } from "../../../web/agent-avatar.js";
 import { formatClockTime } from "../../../web/time-format.js";
 
 // A project has no limit of its own (core/work-slots FR-008).
@@ -35,8 +36,6 @@ export function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity
   return `Up to ${now} for now${short.length ? `, because this computer is short of ${short.join(" and ")}` : ""}.`;
 }
 
-const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", agy: "Antigravity CLI", opencode: "OpenCode", openclaw: "OpenClaw",
-  hermes: "Hermes Agent", gh: "GitHub Copilot", muse: "Muse Code", qwen: "Qwen Code", zcode: "ZCode" };
 
 // What one check of first-run-setup FR-015 found, and which GitHub sign-in puts
 // it right. A check that could not run never reads as something missing.
@@ -70,7 +69,7 @@ export function setupCheckText(check) {
     return { text: check.id === "node" ? "Not installed. Some agent tools need it to be installed."
       : "Not installed. Only projects whose tasks run in Docker need it." };
   }
-  const name = SETUP_TOOL_NAMES[check.id] || check.id;
+  const name = knownToolName(check.id) || check.id;
   if (check.state === "ready") return { text: `${name}: signed in` };
   return { text: `${name}: ${{ not_installed: "not installed", not_signed_in: "not signed in" }[check.reason] || "could not check"}` };
 }

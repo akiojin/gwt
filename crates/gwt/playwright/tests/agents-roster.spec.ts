@@ -347,7 +347,7 @@ test.describe("Agents approved baseline", () => {
     await expect(roster(page)).not.toContainText("saved-manual-model");
     await expect(roster(page).locator("input, .roster-row [data-action]"), "agents are not edited here").toHaveCount(0);
     await expect(roster(page).locator(".roster-current-start")).toHaveText("Started: 2026-10-23 00:00");
-    await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+    await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: Codex · Recorded model: launch-model");
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringMatching(/Now.*#4777.*Current issue/), expect.stringContaining("Later slice"), expect.stringContaining("Earlier slice"),
     ]);

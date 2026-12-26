@@ -1,3 +1,4 @@
+import { knownToolName } from "./agent-avatar.js";
 import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
@@ -5,7 +6,6 @@ import { decisionItemFromQueue } from "./pm-chat.js";
 // One task as its screen needs it, from what the page already holds: the
 // windows and agents of the project, the roster's records and the issue's own
 // place in the queue. Nothing is requested, and what nobody recorded is left out.
-const TOOLS = { claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex" };
 export const AGENT_STATES = { starting: "Starting", running: "Running", waiting: "Waiting", idle: "Idle", ready: "Idle", stopped: "Stopped", exited: "Stopped",
   error: "Error", interrupted: "Interrupted" };
 const KINDS = { implementation: "Implementation", bug_fix: "Bug fix", design: "Design", verification: "Verification" };
@@ -15,7 +15,7 @@ const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
 const FAILED = new Set(["launch_failed", "agent_failed"]);
 
 const text = value => typeof value === "string" ? value.trim() : "";
-export const toolName = id => TOOLS[id] ?? text(id);
+export const toolName = id => knownToolName(id) || text(id);
 // Agents are told apart by the tool they run on, and a reviewer says so.
 const toolOf = (id, review, nameOf) => {
   const tool = nameOf?.(id) || toolName(id);

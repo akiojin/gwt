@@ -92,6 +92,82 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
+define("../web/agent-avatar.js", (module, require) => {
+var agent_avatar_exports = {};
+__export(agent_avatar_exports, {
+  agentAvatar: () => agentAvatar,
+  knownToolName: () => knownToolName
+});
+module.exports = __toCommonJS(agent_avatar_exports);
+const AVATAR_PRESETS = Object.freeze([
+  { id: "cat", glyph: "🐱", label: "Cat" },
+  { id: "owl", glyph: "🦉", label: "Owl" },
+  { id: "bear", glyph: "🐻", label: "Bear" },
+  { id: "fox", glyph: "🦊", label: "Fox" },
+  { id: "penguin", glyph: "🐧", label: "Penguin" },
+  { id: "robot", glyph: "🤖", label: "Robot" }
+].map((preset) => Object.freeze(preset)));
+const AVATAR_COLORS = Object.freeze([1, 2, 3, 4, 5, 6]);
+const AVATAR_IMAGE_PREFIX = "data:image/png;base64,";
+function agentAvatar(member) {
+  const avatar = member?.avatar;
+  const initial = Array.from(String(member?.name || "").trim() || "?")[0].toUpperCase();
+  if (avatar?.kind === "upload" && typeof avatar.image === "string" && avatar.image.startsWith(AVATAR_IMAGE_PREFIX)) {
+    return { kind: "upload", presetId: null, glyph: initial, imageUrl: avatar.image, label: "Uploaded image" };
+  }
+  const preset = avatar?.kind === "preset" ? AVATAR_PRESETS.find((item) => item.id === avatar.preset_id) : null;
+  if (preset) return { kind: "preset", presetId: preset.id, glyph: preset.glyph, label: preset.label };
+  const color = AVATAR_COLORS.includes(avatar?.color) ? avatar.color : null;
+  return { kind: "default", presetId: null, glyph: initial, label: "Initial", ...color && { color } };
+}
+const TOOL_NAMES = Object.freeze({
+  claude: "Claude Code",
+  "claude-code": "Claude Code",
+  claudecode: "Claude Code",
+  "claude code": "Claude Code",
+  claude_code: "Claude Code",
+  codex: "Codex",
+  grok: "Grok Build",
+  "grok-build": "Grok Build",
+  "grok build": "Grok Build",
+  grok_build: "Grok Build",
+  agy: "Antigravity CLI",
+  antigravity: "Antigravity CLI",
+  "antigravity-cli": "Antigravity CLI",
+  "antigravity cli": "Antigravity CLI",
+  antigravity_cli: "Antigravity CLI",
+  opencode: "OpenCode",
+  "open-code": "OpenCode",
+  open_code: "OpenCode",
+  openclaw: "OpenClaw",
+  "open-claw": "OpenClaw",
+  open_claw: "OpenClaw",
+  hermes: "Hermes Agent",
+  "hermes-agent": "Hermes Agent",
+  "hermes agent": "Hermes Agent",
+  hermes_agent: "Hermes Agent",
+  gh: "GitHub Copilot",
+  copilot: "GitHub Copilot",
+  "github-copilot": "GitHub Copilot",
+  "github copilot": "GitHub Copilot",
+  github_copilot: "GitHub Copilot",
+  muse: "Muse Code",
+  musecode: "Muse Code",
+  "muse-code": "Muse Code",
+  "muse code": "Muse Code",
+  muse_code: "Muse Code",
+  qwen: "Qwen Code",
+  qwencode: "Qwen Code",
+  "qwen-code": "Qwen Code",
+  "qwen code": "Qwen Code",
+  qwen_code: "Qwen Code",
+  zcode: "ZCode",
+  "z-code": "ZCode",
+  "z code": "ZCode"
+});
+const knownToolName = (id) => TOOL_NAMES[String(id || "").trim().toLowerCase()] || "";
+});
+
 define("../web/project-page-metadata.js", (module, require) => {
 var project_page_metadata_exports = {};
 __export(project_page_metadata_exports, {
@@ -4126,6 +4202,7 @@ var import_react = require("react");
 var import_focus = require("src/hosts/focus.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_MemberPlans = require("src/surfaces/MemberPlans.jsx");
+var import_agent_avatar = require("../web/agent-avatar.js");
 const selectModel = (state) => state;
 const RESULT_LABELS = { WaitingInput: "Waiting for input" };
 const REASON_LABELS = {
@@ -4163,7 +4240,7 @@ function historyRows(members = []) {
     pm: item.role === "pm",
     issue: issueLabel(item),
     issueNumber: item.other_repository ? null : item.issue_number || null,
-    environment: item.environment || (item.provider ? `${item.provider} (not one of this project's tools)` : "Unknown"),
+    environment: item.environment || (item.provider ? `${(0, import_agent_avatar.knownToolName)(item.provider) || item.provider} (not one of this project's tools)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
     reasoning: item.reasoning || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
@@ -20137,6 +20214,7 @@ __export(settings_texts_exports, {
   updateBlocker: () => updateBlocker
 });
 module.exports = __toCommonJS(settings_texts_exports);
+var import_agent_avatar = require("../web/agent-avatar.js");
 var import_time_format = require("../web/time-format.js");
 function projectCapacityNote(status) {
   const limit = status?.max_active_agents;
@@ -20162,19 +20240,6 @@ function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity) {
   const short = String(capacity.limiting_constraint || "").split(",").filter(Boolean).map((name) => ({ cpu: "CPU", ram: "memory", disk: "disk space" })[name] || name);
   return `Up to ${now} for now${short.length ? `, because this computer is short of ${short.join(" and ")}` : ""}.`;
 }
-const SETUP_TOOL_NAMES = {
-  claude: "Claude Code",
-  codex: "Codex",
-  grok: "Grok Build",
-  agy: "Antigravity CLI",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-  hermes: "Hermes Agent",
-  gh: "GitHub Copilot",
-  muse: "Muse Code",
-  qwen: "Qwen Code",
-  zcode: "ZCode"
-};
 function setupCheckText(check) {
   if (!check) return { text: "Not checked yet." };
   const unknown = {
@@ -20205,7 +20270,7 @@ function setupCheckText(check) {
     if (check.reason !== "not_installed") return { text: unknown };
     return { text: check.id === "node" ? "Not installed. Some agent tools need it to be installed." : "Not installed. Only projects whose tasks run in Docker need it." };
   }
-  const name = SETUP_TOOL_NAMES[check.id] || check.id;
+  const name = (0, import_agent_avatar.knownToolName)(check.id) || check.id;
   if (check.state === "ready") return { text: `${name}: signed in` };
   return { text: `${name}: ${{ not_installed: "not installed", not_signed_in: "not signed in" }[check.reason] || "could not check"}` };
 }
