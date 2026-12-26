@@ -28,6 +28,7 @@ pub(crate) mod branch_freshness;
 mod commit_area_guard;
 mod context;
 pub mod coordination_event;
+mod design_source_guard;
 pub mod diagnostics;
 mod direct_bans;
 pub mod effect_classifier;

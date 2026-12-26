@@ -56,9 +56,7 @@ fn evaluate(
     }
     let steps = match event.command() {
         // An index of its own is not the shared one.
-        Some(command) if command.contains("commit") && !command.contains("GIT_INDEX_FILE") => {
-            steps(command)
-        }
+        Some(command) if !command.contains("GIT_INDEX_FILE") => commit_steps(command),
         _ => return HookOutput::Silent,
     };
     if !steps.iter().any(|step| matches!(step, Step::Commit { .. })) {
@@ -85,6 +83,27 @@ fn evaluate(
         return HookOutput::Silent;
     }
     denial(&mixed)
+}
+
+/// The files that the commits in this command take. A merge and anything git
+/// cannot tell give none.
+pub(super) fn files_to_commit(event: &HookEvent, worktree_root: &Path) -> BTreeSet<String> {
+    let steps = event.command().map(commit_steps).unwrap_or_default();
+    if !steps.iter().any(|step| matches!(step, Step::Commit { .. })) {
+        return BTreeSet::new();
+    }
+    committed_paths(&steps, &event.command_cwd(worktree_root), worktree_root)
+        .into_iter()
+        .flat_map(|commit| commit.files)
+        .collect()
+}
+
+fn commit_steps(command: &str) -> Vec<Step> {
+    if command.contains("commit") {
+        steps(command)
+    } else {
+        Vec::new()
+    }
 }
 
 struct Commit {
