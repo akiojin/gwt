@@ -7894,6 +7894,7 @@ mod bounded_cache_merge_tests {
     fn roster_folders_are_resolved_once_for_all_projects() {
         use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let base = dunce::canonicalize(temp.path()).unwrap();
         let [own, other, link] = ["own", "other", "alias"].map(|name| base.join(name));
         std::fs::create_dir(&own).unwrap();
