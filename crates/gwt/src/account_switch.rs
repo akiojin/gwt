@@ -3,7 +3,7 @@
 use std::{collections::HashMap, path::Path};
 
 use gwt_agent::{
-    model_connection::{self, LaunchSecret, ModelService},
+    model_connection::{self, LaunchSecret},
     AccountSwitch, AccountSwitchReason, AgentId, ExecutionAccount, LaunchConfig, Session,
 };
 use gwt_core::timestamp::UtcTimestamp;
@@ -371,24 +371,18 @@ fn model_server_for_launch(
     let server = servers
         .iter()
         .find(|server| server.id == id)
-        .ok_or("The local model this work runs on is no longer registered.")?;
+        .ok_or("The account this work runs on is no longer registered.")?;
     if config.resume_session_id.is_some() && before != Some(id) {
-        return Err("A conversation cannot go on at another account's local model.".into());
+        return Err("A conversation of another account cannot go on with this account.".into());
     }
     if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
-        return Err("A local model can be used only for work outside Docker.".into());
+        return Err("This account can be used only for work outside Docker.".into());
     }
     if let Some(reason) = server.not_ready() {
         return Err(reason.to_string());
     }
     let key = model_servers::key_of(keys, server).map_err(|error| error.to_string())?;
-    let forms: Vec<_> = server.formats.iter().map(model_servers::form).collect();
-    let service = ModelService::Server {
-        url: &server.address,
-        forms: &forms,
-    };
-    let model = server.model.as_deref().unwrap_or_default();
-    let key = model_connection::connect(config, &service, key.as_deref(), model)?;
+    let key = server.connect(config, key.as_deref())?;
     Ok(Some(PoolAccountLaunch {
         account: ExecutionAccount::model_server(&server.id),
         copilot: None,
@@ -630,7 +624,9 @@ mod tests {
             unreachable!("a launch saves no key")
         }
         fn get(&self, name: &str) -> Result<Option<String>, String> {
-            Ok((name == "model-server-work").then(|| "sk-of-the-server".into()))
+            Ok(name
+                .starts_with("model-server-")
+                .then(|| "sk-of-the-server".into()))
         }
         fn delete(&self, _: &str) -> Result<(), String> {
             unreachable!("a launch removes no key")
@@ -677,6 +673,24 @@ mod tests {
         assert_eq!(
             config.env_vars["ANTHROPIC_BASE_URL"],
             "http://127.0.0.1:1234"
+        );
+        assert!(!serde_json::to_string(&config)
+            .unwrap()
+            .contains("sk-of-the-server"));
+
+        // runtime-environment-model AC-025: the key of another company goes to
+        // that company, whatever the file says of an address.
+        saved(serde_json::json!([
+            server("model-server-work", &["qwen3-coder"]),
+            {"id": "model-server-zai", "name": "Z.ai", "company": "zai", "key_end": "rver", "model": "glm-5.4"},
+        ]));
+        let mut config = new(AgentId::ClaudeCode, Some("model-server-zai"));
+        let zai = start(&mut config, None).unwrap().unwrap();
+        assert!(zai.account.is_model_server());
+        assert_eq!(zai.key.unwrap().value, "sk-of-the-server");
+        assert_eq!(
+            config.env_vars["ANTHROPIC_BASE_URL"],
+            "https://api.z.ai/api/anthropic"
         );
         assert!(!serde_json::to_string(&config)
             .unwrap()

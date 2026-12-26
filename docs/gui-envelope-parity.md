@@ -190,7 +190,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
 | `SaveApiKeyAccount` | 人だけ | — | Anthropic か OpenAI の API キーを確かめ、OS のキーチェーンに保存してアカウントを足す。使った分の支払いに本人が同意する操作なので、人の画面操作に限る。入力値は操作ログから除外する。 |
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
-| `ModelServer` | 人だけ | — | 手元のモデルの接続先を確かめ、足し、モデルとキーを選び、外す。作業の送り先を決める操作なので、人の画面操作に限る。キーは OS のキーチェーンに保存し、操作ログから除外する。 |
+| `ModelServer` | 人だけ | — | 手元のモデルの接続先と、ほかの会社の API キーを確かめ、足し、モデルとキーを選び、外す。作業の送り先を決める操作なので、人の画面操作に限る。キーは OS のキーチェーンに保存し、操作ログから除外する。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
 | `SetAccountOrder` | 人だけ | — | この端末のアカウントを使う順を、保存した手元のモデルも含めた 1 列で保存する。どの契約を先に使うかが変わるため、人の画面操作に限る。 |

@@ -2,7 +2,7 @@
 id: runtime-environment-model
 title: "実行環境モデル（ツール × つなぎ先）"
 area: core
-version: 28
+version: 29
 revision: 1
 status: current
 depends_on:
@@ -98,6 +98,15 @@ supersedes_issues: []
 | Hermes Agent | `--provider zai` と `GLM_API_KEY`、`GLM_BASE_URL` | `--provider openai-api` と `OPENAI_BASE_URL`、`OPENAI_API_KEY` |
 | OpenCode | 起動ごとの設定で `provider` に 1 件足し、`baseURL` と `{env:…}` のキーを渡す | 同じ形 |
 
+  - GLM（Z.ai）と同じ形で、次の会社にもつなげる。使えるツールは Claude Code と Codex だけとする。2026-12-26 に、各社の公式の説明で確認した。
+
+    | 会社 | Claude Code に渡す住所 | Codex に渡す住所 | キーを確かめる一覧 |
+    |---|---|---|---|
+    | Z.ai（GLM） | `https://api.z.ai/api/anthropic` | `https://api.z.ai/api/v1` | `https://api.z.ai/api/anthropic/v1/models` |
+    | DeepSeek | `https://api.deepseek.com/anthropic` | `https://api.deepseek.com` | `https://api.deepseek.com/models` |
+    | Moonshot AI（Kimi） | `https://api.moonshot.ai/anthropic` | `https://api.moonshot.ai/v1` | `https://api.moonshot.ai/v1/models` |
+
+    Z.ai の一覧の住所は、公式の説明に無い。同じ会社の中国向けの住所で使われている形に合わせた。そのため、一覧が返らない時もキーを足せるようにする。
   - ツールの提供元の API キー（Anthropic、OpenAI）は、次のように渡す。モデルは 1 つにそろえず、公式のログインの時と同じに選ぶ。
     - Claude Code：キーを gwt の環境変数で渡し、起動の設定（`--settings`）の `apiKeyHelper` に、その環境変数を読む命令だけを書く。`ANTHROPIC_API_KEY` で渡すと、使ってよいかを端末で聞かれ、人の見ていない起動が止まるためである（2026-12-25 に、2.1.358 と偽の接続先で確認。Windows では未確認）。`--settings` は 1 つだけとし、ほかの起動の設定と 1 つにまとめる。接続先（`https://api.anthropic.com`）も同じ所に書く。利用者の設定ファイルに別の接続先がある時に、キーがそこへ届かないようにするためである。
     - Codex：起動の設定の上書きで、`model_providers` に 1 件足す（`https://api.openai.com/v1`、`env_key`）。
@@ -109,7 +118,7 @@ supersedes_issues: []
     - 組織の管理者が配る設定（Claude Code の managed settings など）は、上のどれよりも優先される。gwt は、それを変えない。
   - モデルは、役割ごとの環境変数を含めて、選んだ 1 つにそろえる。接続先が知らない名前を頼まないためである。
 
-- **FR-038**: 使った分の支払いになるつなぎ先は、本人が Anthropic か OpenAI の API キーを gwt で足したものなら、並びのとおりに自動で使う（FR-031、specs/core/tools-and-accounts.md の FR-023）。それ以外は、足せるが、自動では使わない。キーだけでは支払い方を見分けられないサービス（Z.ai など）は、枠のあるプランのキーだと利用者が選んだ時だけ、自動で使う。手元のモデルは支払いが無いものとして扱う。
+- **FR-038**: 使った分の支払いになるつなぎ先は、本人が Anthropic か OpenAI の API キーを gwt で足したものなら、並びのとおりに自動で使う（FR-031、specs/core/tools-and-accounts.md の FR-023）。それ以外は、足せるが、自動では使わない。キーだけでは支払い方を見分けられないサービス（Z.ai など）は、枠のあるプランのキーだと利用者が選んだ時だけ、自動で使う。手元のモデルは支払いが無いものとして扱う。2026-12-26 時点の gwt は、Z.ai、DeepSeek、Moonshot AI のキーを、枠のあるプランのものでも自動では使わない。手で始める時に選んだ作業だけで使う（specs/core/tools-and-accounts.md の FR-034）。プランのキーの自動の利用は、後で足す。
 - **FR-039**: モデルの対応表に無いつなぎ先は、手で始める時だけ使え、担当と PM の自動の起動には使わない。理由を行に示す。
 - **FR-040**: 起動の候補は、ツールではなく実行環境の行で見分ける。同じツールの行が 2 つあれば、枠、上限、使えるモデルを行ごとに見る。上限は、同じつなぎ先の行で分け合う（FR-029）。
 
@@ -235,6 +244,7 @@ supersedes_issues: []
 ## 変更履歴
 
 - v28 r1（2026-12-26、#7007、オーナー決定）：意味変更。プロジェクトで選ぶものを、環境とサインインから、アカウントだけに改めた（FR-015・FR-020・FR-021 の注記。正本は specs/core/tools-and-accounts.md の FR-031・FR-032）。
+- v29 r1（2026-12-26、#7007、#7025）：意味変更。FR-037 に DeepSeek と Moonshot AI の住所と、キーを確かめる一覧の住所を足した。FR-038 に、ほかの会社のキーを今は自動で使わないことを書いた。
 - v27 r1（2026-12-25、#7007）：意味変更。オーナー決定により、本人が gwt で足した API キーは、並びのとおりに自動で使うことにした（FR-031・FR-038・AC-022・AC-026）。提供元の API キーの渡し方を FR-037 に足した。
 - v26 r1（2026-12-25、#9052）：意味変更。ツール自身の設定ファイルに別の接続先がある時も、選んだ接続先だけを使う決まりを足した（FR-037、AC-027）。Claude Code の優先の順は、公式の env-vars と llm-gateway-connect の説明（2026-12-25 に確認）と、2.1.358 を試験用のサーバーにつないだ結果による。Qwen Code は、公開されているコード（2026-12-25 の時点）で確かめ、実際には動かしていない。
 - v25 r1（2026-12-25、#9052）：FR-037 の Qwen Code への渡し方を直した。環境変数だけでは話す形が決まらず、利用者の設定の値が使われるので、引数で決める（Qwen Code の公式の model-providers の説明。2026-11-28 の写し）。キーの無い接続先と、ほかのサービスの値を外す決まりを足した。
