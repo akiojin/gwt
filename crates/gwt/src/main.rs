@@ -5409,7 +5409,7 @@ mod tests {
         assert_eq!(pacer.admit(root, seats(&["a"]), start + interval), Now);
 
         // Three times that share: every third interval.
-        pacer.measured(root, interval * 3 / 300);
+        pacer.measured(root, interval / 300 * 3);
         let at = start + interval + interval / 2;
         assert_eq!(
             pacer.admit(root, seats(&["a"]), at),
