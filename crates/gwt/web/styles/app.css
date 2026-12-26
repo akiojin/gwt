@@ -6264,9 +6264,9 @@ body.route-body {
 
 .gwt-hub__project-status .project-owner-health,
 .gwt-hub__project-status .project-autonomy__state {
-  padding: var(--space-0-5) var(--space-2);
+  padding: 0 var(--space-2);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   font-family: var(--font-body);
   font-weight: 600;
   white-space: nowrap;
@@ -6473,7 +6473,7 @@ a.gwt-hub__project:hover,
 .project-specs__row-meta { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--color-text-muted); font-size: var(--type-xs); white-space: nowrap; }
 .project-specs__row-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .project-specs__row-counts { flex: none; }
-.project-specs__pill { flex: none; padding: 0 var(--space-1); border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill); color: var(--color-text-muted); font-size: var(--type-xs); }
+.project-specs__pill { flex: none; padding: 0 var(--space-1); border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); color: var(--color-text-muted); font-size: var(--type-xs); }
 .project-specs__empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-6) var(--space-3); }
 .project-specs__list .project-specs__empty { padding-inline: var(--space-2); }
 .project-specs__empty h2 { font-size: var(--type-md); }
@@ -8108,7 +8108,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates [data-tone="accent"] { color: var(--color-accent); }
 .gwt-updates [data-tone="error"] { color: var(--color-state-blocked); }
 .gwt-updates__icon { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.gwt-updates__tag { padding: 0 var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--type-xs); font-weight: 500; line-height: 1.5; white-space: nowrap; }
+.gwt-updates__tag { padding: 0 var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); font-size: var(--type-xs); font-weight: 500; line-height: 1.5; white-space: nowrap; }
 .gwt-updates__tag[data-tone="accent"] { border-color: color-mix(in oklab, var(--color-accent) 40%, transparent); background: var(--color-accent-soft); }
 .gwt-updates__auto { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
 .gwt-updates__switch { position: relative; flex: none; width: 30px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-text-disabled); cursor: pointer; transition: background-color var(--motion-fast) var(--motion-curve); }
@@ -8230,7 +8230,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .bug-report__row-head[aria-expanded="true"] > .bug-report__icon { transform: rotate(90deg); }
 .bug-report__row-title { display: -webkit-box; flex: 1 1 200px; min-width: 0; overflow: hidden; font-weight: 600; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .bug-report__row-head > .bug-report__meta { flex: 1 0 100%; padding-left: 26px; }
-.bug-report__tag { padding: 0 var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--type-xs); line-height: 1.5; }
+.bug-report__tag { padding: 0 var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); font-size: var(--type-xs); line-height: 1.5; }
 .bug-report__state { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--type-xs); font-weight: 600; }
 .bug-report__row:is([data-state="not_sent"], [data-state="uncertain"]) .bug-report__state { color: var(--color-state-blocked); }
 .bug-report__row-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: 0 var(--space-3) var(--space-2) 38px; }
@@ -8301,7 +8301,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen__name { min-width: 0; color: var(--color-text-strong); overflow-wrap: anywhere; }
 .repo-screen__mono { font-family: var(--font-mono); font-size: 12px; }
 .repo-screen__faint { color: var(--color-text-muted); font-size: 12px; overflow-wrap: anywhere; }
-.repo-screen__pill { padding: 0 6px; border: 1px solid var(--color-border-strong); border-radius: 4px; color: var(--color-text-muted); font-size: 12px; line-height: 18px; white-space: nowrap; }
+.repo-screen__pill { padding: 0 6px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); color: var(--color-text-muted); font-size: 12px; line-height: 18px; white-space: nowrap; }
 .repo-screen__pill[data-tone="accent"] { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-soft); }
 /* The name covers its row: the whole row opens the files, and the other
    controls stay above it. */
