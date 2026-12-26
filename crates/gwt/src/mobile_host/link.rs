@@ -233,14 +233,21 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Create the private directories this feature owns. An existing one is only
 /// checked, never repaired.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
-    use std::os::unix::fs::DirBuilderExt as _;
+    #[cfg(unix)]
+    fn create(path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(windows)]
+    use crate::windows_private::create_directory as create;
+
     let mut path = home.join(".gwt");
     std::fs::create_dir_all(&path)?;
     for name in ["mobile", "host"] {
         path.push(name);
-        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+        match create(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
@@ -250,14 +257,15 @@ fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
     Ok(path.canonicalize()?)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn private_directory(_: &Path) -> Result<std::path::PathBuf, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
 
 fn write_private(store: &LockedDirectory, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
     let directory = store.checked_path()?;
-    // Created with mode 0600 on Unix, before any data is written.
+    // Created with mode 0600 on Unix and with the access list of the private
+    // directory on Windows, before any data is written.
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;

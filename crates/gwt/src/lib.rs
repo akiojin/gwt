@@ -145,6 +145,8 @@ pub mod user_hooks;
 pub mod web_protocol_enums;
 pub mod window_registry;
 pub mod window_state;
+#[cfg(windows)]
+pub(crate) mod windows_private;
 pub mod work_notes;
 pub mod work_results;
 pub mod work_turns;

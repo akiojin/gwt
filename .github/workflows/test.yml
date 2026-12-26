@@ -1007,6 +1007,11 @@ jobs:
         run: |
           node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts hook_health_test::codex_hook_audit_and_repair_cover_worktree_local_and_workspace_home_copies -- --exact --test-threads=1
         timeout-minutes: 15
+      # Issue #6476: pair, reconnect and type from a phone, against a stand-in GitHub.
+      - name: Run phone connection end-to-end contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt test runtime_tests mobile_link_test:: -- --test-threads=1
+        timeout-minutes: 10
       - name: Run GUI dispatch stall diagnostic regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -1208,6 +1213,18 @@ jobs:
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee "$RUNNER_TEMP/diagnostic-issuer.log"
           passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/diagnostic-issuer.log")"
           [[ "${passed:-0}" -ge 7 ]]
+        timeout-minutes: 5
+      # Issue #6476: only Windows can show that its access lists keep others out.
+      - name: Run phone connection private storage and input permit contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt mobile_coordinator::storage::windows_tests:: -- --nocapture | tee "$RUNNER_TEMP/phone-storage.log"
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/phone-storage.log")"
+          [[ "${passed:-0}" -ge 3 ]]
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt mobile_input_permit:: -- --nocapture | tee "$RUNNER_TEMP/phone-permit.log"
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/phone-permit.log")"
+          [[ "${passed:-0}" -ge 5 ]]
         timeout-minutes: 5
       - name: Run targeted issue cache refresh regression
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -2,8 +2,9 @@
 //! a validated fixed directory in private gwt home and must keep its ancestors
 //! trusted and non-replaceable. The separate
 //! lock file must never be renamed/unlinked; a future server must retain this
-//! same guard for its entire lifetime. macOS extended ACL entries are rejected;
-//! Windows requires a later ACL adapter.
+//! same guard for its entire lifetime. macOS extended ACL entries are rejected.
+//! Windows has no modes: there the owner and every access entry must be this
+//! user, SYSTEM or Administrators, and links of any kind are refused.
 
 use super::{
     encode, CoordinatorRegistry, CredentialError, CredentialIdentity, PreparedCredentialUpdate,
@@ -12,7 +13,7 @@ use super::{
 use crate::mobile_connection::HostBinding;
 use gwt_core::repo_hash::ProjectKey;
 use serde::Serialize;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::fs::OpenOptions;
 use std::{
     fs::File,
@@ -26,7 +27,7 @@ const MAX_CREDENTIAL_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("mobile storage requires owned 0700 directories and owned, single-link regular 0600 files, with no extended ACL entries on macOS; repair storage before reopening")]
+    #[error("mobile storage requires owned 0700 directories and owned, single-link regular 0600 files, with no extended ACL entries on macOS; on Windows, directories and unlinked files that only this user, SYSTEM and Administrators can open; repair storage before reopening")]
     UnsafeStorage,
     #[error("mobile storage is locked; stop the owning process before reopening")]
     Busy,
@@ -101,7 +102,7 @@ impl LockedDirectory {
         }
         let lock = open_private_file(&path.join("registry.lock"), true)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
+            if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
                 StoreError::Busy
             } else {
                 StoreError::Io(error)
@@ -114,7 +115,7 @@ impl LockedDirectory {
         };
         guard.check()?;
         guard.lock.sync_all()?;
-        guard.directory.sync_all()?;
+        sync_directory(&guard.directory)?;
         Ok(guard)
     }
 
@@ -183,7 +184,7 @@ impl CoordinatorStore {
             .persist_noclobber(guard.path.join("registry.json"))
             .map_err(|e| e.error)?;
         let registry = (|| {
-            guard.directory.sync_all()?;
+            sync_directory(&guard.directory)?;
             guard.read_registry(now).map(|(registry, _)| registry)
         })()
         .map_err(|_: StoreError| StoreError::CommitUncertain)?;
@@ -231,7 +232,7 @@ impl CoordinatorStore {
             self.registry.observe(now)?;
             if self.persisted_wall != Some(now) {
                 let snapshot = encode(&self.registry.stored)?;
-                self.commit_registry(&snapshot, now, File::sync_all)?;
+                self.commit_registry(&snapshot, now, sync_directory)?;
             }
             Ok(())
         })();
@@ -273,7 +274,7 @@ impl CoordinatorStore {
     pub fn revoke(&mut self, credential_id: Uuid, now: u64) -> Result<(), StoreError> {
         self.check()?;
         let snapshot = self.registry.prepare_revoke(credential_id, now)?;
-        self.commit_registry(&snapshot, now, File::sync_all)
+        self.commit_registry(&snapshot, now, sync_directory)
     }
 
     fn persist_credential(
@@ -336,10 +337,10 @@ impl CoordinatorStore {
             .temp(&bytes)?
             .persist_noclobber(&path)
             .map_err(|e| e.error)?;
-        self.guard.directory.sync_all()?;
+        sync_directory(&self.guard.directory)?;
         // A failure before registry replacement leaves an unauthorized orphan.
         // After replacement, an error must never be reported as old authority.
-        self.commit_registry(candidate.registry_snapshot(), now, File::sync_all)?;
+        self.commit_registry(candidate.registry_snapshot(), now, sync_directory)?;
         Ok(IssuedCredential { identity, path })
     }
 
@@ -374,10 +375,19 @@ impl CoordinatorStore {
     }
 }
 
+/// Make a rename in this directory durable. NTFS journals the rename itself and
+/// refuses to flush a directory that is open for reading.
+pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    directory.sync_all()
+}
+
 /// Shared producer/consumer bound and private-file checks. Ancestors must be
 /// trusted by the caller; the immediate directory and file are rechecked after
 /// reading. No registry lock or registration authority is acquired.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn read_private_credential(path: &Path) -> Result<Zeroizing<Vec<u8>>, StoreError> {
     let parent = path
         .parent()
@@ -402,7 +412,7 @@ pub(crate) fn read_private_credential(path: &Path) -> Result<Zeroizing<Vec<u8>>,
     Ok(bytes)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn read_private_credential(_: &Path) -> Result<Zeroizing<Vec<u8>>, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
@@ -512,20 +522,77 @@ pub(crate) fn same_file(left: &File, right: &File) -> Result<bool, StoreError> {
     Ok(left.dev() == right.dev() && left.ino() == right.ino())
 }
 
-#[cfg(not(unix))]
+/// Open without following a link, then judge what was opened, not the path.
+#[cfg(windows)]
+fn open_private(
+    path: &Path,
+    options: &mut OpenOptions,
+    directory: bool,
+) -> Result<File, StoreError> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Security::Authorization::SE_FILE_OBJECT,
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        },
+    };
+
+    // Only this flag opens a directory. Without it a directory is an error.
+    let kind = if directory {
+        FILE_FLAG_BACKUP_SEMANTICS.0
+    } else {
+        0
+    };
+    let file = options
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | kind)
+        .open(path)?;
+    let information = crate::windows_private::information(&file)?;
+    let has = |attribute: u32| information.dwFileAttributes & attribute != 0;
+    if has(FILE_ATTRIBUTE_REPARSE_POINT.0)
+        || has(FILE_ATTRIBUTE_DIRECTORY.0) != directory
+        || (!directory && information.nNumberOfLinks != 1)
+        || !crate::windows_private::is_private(HANDLE(file.as_raw_handle()), SE_FILE_OBJECT)?
+    {
+        return Err(StoreError::UnsafeStorage);
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_directory(path: &Path) -> Result<File, StoreError> {
+    open_private(path, OpenOptions::new().read(true), true)
+}
+
+/// A file created here takes the access list of its private directory.
+#[cfg(windows)]
+pub(crate) fn open_private_file(path: &Path, create: bool) -> Result<File, StoreError> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(create).create(create);
+    open_private(path, &mut options, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn same_file(left: &File, right: &File) -> Result<bool, StoreError> {
+    use crate::windows_private::identity;
+    Ok(identity(left)? == identity(right)?)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn open_directory(_: &Path) -> Result<File, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn open_private_file(_: &Path, _: bool) -> Result<File, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn same_file(_: &File, _: &File) -> Result<bool, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(all(test, not(any(unix, windows))))]
 #[test]
 fn unsupported_platform_never_initializes_private_storage() {
     assert!(matches!(
@@ -955,5 +1022,109 @@ mod tests {
             .verify(&identity, &project(), &secret, 110)
             .unwrap();
         reopened.revoke(identity.credential_id, 120).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::windows_private::create_directory;
+
+    fn private_dir() -> (tempfile::TempDir, PathBuf) {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("private");
+        create_directory(&path).unwrap();
+        (parent, path)
+    }
+
+    fn run(program: &str, args: &[&str]) {
+        let output = gwt_core::process::resolved_command(program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{program} {args:?}: {output:?}");
+    }
+
+    fn refused<T>(result: Result<T, StoreError>) -> bool {
+        matches!(result, Err(StoreError::UnsafeStorage))
+    }
+
+    #[test]
+    fn a_new_store_is_private_exclusive_and_survives_reopening() {
+        let (_parent, path) = private_dir();
+        let mut store = CoordinatorStore::initialize(&path, 100).unwrap();
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let issued = store
+            .issue(
+                "https://coordinator.example",
+                Uuid::new_v4(),
+                &[project],
+                200,
+                100,
+            )
+            .unwrap();
+        assert_eq!(
+            *read_private_credential(&issued.path).unwrap(),
+            std::fs::read(&issued.path).unwrap()
+        );
+        assert!(matches!(
+            CoordinatorStore::open(&path, 100),
+            Err(StoreError::Busy)
+        ));
+        drop(store);
+        let mut store = CoordinatorStore::open(&path, 100).unwrap();
+        store.revoke(issued.identity.credential_id, 110).unwrap();
+    }
+
+    #[test]
+    fn storage_that_others_can_read_is_refused_until_it_is_repaired() {
+        let (_parent, path) = private_dir();
+        drop(CoordinatorStore::initialize(&path, 100).unwrap());
+        let registry = path.join("registry.json");
+        for (target, grant) in [
+            (&registry, "*S-1-1-0:(R)"),
+            (&path, "*S-1-1-0:(R)"),
+            // Reaches only the files that gwt would create next.
+            (&path, "*S-1-5-32-545:(OI)(IO)(R)"),
+        ] {
+            let name = target.to_str().unwrap();
+            let sid = grant.split(':').next().unwrap();
+            run("icacls", &[name, "/grant", grant]);
+            assert!(refused(CoordinatorStore::open(&path, 100)), "{grant}");
+            run("icacls", &[name, "/remove", sid]);
+            drop(CoordinatorStore::open(&path, 100).unwrap());
+        }
+    }
+
+    #[test]
+    fn links_and_the_wrong_kind_of_entry_are_refused() {
+        let (parent, path) = private_dir();
+        let file = path.join("file");
+        drop(open_private_file(&file, true).unwrap());
+        assert!(open_private_file(&path, false).is_err());
+        assert!(refused(open_directory(&file)));
+
+        let second = path.join("second");
+        std::fs::hard_link(&file, &second).unwrap();
+        assert!(refused(open_private_file(&file, false)));
+        std::fs::remove_file(second).unwrap();
+        let opened = open_private_file(&file, false).unwrap();
+        assert!(same_file(&opened, &open_private_file(&file, false).unwrap()).unwrap());
+        assert!(!same_file(&opened, &open_directory(&path).unwrap()).unwrap());
+
+        // A junction, unlike a symbolic link, needs no special right.
+        let junction = parent.path().join("junction");
+        run(
+            "cmd",
+            &[
+                "/d",
+                "/c",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                path.to_str().unwrap(),
+            ],
+        );
+        assert!(refused(open_directory(&junction)));
     }
 }
