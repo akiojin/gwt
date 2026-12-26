@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 23
+version: 24
 revision: 1
 status: current
 depends_on: []
@@ -179,6 +179,8 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 ### Settings Panel and Add Issue Entry（FR-037〜FR-045）
 
+（読み替え、2026-12-26 に明記：FR-037〜FR-052 の「Settings panel」は無い。設定は端末の設定とプロジェクトの設定にある（specs/core/settings-and-profiles.md の FR-024・FR-033）。自動の進行の値で画面に出すのは、取り込みを待つ時間と、自動で直す回数の 2 つだけである。後継は specs/monitor/issue-monitor-autonomous-mode.md の FR-124・FR-177。削除せず明記して残す）
+
 - FR-037: Issue Monitor toolbar must provide a `Settings` control that opens an in-surface settings panel. The panel must use the existing Operator Design System tokens and must not introduce a separate floating settings window
 - FR-038: The Settings panel must group controls as `Launch`, `Monitor`, and `Autonomous`. `Launch` links to Agent settings; `Monitor` owns Start/Stop-facing operational settings such as Max active; `Autonomous` owns Autonomous mode and tuning.
 - FR-039: Autonomous tuning edits must persist to `IssueMonitorPrefs.autonomous_tuning` and must not be mixed into `IssueMonitorPrefs.launch_profile`. Daemon persistence must continue preserving GUI-owned `launch_profile` and `autonomous_tuning` rather than clobbering them with stale daemon memory.
@@ -201,11 +203,13 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 ### Repeated-Blocker Visibility in Monitor Queue（FR-053〜FR-055）
 
-- FR-053: Issue Monitor は queue 内の各 Issue について、linked Improvement Candidate の occurrence 回数を取得できる場合に反復回数バッジを表示しなければならない。取得できない Issue は現行表示のままとする（fail-open）。（#3164 Retirement 後は candidate の供給源が置換経路に変わる）
-- FR-054: queue の既定並び順は occurrence 回数の降順を priority ヒントとして用いる。ただし FR-007 のユーザー手動 reorder が存在する場合はそれを常に優先し、自動並び替えでユーザー順序を上書きしてはならない。（Baseline により PM authority が有効な間はこの限りでない）
-- FR-055: 本 addendum は表示・並び順の提示のみを対象とし、autonomous mode（SPEC 3200）の eligibility・attempt counter・auto-merge 挙動を変更してはならない。
+- FR-053: Issue Monitor は queue 内の各 Issue について、linked Improvement Candidate の occurrence 回数を取得できる場合に反復回数バッジを表示しなければならない。取得できない Issue は現行表示のままとする（fail-open）。（#3164 Retirement 後は candidate の供給源が置換経路に変わる）（廃止、2026-12-26 に明記：元の自己改善の仕組みを外したので、繰り返しの回数を数えるもとが無い。順番は PM と人が決める。削除せず明記して残す）
+- FR-054: queue の既定並び順は occurrence 回数の降順を priority ヒントとして用いる。ただし FR-007 のユーザー手動 reorder が存在する場合はそれを常に優先し、自動並び替えでユーザー順序を上書きしてはならない。（Baseline により PM authority が有効な間はこの限りでない）（廃止、2026-12-26 に明記：元の自己改善の仕組みを外したので、繰り返しの回数を数えるもとが無い。順番は PM と人が決める。削除せず明記して残す）
+- FR-055: 本 addendum は表示・並び順の提示のみを対象とし、autonomous mode（SPEC 3200）の eligibility・attempt counter・auto-merge 挙動を変更してはならない。（廃止、2026-12-26 に明記：元の自己改善の仕組みを外したので、繰り返しの回数を数えるもとが無い。順番は PM と人が決める。削除せず明記して残す）
 
 ### Background Agent placement and on-demand terminal（FR-056〜FR-084）
+
+（読み替え、2026-12-26 に明記：FR-056〜FR-084 の「Background」の窓、隠す、「Paused」「Resume queued」の表示は無い。担当は窓を持たずに動き、タスクの会話の画面で見て、止めて、続ける。止め方と記録の後継は specs/monitor/issue-monitor-autonomous-mode.md の FR-175・FR-176、画面の後継は specs/gui/task-conversation-screen.md である。席を記録に残してから始めること（FR-068・FR-072〜FR-075）の考え方は有効。削除せず明記して残す）
 
 - FR-056: Issue Monitor の auto queue、`Launch Now`、Implementation resume、autonomous independent review は固定 `Background` placement で materialize しなければならない。これは FR-015 の「通常 Agent window として表示」の部分だけを置き換え、forced skip permission と workflow gate の契約は維持する
 - FR-057: `WindowPlacement` は backward-compatible な `background` variant を持ち、Background window を shared Canvas focus、arrange、cycle、tab grouping、docking、Window list の対象外にしなければならない
@@ -1082,3 +1086,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v17 r1（2026-12-25、#7007、オーナー決定）：意味変更。FR-7524-2 の表示の場所を、課題の画面の上から Monitor に移した。
 - v22 r1（2026-12-25、#7007）：FR-7524-2 の表示の場所を、Monitor から「Tasks」の「Results」へ移した。
 - v23 r1（2026-12-26、#7007）：意味変更。ほかの端末のキューの予約を、期限を延ばしながら保ち、画面から積む時も確かめるようにした（FR-254〜FR-257、AC-160、AC-161）。
+- v24 r1（2026-12-26、#8149）：意味変更。繰り返し回数の印と並び（FR-053〜FR-055）の廃止と、Background の置き方（FR-056〜FR-084）と古い設定の画面（FR-027〜FR-052）の後継を明記した。文面は変えていない。

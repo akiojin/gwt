@@ -719,9 +719,8 @@ mod tests {
         assert!(!is_process_group_alive(alone.id()));
         alone.wait().unwrap();
 
-        // The leader exits and leaves one behind that still runs. dash gives a
-        // background command /dev/null before `<&0` is read, so the input has
-        // to be kept under another number.
+        // The leader exits and leaves one behind that still runs. It reads from a
+        // copy of the input: a shell gives a background command an empty one.
         let mut leader = start("exec 3<&0; cat <&3 & exit 0");
         exited(&leader);
         assert!(is_process_group_alive(leader.id()));
