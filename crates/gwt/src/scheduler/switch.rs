@@ -232,6 +232,20 @@ impl AgentSwitchIntent {
                 .is_some_and(|asked| now - asked >= CHECKPOINT_ANSWER_LIMIT)
     }
 
+    /// The seat ended its turn to hear the request to save, and something in its
+    /// worktree has kept gwt from typing it since `idle_since`. A helper of the
+    /// agent itself may run as long as the seat does.
+    pub(crate) fn save_request_came_too_late(
+        &self,
+        idle_since: UtcTimestamp,
+        now: UtcTimestamp,
+    ) -> bool {
+        let asked = self.created_at.parse().unwrap_or(idle_since);
+        self.stage == AgentSwitchStage::Requested
+            && self.stop.is_some()
+            && now - idle_since.max(asked) >= CHECKPOINT_ANSWER_LIMIT
+    }
+
     pub(crate) fn accepts_runtime_exit_receipt(&self) -> bool {
         self.stage == AgentSwitchStage::StoppingCurrent
             || (self.stage == AgentSwitchStage::Unknown
@@ -1006,6 +1020,13 @@ impl SchedulerPrefs {
                     .as_ref()
                     .is_some_and(|stop| self.agent_stop_is_wanted(stop))
         })
+    }
+
+    /// Whether a seat was asked for something it has not been told yet.
+    pub(crate) fn waits_to_ask_a_seat(&self) -> bool {
+        self.agent_switch_intents
+            .values()
+            .any(|intent| intent.stage == AgentSwitchStage::Requested)
     }
 
     /// Whether the work of `session_id` goes on in a new conversation because
@@ -2109,6 +2130,31 @@ mod tests {
         assert!(prefs
             .agent_switch_admission_exclusion_except(Some(41), "member", false, "host", None)
             .is_none());
+    }
+
+    /// agent-seat-and-conversation FR-043: the seat waits a while with its turn
+    /// ended, not for ever.
+    #[test]
+    fn a_save_request_nothing_lets_through_is_given_up() {
+        let at = |minute: i64| {
+            "2026-12-26T09:00:00Z".parse::<UtcTimestamp>().unwrap()
+                + time::Duration::minutes(minute)
+        };
+        let (_, _, mut intent) = fixture();
+        intent.stage = AgentSwitchStage::Requested;
+        intent.created_at = at(0).to_rfc3339();
+        assert!(
+            !intent.save_request_came_too_late(at(0), at(60)),
+            "a switch to another Issue releases no Stop"
+        );
+        intent.stop = Some(AgentSwitchStop::for_a_full_conversation());
+        assert!(!intent.save_request_came_too_late(at(10), at(24)));
+        assert!(intent.save_request_came_too_late(at(10), at(25)));
+        // Idle long before it was asked.
+        assert!(!intent.save_request_came_too_late(at(-60), at(14)));
+        assert!(intent.save_request_came_too_late(at(-60), at(15)));
+        intent.stage = AgentSwitchStage::Checkpointing;
+        assert!(!intent.save_request_came_too_late(at(10), at(25)));
     }
 
     #[test]

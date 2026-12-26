@@ -19,7 +19,7 @@
 //! (Issue #8121).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
@@ -196,6 +196,117 @@ pub(crate) fn cached_readiness(
         .iter()
         .any(|verdict| verdict.base_sha == base_sha)
         .then_some(None)
+}
+
+/// Whether `branch_sha`, known to differ from an earlier tip of this base,
+/// certainly still differs from its merge base with `base_sha`.
+///
+/// The common ancestors of two commits change only when one of them gains a
+/// commit the other has. So a branch without any commit the base gained has the
+/// merge base it had, and the difference found then is still there. `false`
+/// says only that Git has to be asked.
+pub(crate) fn still_differs(repo_path: &Path, branch_sha: &str, base_sha: &str) -> bool {
+    let known: Vec<String> = {
+        let path = cache_path(repo_path);
+        let kept = MEMO.of(&path);
+        let mut kept = kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = memoized(&mut kept, &path);
+        let verdicts = file.cache.not_ready.get(branch_sha);
+        verdicts
+            .into_iter()
+            .flatten()
+            .map(|verdict| verdict.base_sha.clone())
+            .collect()
+    };
+    known.iter().any(|earlier| {
+        base_is_ancestor_memoized(repo_path, earlier, base_sha).unwrap_or(false)
+            && commits_apart_from_gain(repo_path, earlier, base_sha)
+                .is_some_and(|apart| apart.contains(branch_sha))
+    })
+}
+
+/// Unmerged commits read for one advance of a base before asking per branch.
+const MAX_UNMERGED_COMMITS: usize = 100_000;
+
+type CommitSet = std::sync::Arc<HashSet<String>>;
+type ApartMemo = Mutex<HashMap<(PathBuf, String, String), Option<CommitSet>>>;
+
+/// The commits of local branches, outside `old_base`, that neither are nor
+/// contain a commit `new_base` gained. One process for all branches, once per
+/// advance: what a commit contains never changes. A tip that is not listed,
+/// such as one made later, is unknown.
+fn commits_apart_from_gain(repo_path: &Path, old_base: &str, new_base: &str) -> Option<CommitSet> {
+    static APART: OnceLock<ApartMemo> = OnceLock::new();
+    let key = (
+        repo_path.to_path_buf(),
+        old_base.to_string(),
+        new_base.to_string(),
+    );
+    let memo = APART.get_or_init(Default::default);
+    if let Some(known) = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+    {
+        return known.clone();
+    }
+    // Parents come before the commits that contain them.
+    let output = run_git(
+        repo_path,
+        &[
+            "rev-list",
+            "--topo-order",
+            "--reverse",
+            "--parents",
+            &format!("--max-count={}", MAX_UNMERGED_COMMITS + 1),
+            "--branches",
+            new_base,
+            &format!("^{old_base}"),
+        ],
+    )
+    .ok()?;
+    let apart = (output.lines().count() <= MAX_UNMERGED_COMMITS)
+        .then(|| CommitSet::new(apart_from(&output, new_base)));
+    let mut memo = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if memo.len() >= 8 {
+        memo.clear();
+    }
+    memo.insert(key, apart.clone());
+    apart
+}
+
+/// `listing` holds `<commit> <parents…>` lines, parents first.
+fn apart_from(listing: &str, new_base: &str) -> HashSet<String> {
+    let commits: Vec<(&str, Vec<&str>)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace();
+            Some((ids.next()?, ids.collect()))
+        })
+        .collect();
+    let mut gained = HashSet::from([new_base]);
+    for (commit, parents) in commits.iter().rev() {
+        if gained.contains(commit) {
+            gained.extend(parents);
+        }
+    }
+    let mut apart = HashSet::new();
+    let mut touched = gained;
+    // A parent outside the listing is part of the old base, not of the gain.
+    let listed: HashSet<&str> = commits.iter().map(|(commit, _)| *commit).collect();
+    touched.retain(|commit| listed.contains(commit));
+    for (commit, parents) in &commits {
+        if touched.contains(commit) || parents.iter().any(|parent| touched.contains(parent)) {
+            touched.insert(commit);
+        } else {
+            apart.insert((*commit).to_string());
+        }
+    }
+    apart
 }
 
 /// Persist a completed cleanup-readiness verdict for `(branch_sha, base_sha)`.
