@@ -228,6 +228,10 @@ pub struct PersistedSessionTabState {
     pub title: String,
     pub project_root: PathBuf,
     pub kind: ProjectKind,
+    /// The folder's layout has to change before anything starts in it. Kept,
+    /// so that a restart does not start without asking (SPEC-1934 FR-057).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub migration_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -729,6 +733,7 @@ pub fn migrate_legacy_workspace_state(
                         title: tab.title.clone(),
                         project_root: tab.project_root.clone(),
                         kind: tab.kind,
+                        migration_pending: false,
                     })
                     .collect(),
                 legacy_active_tab_id: legacy.active_tab_id,
@@ -750,6 +755,7 @@ pub fn migrate_legacy_workspace_state(
                     title: title.clone(),
                     project_root: fallback_project_root.to_path_buf(),
                     kind: fallback_kind,
+                    migration_pending: false,
                 }],
                 legacy_active_tab_id: Some("project-1".to_string()),
                 recent_projects: vec![RecentProjectEntry {
@@ -878,6 +884,7 @@ mod tests {
             title: id.to_string(),
             project_root: PathBuf::from(project_root),
             kind: ProjectKind::Git,
+            migration_pending: false,
         }
     }
 
@@ -983,12 +990,14 @@ mod tests {
                     title: "demo".to_string(),
                     project_root,
                     kind: ProjectKind::Git,
+                    migration_pending: false,
                 },
                 PersistedSessionTabState {
                     id: "project-2".to_string(),
                     title: "notes".to_string(),
                     project_root: dir.path().join("notes"),
                     kind: ProjectKind::NonRepo,
+                    migration_pending: false,
                 },
             ],
         };

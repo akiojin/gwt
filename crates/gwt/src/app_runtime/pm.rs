@@ -328,6 +328,15 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
         if waits_for_assignment(item) {
             signals.insert(format!("assign:{}", item.issue.number));
         }
+        // managed-hooks-v2 FR-065: each change is news of its own.
+        if let Some(change) = &item.criteria_change {
+            signals.insert(format!(
+                "criteria_changed:{} at {} ({})",
+                item.issue.number,
+                change.noticed_at,
+                change.describe()
+            ));
+        }
     }
     signals
 }
@@ -1698,7 +1707,13 @@ impl AppRuntime {
         {
             return None;
         }
-        let signals = pm_wake_signals(inbox);
+        let mut signals = pm_wake_signals(inbox);
+        signals.extend(
+            self.project_state(&context)?
+                .gone_question_issues
+                .iter()
+                .map(|issue| format!("question_gone:{issue}")),
+        );
         let Some(seen) = self.project_state(&context)?.pm_wake_seen.get(project_root) else {
             self.project_state_mut(&context)?
                 .pm_wake_seen
@@ -5231,6 +5246,7 @@ mod delivery_tests {
                 status: None,
                 error: None,
                 standing_durable_work: true,
+                gone_question_issues: Default::default(),
             },
         );
         assert!(events.is_empty());

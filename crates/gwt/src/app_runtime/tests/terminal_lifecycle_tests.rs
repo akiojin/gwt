@@ -3192,6 +3192,7 @@ fn persist_lifecycle_host_catalog(runtime: &AppRuntime) {
                 title: tab.title.clone(),
                 project_root: tab.project_root.clone(),
                 kind: tab.kind,
+                migration_pending: tab.migration_pending,
             })
             .collect(),
         legacy_active_tab_id: None,

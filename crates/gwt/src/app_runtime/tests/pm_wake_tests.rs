@@ -48,6 +48,19 @@ fn paused_pm_retains_needs_human_and_fatal_deltas_for_one_resume_wake() {
     assert!(runtime
         .pm_wake_decision_at(&repo, &accumulated, "2026-08-10T02:00:00Z")
         .is_none());
+    // managed-hooks-v2 FR-065: the criteria of running work changed.
+    let mut changed = accumulated.clone();
+    changed[0].criteria_change = Some(
+        serde_json::from_value(serde_json::json!({
+            "noticed_at": "2026-08-10T03:00:00Z", "revision": "r", "added": ["AC-3"]
+        }))
+        .unwrap(),
+    );
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &changed, "2026-08-10T03:00:00Z")
+        .expect("the change is news");
+    assert!(wake.prompt.contains("criteria_changed:41"));
+    assert!(wake.prompt.contains("added: AC-3"));
     write_pm_pause_fixture(&repo, true);
     assert!(runtime
         .pm_periodic_wake_decision_at(&repo, "2026-08-10T02:00:00Z")
@@ -2358,4 +2371,84 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
         .expect("a hook-observed turn end must notify the PM");
     assert_eq!(wake.window_id, pm_id);
     assert!(wake.prompt.contains("[gwt] Agent idle:"), "{}", wake.prompt);
+}
+
+/// Scheduler AC-017: the PM hears once that what a question asked about is
+/// over, without going through every question itself.
+#[test]
+fn a_question_whose_issue_closed_wakes_the_pm_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    let inbox = [pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
+    let context = runtime.test_context();
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:00:00Z")
+        .is_none());
+
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .gone_question_issues = [45].into();
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
+        .expect("the closed Issue is news");
+    assert!(wake.prompt.contains("question_gone:45"), "{}", wake.prompt);
+    assert!(
+        runtime
+            .pm_wake_decision_at(&repo, &inbox, "2026-08-10T02:00:00Z")
+            .is_none(),
+        "the PM is told once, also when it leaves the question open"
+    );
+}
+
+/// The scheduled read finds the closed Issue off the event loop.
+#[test]
+fn the_scheduled_read_finds_questions_whose_issue_closed() {
+    use gwt_core::decision_queue as queue;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    queue::register(
+        &repo,
+        &queue::Registration {
+            issue: Some(45),
+            kind: Some("scope".into()),
+            target: Some("export".into()),
+            question: Some("Should the export hold the notes?".into()),
+            materials: Some("The notes are long.".into()),
+            options: vec!["Yes".into(), "No".into()],
+            recommendation: Some("Yes".into()),
+            reason: Some("They were asked for.".into()),
+            session_id: Some("session-1".into()),
+            ..Default::default()
+        },
+    )
+    .expect("question");
+    let entry = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo).join("45");
+    fs::create_dir_all(&entry).expect("cache entry");
+    fs::write(entry.join("meta.json"), r#"{"number":45,"state":"closed"}"#).expect("cache");
+
+    runtime.complete_scheduled_scan_for_test(
+        &repo,
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        "2026-08-10T01:00:00Z",
+        Ok(ScheduledSchedulerScanOutcome::DeferredToLiveDaemon),
+    );
+    let context = runtime.test_context();
+    assert_eq!(
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .gone_question_issues,
+        [45].into()
+    );
 }

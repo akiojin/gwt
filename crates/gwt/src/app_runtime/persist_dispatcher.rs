@@ -546,6 +546,7 @@ mod tests {
                 title: marker.to_string(),
                 project_root: PathBuf::from("/tmp/persist-dispatcher"),
                 kind: gwt::ProjectKind::Git,
+                migration_pending: false,
             }],
             legacy_active_tab_id: None,
             recent_projects: Vec::new(),

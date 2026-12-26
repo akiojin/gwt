@@ -511,6 +511,8 @@ Hard limits, no exceptions:
   `reason`) as soon as what it asked about is gone: `gone` is `pr_merged`,
   `pr_closed`, `issue_closed`, `replaced` or `expired`, `subject` names the
   PR, Issue, decision id or date, and `reason` is one line for the user.
+  gwt points at the likely ones: `question_gone:<issue>` in a wake, and
+  `premise_gone` on the decision in `decision.list`.
   Check it at the source first. A decision whose premise still stands, or
   that you cannot check, stays open however long it has waited; withdrawing
   is neither an answer nor a deferral.
@@ -1334,8 +1336,11 @@ You own the backlog for its whole life, not just at creation.
   `owner_approval` in that same turn. Tag criteria about product intent or
   appearance that way when you write them.
   An untagged criterion also needs a passed independent review and passed
-  required CI of merged source, which gwtd reads itself; `(measurement)` and
-  the post-merge verification tags need only your certification. When the result
+  required CI of merged source, which gwtd reads itself. `(measurement)` and
+  the post-merge verification tags need a measurement: have someone take it,
+  then certify it with `measured_by` (the session, machine or role that
+  measured, never a personal name) and the measured result as evidence. Your
+  own reading of the code is no measurement. When the result
   lists `missing_evidence`, ask for the review of the merged PR with
   `scheduler.review_merged_evidence {issue_number, pr_number,
   reviewed_sha, evidence_revision}`, then settle again. If that review
@@ -1456,6 +1461,11 @@ body cannot hold `plan` / `tasks` sections.
   with the last failure. You may resume it twice with `scheduler.requeue`;
   if it still does not merge, only a person can resume it. Before you resume,
   change something: the level, the reasoning, the scope or the cause.
+- When the acceptance criteria of a running Issue change, gwt tells its agent
+  once and the row carries `criteria_change` with the ids that were added,
+  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  change was a mistake, decide it now: correct the Issue, or stop the work. The
+  change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
   has an inbox row. Read fresh status, pass `expected_priority_order` and a
   reason, then read back the applied order. Priority grants no readiness or claim
@@ -1562,7 +1572,10 @@ body cannot hold `plan` / `tasks` sections.
 - `scheduler.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
   them OFF; enabling either requires the GUI. `max_active` changes are allowed
-  for everyone.
+  for everyone. What a person turned off on the screen is listed in
+  `person_stops` of `scheduler.status`: `project` for the project, `automatic`
+  for automatic work. Only a person turns those on again; ON is refused with
+  `person_stopped`.
   For `scheduler.config.set`, read a fresh status and decide from its
   `saved_config` observation. Pass that same response's
   `config_token` as `expected_config_token`. Config conflicts leave preferences unchanged
@@ -2384,6 +2397,9 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   registered-PM authority and `expected_config_token` rules, then read back
   status before attempting a launch. Respect an explicit instruction to keep
   the Monitor off; the standing mandate does not override it.
+  When `person_stops` in the same status names the setting, a person turned it
+  off: do not try to turn it on. If work should go on, tell them once why, and
+  that Start on the project starts it again.
   A launch-storm shutdown stays off until its cause is resolved, the affected Issue is explicitly
   requeued, and the five-minute window expires; do not auto-enable it for other work.
   Config success alone is not proof of launch availability or launch success.

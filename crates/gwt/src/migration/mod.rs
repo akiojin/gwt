@@ -7,3 +7,4 @@
 pub mod executor;
 
 pub use executor::execute_migration;
+pub use gwt_core::migration::{backup::keep_aside, rollback::undo_interrupted};

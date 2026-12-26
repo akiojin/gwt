@@ -1,4 +1,3 @@
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -70,7 +69,7 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn note(&self, note: Note) {
         // The owner's code must not take a lane down with it.
-        let _ = catch_unwind(AssertUnwindSafe(|| (self.on_note)(note)));
+        let _ = crate::panic::take_in(|| (self.on_note)(note));
     }
 
     /// Asks the watch to look no later than `at`. Wakes it only if it would
