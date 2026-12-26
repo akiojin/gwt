@@ -384,6 +384,11 @@ pub struct PrInventoryFields {
     /// Whether CodeRabbit has finished reviewing the current head. `None` means
     /// unknown (SPEC #3835 AC-6).
     pub coderabbit_review_complete: Option<bool>,
+    /// SPEC #3835 FR-006: whether someone turned this PR back into a Draft and
+    /// has not marked it Ready since. That is how a merge is held, so the PM
+    /// leaves it alone. `None` means the read did not look, which is never the
+    /// same as "not held".
+    pub held_as_draft: Option<bool>,
     pub fallback_owner_closed: bool,
     /// Whether GitHub's native auto-merge is armed on this PR
     /// (`autoMergeRequest`). Issue #4836: the flag alone never lands anything —
@@ -473,6 +478,11 @@ pub struct PrInventoryItem {
     pub unresolved_review_threads: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coderabbit_review_complete: Option<bool>,
+    /// SPEC #3835 FR-006: whether someone turned this PR back into a Draft and
+    /// has not marked it Ready since. That is how a merge is held, so the PM
+    /// leaves it alone. `None` means the read did not look, which is never the
+    /// same as "not held".
+    pub held_as_draft: Option<bool>,
     /// SPEC #3835 AC-6: why this Draft PR is not `READY_TO_PROMOTE`, or `None`
     /// when it is (or when it is not a Draft candidate at all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -681,6 +691,8 @@ impl PrInventoryItem {
         }
         let mut fields = self.fields();
         fields.is_draft = true;
+        // Holding the merge says nothing about whether the work is finished.
+        fields.held_as_draft = Some(false);
         if fields.merge_state_status.eq_ignore_ascii_case("BEHIND")
             && fields.required_status_checks_strict == Some(false)
         {
@@ -711,6 +723,7 @@ impl PrInventoryItem {
             conflict: self.conflict.clone(),
             unresolved_review_threads: self.unresolved_review_threads,
             coderabbit_review_complete: self.coderabbit_review_complete,
+            held_as_draft: self.held_as_draft,
             fallback_owner_closed: self.owner_issue_closed,
             auto_merge_enabled: self.auto_merge_enabled,
             merge_queue: self.merge_queue.clone(),
@@ -879,6 +892,11 @@ pub fn ready_to_promote_blocker(fields: &PrInventoryFields) -> Option<&'static s
         Some(0) => {}
         Some(_) => return Some("unresolved_review_threads"),
     }
+    match fields.held_as_draft {
+        None => return Some("draft_hold_unknown"),
+        Some(true) => return Some("held_as_draft"),
+        Some(false) => {}
+    }
     // Issue #7810 AC-1b (owner ruling 2026-11-23): a CodeRabbit review is
     // not a merge condition. Branch-protection checks and the independent
     // review verdict decide; `coderabbit_review_complete` is informational.
@@ -957,7 +975,11 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
         && !fields.auto_merge_enabled;
     let default_action = match (class, fields.is_draft) {
         (PrLifecycleClass::ReadyToPromote, _) => "mark ready".to_string(),
-        (PrLifecycleClass::MergeCandidate, true) => "mark ready".to_string(),
+        // A promotable Draft is `READY_TO_PROMOTE`; this one has a blocker left.
+        (PrLifecycleClass::MergeCandidate, true) => format!(
+            "leave as Draft: {}",
+            ready_to_promote_blocker(fields).unwrap_or("not promotable")
+        ),
         (_, _) if external_merge_route_required =>
             "human merge required unless the owner delegates this reviewed external fork PR and exact SHA; repository automation may exclude external forks".to_string(),
         (PrLifecycleClass::MergeCandidate, false) => "propose merge".to_string(),
@@ -997,7 +1019,7 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
     let default_action_operation = if queue_owns_base_sync || base_sync_not_required {
         None
     } else {
-        default_action_operation(class, fields.is_draft)
+        default_action_operation(class)
     };
     let default_action_executable =
         !external_merge_route_required && !(class.relaunches_owner() && blocker.is_some());
@@ -1054,13 +1076,12 @@ fn merge_queue_action(fields: &PrInventoryFields) -> String {
 /// Every name returned here must be an operation the envelope parser accepts;
 /// `crates/gwt` fixes that with a test, because this crate cannot see the
 /// operation table.
-fn default_action_operation(class: PrLifecycleClass, is_draft: bool) -> Option<&'static str> {
-    match (class, is_draft) {
+fn default_action_operation(class: PrLifecycleClass) -> Option<&'static str> {
+    match class {
         // "mark ready"
-        (PrLifecycleClass::ReadyToPromote, _) => Some("pr.ready"),
-        (PrLifecycleClass::MergeCandidate, true) => Some("pr.ready"),
+        PrLifecycleClass::ReadyToPromote => Some("pr.ready"),
         // "update-branch"
-        (PrLifecycleClass::Behind, _) => Some("pr.update_branch"),
+        PrLifecycleClass::Behind => Some("pr.update_branch"),
         // "propose merge" is a proposal, and merging is `auto-merge.yml`'s job.
         // Conflict and CI-red relaunch the owner; superseded, in-progress and
         // undetermined are digest lines and holds.
@@ -1110,6 +1131,7 @@ fn inventory_item_from_fields(
         conflict: fields.conflict,
         unresolved_review_threads: fields.unresolved_review_threads,
         coderabbit_review_complete: fields.coderabbit_review_complete,
+        held_as_draft: fields.held_as_draft,
         ready_to_promote_blocker: ready_blocker.map(str::to_string),
         lifecycle: decision.class.as_str().to_string(),
         lifecycle_source: lifecycle_source.to_string(),
@@ -1233,6 +1255,7 @@ fn inventory_item_from_value(
         conflict: None,
         unresolved_review_threads: review_state.map(|state| state.unresolved_threads),
         coderabbit_review_complete: review_state.map(|state| state.coderabbit_review_complete),
+        held_as_draft: review_state.and_then(|state| state.held_as_draft),
     };
     Ok(inventory_item_from_fields(fields, now, options))
 }
@@ -1327,11 +1350,21 @@ pub struct PrInventoryHeavy {
     pub review_state: Option<PrReviewState>,
 }
 
+impl PrInventoryHeavy {
+    fn knows_draft_hold(&self) -> bool {
+        self.review_state
+            .is_some_and(|state| state.held_as_draft.is_some())
+    }
+}
+
 /// The review half of `READY_TO_PROMOTE` (SPEC #3835 AC-6 / AC-12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrReviewState {
     pub unresolved_threads: u32,
     pub coderabbit_review_complete: bool,
+    /// `None` in a snapshot saved before this was read; it is probed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_as_draft: Option<bool>,
 }
 
 /// The persisted `pr.list` snapshot.
@@ -2269,7 +2302,7 @@ where
         };
         // Nothing left to learn about this PR: both probes already ran for
         // this revision, so a missing verdict is the agent's, not the read's.
-        if entry.review_state.is_some() && entry.body.is_some() {
+        if entry.knows_draft_hold() && entry.body.is_some() {
             continue;
         }
         let mut probe_row = row.clone();
@@ -2287,7 +2320,9 @@ where
         // its review threads read.
         if !matches!(
             item.ready_to_promote_blocker.as_deref(),
-            Some("review_threads_unknown") | Some("agent_visual_check_unknown")
+            Some("review_threads_unknown")
+                | Some("draft_hold_unknown")
+                | Some("agent_visual_check_unknown")
         ) {
             continue;
         }
@@ -2308,7 +2343,7 @@ where
                 }
             }
         }
-        if heavy.get(&number).is_some_and(|e| e.review_state.is_none()) {
+        if heavy.get(&number).is_some_and(|e| !e.knows_draft_hold()) {
             spent += 1;
             if let Some(state) = probe_review_state(repo_path, &item.url, number, run_gh) {
                 if let Some(entry) = heavy.get_mut(&number) {
@@ -2667,6 +2702,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
       reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
       latestReviews(first: 20) { nodes { submittedAt author { login } } }
       commits(last: 1) { nodes { commit { committedDate } } }
+      timelineItems(last: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename } }
     }
   }
 }
@@ -2736,9 +2772,21 @@ pub fn parse_review_state(json: &str) -> Option<PrReviewState> {
                 }
             })
         });
+    // The newest Draft/Ready switch. None at all means the PR was opened as it
+    // is now, which nobody did to hold it.
+    let held_as_draft = pr
+        .pointer("/timelineItems/nodes")
+        .and_then(serde_json::Value::as_array)
+        .map(|nodes| {
+            nodes.last().is_some_and(|node| {
+                node.get("__typename").and_then(serde_json::Value::as_str)
+                    == Some("ConvertToDraftEvent")
+            })
+        });
     Some(PrReviewState {
         unresolved_threads,
         coderabbit_review_complete,
+        held_as_draft,
     })
 }
 
@@ -7063,6 +7111,7 @@ mod tests {
             conflict: None,
             unresolved_review_threads: None,
             coderabbit_review_complete: None,
+            held_as_draft: None,
         }
     }
 
@@ -7120,6 +7169,7 @@ mod tests {
             }),
             unresolved_review_threads: Some(0),
             coderabbit_review_complete: Some(true),
+            held_as_draft: Some(false),
             body: "User Verification Result: deferred (autonomous execution)\n\
                    Agent Visual Check: n/a (no UI surface)\n"
                 .to_string(),
@@ -7551,12 +7601,13 @@ mod tests {
     }
 
     #[test]
-    fn classifies_draft_merge_candidate_as_mark_ready() {
+    fn a_draft_merge_candidate_waits_for_what_blocks_its_promotion() {
         let mut fields = sample_inventory_fields();
         fields.is_draft = true;
         let decision = classify_pr_lifecycle(&fields, "2026-08-30T00:00:00Z".parse().expect("now"));
         assert_eq!(decision.class, PrLifecycleClass::MergeCandidate);
-        assert_eq!(decision.default_action, "mark ready");
+        assert_eq!(decision.default_action, "leave as Draft: checks_unknown");
+        assert_eq!(decision.default_action_operation, None);
     }
 
     #[test]
@@ -8046,18 +8097,6 @@ mod tests {
         let superseded = classify_pr_lifecycle(&fields, now_3868());
         assert_eq!(superseded.class, PrLifecycleClass::Superseded);
         assert_eq!(superseded.default_action_operation, None);
-    }
-
-    /// SPEC #3835 AC-17: a Draft merge candidate is promoted through the
-    /// canonical `pr.ready`, never through a bare `gh` mutation.
-    #[test]
-    fn a_draft_merge_candidate_names_pr_ready() {
-        let mut fields = sample_inventory_fields();
-        fields.is_draft = true;
-        let decision = classify_pr_lifecycle(&fields, now_3868());
-        assert_eq!(decision.class, PrLifecycleClass::MergeCandidate);
-        assert_eq!(decision.default_action, "mark ready");
-        assert_eq!(decision.default_action_operation, Some("pr.ready"));
     }
 
     /// Issue #4074 AC-2: the launch guard now inherits a launch ref carrying
@@ -9051,6 +9090,7 @@ mod tests {
         views: BTreeMap<u64, String>,
         calls: Vec<String>,
         probe_remaining: u64,
+        review_state: String,
     }
 
     impl FakeGh {
@@ -9060,6 +9100,7 @@ mod tests {
                 views: BTreeMap::new(),
                 calls: Vec::new(),
                 probe_remaining: 4800,
+                review_state: REVIEW_STATE_PAYLOAD.to_string(),
             }
         }
 
@@ -9094,7 +9135,7 @@ mod tests {
                         .cloned()
                         .unwrap_or_else(|| rollup("SUCCESS")))
                 }
-                ["api", "graphql", ..] => ok(REVIEW_STATE_PAYLOAD.to_string()),
+                ["api", "graphql", ..] => ok(self.review_state.clone()),
                 other => panic!("unexpected gh invocation: {other:?}"),
             }
         }
@@ -9105,7 +9146,8 @@ mod tests {
     const REVIEW_STATE_PAYLOAD: &str = r#"{"data":{"repository":{"pullRequest":{
       "reviewThreads":{"nodes":[{"isResolved":true}]},
       "latestReviews":{"nodes":[{"submittedAt":"2026-09-02T00:00:00Z","author":{"login":"coderabbitai[bot]"}}]},
-      "commits":{"nodes":[{"commit":{"committedDate":"2026-09-01T00:00:00Z"}}]}
+      "commits":{"nodes":[{"commit":{"committedDate":"2026-09-01T00:00:00Z"}}]},
+      "timelineItems":{"nodes":[]}
     }}}}"#;
 
     fn cached_read(
@@ -10504,6 +10546,65 @@ mod tests {
         assert_eq!(cached.github_calls, 0);
         assert_eq!(cached.items[0].lifecycle, "READY_TO_PROMOTE");
         assert!(gh.calls.is_empty(), "{:?}", gh.calls);
+    }
+
+    /// SPEC #3835 AC-7: a Draft somebody converted back to hold the merge is
+    /// not the PM's to promote, however green it is; marking it Ready releases
+    /// it.
+    #[test]
+    fn a_pr_turned_back_into_a_draft_is_held_until_it_is_marked_ready() {
+        for (last_switch, lifecycle, blocker, operation) in [
+            (
+                Some("ConvertToDraftEvent"),
+                "MERGE-CANDIDATE",
+                Some("held_as_draft"),
+                None,
+            ),
+            // Released on GitHub, then every other condition was met again.
+            (
+                Some("ReadyForReviewEvent"),
+                "READY_TO_PROMOTE",
+                None,
+                Some("pr.ready"),
+            ),
+            // An answer without the timeline is unread, not "not held".
+            (None, "MERGE-CANDIDATE", Some("draft_hold_unknown"), None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let ledger = BudgetLedger::at(tmp.path());
+            let mut row = light_row(7, "2026-09-01T00:00:00Z", "CLEAN");
+            row["isDraft"] = serde_json::json!(true);
+            let mut gh = FakeGh::new(vec![row]);
+            gh.views.insert(
+                7,
+                r#"{"statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}],"body":"Agent Visual Check: n/a (no UI surface)\n"}"#
+                    .to_string(),
+            );
+            gh.review_state = match last_switch {
+                Some(event) => REVIEW_STATE_PAYLOAD.replace(
+                    r#""timelineItems":{"nodes":[]}"#,
+                    &format!(r#""timelineItems":{{"nodes":[{{"__typename":"{event}"}}]}}"#),
+                ),
+                None => REVIEW_STATE_PAYLOAD
+                    .replace(r#""timelineItems":{"nodes":[]}"#, r#""timelineItems":null"#),
+            };
+
+            let read = cached_read(
+                tmp.path(),
+                &ledger,
+                &mut gh,
+                now_3891(),
+                &PrInventoryOptions::default(),
+            )
+            .expect("read");
+            let item = &read.items[0];
+            assert_eq!(item.lifecycle, lifecycle, "{last_switch:?}");
+            assert_eq!(item.ready_to_promote_blocker.as_deref(), blocker);
+            assert_eq!(item.default_action_operation.as_deref(), operation);
+            if let Some(blocker) = blocker {
+                assert_eq!(item.default_action, format!("leave as Draft: {blocker}"));
+            }
+        }
     }
 
     /// SPEC #3835 AC-10 / Issue #5169 AC-3: a BEHIND Draft reads protection
