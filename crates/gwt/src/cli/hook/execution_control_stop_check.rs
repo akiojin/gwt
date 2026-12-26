@@ -436,7 +436,7 @@ mod tests {
         assert!(reason.contains("build.complete"), "{reason}");
     }
 
-    /// decision-queue AC-022: an agent that asked may end its turn, as its
+    /// decision-queue AC-023: an agent that asked may end its turn, as its
     /// guidance says. Before, this gate sent it back to work each time.
     #[test]
     fn an_agent_that_asked_may_end_its_turn_until_it_is_answered() {

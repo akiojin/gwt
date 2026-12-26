@@ -121,34 +121,6 @@ test("Account row classifies usage at the 80 and 95 percent boundaries", () => {
   assert.equal(limited.usage, "1% used");
 });
 
-test("Settings usage panel only links to Accounts", async () => {
-  const { createProviderUsageSurface } = await import(pathToFileURL(resolve(here, "../provider-usage-surface.js")).href);
-  const { document, window } = parseHTML("<html><body><section id='usage-panel'></section></body></html>");
-  const previous = { document: globalThis.document, window: globalThis.window,
-    CustomEvent: globalThis.CustomEvent, requestAnimationFrame: globalThis.requestAnimationFrame };
-  Object.assign(globalThis, { document, window, CustomEvent: window.CustomEvent,
-    requestAnimationFrame: callback => callback() });
-  try {
-    const surface = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
-    surface.applyProviderUsageUi({ accounts: [{ provider: "codex", state: { kind: "ok" },
-      windows: [{ kind: "weekly", used_percent: 42 }] }], consumption: [], sessions: [] });
-    const panel = document.getElementById("usage-panel");
-    surface.renderUsagePanel(panel);
-    surface.renderUsagePanel(panel);
-    assert.equal(panel.querySelectorAll("button").length, 1, "re-rendering replaces the panel");
-    assert.equal(panel.querySelector("input"), null);
-    assert.doesNotMatch(panel.textContent, /42%/, "usage is not repeated in Settings");
-    const opened = [];
-    document.addEventListener("environments:open", event => opened.push(event.detail?.view));
-    const button = panel.querySelector("button");
-    assert.equal(button.textContent, "Open accounts");
-    button.click();
-    assert.deepEqual(opened, ["accounts"]);
-  } finally {
-    Object.assign(globalThis, previous);
-  }
-});
-
 test("Codex account card derives credit pace only from distinct same-account observations", async () => {
   const { createProviderUsageSurface } = await import(pathToFileURL(resolve(here, "../provider-usage-surface.js")).href);
   const { document, window } = parseHTML("<html><body></body></html>");

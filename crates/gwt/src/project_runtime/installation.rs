@@ -96,6 +96,51 @@ pub(crate) struct OwnerRestoreRefusal {
     pub retryable: bool,
 }
 
+/// Why gwt did not start an agent again after it was opened, in the words the
+/// person reads on its window. The code itself goes to the log.
+pub fn not_started_again(code: &str) -> &'static str {
+    match code {
+        "completed_work_retained"
+        | "landed_worktree"
+        | "empty_landed_worktree"
+        | "closed_work_diagnostic_retained"
+        | "settled_execution" => "The work of this agent is finished, so it was not started again.",
+        "closed_issue" | "closed_issue_bookkeeping_warning" => {
+            "The task of this agent is closed, so it was not started again."
+        }
+        "no_monitor_row" | "restore_wait_ended" => {
+            "This agent does not hold its task any more, so it was not started again. You can still resume it by hand."
+        }
+        "launch_revoked" | "revoked_launch" | "lost_ownership" => {
+            "This agent does not hold its task any more, so it was not started again."
+        }
+        "auto_capacity_hold" | "auto_capacity_reconciliation_required" => {
+            "As many agents as this computer allows were at work already, so this one was not started again."
+        }
+        "window_closed" => "This agent was closed before, so it was not started again.",
+        "unregistered_pm" => "This was an earlier PM. The project has a newer one.",
+        "interrupted_repeatedly" => INTERRUPTED_REPEATEDLY_DETAIL,
+        "monitor_stopped" => {
+            "The project was stopped, so this agent was not started again. Turn on Run automatically to go on."
+        }
+        "failure_hold" => {
+            "The last attempt of this task failed, so the agent was not started again. Open the task to try again."
+        }
+        "needs_human" => {
+            "The task waits for you, so its agent was not started again. Open the task to see what it needs."
+        }
+        "execution_blocked" => {
+            "The task is stuck, so its agent was not started again. Open the task to see what it waits for."
+        }
+        "fresh_session_required" => {
+            "This conversation has ended. The task goes on with a new agent."
+        }
+        _ => {
+            "gwt could not read what this agent was working on, so it did not start it again. It tries again the next time gwt opens."
+        }
+    }
+}
+
 /// Shown on the paused window of a conversation that needs a person now.
 pub const INTERRUPTED_REPEATEDLY_DETAIL: &str =
     "This agent was interrupted again after it had been resumed automatically, \
@@ -385,8 +430,21 @@ fn settle_refused_restore_seat(
     if settled || retried || crate::pm_registry::is_pm_worktree(&restore.source.worktree_path) {
         return Ok(());
     }
-    crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)
-        .map(|_| ())
+    let waits =
+        crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)?
+            && !finished;
+    if waits {
+        // Its place is taken for as long as it waits, and no work is done there.
+        let places = crate::machine_agent_settings::load().and_then(|policy| {
+            policy
+                .and_then(|policy| policy.worker_count)
+                .map_or(Ok(true), crate::agent_names::ensure_places)
+        });
+        if let Err(error) = places {
+            tracing::warn!(%error, "no place was made beside a conversation that waits");
+        }
+    }
+    Ok(())
 }
 
 /// Preserve the existing local landed-worktree refusal without fetching.
@@ -717,11 +775,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             if terminal {
                 remove_restore_placeholders(root, restore, false)?;
             }
-            let error = restore.refuse(
-                reason,
-                format!("Automatic restore refused: {reason}"),
-                !retire_source,
-            );
+            let error = restore.refuse(reason, not_started_again(reason), !retire_source);
             restore
                 .refusal
                 .as_mut()
@@ -739,7 +793,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             if remove_placeholder {
                 remove_restore_placeholders(root, restore, true)?;
             }
-            let error = restore.refuse(code, format!("Automatic restore refused: {code}"), false);
+            let error = restore.refuse(code, not_started_again(code), false);
             restore
                 .refusal
                 .as_mut()
@@ -751,7 +805,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             mark_restore_source_completed_exact(sessions_dir, &restore.source)?;
             return Err(restore.refuse(
                 "completed_work_retained",
-                "Automatic restore refused: completed_work_retained",
+                not_started_again("completed_work_retained"),
                 false,
             ));
         }
@@ -770,11 +824,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             if !retryable {
                 mark_restore_source_completed_exact(sessions_dir, &restore.source)?;
             }
-            return Err(restore.refuse(
-                code,
-                format!("Automatic restore refused: {code}"),
-                retryable,
-            ));
+            return Err(restore.refuse(code, not_started_again(code), retryable));
         }
         if session.exact_resume_session_id().is_none() {
             return Err(restore.refuse(
@@ -1460,6 +1510,10 @@ pub fn install_agent_launch(
             &input.sessions_dir,
             AdmissionScope::Monitor {
                 unattended: recheck_auto,
+                review: input
+                    .launch_feedback_context
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.scheduler_review_dispatch),
             },
             spawn_pane,
         )
@@ -6612,5 +6666,33 @@ mod owner_admission_tests {
             });
         });
         assert!(result.is_err_and(|error| error == SCHEDULER_SPAWN_ADMISSION_STALE));
+    }
+}
+
+#[cfg(test)]
+mod not_started_again_tests {
+    #[test]
+    fn a_restart_that_does_not_come_says_why_without_its_code() {
+        for code in [
+            "auto_capacity_hold",
+            "window_closed",
+            "unregistered_pm",
+            "interrupted_repeatedly",
+            "completed_work_retained",
+            "landed_worktree",
+            "closed_issue",
+            "no_monitor_row",
+            "launch_revoked",
+            "monitor_stopped",
+            "failure_hold",
+            "needs_human",
+            "execution_blocked",
+            "fresh_session_required",
+            "session_unreadable",
+        ] {
+            let words = super::not_started_again(code);
+            assert!(words.ends_with('.') && !words.contains('_'), "{words}");
+            assert!(!words.contains(code), "{words}");
+        }
     }
 }

@@ -24,7 +24,8 @@ const COPY = {
     info: ["Info", "When an agent fails or is interrupted, and other news."],
     sound: ["Sound", "Plays only for a question that waits for you."],
   },
-  quiet: ["Quiet hours", "No notifications on this computer between these times. The bell and the list still show them."],
+  quiet: ["Quiet hours", "Between these times, only a question that waits for you notifies you. The bell and the list still show the rest."],
+  quietDecisions: ["Hold questions back too", "Nothing notifies you between these times. Work that needs an answer waits until you look."],
   from: "From",
   to: "To",
   offer: "Tell you on this computer when a question waits for you?",
@@ -60,6 +61,8 @@ function QuietHours({ hours, save }) {
     <Row label={COPY.quiet[0]} help={COPY.quiet[1]} checked={hours.enabled}
       onChange={enabled => save({ quiet_hours: { enabled } })}>
       <div className="notification-settings__times">{time("start", COPY.from)}{time("end", COPY.to)}</div>
+      {hours.enabled ? <Row label={COPY.quietDecisions[0]} help={COPY.quietDecisions[1]} checked={Boolean(hours.decisions)}
+        onChange={decisions => save({ quiet_hours: { decisions } })} /> : null}
     </Row>
   );
 }

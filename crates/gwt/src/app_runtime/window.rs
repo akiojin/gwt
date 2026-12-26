@@ -102,6 +102,7 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, pending_fresh_execution_launches);
         $visit!($runtime, $id, pending_auto_resume_sources);
         $visit!($runtime, $id, terminal_close_candidates);
+        $visit!($runtime, $id, windows_seen_before_a_stop);
         $visit!($runtime, $id, window_pty_statuses);
         $visit!($runtime, $id, window_output_bytes);
         $visit!($runtime, $id, pending_runtime_outputs);

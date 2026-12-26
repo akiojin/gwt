@@ -2,7 +2,7 @@
 id: operator-ui-refinement
 title: Operator UI Refinement — Command Rail / Telemetry Tabs / Close Guard / Full-surface polish
 area: gui
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on:
@@ -126,7 +126,7 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 - **FR-012**: kbd チップは実在ショートカットのみに使用する（GO / INFO 等の疑似バッジ廃止）
 - **FR-013**: `tokens.css` / `typography.css` のトークンは原則変更しない（新コンポーネントも既存トークンペアのみ使用）
 - **FR-014**: UI 文言はすべて英語とする
-- **FR-015**: ステータス帯ラベルの明確化（WK → WORK、T セルの時計表示明確化）とセルグルーピング整理
+- **FR-015**: ステータス帯ラベルの明確化（WK → WORK、T セルの時計表示明確化）とセルグルーピング整理（置き換え、2026-12-26 に明記：下の帯はモック v4 の「稼働指標の帯」とし、時計は置かず、Work の数は数字の説明の文に入れる。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
 - **FR-016**: 空キャンバス時の empty state（最初のウィンドウ追加導線）を追加する（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。空のキャンバスが無い。削除せず明記して残す）
 - **FR-017**: 全モーダル / 全サーフェスへ共通プリミティブを適用する（`.modal-shell` 契約・既存 DOM ID は維持）
 
@@ -200,3 +200,4 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 - v4 r1（2026-12-23、#8516）：狭い画面のステータスストリップに FR-020・AC-035 を追加した。
 - v5 r1（2026-12-25、#7007、全体のモックの反映）：Command Rail の幅の記述（56px）を外し、幅・並び・狭い画面の形を gui-full-refresh の FR-009 に一本化した。
 - v6 r1（2026-12-25、#7007）：意味変更。窓のタブ、titlebar とタブの ×、空のキャンバスを定めた FR-006〜FR-009・FR-016 と AC-007〜AC-011・AC-019 が、窓とともに廃止されたことを明記した。元の文面は変えていない。
+- v7 r1（2026-12-26、#7007）：意味変更。下の帯をモック v4 の形にしたため、Work と時計の区画が無いことを明記した（FR-015）。

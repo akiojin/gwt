@@ -20,7 +20,12 @@ import { notResumed } from "./task-sessions.js";
 //     theme: { number, title } | null,
 //     tokens: what the whole task used, { reading, error, facts } | null,
 //     stop: { state, line, detail, busy, error } | null,
+//     status: what the task is doing, { state, stateLabel }, or null while its
+//     one agent says it better,
+//     waits: why it does not start yet, [{ text, help }],
+//     place: its turn in the queue, { title, position, length, near, error } | null,
 //     finished: whether its issue is closed or its change is in,
+//     finishedAt: when that was, in words, as far as the page knows,
 //     answered: { id, question, answer, busy, error } | null, the last answer
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
 //     stuck: what it waits for before it can go on, { kind, label, reason } | null,
@@ -196,6 +201,10 @@ function feedOf(task, shown, sessions) {
     const order = timeOf(note.at) ?? 0;
     if (order >= from) items.push({ kind: "note", key: `note:${note.id}`, note, order });
   }
+  for (const given of task.answers || []) {
+    const order = timeOf(given.at) ?? 0;
+    if (order >= from) items.push({ kind: "answer", key: `answer:${given.id}`, given, order });
+  }
   items = items.map((item, index) => [item, index]).sort((left, right) => left[0].order - right[0].order || left[1] - right[1]).map(([item]) => item);
   return items;
 }
@@ -245,14 +254,14 @@ function taskConversationView(state) {
     sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
     writing: state.writing, items, typing, notes: task.notes || [],
-    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean))],
     hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
     loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
-    waits: task.waits ?? [], stuck: task.question ? null : task.stuck ?? null, question: task.question ?? null, checks: task.checks ?? null,
+    waits: task.waits ?? [], place: task.place ?? null, stuck: task.question ? null : task.stuck ?? null, question: task.question ?? null, checks: task.checks ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
     followUp: followUp && { draft: followUp.draft, busy: followUp.asked !== null, error: followUp.error, made: followUp.made },
     composer: !selected || followUp ? null : {

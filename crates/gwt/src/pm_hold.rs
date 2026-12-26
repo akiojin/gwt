@@ -48,6 +48,15 @@ impl From<PmStartBlock> for HoldBlock {
     }
 }
 
+impl PmHold {
+    /// Say why the last start was refused, where no terminal runs it.
+    pub fn explain(&mut self, refused: Option<PmStartBlock>) {
+        if let Self::Stopped { block } = self {
+            *block = refused.map(Into::into);
+        }
+    }
+}
+
 /// Read a window that waits, and not for its quota.
 pub fn of_waiting_window(detail: Option<&str>) -> PmHold {
     let detail = detail.map(str::trim).filter(|detail| !detail.is_empty());

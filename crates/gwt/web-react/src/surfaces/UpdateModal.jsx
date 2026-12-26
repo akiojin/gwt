@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
@@ -39,24 +40,25 @@ function interruption(impact) {
 function restartEffect(impact) {
   const { agents, continuing, others } = interruption(impact);
   if (!impact.blocking.length) {
-    return "No active agents, pending claims or verification leases were found. Restart now installs the update and restarts gwt.";
+    return "Restart now installs the update and restarts gwt.";
   }
-  const wait = "Apply after all agents finish waits for the host to be quiet.";
-  if (!continuing) return `Restart now stops these agents and interrupts pending claims and verification. ${wait}`;
+  const wait = "Apply after all agents finish waits until nothing is running.";
+  if (!continuing) return `Restart now stops them. ${wait}`;
   const kept = continuing === agents
     ? "The agents keep working while gwt restarts, and their windows come back."
     : `${continuing} of ${agents} agents keep working while gwt restarts. Restart now stops the others.`;
-  return `${kept}${others ? " Pending claims and verification are interrupted." : ""} ${wait}`;
+  return `${kept}${others ? " Tasks about to start and checks are interrupted, and begin again." : ""} ${wait}`;
 }
 
 function RestartImpact({ impact }) {
   if (!impact) return <p className="update-modal__hint" role="status">Checking which agents and tasks would be interrupted…</p>;
-  const count = kind => countOf(impact, kind);
+  const interrupted = [["active_pane", "agent"], ["pending_acquire_claim", "task about to start", "tasks about to start"],
+    ["held_verification_lease", "check of finished work", "checks of finished work"], ["active_execution", "change being made", "changes being made"]]
+    .map(([kind, one, many = `${one}s`]) => [countOf(impact, kind), one, many])
+    .filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
   return <>
-    <p className="update-modal__hint">
-      Running / Starting agents: {count("active_pane")}. Pending claims: {count("pending_acquire_claim")}. Verification leases: {count("held_verification_lease")}. Active executions: {count("active_execution")}.
-    </p>
-    <p className="update-modal__hint">Affected tasks: {impact.issue_numbers.map(number => `#${number}`).join(", ") || "none"}.</p>
+    <p className="update-modal__hint">{interrupted.length ? `Now: ${interrupted.join(", ")}.` : "Nothing is running."}</p>
+    {impact.issue_numbers.length ? <p className="update-modal__hint">Tasks: {impact.issue_numbers.map(number => `#${number}`).join(", ")}.</p> : null}
     <p className="update-modal__hint">{restartEffect(impact)}</p>
   </>;
 }
@@ -86,7 +88,7 @@ export function UpdateModal(props) {
     body = <>
       <p className="update-modal__version">gwt v{version} is ready to install.</p>
       <p className="update-modal__hint">{anyway
-        ? `The scheduler is letting its agents finish and will apply it automatically once the host is quiet. ${props.waiting} Apply now anyway restarts gwt immediately through the same graceful path; Stop waiting releases the drain and keeps the update staged.`
+        ? `gwt starts no new tasks and updates by itself once the running ones finish. ${props.waiting} Apply now anyway restarts gwt at once. Stop waiting lets tasks start again and keeps the update for later.`
         : "Restart now to launch the new version."}</p>
       {props.openReleaseNotes && <button type="button" className="update-modal__link"
         data-update-modal-release-notes="true" onClick={() => props.openReleaseNotes(version)}>View release notes</button>}
@@ -131,7 +133,7 @@ export function UpdateModal(props) {
           onCancelRestart();
         }
       }}>
-      <div className="modal-header"><h2 id="update-modal-title">{title}</h2></div>
+      <div className="modal-header"><h2 id="update-modal-title">{title}</h2>{confirming ? <SheetClose disabled={submitted} onClose={onCancelRestart} /> : null}</div>
       <div className="modal-body">{body}</div>
       <div className="update-modal__actions modal-footer">{actions}</div>
     </div>

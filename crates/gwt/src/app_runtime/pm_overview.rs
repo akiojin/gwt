@@ -20,6 +20,7 @@ fn with_start_block(mut row: PmRow, root: &Path) -> PmRow {
         row.state = PmCondition::Blocked;
         row.detail = Some(block.reason);
         row.next_step = Some(block.required_operation);
+        row.block = Some(block.kind);
     }
     row
 }
@@ -44,6 +45,7 @@ impl AppRuntime {
             state: PmCondition::Stopped,
             detail: None,
             next_step: None,
+            block: None,
             returns_at: None,
         };
         if let Some(window) = &window {
@@ -106,12 +108,12 @@ impl AppRuntime {
 
     pub(super) fn standing_instructions_events(
         &self,
-        context: &ProjectContext,
+        context: Option<&ProjectContext>,
         client_id: ClientId,
         request_id: u64,
         request: StandingRequest,
     ) -> Vec<OutboundEvent> {
-        let project = self.pm_project_root(context);
+        let project = context.and_then(|context| self.pm_project_root(context));
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
         let spawned = self.blocking_tasks.try_spawn(move || {

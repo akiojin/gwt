@@ -4418,6 +4418,31 @@ fn check_pm_restart(
             assert_eq!(pending.len(), 1);
             assert!(!pending.values().next().unwrap().pm_restart_resume);
             assert_eq!(told(), ["Original account unavailable"]);
+            // agent-seat-and-conversation FR-029: the new conversation is told
+            // which one came before it, and so is a later start.
+            let left_behind = |runtime: &AppRuntime| {
+                let state = runtime.project_state(&runtime.test_context()).unwrap();
+                state.pm_fallback_restarts.left_behind().map(str::to_string)
+            };
+            assert_eq!(left_behind(&runtime).as_deref(), Some("pm-session-live"));
+            let config = AppRuntime::pm_launch_config_after(
+                &repo,
+                &pm_worktree,
+                (&runtime.sessions_dir, "pm-session-live"),
+            );
+            assert_eq!(config.session_mode, gwt_agent::SessionMode::Normal);
+            assert_eq!(
+                config.env_vars[gwt::conversation_move::TOOK_OVER_FROM_ENV],
+                "pm-session-live"
+            );
+            assert!(config
+                .args
+                .iter()
+                .any(|text| text.contains("pm-session-live")));
+            // The one that registers has read it.
+            let next = pm_registration_fixture("pm-session-next", &pm_worktree);
+            runtime.sync_pm_session_cache(&repo, Some(&next));
+            assert_eq!(left_behind(&runtime), None);
         }
         let before = pending_request.expect("pending request before failed restart");
         let recovered = gwt_core::pm_request_tasks::TaskStore::for_repo(&repo)
@@ -5246,7 +5271,7 @@ fn issue_8530_restart_replies_to_stale_context_and_preserves_foreign_session() {
                 .as_ref(),
             Some(&registration)
         );
-        refused(events, "Repair PM registration");
+        refused(events, "Choose the conversation again");
     }
     // A failed read is not an empty registration and must not start a new PM.
     fs::write(&path, b"{").unwrap();

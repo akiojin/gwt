@@ -157,6 +157,7 @@ root_js_modules! {
     "team-settings.js" => "createTeamSettings",
     // SPEC settings-and-profiles FR-039/FR-040: Settings > PM. app.js imports it.
     "pm-overview.js" => "createPmOverview",
+    "project-cleanup.js" => "createProjectCleanup",
     "project-containers.js" => "createProjectContainers",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
@@ -190,6 +191,8 @@ root_js_modules! {
     // Issue #6476 — Settings: connect a phone. app.js imports it.
     "phone-connection.js" => "createPhoneConnection",
     // gwt's GitHub App. app.js imports it.
+    // gwt's settings, updates and bug report with no project open.
+    "hub-machine-screens.js" => "createHubMachineScreens",
     "github-apps.js" => "createGithubApps",
     "github-sign-in.js" => "createGithubSignIn",
     "supported-agents.js" => "createSupportedAgents",
@@ -315,6 +318,7 @@ root_js_modules! {
     "monitor-issues.js" => "issueRecord",
     // Imported by knowledge-kanban-surface.js at module top level.
     "start-notes.js" => "createStartNotes",
+    "issue-talk.js" => "createIssueTalk",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
 }

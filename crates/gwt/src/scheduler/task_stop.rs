@@ -431,7 +431,7 @@ mod tests {
         assert!(monitor.prefs().task_stops.is_empty());
     }
 
-    /// AC-186: "Put it back in the queue" starts it again; a stop that only gwt
+    /// AC-187: "Put it back in the queue" starts it again; a stop that only gwt
     /// queues over stays.
     #[test]
     fn a_stopped_task_that_someone_queues_again_can_start() {

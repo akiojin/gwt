@@ -143,7 +143,7 @@ impl WorkHistory {
         if history.ledger.corpus.sha256.is_empty() {
             // No ledger: every source is read again, but events whose source
             // is gone are only in the corpus.
-            history.corpus = Some(Corpus::salvage(corpus_path));
+            history.corpus = Some(Corpus::salvage(corpus_path)?);
             history.changed = true;
         }
         history.reread_rejected();

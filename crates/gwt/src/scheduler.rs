@@ -39,7 +39,7 @@ mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
-pub use person_stop::PersonStops;
+pub use person_stop::{stop_project_for_person, PersonStops};
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -23096,7 +23096,7 @@ impl SchedulerState {
     ) {
         self.enter_terminal_queue(issue_numbers, queued_by, decided_by, now);
         // A stop ends where someone queues the task again. Its hold would keep
-        // the queued task from ever starting (FR-178).
+        // the queued task from ever starting (FR-179).
         for number in issue_numbers {
             if decided_by.is_some() && self.stop_only_reason(*number).is_some() {
                 self.release_held_failure(*number, "It was stopped and is queued again. Go on from the work that is already there.", now, true);
@@ -43105,7 +43105,7 @@ mod tests {
 
         // The issue is still open on GitHub, so every later scan sees it as a
         // candidate. It must stay held rather than returning to the queue.
-        // Nobody queues it again here; that is what ends a stop (FR-178).
+        // Nobody queues it again here; that is what ends a stop (FR-179).
         scan_scheduler_candidates(&mut monitor, &[issue(42)], "2026-08-07T00:01:00Z");
 
         assert!(

@@ -140,7 +140,7 @@ test.describe("Browser file drop attachments", () => {
       content: "shell drop\n",
     });
 
-    await expect(page.locator(".toast-alerts")).toContainText("Drop files on a running Agent window.");
+    await expect(page.locator(".toast-alerts")).toContainText("Drop files on a conversation, or on the terminal of a running agent.");
     expect(await attachFilesMessages(page)).toEqual([]);
   });
 
@@ -161,7 +161,7 @@ test.describe("Browser file drop attachments", () => {
       content: "shell root drop\n",
     });
 
-    await expect(page.locator(".toast-alerts")).toContainText("Drop files on a running Agent window.");
+    await expect(page.locator(".toast-alerts")).toContainText("Drop files on a conversation, or on the terminal of a running agent.");
     expect(await attachFilesMessages(page)).toEqual([]);
   });
 

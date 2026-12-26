@@ -60,6 +60,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetPmLoopInterval` | 対応 | `pm.loop_interval.set` | PM の定期ループの間隔を保存する。利用者の確認が要る。 |
 | `SetPmLaunchProfile` | 人だけ | — | 次回 PM 起動のモデル等を保存する前からの受け口。今の画面からは送らない。PM は、アカウントの並びの先頭から、いちばん上のレベルのモデルで動く（オーナー決定 2026-12-25、launch-resolver FR-025）。替えたい時は、人がアカウントの並びを変える。 |
 | `RestartPmAgent` | 人だけ | — | 実行中 PM を停止し、設定済みプロファイルの新しい会話で再起動する。動いているエージェントをすぐ止めるので、設定の PM から人が行う。 |
+| `StartOverallPm` | 人だけ | — | 全体の PM を始め直す。新しい会話で始めることもでき、動いている全体の PM を止めるので、ホームか設定の PM から人が行う。 |
 | `GetPmRepair` | 人だけ | — | 接続中のプロジェクトで検証した PM 会話候補を Agents の確認画面に返す。 |
 | `RepairPmRegistration` | 人だけ | — | Agents で明示選択した会話の登録または誤登録の解除を、表示時の世代と照合して実行する。 |
 | `OpenProjectDialog` | GUI 内部 | — | ネイティブのフォルダー選択ダイアログを開く。 |
@@ -95,6 +96,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
 | `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。プロジェクトを指定すると、そのプロジェクトだけを読む。 |
+| `LoadTaskTokens` | 読み取り | — | 1つのタスクで使ったトークンの合計を、タスクの会話へ返す。 |
 | `LoadDecisionCounts` | 読み取り | — | プロジェクト画面のヘッダーとステータスバーに出す、開いている各プロジェクトの判断キューの待ち件数を読む。 |
 | `HomePmSend` | 後回し | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。プロジェクトの指定が無ければ、利用者の発言として記録し、全体の PM へ渡す。 |
 | `GetFirstRunSetup` | 読み取り | — | 初回セットアップに出す、登録済みのツール、台帳のエージェント、PM の指名、セットアップの要否を読む。`refresh` は導入済みツールを検出し直す。 |
@@ -117,6 +119,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `HomeMessageMove` | 人だけ | — | 利用者が、全体の PM へ送った発言の渡し先を直す。利用者の選択なので、PM の操作（`pm.forward`）とは分ける。 |
 | `HomeMessageCancel` | 人だけ | — | 利用者が、全体の PM へ送った発言を取り消す。元の発言は記録に残る。 |
 | `LoadToday` | 読み取り | — | 開いている全プロジェクトの、今日終わったタスクと今日取り込んだPRの件数を、プロジェクトの一覧へ返す。 |
+| `LookAtProjectsFolder` | 読み取り | — | プロジェクトを置く場所として書いたフォルダーが使えるか、困ることが無いかを、保存する前に見る。何も作らない。 |
 | `HomeAnswerDecision` | 対応 | `decision.answer` | ホームからプロジェクトを指定して、そのプロジェクトの判断キューの判断へ回答する。PM が動いていなくても記録され、gwtd が待機セッションへ配送する。 |
 | `HomeDeferDecision` | 対応 | `decision.defer` | ホームから、判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `ReopenDecision` | 人だけ | — | プロジェクトの画面から同じことをする。 |
@@ -170,6 +173,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadSessionHistory` | 読み取り | — | 終わった担当の記録、会話、最後の端末の出力を表示用に読む。 |
 | `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `LoadTaskNotes` | 一部対応 | `board.show` | タスクの会話に並べる記録と、答えを待つ問いを表示用に読む。問いは `decision.list` でも読める。 |
+| `LoadTaskTokens` | 読み取り | — | 1 つのタスクで、担当した全員がこれまでに使ったトークンを表示用に読む。 |
 | `ReplyToTaskNote` | 一部対応 | `board.post` | 記録のスレッドに返事を残す点が対応する。利用者の言葉として残し、そのスレッドに書いた担当へ知らせるのは画面の経路だけである。 |
 | `LoadStartByHand` | 読み取り | — | 「手で始める」で選べるツール、ブランチ、動かす場所を読む。 |
 | `StartByHand` | 人だけ | — | 「手で始める」の1枚に書いた内容で、担当か端末を始める。PM はタスクを順番に入れて始める。 |

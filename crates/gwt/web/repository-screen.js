@@ -34,6 +34,8 @@ function cleanupCandidates(view) {
 
 export function createRepositoryScreen({
   document, send, repliesModel, onOpenIssue, onOpenWindow, onStart, onCleanUp,
+  // The tasks that run now with what each does (side-list.js).
+  side = createUiStateStore({ tasks: [], more: [] }),
   copyText = async () => { throw new Error("no clipboard"); }, scheduleFrame,
 }) {
   const model = createUiStateStore(INITIAL, { scheduleFrame });
@@ -105,7 +107,7 @@ export function createRepositoryScreen({
       ...state, loaded: true, loading: false, error: null, view,
       selected: state.selected.filter(branch => allowed.has(branch)),
     }));
-    if (!shown && !findWanted(readable)) openWorktree(readable[0]?.path ?? null);
+    if (!shown && !findWanted(readable)) openWorktree((readable.find(row => !row.pm) ?? readable[0])?.path ?? null);
     else if (shown && files.folders[""]?.error) openFolder("");
     if (wanted) showWanted(readable);
   }
@@ -226,7 +228,7 @@ export function createRepositoryScreen({
     cancelAuto: () => model.update(state => ({ ...state, auto: INITIAL.auto })),
   };
   const container = createDetachedIslandContainer(document);
-  const island = mountIsland("repository-screen", container, { store: model, actions });
+  const island = mountIsland("repository-screen", container, { store: model, side, actions });
 
   // A lost connection answers nothing anymore: say so instead of waiting, and
   // read the repository again if that read was the one cut off.

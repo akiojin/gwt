@@ -4,13 +4,14 @@ import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { PmOverview } from "../surfaces/PmOverview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { ProjectCleanup } from "../surfaces/ProjectCleanup.jsx";
 import { ProjectContainers } from "../surfaces/ProjectContainers.jsx";
 import { StandingInstructions } from "../surfaces/StandingInstructions.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
 import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
 import { UpdateCta } from "../surfaces/UpdateCta.jsx";
-import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
+import { ProviderUsage } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
@@ -23,6 +24,7 @@ import { AttachmentProgress, TerminalContextMenu } from "../surfaces/TerminalPar
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
+export { typesByTouch } from "../hosts/keys.js";
 export { focusElement, focusWhenShown, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { chooseFiles } from "../hosts/file-input.js";
@@ -88,7 +90,6 @@ const islands = Object.freeze({
   "manual-update-check": ManualUpdateCheck,
   "update-cta": UpdateCta,
   "provider-usage": ProviderUsage,
-  "usage-settings": UsageSettings,
   "notification-center": NotificationCenter,
   "toast-stack": ToastStack,
   "notification-settings": NotificationSettings,
@@ -153,6 +154,7 @@ const islands = Object.freeze({
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "pm-overview": PmOverview,
+  "project-cleanup": ProjectCleanup,
   "project-containers": ProjectContainers,
   "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,

@@ -358,6 +358,29 @@ impl AppLedger {
         used.into_iter().collect()
     }
 
+    /// The App that gets no token now, when a project writes with it.
+    fn stopped(&self) -> Option<StoppedApp> {
+        self.apps
+            .iter()
+            .filter(|record| record.removal.is_none())
+            .find_map(|record| {
+                let stop = record.write_stop.as_ref()?;
+                let projects: Vec<String> = self
+                    .projects
+                    .iter()
+                    .filter(|(_, project)| {
+                        record.status(&project.repository, 0) == SetupStatus::WriteStopped
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                (!projects.is_empty()).then(|| StoppedApp {
+                    reason: stop.reason.clone(),
+                    retry_at: stop.retry_at,
+                    projects,
+                })
+            })
+    }
+
     fn set_up(&self) -> bool {
         self.person.as_deref().is_some_and(|person| {
             self.active(person)
@@ -374,6 +397,44 @@ impl AppLedger {
 
 pub fn ledger_path() -> PathBuf {
     gwt_core::paths::gwt_home().join("machine-state/github-apps.json")
+}
+
+/// What the pages of the projects are told while gwt cannot write with their
+/// App (github-identity-separation FR-053).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoppedApp {
+    pub reason: String,
+    /// Unix seconds. The next write after this asks GitHub again.
+    pub retry_at: u64,
+    pub projects: Vec<String>,
+}
+
+/// The stopped App as last read, with the time the record was written then.
+#[derive(Debug, Default)]
+pub struct StopWatch {
+    written: Option<std::time::SystemTime>,
+    pub stopped: Option<StoppedApp>,
+}
+
+impl StopWatch {
+    /// Read the record again when it changed. `true` when the pages have to
+    /// hear of it. GitHub is not asked.
+    pub fn refresh(&mut self) -> bool {
+        let path = ledger_path();
+        let written = fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .ok();
+        if written == self.written {
+            return false;
+        }
+        // An unreadable record says nothing new.
+        let Ok(ledger) = load(&path) else {
+            return false;
+        };
+        self.written = written;
+        let stopped = ledger.stopped();
+        std::mem::replace(&mut self.stopped, stopped.clone()) != stopped
+    }
 }
 
 /// Whether this computer can use the person's App. Asks GitHub nothing, so the

@@ -26,6 +26,9 @@ import { createBrowserEnv, createThemeManager } from "./theme-manager.js";
 import { createThemeToggleModel } from "./theme-toggle.js";
 import { installShortcuts } from "./shortcuts.js";
 import { createHomeConversation } from "./home-conversation.js";
+import { createHubMachineScreens } from "./hub-machine-screens.js";
+import { createNoticeCards } from "./notice-list.js";
+import { createNoticeStack } from "./toast-host.js";
 import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createInitialSetup } from "./initial-setup.js";
@@ -40,16 +43,11 @@ import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "notifications"]);
+const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "notifications", "settings", "updates"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 // What was asked for with no project open: a project's page shows it.
-const NEEDS_PROJECT = Object.freeze({
-  settings: "Open a project first. gwt settings are shown on a project's page.",
-  updates: "Open a project first. gwt updates are shown on a project's page.",
-  bug: "Open a project first. A report about gwt is written on a project's page.",
-  screen: "Open a project first. This screen belongs to a project.",
-});
+const NEEDS_PROJECT = "Open a project first. This screen belongs to a project.";
 
 const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
 // A project as the page names it. Its path never goes there.
@@ -110,6 +108,8 @@ const SETUP_EVENT_KINDS = new Set([
 // What opening a project waits for.
 const OPEN_EVENT_KINDS = new Set([
   "project_inspected",
+  "project_inspection_step",
+  "project_folders",
   "github_repository_search_results",
   "github_repository_search_error",
   "clone_project_progress",
@@ -131,7 +131,7 @@ const HUB_RESULT_KINDS = new Set([
   "project_opened",
 ]);
 
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, setNoProjects = () => {}, receiveSideList = () => {}, side, setUpdate = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {}, side, setUpdate = () => {}, themeManager = null }) {
   let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let socket = null;
@@ -191,7 +191,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onOpenProjects: () => showView("projects"),
     onOpenTasks: () => showView("tasks"),
     onNoticeAction: id => {
-      if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
+      if (id === "pm-accounts") openSettings();
+      else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
     },
   });
   const githubSignIn = createGithubSignIn({
@@ -271,7 +272,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const environmentDefinitions = createUiStateStore({ view: null, refusal: null, look: null });
   const poolLoginEvents = createUiStateStore(null);
   const environments = createExecutionEnvironments({
-    document: doc, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
+    document: doc, projectUrl: projectUrlPath, taskUrl: (key, issue) => projectSessionUrlPath(key, { issue }), usageModel, supportedAgents, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
@@ -280,6 +281,17 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     },
   });
   const environmentsView = environments.element;
+  // gwt's settings, its updates and a report about it need no project.
+  const machineEvents = createUiStateStore(null);
+  const machine = createHubMachineScreens({
+    document: doc, window: win, send, events: machineEvents, side, themeManager, projectsFolder, githubApps,
+    openEnvironments: part => { showView("environments"); environments.open(part); },
+    openHome: () => openHome(),
+    showSettings: () => showView("settings"),
+    showUpdates: () => showView("updates"),
+    onVersion: latest => setUpdate(latest),
+    sideChanges: listener => sideListEvents.subscribe(event => event, listener),
+  });
   // Answers to the screen's requests and the broadcasts it is drawn from.
   function receiveEnvironments(event) {
     switch (event?.kind) {
@@ -321,6 +333,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     document: doc, send, events: openEvents, definitions: environmentDefinitions,
     chooseFolder: () => beginFolder("open"),
     projectUrl: projectUrlPath,
+    onKnown: key => win.location.assign(`${projectUrlPath(key)}?view=chat`),
     // On to the project's own page and the chat with its PM, or a notice for
     // someone who is on another screen by now. Before its folder changes, that
     // page asks first.
@@ -345,16 +358,39 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     openSettings: () => openSettings(),
     onCount: next => { bell = next; showBell(); },
   });
+  // A question, finished work and a failed agent show in the corner here too
+  // (notification-toast-center FR-040). None covers the list that has them.
+  const cards = createNoticeStack(doc, doc.getElementById("operator-notice-stack") || doc.body);
+  createNoticeCards({
+    list: allNotices.list, includes: () => true, dismiss: cards.dismiss,
+    show: (card, notice) => {
+      if (notice.category === "decision") machine.decisionArrived();
+      if (view === "notifications" || setupOnly) return;
+      const project = notice.project_key && catalog.projects.find(entry => entry.project_key === notice.project_key);
+      cards.push({ ...card, source: [project && projectDisplayName(project), notice.issue_number && `#${notice.issue_number}`].filter(Boolean).join(" "),
+        onActivate: () => allNotices.activate(notice.id) });
+    },
+  });
   const noticeChanges = createUiStateStore(null);
   noticeChanges.subscribe(event => event, event => { if (event) allNotices.receive(event); });
   doc.addEventListener("keydown", event => {
     if (event.key === "Escape" && !event.defaultPrevented && view === "notifications") toggleNotices();
   });
+  // Beside the conversation a file goes nowhere; the browser would leave gwt to open it.
+  for (const kind of ["dragover", "drop"]) {
+    doc.addEventListener(kind, event => {
+      if (event.defaultPrevented || !Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    });
+  }
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);
+  machine.mountNotificationOffer(noticesView);
   const VIEWS = Object.entries({ home: homeView, tasks: tasksView, projects: projectsView, setup: setupView,
-    environments: environmentsView, open: openView, notifications: allNotices.element });
+    environments: environmentsView, open: openView, notifications: allNotices.element,
+    settings: machine.settings, updates: machine.updates });
 
   function showTools() {
     showView("environments");
@@ -376,6 +412,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     page.update(state => ({ ...state, shown: view === "projects" }));
     now.show(view === "projects");
     allNotices.setShown(view === "notifications");
+    machine.setShown(view);
+    openProject.setShown(view === "open");
     if (view === "notifications" && before !== view) beforeNotices = before ?? "home";
     showBell();
     if (view === "tasks") tasks.open();
@@ -428,7 +466,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         open: { total: catalog.projects.length, rows: found(catalog.projects).map(project => ({ ...entry(project), facts: factsOf(project), autonomy: project.autonomy ?? null,
           health: project.owner_health ? { state: project.owner_health.state, label: HEALTH_LABELS[project.owner_health.state] || "Connecting",
             detail: project.owner_health.detail || "" } : null })) },
-        closed: { total: closed.length, rows: found(closed).map(entry) },
+        closed: { total: closed.length, rows: found(closed).map(project => ({ ...entry(project), gone: Boolean(project.folder_gone),
+          opened: Number.isFinite(Date.parse(project.opened_at)) ? `Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
         // One the search leaves out keeps its place here: it was tried or not.
         orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: project.detail, token: project.observation_token || null,
           retried: state.orphans.some(before => before.retried && before.token === project.observation_token) })) };
@@ -437,7 +476,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   // Issue #7728: the Hub list and Settings show the same stop/start surface.
   const setRunning = (key, ...how) => projectAutonomyOperation({ onForceStopResult: showError,
-    send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+    send: (running, force_stop, automatic, now) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
   })(...how);
   mountIsland("hub-notices", noticesView, { store: said });
   mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
@@ -445,6 +484,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     // How many tasks run at once is one of gwt's settings.
     changeAtOnce: () => openSettings(),
     search(text) { page.update(state => ({ ...state, search: text })); render(); },
+    openFolder: () => openFrom("folder"),
     close: key => closeController.request(key, { projectWide: true }),
     // One try for each look at a project that did not finish.
     retry(token) {
@@ -471,9 +511,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       orphan_daemons: Array.isArray(hub?.orphan_daemons) ? hub.orphan_daemons : [],
     };
     setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
-    const noProjects = !catalog.projects.some(project => project?.project_key);
-    setNoProjects(noProjects);
-    if (!noProjects) said.update(state => state.needs ? { ...state, needs: "" } : state);
+    machine.setCurrentVersion(catalog.app_version);
+    if (catalog.projects.some(project => project?.project_key)) said.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
     allNotices.refresh();
     home.receiveCatalog({ open: catalog.projects.length, recent: catalog.recent_projects.length });
@@ -482,6 +521,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   catalogResults.subscribe(state => state, hub => {
     if (!hub) return;
     setDevice(hub.device_name);
+    initialSetup.setComputer(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
     notices.setGithubSignIn(hub.github_sign_in);
     receiveCatalog(hub);
@@ -511,6 +551,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   });
 
   function receive(event) {
+    // Other parts of this page read some of the same answers.
+    machineEvents.update(() => ({ ...event }));
     if (NOW_EVENT_KINDS.has(event?.kind)) nowEvents.update(() => ({ ...event }));
     if (event?.kind === "update_state" && event.state !== "failed") updates.update(() => ({ ...event }));
     if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
@@ -521,6 +563,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event?.kind === "github_apps") { githubAppsReplies.update(() => ({ ...event })); return; }
     if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
+    if (event?.kind === "projects_folder_look") { projectsFolder.looked(event); return true; }
     if (event?.kind === "machine_settings") {
       projectsFolder.receive(event);
       machineResults.update(() => event);
@@ -554,7 +597,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       return "sent";
     }
     if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision",
-      "load_today", "home_message_move", "home_message_cancel",
+      "load_today", "home_message_move", "home_message_cancel", "start_overall_pm",
+      // What a person pressed is not repeated later without them.
+      "bug_report", "load_pm_overview", "standing_instructions", "update_notification_settings", "developer_mode",
       "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "start_github_sign_in", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
@@ -580,6 +625,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       connection.send(JSON.stringify({ kind: "get_machine_settings" }));
       openProject.connected();
       now.connected();
+      machine.connected();
       for (const message of queued.splice(0)) connection.send(JSON.stringify(message));
     });
     connection.addEventListener("message", (message) => {
@@ -606,7 +652,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       environments.connectionLost();
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>
-        !["select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision", "load_today", "home_message_move", "home_message_cancel"].includes(kind));
+        !["select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision", "load_today", "home_message_move", "home_message_cancel", "start_overall_pm"].includes(kind));
       reconnectTimer = win.setTimeout(connect, 1000);
     });
   }
@@ -661,16 +707,18 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     const open = catalog.projects.filter(entry => entry?.project_key);
     const last = readLastProject(win);
     const project = open.find(entry => entry.project_key === last) || open[0];
+    if (!project && target === "bug") { machine.openBugReport(); return; }
+    if (!project && ["settings", "updates"].includes(target)) { showView(target); return; }
     if (!project) {
       showView("projects");
-      if (catalogResults.read()) said.update(state => ({ ...state, needs: NEEDS_PROJECT[target] ?? NEEDS_PROJECT.screen }));
+      if (catalogResults.read()) said.update(state => ({ ...state, needs: NEEDS_PROJECT }));
       return;
     }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
   // The bell brings the notices up, and a second press goes back.
   function toggleNotices() { showView(view === "notifications" ? beforeNotices : "notifications"); }
-  // Settings are served by a project page too.
+  // Settings open on the project looked at last, and here with none open.
   function openSettings() { openInProject("settings"); }
   // Home and the decisions list are one screen on two addresses.
   function openHome() {
@@ -708,16 +756,27 @@ export function mountHubApp({ window: win, document: doc }) {
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
     notifications: () => app?.toggleNotices(),
+    // The numbers in the bar at the foot.
+    tasksAtWork: () => {
+      const { counts } = chrome.side.read();
+      if (counts?.url) win.location.assign(counts.url);
+      else app?.openInProject("issues");
+    },
     // These are served by a project's page.
     ...Object.fromEntries(["updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
   } });
   // Mock v4: the theme is chosen from the header on every page.
-  const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
+  const themeManager = createThemeManager(createBrowserEnv(doc, win));
+  const page = chrome.mountPage({ theme: createThemeToggleModel(themeManager) });
+  // The dialogs of this page put themselves into the emptied body, and stay
+  // there beside the corner the cards show in.
+  replacePage(doc, "route-body", [doc.getElementById("operator-notice-stack")].filter(Boolean));
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
-    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, setNoProjects: chrome.setNoProjects, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
+    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate, themeManager });
   const shortcuts = createDetachedIslandContainer(doc);
-  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, ...app.dialogs, page.footer, page.tabs, shortcuts]);
+  const dialogs = [...new Set([...app.dialogs, ...doc.body.children])];
+  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts, ...dialogs]);
   installShortcuts({ document: doc, container: shortcuts, hub: true,
     run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });
   // Run once after mounting, before connecting: picker requests queue behind

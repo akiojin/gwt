@@ -10,10 +10,10 @@ function linesOf({ worker_count: count, earlier_personalities: texts }) {
     : "";
   return [
     "gwt picks a tool and an account for each task by itself.",
-    `${now}You can change the number in Settings, under Work.`,
+    `${now}You can change the number in Settings, under Tasks.`,
     "The names your agents had stay in the history, and running work goes on.",
     ...(texts?.length
-      ? ["What you wrote about how each agent should work is no longer used. You can read and copy it in Settings, under Work."]
+      ? ["What you wrote about how each agent should work is no longer used. You can read and copy it in Settings, under Tasks."]
       : []),
   ];
 }

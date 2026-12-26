@@ -5,7 +5,7 @@ use std::{
     collections::{hash_map::DefaultHasher, HashMap},
     fs,
     hash::{Hash, Hasher},
-    io::{Seek, SeekFrom, Write},
+    io::{ErrorKind, Seek, SeekFrom, Write},
     path::PathBuf,
 };
 
@@ -150,9 +150,15 @@ impl Corpus {
     }
 
     /// Every event line that can still be read from a corpus no ledger
-    /// describes. The rest of the file is written again.
-    pub(super) fn salvage(path: PathBuf) -> Self {
-        let bytes = fs::read(&path).unwrap_or_default();
+    /// describes. The rest of the file is written again. A corpus that cannot
+    /// be read now is an error: it may be the only record of a source that is
+    /// gone, and an empty one would replace it.
+    pub(super) fn salvage(path: PathBuf) -> Result<Self> {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
         let mut corpus = Self::empty(path);
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
             let line = line
@@ -165,7 +171,7 @@ impl Corpus {
         if corpus.text.as_bytes() == bytes {
             corpus.persisted = corpus.text.len();
         }
-        corpus
+        Ok(corpus)
     }
 
     fn push_entry(&mut self, start: usize, end: usize, line: &str) -> Result<EntryId> {
@@ -293,6 +299,20 @@ impl Corpus {
 
     /// Make every inserted line durable and describe the result.
     pub(super) fn persist(&mut self) -> Result<CorpusStamp> {
+        if self.persisted == 0 && !self.text.is_empty() && self.path.exists() {
+            // Another file takes the place of the one these lines were read
+            // from only once all of them are in it.
+            let whole = self.path.with_extension("jsonl.new");
+            let mut file = fs::File::create(&whole)?;
+            file.write_all(self.text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&whole, &self.path)?;
+            if let Some(parent) = self.path.parent() {
+                super::sync_directory(parent);
+            }
+            self.persisted = self.text.len();
+        }
         if self.persisted < self.text.len() {
             let created = !self.path.exists();
             let mut file = fs::OpenOptions::new()

@@ -132,6 +132,11 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
           mine: { repository: "", missing_permissions: [], installed_on: [], used_by: [], ...(bare || noStore ? { account: "", status: "not_created" }
             : { account: "example-dev", status: "created", record_id: "a1", name: "gwt-example-dev", bot_login: "gwt-example-dev[bot]" }) },
         } });
+        if (message.kind === "find_project_folders") this.reply({ kind: "project_folders", folders: [
+          { name: "recipe-box", path: "/home/dev/Workspace/recipe-box", updated_at: new Date(Date.now() - 2 * 864e5).toISOString() },
+          { name: "a-folder-with-a-very-long-name-that-has-to-wrap-on-a-phone", path: "/home/dev/Workspace/a-folder-with-a-very-long-name-that-has-to-wrap-on-a-phone" },
+          { name: "garden-log", path: "/home/dev/Workspace/garden-log", project_key: "fedcba9876543210" },
+        ] });
         if (message.kind === "get_machine_settings") this.reply({ kind: "machine_settings", projects_folder: "/home/dev/Workspace" });
         if (message.kind === "start_first_run_setup") this.reply(view({ ...message.crew, created: true }, false));
         if (message.kind === "inspect_project" && message.path?.endsWith("haiku-note")) {
@@ -142,6 +147,9 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
           this.reply({ kind: "project_inspected", request_id: message.request_id, inspection: { instructions: [], base_branch: "main",
             ...(message.github_name && { repository: `example/${message.github_name}`, can_write: true, required_checks: 0, issues: { open: 0, more: false, outside: 0, unconfirmed: 0 } }),
             folder: { shape: "checkout", uncommitted: 0, space: { needed_bytes: 4e8, free_bytes: 182e9 } } } });
+        } else if (message.path?.endsWith("recipe-box")) {
+          // Stays at the second step, for its picture.
+          this.reply({ kind: "project_inspection_step", request_id: message.request_id, step: "branches" });
         } else if (message.kind === "inspect_project") {
           this.reply({ kind: "project_inspected", request_id: message.request_id, clone_parent: "/home/dev/Workspace", inspection: {
             repository: "example/library-desk", can_write: true, base_branch: message.base_branch ?? "main", branches: ["main", "release/next"], required_checks: 2,
@@ -269,9 +277,24 @@ test.describe("Opening a project", () => {
     }
     await page.setViewportSize(size);
     await open.getByRole("button", { name: "Start" }).click();
+    // FR-050.
+    await expect(open.locator('[data-open-steps] [aria-current="step"]')).toContainText("Copy the repository to this computer");
+    await picture(page, info, "open-starting");
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
     expect(started.accounts).toEqual(["claude", "claude-2"]);
     expect(started.base_branch).toBe("release/next");
+  });
+
+  test("FR-049 and FR-050: a folder is picked from a list, and the step it is at shows", async ({ page }, info) => {
+    await openHub(page, info, "?view=open&from=folder", false);
+    const open = page.locator("[data-open-project]");
+    await expect(open.getByRole("button", { name: /garden-log.*On this computer/ })).toBeVisible();
+    await picture(page, info, "open-folders");
+    await open.getByRole("button", { name: /recipe-box/ }).click();
+    await expect(open.locator('[data-open-steps] [aria-current="step"]')).toContainText("Read the branches");
+    await picture(page, info, "open-looking");
+    await open.getByRole("button", { name: "Cancel" }).click();
+    await expect(open.locator("[data-open-results] li")).toHaveCount(3);
   });
 
   // workspace-initialization FR-058 and AC-058.
