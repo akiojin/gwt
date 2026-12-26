@@ -2,7 +2,9 @@ import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
+import { PmOverview } from "../surfaces/PmOverview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { StandingInstructions } from "../surfaces/StandingInstructions.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
 import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
@@ -146,6 +148,8 @@ const islands = Object.freeze({
   "developer-mode": DeveloperMode,
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
+  "pm-overview": PmOverview,
+  "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,
   "split-surfaces": SplitSurfaces,
   "workspace-resume-picker": WorkspaceResumePicker,

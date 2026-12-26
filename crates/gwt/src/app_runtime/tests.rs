@@ -13287,6 +13287,8 @@ mod pm_context_tests;
 #[cfg(test)]
 mod pm_delivery_tests;
 #[cfg(test)]
+mod pm_overview_tests;
+#[cfg(test)]
 mod pm_registration_work_tests;
 #[cfg(test)]
 mod pm_wake_tests;

@@ -446,6 +446,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Set the name and email Git records in gwt's settings, under General.",
     ),
     ("SignInPoolAccount", SIGN_IN),
+    (
+        "StandingInstructions",
+        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM.",
+    ),
     ("StartFirstRunSetup", CHOOSE_PM),
     ("StartGithubSignIn", SIGN_IN),
     (

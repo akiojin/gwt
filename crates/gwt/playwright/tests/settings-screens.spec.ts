@@ -70,7 +70,28 @@ test.describe("Machine settings", () => {
       ], hand_overs: [{ issue: 9, title: "Write the guide", from: "mio", from_this_machine: false, to: "octo", branch: "work/issue-9",
         offered_at: "2026-12-25T01:00:00Z", reserved_until: "2026-12-26T01:00:00Z", declined: false }] };
       const computers: any = { address: null, this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null };
+      const standing = (scope: string, items: any[]) => ({ scope, items });
+      const said = (id: string, text: string, more = {}) => ({ id, text, added_at: "2026-12-25T01:00:00Z", in_settings: false, ...more });
+      const instructions: any = [
+        standing("every_project", [said("s1", "Report in Japanese.", { in_settings: true })]),
+        standing("overall_pm", [said("s2", "Ask before anything that costs money, and say how much it is and what it is for.")]),
+        standing("project", [said("s3", "Start the tasks of the release first.", { issues: [7] })]),
+      ];
       const answers: Record<string, (message: any) => object> = {
+        load_pm_overview: ({ request_id }) => ({ kind: "pm_overview", request_id, overall_on: true,
+          overall: { project_key: "00000000000000aa", name: "Overall PM", state: "running" }, projects: [
+            { project_key: location.pathname.split("/").filter(Boolean).at(-1), name: "Settings Fixture", state: "running" },
+            { project_key: "00000000000000bb", name: "A project with a rather long name", state: "waiting", detail: "Do you trust the files in this folder?" },
+            { project_key: "00000000000000cc", name: "Relay", state: "limit", returns_at: "2031-01-05T06:00:00Z" },
+            { project_key: "00000000000000dd", name: "Docs", state: "blocked", detail: "the saved conversation cannot be resumed",
+              next_step: "Use Restart Project Manager in Settings, under PM, to retry." },
+          ] }),
+        standing_instructions: ({ request_id, action, scope, text, id }) => {
+          const list = instructions.find((one: any) => one.scope === scope);
+          if (action === "add") list.items.unshift(said(`s${list.items.length + 10}`, text, { in_settings: true }));
+          if (action === "withdraw") list.items = list.items.filter((one: any) => one.id !== id);
+          return { kind: "standing_instructions", request_id, lists: structuredClone(instructions) };
+        },
         own_machines: ({ request_id, action, address }) => {
           if (action === "connect") Object.assign(computers, { address, last_success: "2026-12-25T01:20:00Z", waiting: 1,
             computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z", requests: 3, work: 1 }],
@@ -224,6 +245,43 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-of-this-computer.png") });
     await settings.locator('[data-settings-panel="general"]').getByRole("button", { name: "Project settings", exact: true }).click();
     await marked("project-settings");
+  });
+
+  // settings-and-profiles FR-039, FR-040.
+  test("the PM tab lists every Project Manager and what they always follow", async ({ page }, info) => {
+    await openSettingsTab(page, "pm");
+    const panel = page.locator('[data-settings-panel="pm"]');
+    const row = (name: string) => panel.locator(".settings-row").filter({ has: page.getByText(name, { exact: true }) });
+    await expect(row("Overall PM").getByRole("button", { name: "Open Home", exact: true })).toBeVisible();
+    await expect(row("A project with a rather long name")).toContainText("Waiting for you in its terminal: Do you trust the files in this folder?");
+    await expect(row("Relay")).toContainText("At its limit. It goes on Jan 5, 2031, ");
+    await expect(row("Docs").getByRole("button", { name: "Fix the PM of Docs", exact: true })).toBeVisible();
+    const field = panel.getByLabel("New standing instruction");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      for (const [place, name] of [[row("Overall PM"), "managers"], [field, "standing"]] as const) {
+        await place.scrollIntoViewIfNeeded();
+        expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `${name} fits at ${width}px`).toBe(true);
+        await page.screenshot({ path: info.outputPath(`settings-pm-${name}-${width}.png`) });
+      }
+    }
+    await field.fill("Do not start new tasks on Friday evening.");
+    await panel.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(row("Do not start new tasks on Friday evening.")).toBeVisible();
+    await expect(field).toHaveValue("");
+    await row("Report in Japanese.").getByRole("button").click();
+    await expect(row("Report in Japanese.")).toHaveCount(0);
+
+    await openSettingsTab(page, "issues");
+    const own = page.locator('[data-standing-instructions="project"]');
+    await expect(own).toContainText("2 more for every project are in gwt settings");
+    await own.getByRole("button", { name: "Withdraw: Start the tasks of the release first.", exact: true }).click();
+    const ask = own.getByRole("group", { name: "Withdraw this instruction?" });
+    await expect(ask).toContainText("#7 may start by itself because of it");
+    await ask.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("settings-standing-withdraw.png") });
+    await ask.getByRole("button", { name: "Withdraw", exact: true }).click();
+    await expect(own).toContainText("None yet");
   });
 
   // worktree-cleanup FR-022.

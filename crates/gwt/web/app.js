@@ -92,6 +92,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
+      import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
@@ -4339,6 +4340,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
       const teamSettings = createTeamSettings({ send, replies: teamReplyModel });
+      const pmOverviewReplyModel = createUiStateStore(null);
+      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
+        changes: listener => sideListEvents.subscribe(event => event, listener),
+        open: {
+          home: () => window.location.assign(HUB_URL_PATH),
+          chat: key => (key === routeProjectKey ? openSurface("chat") : window.location.assign(`${projectUrlPath(key)}?view=chat`)),
+          fix: key => window.location.assign(`${projectUrlPath(key)}?view=pm-settings`),
+        } });
+      const standingReplyModel = createUiStateStore(null);
+      const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4388,6 +4399,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         copyText: text => writeClipboardText(text),
         developerMode,
         teamSettings,
+        pmOverview,
+        standingInstructions,
         ownComputers,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
@@ -5020,6 +5033,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           }
           case "decision_counts":
             decisionCountsModel.update(current => decisionCountsFrom(current, event));
+            break;
+          case "pm_overview":
+            pmOverviewReplyModel.update(() => event);
+            break;
+          case "standing_instructions":
+            standingReplyModel.update(() => event);
             break;
           case "pm_restart_rejected":
             pmRestartRejection.update(() => event);
@@ -5781,6 +5800,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else if (target === "bug") bugReport.open();
           else if (target === "settings") openSettingsScreen("machine");
           else if (target === "project-settings") openSettingsScreen("project");
+          else if (target === "pm-settings") openToolSettings("pm");
           else openSurface(target);
         }
       }

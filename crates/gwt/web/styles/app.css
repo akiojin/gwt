@@ -2294,6 +2294,8 @@ body {
 
 :root[data-theme] .settings-body > .settings-panel {
   max-width: 880px;
+  /* A section that opens shows its start, space above included. */
+  scroll-margin-top: var(--space-5);
 }
 
 .settings-card {
@@ -2317,6 +2319,42 @@ body {
   border-radius: var(--radius-md);
   background: var(--color-warning-soft);
   font-size: var(--type-xs);
+}
+
+/* FR-040: a new instruction, under the ones there are. */
+.settings-card > .settings-help,
+.settings-card > .settings-status,
+.settings-standing-add {
+  padding: var(--space-3) var(--space-4);
+}
+
+.settings-standing-add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+:root[data-theme] .settings-standing-add .settings-input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: auto;
+  min-height: 4rem;
+  padding-block: var(--space-2);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+/* The PM tab has a card for each part, like the other tabs. */
+:root[data-theme] [data-settings-panel="pm"] .settings-section {
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+[data-settings-panel="pm"] > div + div {
+  margin-top: var(--space-6);
 }
 
 /* FR-038: what the screen applies to, and the links to the other one. */

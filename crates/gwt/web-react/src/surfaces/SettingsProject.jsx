@@ -83,6 +83,8 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
   return <>
     {project.root ? <Place project={project} actions={actions} /> : null}
     <HowWorkRuns project={project} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
+    {/* What the PM of this project always follows. */}
+    <MountPoint mount={mounts.standingHere} active={active && Boolean(project.root)} />
     {/* Which GitHub identity this project uses. */}
     <MountPoint mount={mounts.githubIdentity} active={active && Boolean(project.root)} keep />
     <DrawnBy data-settings-environments="" start={mounts.environments} value={view} />

@@ -1032,7 +1032,7 @@ impl AppRuntime {
     }
 
     // The same evidence that protects an accepted restart from a duplicate.
-    fn pm_start_in_flight(&self, context: &super::ProjectContext) -> bool {
+    pub(super) fn pm_start_in_flight(&self, context: &super::ProjectContext) -> bool {
         self.project_state(context).is_some_and(|state| {
             state
                 .pending_pm_worktree_preparations
@@ -1328,7 +1328,7 @@ impl AppRuntime {
         events
     }
 
-    fn pm_project_root(&self, context: &super::ProjectContext) -> Option<PathBuf> {
+    pub(super) fn pm_project_root(&self, context: &super::ProjectContext) -> Option<PathBuf> {
         if !self.project_context_is_current(context) {
             return None;
         }
