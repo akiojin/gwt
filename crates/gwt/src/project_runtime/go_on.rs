@@ -220,6 +220,8 @@ mod tests {
     fn an_agent_that_waited_or_was_stopped_is_told_nothing() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let claude = home.path().join(".claude");
+        let _claude = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude);
         silent(
             "it had finished its turn, also to wait for an answer",
             |seat| {
@@ -240,16 +242,6 @@ mod tests {
         silent("the person paused it", |seat| {
             let source = &seat.restore.source;
             action_obligation::pause(&source.worktree_path, &source.id).unwrap();
-        });
-        silent("the person broke its turn off", |_| {
-            let home = gwt_core::usage::claude::claude_home().unwrap();
-            let folder = home.join("projects/task");
-            std::fs::create_dir_all(&folder).unwrap();
-            let mark = serde_json::json!({
-                "type": "user", "timestamp": "2026-12-27T05:00:00Z",
-                "message": {"content": "[Request interrupted by user]"},
-            });
-            std::fs::write(folder.join("conversation.jsonl"), mark.to_string()).unwrap();
         });
         silent("the person closed it", |seat| {
             seat.restore.source.restore_window_on_startup = false;
@@ -285,6 +277,16 @@ mod tests {
         });
         silent("a new conversation has a handoff", |seat| {
             seat.config.session_mode = SessionMode::Normal;
+        });
+        // Its record stays, so this one comes last.
+        silent("the person broke its turn off", |_| {
+            let folder = claude.join("projects/task");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mark = serde_json::json!({
+                "type": "user", "timestamp": "2026-12-27T05:00:00Z",
+                "message": {"content": "[Request interrupted by user]"},
+            });
+            std::fs::write(folder.join("conversation.jsonl"), mark.to_string()).unwrap();
         });
     }
 }
