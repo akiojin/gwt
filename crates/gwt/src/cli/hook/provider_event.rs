@@ -59,7 +59,9 @@ pub(crate) fn dispatch_observed(
     if is_no_news(native_event, &normalized.payload) {
         return (Ok(HookOutput::Silent), None);
     }
-    keep_turn(&normalized, current_session);
+    if super::hook_origin::nested_agent().is_none() {
+        keep_turn(&normalized, current_session);
+    }
     let (output, completion) = event_dispatcher::dispatch_observed(
         &normalized.event,
         &payload,

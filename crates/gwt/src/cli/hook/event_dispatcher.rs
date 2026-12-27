@@ -63,9 +63,7 @@ fn handle_with_observation(
     mark_playwright_hook_dispatcher_entry();
     diagnostics::begin_event();
     let _deadline = enter_event_deadline(event, started);
-    let nested = run_value(event, "hook-origin", || {
-        super::hook_origin::nested_agent(input)
-    });
+    let nested = run_value(event, "hook-origin", super::hook_origin::nested_agent);
     if let Some(agent) = nested {
         return handle_nested_event(event, input, worktree_root, agent, started);
     }
