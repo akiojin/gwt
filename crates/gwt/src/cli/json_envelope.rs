@@ -6466,6 +6466,12 @@ mod tests {
             "pm-session",
         );
 
+        crate::machine_agent_settings::set(
+            Some(8),
+            crate::scheduler::SchedulerMaxActiveChangeSource::Gui,
+            "2026-12-27T00:00:00Z",
+        )
+        .expect("the person's number");
         let mut env = TestEnv::new(project_root.clone());
         env.stdin = envelope(
             "scheduler.config.set",

@@ -395,6 +395,7 @@ pub(super) mod tests {
             title: format!("Issue {number}"),
             state,
             cancelled,
+            closed_at: None,
             url: String::new(),
             in_repository: true,
         }

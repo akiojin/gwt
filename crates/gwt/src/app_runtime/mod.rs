@@ -2698,6 +2698,8 @@ pub struct AppRuntime {
     pub(crate) decision_answers_sent: HashSet<String>,
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
+    /// Since when an answer waits for an agent that is still starting.
+    pub(crate) decision_answers_held: HashMap<String, ((String, u64), std::time::Instant)>,
     pub(crate) decision_answer_sequence: u64,
     pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
@@ -5867,6 +5869,7 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            decision_answers_held: HashMap::new(),
             waiting_decisions: Default::default(),
             overall_pm: Default::default(),
             decision_answer_sequence: 0,
@@ -12463,6 +12466,7 @@ impl AppRuntime {
             // These operations target the authenticated project connection.
             FrontendEvent::CreateWindow { .. }
             | FrontendEvent::RetryWorkspaceStateLoad
+            | FrontendEvent::RestoreWorkspaceStateCopy { .. }
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
@@ -13375,6 +13379,15 @@ impl AppRuntime {
                         level: level.into(), message, issue_number: None,
                     })]));
                 });
+                Vec::new()
+            }
+            FrontendEvent::RestoreWorkspaceStateCopy { copy_from } => {
+                crate::spawn_workspace_projection_restore(
+                    &self.blocking_tasks,
+                    self.proxy.clone(),
+                    context.clone(),
+                    copy_from,
+                );
                 Vec::new()
             }
             FrontendEvent::RetryWorkspaceStateLoad => {
@@ -14595,9 +14608,16 @@ impl AppRuntime {
             FrontendEvent::LoadFinishedWork { request_id } => {
                 self.finished_work_events(client_id, context, request_id)
             }
-            FrontendEvent::LoadThemes { request_id } => {
-                self.theme_events(client_id, context, request_id, themes::ThemeRequest::Read)
-            }
+            FrontendEvent::LoadThemes {
+                request_id,
+                further,
+            } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                further,
+                themes::ThemeRequest::Read,
+            ),
             FrontendEvent::Repository {
                 request_id,
                 request,
@@ -14634,20 +14654,27 @@ impl AppRuntime {
             FrontendEvent::SetProjectEnvironmentSet { name } => {
                 self.project_environment_set_events(&client_id, &context.project_root, Some(name))
             }
-            FrontendEvent::DeleteTheme { number, request_id } => self.theme_events(
+            FrontendEvent::DeleteTheme {
+                number,
+                request_id,
+                further,
+            } => self.theme_events(
                 client_id,
                 context,
                 request_id,
+                further,
                 themes::ThemeRequest::Delete(number),
             ),
             FrontendEvent::ChangeTheme {
                 number,
                 request_id,
+                further,
                 change,
             } => self.theme_events(
                 client_id,
                 context,
                 request_id,
+                further,
                 themes::ThemeRequest::Change(number, change),
             ),
             FrontendEvent::ListAgentBackends { agent } => vec![OutboundEvent::reply(

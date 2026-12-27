@@ -740,6 +740,7 @@ mod tests {
             title: format!("Issue {number}"),
             state,
             cancelled: false,
+            closed_at: None,
             url: String::new(),
             in_repository: true,
         };

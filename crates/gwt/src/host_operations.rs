@@ -600,6 +600,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Press Restart daemon at the foot of the project's page in gwt. It is there while the project does not respond, and it stops every agent of this computer that runs under it.",
     ),
     (
+        "RestoreWorkspaceStateCopy",
+        "Press Go back to a copy in the notice that gwt could not read the project's record, and check the time of the copy.",
+    ),
+    (
         "ResumeNextPoolAccount",
         "gwt moves a session on by itself when its account runs out. To do it sooner, press Resume on the next sign-in beside the session on gwt's Accounts screen.",
     ),
