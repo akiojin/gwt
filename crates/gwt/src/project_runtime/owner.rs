@@ -9907,7 +9907,12 @@ impl OwnerState {
                     let runtime = self.runtimes.get_mut(&id).unwrap();
                     runtime.agent.as_mut().unwrap().readiness_deadline =
                         Some(ReadinessDeadline { watch, at });
-                    if let Some(detail) = detail {
+                    // A question in its terminal says already what it waits for.
+                    let asks = runtime
+                        .policy
+                        .approval
+                        .is_some_and(|prompt| prompt.at_start);
+                    if let Some(detail) = detail.filter(|_| !asks) {
                         let agent = runtime.agent.as_ref().unwrap();
                         let owner_root = agent
                             .pending_fresh
@@ -11668,6 +11673,9 @@ impl OwnerState {
         runtime.policy.pending_account_post = None;
         runtime.policy.approval = None;
         runtime.policy.approval_settle_at = None;
+        runtime.policy.start_question_due = None;
+        runtime.policy.start_rest_due = None;
+        runtime.policy.rests_unheard = false;
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
@@ -12134,6 +12142,8 @@ impl OwnerState {
                 let called_off = runtime.policy.goes_on && !self.policy_capacity_goes_on(id, now);
                 [
                     runtime.policy.approval_settle_at,
+                    runtime.policy.start_question_due,
+                    runtime.policy.start_rest_due,
                     quota,
                     asked,
                     called_off.then_some(now),
@@ -12158,10 +12168,14 @@ impl OwnerState {
             .runtimes
             .iter()
             .filter(|(_, runtime)| {
-                runtime
-                    .policy
-                    .approval_settle_at
-                    .is_some_and(|due| now >= due)
+                [
+                    runtime.policy.approval_settle_at,
+                    runtime.policy.start_question_due,
+                    runtime.policy.start_rest_due,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|due| now >= due)
                     || runtime
                         .policy
                         .sign_in_notice
@@ -12191,6 +12205,9 @@ impl OwnerState {
         let Some(runtime) = self.runtimes.get_mut(id) else {
             return;
         };
+        let queued = runtime.agent.as_ref().is_some_and(|agent| {
+            monitor_launch_for_agent(id, runtime.incarnation, agent).is_some()
+        });
         let before = Self::runtime_status(runtime);
         let preset = Self::policy_preset(runtime);
         let agent_id = runtime
@@ -12258,6 +12275,7 @@ impl OwnerState {
         let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
+                queued,
                 window_id: id,
                 preset,
                 agent_id: agent_id.as_deref(),
@@ -12272,6 +12290,19 @@ impl OwnerState {
                 now,
                 monotonic_now,
             },
+        );
+        // A launch that has to prove its start keeps waiting for the proof, and
+        // the queue watches its own.
+        let owes_proof = queued
+            || runtime.agent.as_ref().is_none_or(|agent| {
+                agent.readiness_deadline.is_some() || agent.monitor_startup_at.is_some()
+            });
+        super::runtime_events::note_rest_before_the_first_hook(
+            &mut runtime.policy,
+            agent_id.as_deref(),
+            runtime.hook_status.filter(|_| !owes_proof),
+            screen.as_deref(),
+            monotonic_now,
         );
         if approval_settle_due {
             // Partial prompt evidence keeps Waiting until new output or input.
@@ -12313,12 +12344,15 @@ impl OwnerState {
             self.record_owner_permission_prompt(id, fingerprint);
         }
         if let Some(failure) = outcome.failure {
-            let message = detail.clone().unwrap_or_else(|| match &failure {
+            // The queue knows this one by its own words, whatever the page shows.
+            let message = match &failure {
                 crate::SchedulerFailure::CodexDirectoryTrustPrompt => {
                     gwt_core::pane_health::CODEX_DIRECTORY_TRUST_PROMPT_REASON.into()
                 }
-                _ => "Agent requires provider recovery".into(),
-            });
+                _ => detail
+                    .clone()
+                    .unwrap_or_else(|| "Agent requires provider recovery".into()),
+            };
             if !self.request_quota_account_switch(id, &failure, now) {
                 self.runtime_monitor_failure(id, &message, Some(failure), false);
             }
