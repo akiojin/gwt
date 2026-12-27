@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { buildRegistry, checkBindings, impactOf, lookupFile, verifyRegistry } from "./spec-bindings.mjs";
+import { definedCriterion } from "./validate-specs.mjs";
 
 const HEADINGS = ["目的と対象範囲", "対象外", "用語", "振る舞い", "機能要件", "受け入れ基準", "非機能要件", "依存仕様", "変更履歴"];
 
@@ -112,6 +113,13 @@ test("an ID that stands with a title is a definition too", () => {
     assert.equal(errors.length, 1, errors.join("\n"));
     assert.ok(errors[0].includes("FR-004"), errors[0]);
   });
+});
+
+test("an ID without the bold is a definition, and one in a sentence is not", () => {
+  assert.equal(definedCriterion("- FR-065: x"), "FR-065");
+  assert.equal(definedCriterion("- AC-075:（title）x"), "AC-075");
+  assert.equal(definedCriterion("- FR-065 is told"), undefined);
+  assert.equal(definedCriterion("FR-065: x"), undefined);
 });
 
 test("AC-009: a glob matching no tracked file fails for a current spec only", () => {
