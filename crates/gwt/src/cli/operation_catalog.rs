@@ -404,7 +404,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("settings.environment_set.delete", &[], Delete, Project, &["name"]),
     op("settings.environment_set.list", &[], Read, Project, &[]),
     op("settings.machine.read", &[], Read, Machine, &[]),
-    op("settings.machine.set", &[], Change, Machine, &["terminal_shell|measurement_enabled|measurement_retention_days"]),
+    op("settings.machine.set", &[], Change, Machine, &["terminal_shell|projects_folder|open_screen|measurement_enabled|measurement_retention_days|worker_count|lower_when_busy|speed"]),
     op("settings.notifications.read", &[], Read, Machine, &[]),
     op("settings.notifications.set", &[], Change, Machine, &["settings"]),
     op("settings.system.read", &[], Read, Machine, &[]),
@@ -1014,17 +1014,13 @@ mod tests {
             "FrontendEvent declaration no longer matches the scan"
         );
 
-        /// State changes only the screen can make, waiting for the screen or
-        /// the runtime that replaces them. This list only shrinks: give a new
-        /// screen action an operation in `host_operations::TABLE`, or an
-        /// owner step in `OWNER_ONLY` when the PM must not have it.
-        const NO_OPERATION_YET: &[&str] = &["RestartWedgedOwner"];
-        use crate::host_operations::{OWNER_ONLY, TABLE};
+        // A new screen action gets an operation in `TABLE`, or an owner step
+        // in `OWNER_ONLY` when the PM must not have it. There is no third way.
+        use crate::host_operations::{OWNER_ONLY, OWNER_ONLY_VALUES, TABLE};
 
         let ledger = include_str!("../../../../docs/gui-envelope-parity.md");
         let mut recorded = BTreeSet::new();
         let mut owner_only = BTreeSet::new();
-        let mut without_operation = BTreeSet::new();
         let mut served = BTreeSet::new();
         for row in ledger.lines().filter(|line| line.starts_with("| `")) {
             let columns: Vec<_> = row.trim_matches('|').split('|').map(str::trim).collect();
@@ -1045,13 +1041,11 @@ mod tests {
                         served.insert((event, operation));
                     }
                 }
-                "GUI 内部" | "読み取り" | "人だけ" | "後回し" => {
+                "GUI 内部" | "読み取り" | "人だけ" => {
                     assert_eq!(*operations, "—", "unexpected operation for {event}");
-                    match *classification {
-                        "人だけ" => owner_only.insert(event),
-                        "後回し" => without_operation.insert(event),
-                        _ => false,
-                    };
+                    if *classification == "人だけ" {
+                        owner_only.insert(event);
+                    }
                 }
                 _ => panic!("unknown classification for {event}: {classification}"),
             }
@@ -1061,11 +1055,6 @@ mod tests {
         assert!(
             missing.is_empty() && stale.is_empty(),
             "FrontendEvent parity ledger drift: missing {missing:?}, stale {stale:?}"
-        );
-        assert_eq!(
-            without_operation,
-            NO_OPERATION_YET.iter().copied().collect(),
-            "a state change only the screen can make was added or resolved without its operation"
         );
         assert_eq!(
             owner_only,
@@ -1079,6 +1068,44 @@ mod tests {
                 operation.name,
                 operation.event
             );
+        }
+        for (event, value, _) in OWNER_ONLY_VALUES {
+            assert!(
+                served.iter().any(|(served, _)| served == event),
+                "{event} stays with the user as a whole, or not at all"
+            );
+            assert!(
+                TABLE
+                    .iter()
+                    .all(|operation| operation.event != *event || !operation.params.contains(value)),
+                "{event} offers {value} to the PM and keeps it from the PM"
+            );
+        }
+    }
+
+    /// Issue #9170: one screen action can carry many settings. Each of them is
+    /// offered to the PM or has the step the user takes.
+    #[test]
+    fn every_machine_setting_is_offered_to_the_pm_or_kept_with_a_step() {
+        use crate::host_operations::{find, OWNER_ONLY_VALUES};
+        // It only puts away a notice the person has read.
+        const SCREEN_ONLY: &str = "registration_notice_read";
+        let source = include_str!("../machine_settings.rs");
+        let (_, fields) = source
+            .split_once("pub struct MachineSettingsChange {")
+            .unwrap();
+        let (fields, _) = fields.split_once("\n}").unwrap();
+        let offered = find("settings.machine.set").unwrap().params;
+        let fields: Vec<_> = fields
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub ")?.split(':').next())
+            .collect();
+        assert!(fields.len() > offered.len(), "the scan reads {fields:?}");
+        for field in fields.iter().filter(|field| **field != SCREEN_ONLY) {
+            let kept = OWNER_ONLY_VALUES
+                .iter()
+                .any(|(event, value, _)| (event, value) == (&"UpdateMachineSettings", field));
+            assert!(offered.contains(field) != kept, "{field}");
         }
     }
 

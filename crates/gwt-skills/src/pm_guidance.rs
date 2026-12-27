@@ -1914,7 +1914,9 @@ things:
   seat is asked once, when its turn ends, and ends only after its commit and
   records were verified. Read the state and `saved_head` with
   `scheduler.switch.read`. A seat that gives no answer keeps running and
-  the request ends as `failed`; then decide whether to stop it at once.
+  the request ends as `failed`; then decide whether to stop it at once. While
+  it still saves, `scheduler.switch.cancel {operation_id}` takes back a stop
+  that you asked for. A stop the user asked for is the user's to take back.
 
   Send the identity as a fresh snapshot reports it. A stop is refused, and
   stops nothing at all, in these cases:
@@ -3243,7 +3245,11 @@ They work only from the registered PM session. Read `status` in the reply:
   `settings.board_provider.set {board_provider}`,
   `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
   `settings.machine.set {terminal_shell?, projects_folder?, open_screen?,
-  measurement_enabled?, measurement_retention_days?}`, `settings.notifications.set {settings}`,
+  measurement_enabled?, measurement_retention_days?, worker_count?,
+  lower_when_busy?, speed?}` (`worker_count` is how many tasks run at once on
+  this computer; `speed` is `normal`, `fast` or `fastest`. Never ask to raise
+  either on your own: only when the user wants it),
+  `settings.notifications.set {settings}`,
   `update.download {version}`, `update.apply_when_idle {version}`,
   `update.hours.set {hours: "any"|"night"}`.
   - The first call changes nothing, puts a card in Decide and returns
@@ -3264,7 +3270,8 @@ They work only from the registered PM session. Read `status` in the reply:
 - `pm.capabilities` rows with reason `owner_only` stay with the user: signing
   in, entering keys or variables, choosing or restarting the PM, restarting
   gwt or stopping an agent at once. Give the user
-  the row's `owner_action`. Never ask them to send you a key or a password.
+  the row's `owner_action`. Never ask them to send you a key or a password. A
+  row with `params` keeps only those values from you, not the whole action.
 
 ## Before handing an action to the owner
 
