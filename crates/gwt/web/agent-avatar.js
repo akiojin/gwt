@@ -81,3 +81,13 @@ const TOOL_NAMES = Object.freeze({
 });
 
 export const knownToolName = id => TOOL_NAMES[String(id || "").trim().toLowerCase()] || "";
+
+// How much a session thinks, in the four words every tool shares. A record
+// holds the step of its tool, which is not shown (terminal-emulation FR-019).
+const REASONINGS = { low: ["none", "minimal", "low"], standard: ["medium", "standard"], high: ["high"], max: ["xhigh", "max", "ultra", "ultracode"] };
+const REASONING_NAMES = { low: "Low", standard: "Standard", high: "High", max: "Highest" };
+export function reasoningName(step) {
+  const said = String(step || "").trim();
+  const level = Object.keys(REASONINGS).find(name => REASONINGS[name].includes(said.toLowerCase()));
+  return level ? REASONING_NAMES[level] : said && said[0].toUpperCase() + said.slice(1);
+}

@@ -2846,9 +2846,8 @@ impl AppRuntime {
     /// changed inside the freshness window (a file is never older than the
     /// `last_activity_at` it records, and an older orphan is refused as
     /// `Stale` anyway). Update-resumed projects bypass freshness, so they read
-    /// every Session. The rest get the same Interrupted judgement on the
-    /// blocking worker, keeping startup independent of the stopped-Session
-    /// count.
+    /// every Session. The owner of each project judges the rest at its own
+    /// start, keeping this one independent of the stopped-Session count.
     pub(super) fn load_recovery_sessions(&self) -> Vec<gwt_agent::Session> {
         let started = std::time::Instant::now();
         let Ok(entries) = std::fs::read_dir(&self.sessions_dir) else {
@@ -2859,7 +2858,6 @@ impl AppRuntime {
         ));
         let read_all = !self.update_resume_tab_ids.is_empty();
         let mut candidates = Vec::new();
-        let mut deferred = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
@@ -2881,8 +2879,6 @@ impl AppRuntime {
                     .is_some()
             {
                 candidates.push(session_id.to_string());
-            } else {
-                deferred.push(session_id.to_string());
             }
         }
 
@@ -2914,16 +2910,6 @@ impl AppRuntime {
             })
         };
         gwt::perf::startup::session_load(started, candidates.len());
-        if !deferred.is_empty() {
-            let sessions_dir = self.sessions_dir.clone();
-            if let Err(error) = self.blocking_tasks.try_spawn(move || {
-                for session_id in &deferred {
-                    let _ = Self::load_recovery_session(&sessions_dir, session_id);
-                }
-            }) {
-                tracing::warn!(%error, "deferred Session recovery sweep could not be scheduled");
-            }
-        }
         sessions
     }
 

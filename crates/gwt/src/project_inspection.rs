@@ -396,7 +396,7 @@ fn encoded(branch: &str) -> String {
 }
 
 /// Checks from branch protection and from rulesets, each counted once. Both
-/// have to be read: "no required checks" makes gwt ask before every merge.
+/// have to be read: without required checks no task starts by itself.
 fn required_checks(
     read: &(impl Fn(&str) -> Option<GithubAnswer> + Sync),
     branch: &str,

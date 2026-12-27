@@ -22,11 +22,11 @@ use std::time::{Duration, Instant, SystemTime};
 /// What a stat says about a ledger file. Unequal stamps mean another file or
 /// other contents.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    mtime: SystemTime,
-    size: u64,
+pub(crate) struct FileStamp {
+    pub(crate) mtime: SystemTime,
+    pub(crate) size: u64,
     /// The file behind the name, on platforms whose listing names it too.
-    inode: Option<u64>,
+    pub(crate) inode: Option<u64>,
 }
 
 struct CachedSession {
@@ -37,8 +37,13 @@ struct CachedSession {
 }
 
 impl FileStamp {
+    /// Of one record, or `None` when it is no record or cannot be looked at.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        candidate_metadata(None, path)
+    }
+
     /// Nobody replaced this record for a while.
-    fn is_settled(&self, now: SystemTime) -> bool {
+    pub(crate) fn is_settled(&self, now: SystemTime) -> bool {
         now.duration_since(self.mtime)
             .is_ok_and(|age| age >= SETTLED_FILE_AGE)
     }

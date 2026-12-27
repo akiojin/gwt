@@ -79,9 +79,24 @@ test("Issue #7728 the Hub list stops and starts a project through the shared con
   await dialog.getByRole("button", { name: "Stop project" }).click();
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([{ kind: "set_project_autonomy", project_key: project.project_key, running: false }]);
+  // issue-monitor-autonomous-mode AC-079, AC-123: until gwt answers, the row
+  // keeps the confirmed state, says that it waits and takes no second press.
+  await expect(state).toHaveText("Running");
+  await expect(row.locator(".switch-wait")).toHaveText("Changing…");
+  await expect(row.getByRole("button", { name: "Stop…" })).toBeDisabled();
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(row.locator(".switch-wait")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `page at ${width}px`).toBeLessThanOrEqual(0);
+    const waiting = info.outputPath(`project-waiting-${width}.png`);
+    await page.screenshot({ path: waiting });
+    await info.attach(`project-waiting-${width}`, { path: waiting, contentType: "image/png" });
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   await page.evaluate(() => (window as any).__setAutonomy({ monitor_enabled: false, pm_paused: true, active_agents: 1 }));
   await expect(state).toHaveText("Stop pending · 1 agent finishing");
+  await expect(row.locator(".switch-wait")).toHaveText("");
   // Until the agents are done, the stop can be taken back.
   await expect(row.getByRole("button")).toHaveCount(1);
   await row.getByRole("button", { name: "Keep running" }).click();

@@ -401,7 +401,7 @@ test("FR-121: Running as は稼働中の agent/model/effort を configured 値�
     /team\/grok-code-fast/,
     "configured model ではなく running model を表示する",
   );
-  assert.match(running.textContent, /medium/i, "running effort を表示する");
+  assert.match(running.textContent, /Reasoning: Standard$/, "ツールの段階（medium）ではなく、共通の言葉で表示する");
 });
 
 test("FR-026: Auto start トグルは set_pm_auto_start を送る", () => {

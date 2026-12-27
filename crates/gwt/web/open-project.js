@@ -80,8 +80,8 @@ const COPY = {
     baseNote: "New tasks start from this branch and are merged back into it.",
     crew: "The same as on this computer.",
     autoChecked: "Changes that pass the required checks are merged after the Project Manager confirms them.",
-    autoUnchecked: "No check is required before a merge, so you are asked each time.",
-    autoUnknown: "The required checks could not be read. Until they are, you are asked before each merge.",
+    autoUnchecked: "No task starts by itself yet: GitHub requires no check before a merge into this branch. You can still start tasks yourself.",
+    autoUnknown: "No task starts by itself yet: the checks GitHub requires before a merge could not be read. You can still start tasks yourself.",
     autoLocal: "Not available: tasks need GitHub, and this project is only on this computer.",
     autoReadOnly: "Not available: you cannot write to this repository.",
     pause: " You can pause it from Projects at any time.",
@@ -216,7 +216,7 @@ function confirmView(state) {
       // A project gwt has a record of keeps how it was left.
       ...(!local && !readOnly && state.runs == null && { turn: { on: !state.stopped, label: copy.rows.auto } }),
       value: local ? copy.autoLocal : readOnly ? copy.autoReadOnly
-        : state.runs != null ? (state.runs ? copy.autoRuns : copy.autoStopped) : state.stopped ? copy.autoOff : (found.required_checks == null ? copy.autoUnknown : found.required_checks ? copy.autoChecked : copy.autoUnchecked) + copy.pause,
+        : state.runs != null ? (state.runs ? copy.autoRuns : copy.autoStopped) : state.stopped ? copy.autoOff : found.required_checks ? copy.autoChecked + copy.pause : found.required_checks == null ? copy.autoUnknown : copy.autoUnchecked,
       note: local || readOnly || state.stopped || state.runs === false ? "" : AUTOMATIC_REPORTS_NOTE,
     },
     { id: "crew", label: copy.rows.crew, value: copy.crew },

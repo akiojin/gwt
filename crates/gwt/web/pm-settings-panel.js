@@ -4,6 +4,7 @@
 // The controller owns every PM settings event so entry points and Settings
 // rendering cannot grow separate mutation paths.
 
+import { reasoningName } from "./agent-avatar.js";
 import { bindControlExplanations } from "./control-explanations.js";
 import { projectOperationStatus } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -198,7 +199,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
         } });
       view.props.drain = view.drain.element;
     }
-    view.drain.update({ monitor_enabled: false, pm_paused: true, active_agents: status.active_count, drain: status.drain });
+    view.drain.update({ monitor_enabled: false, pm_paused: true, active_agents: status.active_count, drain: status.drain, snapshot: status });
   }
 
   function showRepair(view, props) {
@@ -288,7 +289,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const name = agentLabel(state, state.runningAgentId);
     const profile = [name];
     if (state.runningModel) profile.push(`Model: ${state.runningModel}`);
-    if (state.runningReasoning) profile.push(`Effort: ${state.runningReasoning}`);
+    if (state.runningReasoning) profile.push(`Reasoning: ${reasoningName(state.runningReasoning)}`);
     const pmState = projection.read();
     const repairEnabled = Boolean(projectKey && state.repairProjectKey === projectKey);
     if (!repairEnabled && repairView === view) {
