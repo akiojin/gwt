@@ -233,3 +233,6 @@ criteria:
   AC-036:
     verify:
       - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  AC-037:
+    verify:
+      - crates/gwt/src/cli/spec_code.rs

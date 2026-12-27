@@ -564,7 +564,10 @@ export function createLogsSurface({
           (entry) => logSeverityRank(entry.severity) >= logSeverityRank(state.severity));
         // FR-015: the open record stays where it is while newer ones arrive.
         const openRow = () => windowMap.get(windowId)?.querySelector(".logs-entry.selected");
-        const openTop = state.logsIsland && openRow()?.getBoundingClientRect().top;
+        let openTop = state.logsIsland && openRow()?.getBoundingClientRect().top;
+        // The browser scrolls by whole pixels and rows are not that tall. Measured
+        // anew each time, what is left over adds up and the row creeps away.
+        if (openTop != null && state.openTop?.id === state.selectedEntryId && Math.abs(state.openTop.top - openTop) <= 1) openTop = state.openTop.top;
 
         const props = {
           ...state.controls,
@@ -597,6 +600,7 @@ export function createLogsSurface({
         } else if (row && openTop != null) {
           restoreScrollAnchor(row.closest(".logs-timeline"), row, openTop);
         }
+        state.openTop = row && openTop != null && !state.revealSelected ? { id: state.selectedEntryId, top: openTop } : null;
         state.revealSelected = false;
       }
 

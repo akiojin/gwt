@@ -3972,6 +3972,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         confirm: confirmSheet.ask,
         onChanged: (windowId) => renderKnowledgeBridge(windowId),
         activeWorkspace,
+        projectRoot: () => activeProjectTab()?.project_root || "",
         agentStatusLabel,
         getActiveWorkProjection: () => activeWorkProjection,
         openWorkspaceCleanup,
@@ -5908,6 +5909,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else if (target === "settings") openSettingsScreen("machine");
           else if (target === "project-settings") openSettingsScreen("project");
           else if (target === "pm-settings") openToolSettings("pm");
+          else if (target === "task-settings") openToolSettings("work");
           else if (target === "chat" && message) projectChat?.openMessage(message);
           else if (target === "needs" && decision) projectChat?.openDecision(decision);
           else openSurface(target);

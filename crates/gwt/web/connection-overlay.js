@@ -8,6 +8,7 @@
 
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
+import { clockOf } from "./time-format.js";
 
 export const CONNECTION_OVERLAY_GRACE_MS = 1500;
 
@@ -39,7 +40,7 @@ export function whileDisconnected(message) {
 export const LONG_OUTAGE_MS = 60_000;
 export const stillLost = lostAt => ({
   title: "gwt is still not connected",
-  text: `Reconnecting by itself since ${new Date(lostAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. gwt may have stopped.`,
+  text: `Reconnecting by itself since ${clockOf(lostAt)}. gwt may have stopped.`,
   steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."],
 });
 

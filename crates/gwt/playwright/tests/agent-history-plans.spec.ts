@@ -127,7 +127,7 @@ async function installRosterBackend(page: Page) {
           session("moved", "implementation", "codex", "2026-11-18T10:00:00Z", { issue_number: 7048, title: "Earlier model", other_repository: true }),
         ] }),
         member("m2", "Himeno", { active_assignments: [
-          { project_key: "other", project_name: "Beta", session_id: "other-1", issue_number: 42, state: "Recorded Waiting" },
+          { project_key: "other", project_name: "Beta", session_id: "other-1", issue_number: 42, state: "Waiting" },
         ] }),
       ],
     };

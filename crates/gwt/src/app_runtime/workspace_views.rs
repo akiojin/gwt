@@ -4823,11 +4823,11 @@ fn agent_roster_assignment_view(
         });
     let project_name = roster_project_name(root);
     let state = match session.map(|session| session.status) {
-        Some(gwt_agent::AgentStatus::Running) => "Recorded Running",
-        Some(gwt_agent::AgentStatus::Idle) => "Recorded Idle",
-        Some(gwt_agent::AgentStatus::WaitingInput) => "Recorded Waiting",
-        Some(gwt_agent::AgentStatus::Stopped) => "Recorded Stopped",
-        Some(gwt_agent::AgentStatus::Interrupted) => "Recorded Interrupted",
+        Some(gwt_agent::AgentStatus::Running) => "Running",
+        Some(gwt_agent::AgentStatus::Idle) => "Idle",
+        Some(gwt_agent::AgentStatus::WaitingInput) => "Waiting",
+        Some(gwt_agent::AgentStatus::Stopped) => "Stopped",
+        Some(gwt_agent::AgentStatus::Interrupted) => "Interrupted",
         _ if assignment.session_id.is_none() => "Reserved",
         _ => "Unknown",
     };
@@ -8071,7 +8071,7 @@ mod bounded_cache_merge_tests {
         assert_eq!(views[1]["project_name"], "Beta");
         assert_eq!(views[0]["issue_number"], 4777);
         assert!(views[1]["issue_number"].is_null());
-        assert_eq!(views[1]["state"], "Recorded Running");
+        assert_eq!(views[1]["state"], "Running");
         let unknown = agent_roster_assignment_view(
             &context,
             "different-member",

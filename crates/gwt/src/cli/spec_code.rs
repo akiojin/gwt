@@ -207,7 +207,7 @@ mod tests {
     use gwt_core::test_support::ScopedGwtHome;
 
     use super::*;
-    use crate::cli::hook::spec_decision_guard::tests::project;
+    use crate::cli::hook::{pm_source_guard::tests::git, spec_decision_guard::tests::project};
 
     fn ask(root: &Path, command: SpecCommand) -> Value {
         answer(root, command).expect("an answer")
@@ -285,6 +285,61 @@ mod tests {
         );
         let own = "Spec unchanged: only a name changes here";
         assert_eq!(spec_code::with_decision(&root, own), own);
+    }
+
+    /// AC-037: a decision stays with its work, not with the branch name.
+    #[test]
+    fn a_branch_that_starts_again_decides_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(folder.path().join("home"));
+        let root = project(folder.path(), None);
+        let commit = |name: &str| {
+            std::fs::write(root.join(name), name).unwrap();
+            git(&root, &["add", "."]);
+            git(&root, &["commit", "--quiet", "--message", name]);
+        };
+        // `main` stands in for what was fetched last.
+        let share = || {
+            git(
+                &root,
+                &["update-ref", "refs/remotes/origin/develop", "main"],
+            );
+        };
+        share();
+        git(&root, &["switch", "--quiet", "--create", "work"]);
+        let unchanged = Some("only a name changes here".to_string());
+        let specs = Vec::new();
+        ask(&root, SpecCommand::Decide { specs, unchanged });
+        let decided = || !spec_code::load_decision(&root).lines().is_empty();
+        assert!(decided());
+
+        // Own commits, and the work of others merged in, are the same work.
+        commit("own");
+        assert!(decided());
+        git(&root, &["switch", "--quiet", "main"]);
+        commit("theirs");
+        share();
+        git(&root, &["switch", "--quiet", "work"]);
+        assert!(decided());
+        git(&root, &["merge", "--quiet", "--no-edit", "main"]);
+        assert!(decided());
+        commit("more");
+        assert!(decided());
+
+        // The work lands, and the next task takes the same branch name.
+        git(&root, &["switch", "--quiet", "main"]);
+        git(&root, &["merge", "--quiet", "--no-ff", "--no-edit", "work"]);
+        share();
+        git(&root, &["switch", "--quiet", "work"]);
+        assert!(!decided(), "the work has landed");
+        git(
+            &root,
+            &["switch", "--quiet", "--force-create", "work", "main"],
+        );
+        assert!(!decided());
+        commit("next");
+        assert!(!decided());
+        assert_eq!(spec_code::with_decision(&root, "Body"), "Body");
     }
 
     #[test]
