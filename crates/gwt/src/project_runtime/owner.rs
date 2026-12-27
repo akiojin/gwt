@@ -6436,11 +6436,17 @@ impl OwnerState {
                 ]
                 .contains(&Some(issue))
         });
+        // A launch the GUI could not prepare is only written down, for the exact
+        // delivery that nobody claimed. A pane of another Issue that opens or
+        // closes meanwhile says nothing about it, and the record is not asked
+        // for again.
+        let only_recorded = rejection.refusal.is_some() && rejection.expected_delivery.is_some();
         if self.stopping
-            || !self.closing.is_empty()
-            || !self.pending.is_empty()
-            || self.retiring != 0
-            || !self.retirements.is_empty()
+            || !only_recorded
+                && (!self.closing.is_empty()
+                    || !self.pending.is_empty()
+                    || self.retiring != 0
+                    || !self.retirements.is_empty())
             || preparing
             || self.runtimes.values().any(|runtime| {
                 runtime
@@ -8743,6 +8749,7 @@ impl OwnerState {
                 .as_ref()
                 .is_some_and(|restore| restore.account_switch.is_some())
         {
+            self.carry_scheduled_launch(&id);
             self.runtime_monitor_heartbeat(&id, Some("ExecutionAccountSwitch"), None);
             let _ = self.events.send(OwnerEvent::Notice {
                 level: "info".into(),
@@ -15274,6 +15281,65 @@ mod worker_tests {
                 assert_eq!(failed.map(|row| row.message.as_str()), Some(refusal));
             }
         }
+    }
+
+    /// A pane of another Issue that is opening does not lose the reason.
+    #[test]
+    fn a_refused_preparation_is_recorded_while_another_pane_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let path = crate::scheduler_prefs_path_for_repo_path(temp.path());
+        let delivery: crate::scheduler::PendingSchedulerLaunchDelivery =
+            serde_json::from_value(json!({
+                "delivery_id": "delivery-42", "issue_number": 42,
+                "branch_name": "work/issue-42", "linked_issue_kind": "issue",
+                "claim_id": "claim-42", "created_at": "2026-11-27T00:00:00Z"
+            }))
+            .unwrap();
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
+                pending_launch_deliveries: vec![delivery.clone()],
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42], "test", "2026-11-27T00:00:00Z");
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+        let (mut owner, receiver, _handle) = owner_fixture(temp.path());
+        owner.pending.insert("project::another".into(), 1);
+        let mut reject = |refusal: Option<&str>| {
+            let (reply, mut answer) = oneshot::channel();
+            owner.reject_monitor_launch(
+                OwnerCommand::RejectMonitorLaunch {
+                    rejection: Box::new(super::super::events::OwnerMonitorLaunchRejection {
+                        operation_id: uuid::Uuid::new_v4().to_string(),
+                        preparation_exhausted: refusal.is_none(),
+                        refusal: refusal.map(str::to_owned),
+                        expected_delivery: Some(Box::new(delivery.clone())),
+                        expected_profile: None,
+                        expected_profile_readset: None,
+                        expected_handoff: None,
+                        expected_session: None,
+                    }),
+                },
+                reply,
+            );
+            answer.try_recv().ok()
+        };
+
+        // Every other rejection takes the pane's place, so it still waits.
+        assert!(matches!(reject(None), Some(Err(_))));
+        let broken = "Cannot tell which branch the work starts from";
+        assert!(reject(Some(broken)).is_none(), "it is being recorded");
+        let OwnerMessage::MonitorRejectionFinished { result, .. } =
+            gwt_core::test_support::recv_event(&receiver, "the refusal is recorded")
+        else {
+            panic!("another message came first");
+        };
+        assert_eq!(result.unwrap()["settled"], true);
+        let after = crate::load_scheduler_prefs(&path).unwrap();
+        assert!(after.pending_launch_deliveries.is_empty());
+        assert_eq!(after.failed_issues[0].message, broken);
     }
 
     /// Issue #7274 AC-1: a non-transient admission failure before any claim

@@ -7532,6 +7532,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-home__line > div { flex: 1 1 14rem; min-width: 0; }
 .gwt-home__line p { margin: 0; }
 .gwt-home__line b { color: var(--color-text-strong); font-weight: 600; }
+.gwt-home__line small { color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-home__line time { margin-inline-start: var(--space-1); font-size: var(--type-xs); }
 .gwt-home__line.is-highlighted { border-color: var(--color-state-needs-input); }
 .gwt-home__line:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
