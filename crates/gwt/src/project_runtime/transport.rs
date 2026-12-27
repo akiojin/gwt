@@ -2,6 +2,7 @@
 use super::{
     events::{OwnerEvent, OwnerRequest},
     owner::{OwnerHandle, OwnerState},
+    presence::GuiDetach,
 };
 use crate::{
     agent_capability::{constant_time_token_eq, AgentCapabilityIssuer, AgentCapabilityRegistry},
@@ -198,7 +199,7 @@ async fn command(
 struct GuiPresenceLease {
     owner: OwnerHandle,
     id: u64,
-    detach: super::presence::GuiDetach,
+    detach: GuiDetach,
 }
 impl Drop for GuiPresenceLease {
     fn drop(&mut self) {
@@ -264,18 +265,22 @@ fn upgrade_event_socket(
         .get(super::output_wire::OUTPUT_WIRE_HEADER)
         .is_some_and(|value| value == super::output_wire::OUTPUT_WIRE_VERSION);
     websocket
-        .on_upgrade(move |socket| {
-            event_socket(socket, receiver, presence, project_key, compact_output)
+        .on_upgrade(move |socket| async move {
+            let mut presence = presence;
+            let detach = event_socket(socket, receiver, project_key, compact_output).await;
+            if let Some(presence) = presence.as_mut() {
+                presence.detach = detach;
+            }
         })
         .into_response()
 }
+/// Relay the owner's events until the client leaves, and say why it left.
 async fn event_socket(
     socket: WebSocket,
     mut receiver: tokio::sync::broadcast::Receiver<OwnerEvent>,
-    mut presence: Option<GuiPresenceLease>,
     project_key: String,
     compact_output: bool,
-) {
+) -> GuiDetach {
     use futures_util::{SinkExt, StreamExt};
     let (mut writer, mut reader) = socket.split();
     let mut output = super::output_wire::OutputCodec::default();
@@ -283,12 +288,9 @@ async fn event_socket(
         tokio::select! {
             message = reader.next() => match message {
                 Some(Ok(Message::Close(frame))) => {
-                    if let Some(presence) = presence.as_mut() {
-                        presence.detach = super::presence::GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
-                    }
-                    return;
+                    return GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
                 },
-                None | Some(Err(_)) => return,
+                None | Some(Err(_)) => return GuiDetach::Lost,
                 _ => {},
             },
             event = receiver.recv() => {
@@ -305,7 +307,7 @@ async fn event_socket(
                         );
                         OwnerEvent::Invalidated
                     },
-                    Err(_) => return,
+                    Err(_) => return GuiDetach::Lost,
                 };
                 let payload = if compact_output && matches!(&event, OwnerEvent::Output { .. }) {
                     Message::Binary(output.encode(event).expect("owner output event").into())
@@ -316,15 +318,17 @@ async fn event_socket(
                 futures_util::pin_mut!(send);
                 loop {
                     tokio::select! {
-                        result = &mut send => { if result.is_err() { return; } break; },
+                        result = &mut send => {
+                            if result.is_err() {
+                                return last_detach(&mut reader).await;
+                            }
+                            break;
+                        },
                         message = reader.next() => match message {
                             Some(Ok(Message::Close(frame))) => {
-                                if let Some(presence) = presence.as_mut() {
-                                    presence.detach = super::presence::GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
-                                }
-                                return;
+                                return GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
                             },
-                            None | Some(Err(_)) => return,
+                            None | Some(Err(_)) => return GuiDetach::Lost,
                             _ => {},
                         },
                     }
@@ -332,6 +336,28 @@ async fn event_socket(
             }
         }
     }
+}
+
+/// Why a client left that no longer takes what is written to it. It may have
+/// told its reason and ended before this socket was read again.
+async fn last_detach<S, E>(reader: &mut S) -> GuiDetach
+where
+    S: futures_util::Stream<Item = Result<Message, E>> + Unpin,
+{
+    use futures_util::StreamExt;
+    let told = async {
+        while let Some(Ok(message)) = reader.next().await {
+            if let Message::Close(frame) = message {
+                return GuiDetach::from_close_reason(
+                    frame.as_ref().map(|frame| frame.reason.as_str()),
+                );
+            }
+        }
+        GuiDetach::Lost
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(1), told)
+        .await
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -467,5 +493,55 @@ mod tests {
         .await
         .unwrap();
         server.abort();
+    }
+
+    /// seat-host FR-025: GWT says that it quits and ends at once. An owner that
+    /// is busy writing to it learns of that end first, and must still read why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_client_that_told_why_it_leaves_is_heard_after_it_has_gone() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        for _ in 0..8 {
+            let (sender, _) = tokio::sync::broadcast::channel(64);
+            let relay = sender.clone();
+            let (gone, left) = tokio::sync::watch::channel(false);
+            let (told, mut reason) = tokio::sync::mpsc::unbounded_channel();
+            let router = Router::new().route(
+                "/",
+                get(move |websocket: WebSocketUpgrade| {
+                    let (receiver, mut left, told) =
+                        (relay.subscribe(), left.clone(), told.clone());
+                    async move {
+                        websocket.on_upgrade(move |socket| async move {
+                            left.wait_for(|gone| *gone).await.unwrap();
+                            let detach =
+                                event_socket(socket, receiver, "fixture".into(), false).await;
+                            told.send(detach).unwrap();
+                        })
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/"))
+                .await
+                .unwrap();
+            client
+                .send(ClientMessage::Close(Some(CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: super::super::presence::GUI_QUIT_CLOSE_REASON.into(),
+                })))
+                .await
+                .unwrap();
+            drop(client);
+            for _ in 0..64 {
+                sender.send(OwnerEvent::Invalidated).unwrap();
+            }
+            gone.send(true).unwrap();
+            assert_eq!(reason.recv().await, Some(GuiDetach::Quit));
+            server.abort();
+        }
     }
 }

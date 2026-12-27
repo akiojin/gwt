@@ -22,6 +22,7 @@
 //! duration / line counts) are persisted to the canonical file via the
 //! standard tracing pipeline.
 
+pub mod command;
 pub mod gh_guard;
 pub mod hub;
 pub mod kind;
@@ -31,6 +32,7 @@ pub mod runner_probe_guard;
 pub mod spawn;
 pub mod strip_ansi;
 
+pub use command::{next_spawn_id, RunningCommand};
 pub use gh_guard::{
     forbid_unsandboxed_gh_spawns_for_tests, unsandboxed_gh_denial, REAL_GH_BLOCKED_ERROR_CODE,
 };

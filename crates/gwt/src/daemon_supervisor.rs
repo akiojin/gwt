@@ -913,14 +913,7 @@ impl DaemonSupervisor {
     }
 }
 
-type UpdateGuiConnection = std::pin::Pin<
-    Box<
-        dyn futures_util::Sink<
-            tokio_tungstenite::tungstenite::Message,
-            Error = tokio_tungstenite::tungstenite::Error,
-        >,
-    >,
->;
+type UpdateGuiConnection = std::pin::Pin<Box<dyn crate::daemon_subscriber::GuiEventSocket>>;
 
 struct UpdateDaemonTarget {
     root: PathBuf,
@@ -1045,14 +1038,17 @@ impl<'a> UpdateDaemonRetirement<'a> {
         check_cancelled()?;
         detach_gui();
         self.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), async {
-                for connection in self.connections {
-                    crate::daemon_subscriber::close_project_owner_for_update(connection).await?;
-                }
-                Ok::<_, String>(())
-            })
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                futures_util::future::try_join_all(
+                    self.connections
+                        .into_iter()
+                        .map(crate::daemon_subscriber::close_project_owner_for_update),
+                ),
+            )
             .await
             .map_err(|_| "Project daemon GUI detach timed out".to_string())?
+            .map(|_| ())
         })?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

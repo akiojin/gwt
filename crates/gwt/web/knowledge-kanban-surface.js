@@ -21,7 +21,8 @@ import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // - pendingIndexOpenTargetsByPreset: index-open handoff targets by preset.
 // - knowledgeKindForPreset(preset): Issue/SPEC kind mapping.
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
-// - startByHand({ issue }): the sheet that starts an agent by hand.
+// - startByHand({ issue, fromQueue }): the sheet that starts an agent by hand.
+//   `fromQueue`: it is the queue's own work that starts now.
 
 // - launchPending: shared Resume/Launch pending controller.
 import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
@@ -161,7 +162,7 @@ const ISSUE_ROW_STOPPABLE_AGENT_STATUSES = new Set([
 ]);
 const ISSUE_ROW_LAUNCH_NOW_STATES = new Set(["queued", "launch_failed", "agent_failed"]);
 // Issue #3628 (AC-3): the states that hold a row out of the queue. Launch Now
-// only opens the wizard and never touches the hold, so returning a row to the
+// only opens the sheet of a start and never touches the hold, so returning a row to the
 // queue *without* starting an agent had no control at all and meant hand-editing
 // issue-monitor.json. Offered only where such a hold exists, so the button never
 // promises a change that cannot happen.
@@ -3427,11 +3428,7 @@ export function createKnowledgeKanbanSurface({
         if (action === "focus-surface-window" && surfaceWindow) target = surfaceWindow;
         switch (action) {
           case "launch-now":
-            send({
-              kind: "issue_monitor_launch_now",
-              issue_number: entry.number,
-              linked_issue_kind: entry.is_spec ? "spec" : "issue",
-            });
+            startByHand?.({ issue: entry.number, fromQueue: true });
             return;
           case "queue-push":
             changeQueueOfTask(windowId, state, entry.number, { kind: "issue_monitor_queue_push", issue_numbers: [entry.number] });

@@ -150,6 +150,9 @@ const EMPTY_STATE = Object.freeze({
   pending: null, failure: null, replyTo: null,
   // The overall PM's chat, once it answers.
   all: null,
+  // The queue of the overall PM's own questions. It is no project: nothing is
+  // sent to it, and it has no page.
+  own: null,
   // The PM was asked to start from this chat, or why that was refused.
   pmStart: null,
   overallStart: null,
@@ -172,12 +175,16 @@ const besides = projects => projects.reduce((sum, project) => sum + (project.che
 
 const sameHold = (before, now) => JSON.stringify(before?.pmHold ?? null) === JSON.stringify(now.pmHold);
 
+// Every queue whose decisions wait here: those of the open projects, and the
+// overall PM's own (decision-queue FR-026).
+const queuesOf = ({ projects, own }) => (own ? [...projects, own] : projects);
+
 // What a decisions snapshot changes. It keeps each queue as delivered; the
 // view below reads them.
 function withDecisions(state, event, olderPage = false) {
   if (!Number.isSafeInteger(event.request_id) || event.request_id <= state.appliedRequest) return state;
   const priorProjects = new Map(state.projects.map(project => [project.key, project]));
-  const projects = (event.projects || []).map((project, index) => {
+  const queueOf = (project, index) => {
     const name = projectDisplayName(project, "");
     return {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
@@ -188,13 +195,15 @@ function withDecisions(state, event, olderPage = false) {
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
     };
-  });
+  };
+  const projects = (event.projects || []).map(queueOf);
   // A rejected worker reply has queues with errors but no fresh PM view.
   const pm = event.pm === undefined ? state.pm : event.pm;
   // The same rejected reply says nothing about the overall PM either.
   const all = event.all === undefined && event.pm === undefined ? state.all : withOverallMessages(state.all, event.all, olderPage);
+  const own = all === state.all ? state.own : event.all?.own ? queueOf(event.all.own, 0) : null;
   return withProjects({
-    ...state, pm, all, loaded: true, appliedRequest: event.request_id,
+    ...state, pm, all, own, loaded: true, appliedRequest: event.request_id,
     pmStart: projects.every(project => sameHold(priorProjects.get(project.key), project)) ? state.pmStart : null,
     overallStart: sameOverallHold(state.all, all) ? state.overallStart : null,
     sent: reconcileSent(state.sent, projects),
@@ -267,8 +276,9 @@ function projectNotes(projects) {
 }
 
 function withProjects(state, projects) {
-  const live = new Map(projects.flatMap(project => project.decisions.map(item => [topicId(project.key, item.id), item.earlier?.length ?? 0])));
-  const takenBack = new Set(projects.flatMap(project => project.withdrawn.map(item => topicId(project.key, item.id))));
+  const queues = queuesOf({ ...state, projects });
+  const live = new Map(queues.flatMap(project => project.decisions.map(item => [topicId(project.key, item.id), item.earlier?.length ?? 0])));
+  const takenBack = new Set(queues.flatMap(project => project.withdrawn.map(item => topicId(project.key, item.id))));
   // An answer that was taken back, here or on another screen, settles nothing.
   const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier) && !takenBack.has(entry.id));
   const { replyTo } = state;
@@ -284,12 +294,13 @@ function withDecisionResult(state, event) {
   const pending = state.pending;
   if (!pending?.decisionId || pending.requestId !== event.request_id) return state;
   const queue = event.decisions;
-  const next = queue ? withProjects(state, state.projects.map(project => project.key !== pending.projectKey ? project
+  const after = project => project?.key !== pending.projectKey ? project
     : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count,
       // This has the newest answers. A search is read again right after.
       ...(isNewest(state.answers) ? { answered: queue.answered || [], answeredCount: queue.answered_count ?? queue.answered?.length ?? 0 }
         : { answered: project.answered.filter(({ id }) => !(queue.items || []).some(item => item.id === id)) }),
-      unrecorded: queue.unrecorded_count ?? 0, withdrawn: queue.withdrawn || [] })) : state;
+      unrecorded: queue.unrecorded_count ?? 0, withdrawn: queue.withdrawn || [] };
+  const next = queue ? withProjects({ ...state, own: after(state.own) }, state.projects.map(after)) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
       message: pending.reopen ? event.error || COPY.reopenRefused : pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
@@ -385,7 +396,7 @@ function withUnconfirmed(state, requestId) {
 }
 
 function decisionsOf(state) {
-  return state.projects.flatMap(project => project.decisions.map(queued => {
+  return queuesOf(state).flatMap(project => project.decisions.map(queued => {
     const item = decisionItemFromQueue(queued);
     return { id: topicId(project.key, item.id), project, item, queued };
   }));
@@ -410,8 +421,8 @@ function withdrawnTopic(state, { id, projectKey, project, item }) {
   const { gone, reason, withdrawn_at: at } = item.withdrawal;
   const pending = state.pending?.reopen && state.pending.topicId === id;
   return { id, kind: "withdrawn", projectKey, project, issue: item.issue ?? null, question: item.question, lines: [item.question], reason, withdrawnAt: at, createdAt: at,
-    // Only a question of a project that is open here can wait here again.
-    decisionId: item.id, canReopen: gone !== "replaced" && item.confirms == null && state.projects.some(({ key }) => key === projectKey),
+    // Only a question whose queue is read here can wait here again.
+    decisionId: item.id, canReopen: gone !== "replaced" && item.confirms == null && queuesOf(state).some(({ key }) => key === projectKey),
     status: pending ? COPY.reopening : "", error: state.failure?.topicId === id ? state.failure.message : "" };
 }
 
@@ -436,10 +447,11 @@ function earlierAnswers(state, project, shown) {
 // own order and count. A project whose queue could not be read is named in the
 // chat instead.
 function waitingIn(state, waiting) {
-  return state.projects.filter(project => !project.error).map(project => ({
-    key: project.key, title: project.title, url: `${projectUrlPath(project.key)}?view=needs`,
+  return queuesOf(state).filter(project => !project.error).map(project => ({
+    key: project.key, title: project.title, url: project === state.own ? HUB_DECISIONS_URL_PATH : `${projectUrlPath(project.key)}?view=needs`,
     items: waiting.filter(topic => topic.projectKey === project.key).map(({ id, item, issue, subject, createdAt }) => ({
-      id, issue, question: subject, createdAt, url: `${projectUrlPath(project.key)}?${new URLSearchParams({ view: "needs", decision: item.id })}`,
+      id, issue, question: subject, createdAt,
+      url: project === state.own ? HUB_DECISIONS_URL_PATH : `${projectUrlPath(project.key)}?${new URLSearchParams({ view: "needs", decision: item.id })}`,
     })).concat((project.checks || []).map(({ issue_number: issue, title }) => ({
       id: `check:${project.key}:${issue}`, issue, question: `Check “${title}”`, createdAt: null, url: projectSessionUrlPath(project.key, { issue }),
     }))).concat((project.asking || []).map(({ window_id: windowId, issue_number: issue, title }) => ({
@@ -483,7 +495,7 @@ function homeConversationView(state, route) {
     .map(({ id, project, item, queued }) => {
       const deferred = item.deferred;
       return {
-        id, item, issue: queued.issue ?? null, kind: "decision", asks: item.target.startsWith("pm-operation:") ? "changed" : item.confirms ? "approval" : "decision", projectKey: project.key, project: project.title,
+        id, item, issue: project === state.own ? null : queued.issue ?? null, kind: "decision", asks: item.target.startsWith("pm-operation:") ? "changed" : item.confirms ? "approval" : "decision", projectKey: project.key, project: project.title,
         subject: item.question, createdAt: item.createdAt, lines: decisionMessageLines(item),
         options: (item.options || []).map((option, index) => optionOf(option, index, item)),
         deferred, sending: pending?.topicId === id,
@@ -513,7 +525,7 @@ function homeConversationView(state, route) {
   const sentByNativeId = new Map(state.sent.filter(message => message.nativeId)
     .map(message => [topicId(message.projectKey, message.nativeId), message]));
   const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),
-    canReopen: state.projects.find(project => project.key === entry.projectKey)?.answered.find(({ id }) => topicId(entry.projectKey, id) === entry.id)?.can_take_back ?? entry.canReopen }));
+    canReopen: queuesOf(state).find(project => project.key === entry.projectKey)?.answered.find(({ id }) => topicId(entry.projectKey, id) === entry.id)?.can_take_back ?? entry.canReopen }));
   const shown = new Set([...waiting, ...answered].map(({ id }) => id));
   const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => [...earlierAnswers(state, project, shown), ...takenBackHere(state, project, shown, Boolean(route.inProject))]), ...messages, ...kept];
   for (const project of state.projects) {
@@ -543,12 +555,13 @@ function homeConversationView(state, route) {
     .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? "")), ...replyWaiting]);
   // Issue #7742 AC-4: the queues' own waiting counts, never a recount of the
   // topics drawn here.
-  const complete = state.loaded && state.projects.every(project =>
+  const queues = queuesOf(state);
+  const complete = state.loaded && queues.every(project =>
     !project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount >= 0);
   const toCheck = state.projects.reduce((sum, project) => sum + (project.checks?.length ?? 0), 0);
   const asking = state.projects.reduce((sum, project) => sum + (project.asking?.length ?? 0), 0);
-  const count = complete ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
-  const notices = state.projects.filter(project => project.error)
+  const count = complete ? queues.reduce((sum, project) => sum + project.waitingCount, 0) : null;
+  const notices = queues.filter(project => project.error)
     .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
   if (state.sought?.is === "missing") notices.push(COPY.soughtMissing);
   // A refreshed queue can remove the card that would otherwise carry this error.
@@ -556,7 +569,7 @@ function homeConversationView(state, route) {
     notices.push(state.failure.message);
   }
   // The readable part of an incomplete count, shown as a minimum.
-  const atLeast = state.projects.reduce((sum, project) => sum
+  const atLeast = queues.reduce((sum, project) => sum
     + (!project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount > 0 ? project.waitingCount : 0), 0);
   const greeting = !state.catalogLoaded || !state.loaded ? COPY.loading
     : !state.hasProjects ? COPY.greeting.noProjects
@@ -566,7 +579,7 @@ function homeConversationView(state, route) {
   const replyTo = state.replyTo?.message ? { id: state.replyTo.id, ...state.replyTo.message, message: true }
     : state.replyTo && { id: state.replyTo.id, ...state.replyTo.question };
   const replyProblem = !replyTo || replyTo.message || waiting.some(topic => topic.id === replyTo.id) ? ""
-    : state.projects.some(project => project.key === replyTo.projectKey && project.error) ? COPY.replyUnknown : COPY.replyClosed;
+    : queues.some(project => project.key === replyTo.projectKey && project.error) ? COPY.replyUnknown : COPY.replyClosed;
   return {
     pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar({ name: COPY.pmName }) },
     // The entries that add a project are offered while there is none.
@@ -588,7 +601,7 @@ function homeConversationView(state, route) {
     waitingIn: waitingIn(state, waiting),
     // Told where the chat is with one PM. With several, the box tells it.
     pmNotice: !route.decisions && state.projects.length === 1 ? pmStates.get(state.projects[0].key).notice : null,
-    needs: route.decisions ? needsYouView(waiting.map(topic => ({ ...topic, project: route.only ? null : topic.project })), state.projects, {
+    needs: route.decisions ? needsYouView(waiting.map(topic => ({ ...topic, project: route.only ? null : topic.project })), queues, {
       status: pending?.reopen ? { [pending.topicId]: COPY.reopening } : {},
       errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
     }, state.answers.words) : null,
@@ -657,7 +670,7 @@ function overallView(state) {
       if (shown.has(decisionId)) continue;
       shown.add(decisionId);
       const item = decisionItemFromQueue(decision);
-      const about = { id: decisionId, project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: decision.issue ?? null };
+      const about = { id: decisionId, project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: key === state.own?.key ? null : decision.issue ?? null };
       entries.push({ at: message.at, topic: open.get(decisionId)
         ?? (decision.withdrawal ? withdrawnTopic(state, { ...about, item: decision }) : null) ?? settled.get(decisionId)
         ?? (decision.answer ? answeredTopic(state, { ...about, question: item.question, answer: decision.answer.text, answeredAt: decision.answer.answered_at, canReopen: canTakeBack(decision) })
@@ -935,7 +948,7 @@ export function createHomeConversation({
     askAbout(id) {
       const found = decision(id);
       // The overall PM has to be told whose question it is.
-      const where = [projectKey ? "" : found?.project.title, found?.queued.issue ? `#${found.queued.issue}` : ""].filter(Boolean).join(" ");
+      const where = [projectKey || found?.project === state.read().own ? "" : found?.project.title, found?.queued.issue ? `#${found.queued.issue}` : ""].filter(Boolean).join(" ");
       if (found) ask(`About “${found.item.question}”${where ? ` (${where})` : ""}: `);
     },
     // Deferring is not an answer: the queue moves the decision to its tail,

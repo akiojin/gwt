@@ -204,6 +204,7 @@ impl LaunchWizardState {
         }
 
         let mut config = builder.build();
+        config.place_once = self.one_go.is_some();
         config.execution_account_id = self.chosen_account().map(|account| account.id.clone());
         if long_initial_prompt {
             config.pending_initial_prompt = config.args.pop();

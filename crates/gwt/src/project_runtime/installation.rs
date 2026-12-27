@@ -3793,53 +3793,54 @@ pub(crate) fn prepare_owner_agent_admission(
             // Issue #7647: on the project's environment the candidate is
             // already that environment's tool, traits and runtime options.
             let tool = config.agent_id.command();
-            let matches = prefs
-                .member_launch_candidate_with_tool_filter(
+            let candidate = if config.launch_route.is_attended() {
+                prefs.member_launch_candidate_by_hand(member_id, Some(issue_number), tool)
+            } else {
+                prefs.member_launch_candidate_with_tool_filter(
                     member_id,
                     Some(issue_number),
                     |candidate| candidate.eq_ignore_ascii_case(tool),
                 )
-                .is_some_and(|profile| {
-                    let profile = crate::execution_environments::candidate_as_started(
-                        prefs,
-                        profile,
-                        Some(issue_number),
+            };
+            let matches = candidate.is_some_and(|profile| {
+                let profile = crate::execution_environments::candidate_as_started(
+                    prefs,
+                    profile,
+                    Some(issue_number),
+                );
+                if !profile
+                    .agent_id
+                    .eq_ignore_ascii_case(config.agent_id.command())
+                {
+                    return false;
+                }
+                let (default_model, default_reasoning) =
+                    crate::launch_wizard::default_launch_tuning(
+                        config.agent_id.command(),
+                        profile.model.as_deref(),
                     );
-                    if !profile
-                        .agent_id
-                        .eq_ignore_ascii_case(config.agent_id.command())
-                    {
-                        return false;
-                    }
-                    let (default_model, default_reasoning) =
-                        crate::launch_wizard::default_launch_tuning(
-                            config.agent_id.command(),
-                            profile.model.as_deref(),
-                        );
-                    let mut builder = gwt_agent::AgentLaunchBuilder::new(config.agent_id.clone())
-                        .runtime_target(profile.runtime_target)
-                        .fast_mode(
-                            profile.fast_mode && config.agent_id != gwt_agent::AgentId::Codex,
-                        )
-                        .codex_speed(profile.codex_speed);
-                    if let Some(model) = profile.model.or(default_model) {
-                        builder = builder.model(model);
-                    }
-                    if let Some(reasoning) = profile.reasoning.or(default_reasoning) {
-                        builder = builder.reasoning_level(reasoning);
-                    }
-                    let expected = builder.build();
-                    expected.model == config.model
-                        && expected.reasoning_level == config.reasoning_level
-                        && runs_where_selected(expected.runtime_target, config, input.project_root)
-                        && expected.fast_mode == config.fast_mode
-                        && expected.codex_speed == config.codex_speed
-                        && config
-                            .permission_decision
-                            .requested_skip_permissions
-                            .unwrap_or(false)
-                            == profile.skip_permissions
-                });
+                let mut builder = gwt_agent::AgentLaunchBuilder::new(config.agent_id.clone())
+                    .runtime_target(profile.runtime_target)
+                    .fast_mode(profile.fast_mode && config.agent_id != gwt_agent::AgentId::Codex)
+                    .codex_speed(profile.codex_speed);
+                if let Some(model) = profile.model.or(default_model) {
+                    builder = builder.model(model);
+                }
+                if let Some(reasoning) = profile.reasoning.or(default_reasoning) {
+                    builder = builder.reasoning_level(reasoning);
+                }
+                let expected = builder.build();
+                expected.model == config.model
+                    && expected.reasoning_level == config.reasoning_level
+                    && runs_where_selected(expected.runtime_target, config, input.project_root)
+                    && expected.fast_mode == config.fast_mode
+                    && expected.codex_speed == config.codex_speed
+                    && config
+                        .permission_decision
+                        .requested_skip_permissions
+                        .unwrap_or(false)
+                        == profile.skip_permissions
+            });
             if !matches {
                 return Err(SCHEDULER_SPAWN_ADMISSION_STALE.into());
             }
@@ -5668,7 +5669,7 @@ mod owner_admission_tests {
         let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
-        let admit = |runs_on: gwt_agent::LaunchRuntimeTarget, admitted: bool| {
+        let admit = |runs_on: gwt_agent::LaunchRuntimeTarget, member: bool, admitted: bool| {
             let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
             let candidate = prefs.registered_launch_profiles_for_issue(43)[0].clone();
             assert_eq!(candidate.agent_id, "claude");
@@ -5711,7 +5712,7 @@ mod owner_admission_tests {
                     runtime_handles: &runtime_handles,
                     known_names: &known,
                     metadata: OwnerLaunchMetadata {
-                        selected_agent_member_id: Some(id.clone()),
+                        selected_agent_member_id: member.then(|| id.clone()),
                         launch_feedback_context: Some(LaunchFeedbackContext {
                             client_id: "test".into(),
                             title: "test".into(),
@@ -5747,7 +5748,9 @@ mod owner_admission_tests {
             assert_eq!(config.env_vars.get("GWT_AGENT_MEMBER_ID"), Some(&id));
             // Issue #9052: the Session keeps which level chose its model.
             assert_eq!(config.model.as_deref(), Some("opus"));
+            config.place_once = !member;
             let session = crate::session_launch::initialize_launch_session(&root, &root, &config);
+            assert_eq!(session.place_once, !member);
             assert_eq!(
                 session.model_rank,
                 crate::launch_wizard::model_ranks::rank_record(
@@ -5764,7 +5767,7 @@ mod owner_admission_tests {
                 .unwrap();
         };
         use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
-        admit(Host, true);
+        admit(Host, true, true);
         // Issue #4777 AC-RUN3: an environment is shared by every project, so
         // one set to Docker starts on the host where a project has no Docker.
         crate::execution_environments::mutate(|store| {
@@ -5773,14 +5776,17 @@ mod owner_admission_tests {
             Ok(())
         })
         .unwrap();
-        admit(Host, true);
+        admit(Host, true, true);
         std::fs::write(
             root.join("docker-compose.yml"),
             "services:\n  app:\n    image: alpine\n",
         )
         .unwrap();
-        admit(Docker, true);
-        admit(Host, false);
+        admit(Docker, true, true);
+        admit(Host, true, false);
+        // launch-wizard FR-193: "Launch now" takes no place by itself, so a
+        // person can start the queue's work here this once.
+        admit(Host, false, true);
     }
 
     /// Issue #7628 AC-1/AC-2: the wizard guard sees only bound panes on the

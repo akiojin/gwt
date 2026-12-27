@@ -610,6 +610,9 @@ pub struct LaunchWizardView {
     /// It was started from the one sheet, which asks for nothing more
     /// (launch-wizard FR-192).
     pub one_go: bool,
+    /// That start is the queue's own work on a task ("Launch now").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_queue: bool,
     pub launch_materialization_message: Option<String>,
     pub primary_action_label: String,
     pub primary_action_enabled: bool,
@@ -1466,4 +1469,5 @@ pub struct LaunchWizardState {
     /// Where a start from the one sheet runs. It is not asked about again
     /// (launch-wizard FR-192).
     one_go: Option<gwt_agent::LaunchRuntimeTarget>,
+    from_queue: bool,
 }
