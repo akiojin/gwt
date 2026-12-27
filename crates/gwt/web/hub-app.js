@@ -190,7 +190,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
     onNoticeAction: id => {
-      if (id === "pm-accounts") openSettings();
+      if (id === "pm-accounts") showView("environments");
       else if (id === "open-projects") showView("projects");
       else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
     },
@@ -431,13 +431,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // What a row says under the name: the last thing said with its PM, who waits
   // and how much runs. Home's own read brings it, so the list asks for nothing.
   function factsOf(project) {
-    const note = projectNotes.get(project.project_key), working = project.autonomy?.active_agents;
+    const note = projectNotes.get(project.project_key), working = project.autonomy?.active_agents, queued = project.autonomy?.queued_tasks;
     return [
       note?.said ? ["said", note.said] : null,
       note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
       note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
         : note.waiting > 0 ? ["waiting", `${note.waiting} waiting for you`] : null : null,
       Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
+      queued > 0 ? ["queued", `${queued} queued`] : null,
     ].filter(Boolean);
   }
 

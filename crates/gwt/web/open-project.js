@@ -82,6 +82,8 @@ const COPY = {
     autoChecked: "Changes that pass the required checks are merged after the Project Manager confirms them.",
     autoUnchecked: "No task starts by itself yet: GitHub requires no check before a merge into this branch. You can still start tasks yourself.",
     autoUnknown: "No task starts by itself yet: the checks GitHub requires before a merge could not be read. You can still start tasks yourself.",
+    autoForced: "No task starts by itself yet: GitHub allows force pushes to this branch. Turn them off on GitHub under Settings > Branches. You can still start tasks yourself.",
+    autoForcedUnknown: "No task starts by itself yet: gwt could not check whether GitHub blocks force pushes to this branch. A repository administrator can check. You can still start tasks yourself.",
     autoLocal: "Not available: tasks need GitHub, and this project is only on this computer.",
     autoReadOnly: "Not available: you cannot write to this repository.",
     pause: " You can pause it from Projects at any time.",
@@ -130,6 +132,7 @@ function factsOf(found) {
     ["GitHub", !found.repository ? "Not on GitHub"
       : `${found.repository} · ${found.can_write === true ? "you can write" : found.can_write === false ? "read only" : "your permission could not be read"}`],
     ...(!found.repository ? [] : [["Required checks", found.required_checks == null ? unread : found.required_checks ? String(found.required_checks) : "None"],
+    ...(found.required_checks ? [["Force pushes", found.force_push_refused == null ? unread : found.force_push_refused ? "Refused" : "Allowed"]] : []),
     ["Open issues", !issues ? unread : issues.open ? `${issues.open}${issues.more ? " or more" : ""}` : "None"]]),
   ];
   if (issues?.outside) facts.push(["From other people", `${count(issues.outside, "issue", "issues")} by people who cannot write to the repository`]);
@@ -184,6 +187,16 @@ function noGitView(state) {
   };
 }
 
+// Whether tasks start by themselves here: GitHub has to require a check and to
+// refuse force pushes, as the scheduler asks (first-run-setup FR-027).
+function automaticStart({ required_checks: checks, force_push_refused: refused }) {
+  const copy = COPY.confirm;
+  if (checks == null) return copy.autoUnknown;
+  if (!checks) return copy.autoUnchecked;
+  if (refused == null) return copy.autoForcedUnknown;
+  return refused ? copy.autoChecked + copy.pause : copy.autoForced;
+}
+
 function confirmView(state) {
   const { target, found } = state;
   const copy = COPY.confirm;
@@ -216,7 +229,7 @@ function confirmView(state) {
       // A project gwt has a record of keeps how it was left.
       ...(!local && !readOnly && state.runs == null && { turn: { on: !state.stopped, label: copy.rows.auto } }),
       value: local ? copy.autoLocal : readOnly ? copy.autoReadOnly
-        : state.runs != null ? (state.runs ? copy.autoRuns : copy.autoStopped) : state.stopped ? copy.autoOff : found.required_checks ? copy.autoChecked + copy.pause : found.required_checks == null ? copy.autoUnknown : copy.autoUnchecked,
+        : state.runs != null ? (state.runs ? copy.autoRuns : copy.autoStopped) : state.stopped ? copy.autoOff : automaticStart(found),
       note: local || readOnly || state.stopped || state.runs === false ? "" : AUTOMATIC_REPORTS_NOTE,
     },
     { id: "crew", label: copy.rows.crew, value: copy.crew },

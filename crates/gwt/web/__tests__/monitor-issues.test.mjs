@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clockTime, issueRecord, startWaitHelp } from "../monitor-issues.js";
+import { clockTime, issueRecord, startWaitHelp, startWaitLabel } from "../monitor-issues.js";
 
 const at = new Date(2026, 11, 24, 14, 30).toISOString();
 
@@ -17,6 +17,18 @@ test("a PR returned on GitHub, or still checked by it, says who it waits for", (
   assert.equal(gate("ci: required checks of develop not passed: test (failed); review: changes requested on GitHub"),
     "ci: required checks of develop not passed: test (failed); a reviewer, who asked for changes on GitHub");
   assert.equal(gate("checking: GitHub has not said whether the PR can merge"), "GitHub, which is still checking whether it can be merged");
+});
+
+// scheduler FR-072: the words are those of `unavailable_tools_reason`.
+test("a list of tools that cannot be read is named, not an agent that cannot start", () => {
+  const cause = "gwt cannot read its list of tools and accounts, /home/dev/.gwt/machine-state/execution-environments.json: key must be a string at line 1 column 2. Repair the file, or move it away to start with an empty list";
+  const wait = { code: "member_unavailable", message: "No agent can start this issue right now.",
+    detail: `scheduled_member_unavailable: expected local idle member m1; current absent; no tool can start this Issue now: ${cause} (including pending claims/deliveries)` };
+  assert.equal(startWaitLabel(wait), `${cause}.`);
+  assert.equal(startWaitHelp(wait), null);
+  const other = { ...wait, detail: "scheduled_member_unavailable: expected local idle member m1; current absent" };
+  assert.equal(startWaitLabel(other), wait.message);
+  assert.equal(startWaitHelp(other).to, "accounts");
 });
 
 // SPEC task-conversation-screen FR-069.

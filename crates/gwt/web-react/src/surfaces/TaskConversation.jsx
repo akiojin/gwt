@@ -480,6 +480,10 @@ function Conversation({ view, actions, askToStop }) {
         ? <p className="task-talk__quiet">{view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet."}</p> : null}
       {view.sessions.map(session => session.launch && !session.launch.failure ? <Launch key={session.id} session={session} /> : null)}
       {view.typing.map(agent => <Typing key={agent.id} agent={agent} />)}
+      {view.githubStop ? <section className="task-talk__waits" role="status" aria-label={view.githubStop.title} data-github-stop="">
+        <h2>{view.githubStop.title}</h2><p>{view.githubStop.text}</p>
+        {view.githubStop.action ? <div><button type="button" className="wizard-button is-compact" data-action="github-retry" onClick={actions.retryGithub}>{view.githubStop.action.label}</button></div> : null}
+      </section> : null}
       {view.sessions.map(session => session.unheard ? <Unheard key={session.id} session={session} actions={actions} askToStop={askToStop} /> : null)}
       {view.sessions.map(session => session.standsIn ? <StandIn key={session.id} session={session} number={view.number} askToStop={askToStop} /> : null)}
       {view.sessions.map(session => session.unwatched && !session.unheard ? <Unwatched key={session.id} session={session} number={view.number} actions={actions} askToStop={askToStop} /> : null)}

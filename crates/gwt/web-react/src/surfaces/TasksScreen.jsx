@@ -58,6 +58,8 @@ function RunBar({ run, autonomy, actions }) {
           <span role="status" data-role="run-note" data-held={run.held || undefined}>{run.note}</span>
           <KeepRunning run={project} />
         </div>
+        {run.githubStop ? <div className="task-run__note"><span className="task-run__waits" role="status" data-role="github-stop" data-stopped="">{run.githubStop}.</span>
+          <button type="button" className="task-link" data-action="github-stop" onClick={actions.openChat}>See why in the PM's chat</button></div> : null}
         {run.waits ? <span className="task-run__waits" role="status" data-role="decision-waits" data-stopped={run.waits.stopped || undefined}>{run.waits.text}</span> : null}
       </div>
       <div className="task-run__counts">

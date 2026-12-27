@@ -322,11 +322,11 @@ test("a project row says what waits, what runs and the last words, without rebui
   const { app, document, sockets } = fixture();
   app.showView("projects");
   sockets[0].open();
-  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2 };
+  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2, queued_tasks: 4 };
   sockets[0].deliver(hubState([{ ...projectA, autonomy }, projectB]));
   const row = key => document.querySelector(`[data-project-row="${key}"]`);
   const facts = key => [...row(key).querySelectorAll("[data-fact]")].map(node => [node.dataset.fact, node.textContent]);
-  assert.deepEqual(facts(projectA.project_key), [["working", "2 working"]], "nothing is claimed before Home's read arrives");
+  assert.deepEqual(facts(projectA.project_key), [["working", "2 working"], ["queued", "4 queued"]], "nothing is claimed before Home's read arrives");
   const before = row(projectA.project_key);
   const reads = sockets[0].sent.length;
   sockets[0].deliver({ kind: "home_conversation", request_id: 1,
@@ -337,7 +337,7 @@ test("a project row says what waits, what runs and the last words, without rebui
     ] });
   const [said, at, ...counts] = facts(projectA.project_key);
   assert.match(at.join(), /^at,Last message Jan 0?[12], 2020, \d\d:\d\d$/);
-  assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"]]);
+  assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"], ["queued", "4 queued"]]);
   assert.deepEqual(facts(projectB.project_key), [["unknown", "Decisions unavailable"]], "an unread queue is not zero");
   assert.equal(row(projectA.project_key), before);
   assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");

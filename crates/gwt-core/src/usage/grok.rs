@@ -15,6 +15,7 @@ use std::{
 use super::{
     cache::{AnswerUsage, ConversationUsage},
     consumption::ConsumptionBreakdown,
+    incremental::{sort_newest_first, ListedFile},
 };
 use crate::timestamp::UtcTimestamp;
 
@@ -207,27 +208,46 @@ pub(super) fn conversation_usage(home: &Path, session_id: &str) -> Option<Conver
         };
         for line in io::BufReader::new(log).lines() {
             let line = line.ok()?;
-            if !line.contains("turn_completed") {
-                continue;
-            }
-            let Ok(update) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            let Some(turn) = update.pointer("/params/update").filter(|turn| {
-                turn.get("sessionUpdate").and_then(|kind| kind.as_str()) == Some("turn_completed")
-            }) else {
-                continue;
-            };
-            match turn_usage(&update, turn) {
-                Some((answer, complete)) => {
+            match completed_turn(&line) {
+                Some(Some((answer, complete))) => {
                     usage.complete &= complete;
                     usage.answers.push(answer);
                 }
-                None => usage.complete = false,
+                Some(None) => usage.complete = false,
+                None => {}
             }
         }
     }
     (!usage.answers.is_empty()).then_some(usage)
+}
+
+/// The turn that a line of the log closes: what it used, and whether that is
+/// all of it. `Some(None)` is a turn whose use the log does not say.
+pub(super) fn completed_turn(line: &str) -> Option<Option<(AnswerUsage, bool)>> {
+    if !line.contains("turn_completed") {
+        return None;
+    }
+    let update = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let turn = update.pointer("/params/update").filter(|turn| {
+        turn.get("sessionUpdate").and_then(|kind| kind.as_str()) == Some("turn_completed")
+    })?;
+    Some(turn_usage(&update, turn))
+}
+
+/// The log of every conversation in this home, newest first.
+pub(super) fn logs_listed_by(
+    home: &Path,
+    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
+) -> Vec<ListedFile> {
+    let folders = |path: &Path| fs::read_dir(path).into_iter().flatten().flatten();
+    let mut all: Vec<_> = folders(&home.join("sessions"))
+        .flat_map(|group| folders(&group.path()))
+        .flat_map(|session| folders(&session.path()))
+        .filter(|file| file.file_name() == "updates.jsonl")
+        .filter_map(|file| list(file.path(), &file))
+        .collect();
+    sort_newest_first(&mut all);
+    all
 }
 
 fn turn_usage(update: &serde_json::Value, turn: &serde_json::Value) -> Option<(AnswerUsage, bool)> {

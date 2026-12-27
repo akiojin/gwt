@@ -10,7 +10,7 @@ import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { createIssueTalk } from "./issue-talk.js";
 import { howItRuns } from "./task-sessions.js";
-import { TASK_GROUPS, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
+import { TASK_GROUPS, isLooseAgent, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -838,6 +838,7 @@ export function createKnowledgeKanbanSurface({
   openHome = () => {},
   openChat = () => openHome(),
   openDecisions = () => {},
+  githubStop = () => null,
   // Tools and accounts, where the accounts that work on tasks are kept.
   openAccounts = () => {},
   openGithubSignIn = () => {},
@@ -2701,7 +2702,8 @@ export function createKnowledgeKanbanSurface({
           const reviewers = issueCurrentAgentWindows(windows, entry)
             .filter(target => target.id !== pair.windowId && onReview(entry, target) && ISSUE_ROW_STOPPABLE_AGENT_STATUSES.has(issuePreviewStatusView(target).status));
           return [pair, ...reviewers.map(target => issuePairView(windowId, state, entry, target))];
-        });
+        }).concat(windows.filter(data => isLooseAgent(data, windowIssue) && ISSUE_ROW_STOPPABLE_AGENT_STATUSES.has(issuePreviewStatusView(data).status))
+          .map(data => loosePairView(state, data)));
         const here = new Set(all.map(pair => pair.windowId));
         const kept = (state.chosenPairs || []).filter(id => here.has(id));
         const chosen = kept.length ? kept : all.slice(0, PAIRS_AT_ONCE).map(pair => pair.windowId);
@@ -2709,11 +2711,19 @@ export function createKnowledgeKanbanSurface({
           choices: all.length < 2 ? [] : all.map(({ number, windowId: id, title, role }) => ({ id, number, title, role, on: chosen.includes(id) })) };
       }
 
+      // The terminal of an agent without a task. Its own screen holds the rest.
+      function loosePairView(state, target) {
+        const { status, label, tone } = issuePreviewStatusView(target), tool = windowRoleBadgeLabel?.(target) || target.agent_id || "Agent";
+        return { number: null, windowId: target.id, title: target.purpose_title || target.title || tool, role: tool, expanded: state.expandedPairs.has(target.id),
+          badge: { key: `agent:${status}`, label, tone, explained: { text: "One-off task. It belongs to no Issue.", key: `split-state-${target.id}` } },
+          elapsed: issueAgentElapsedLabel(target), stop: null, output: String(windowActivityDetail?.(target) || "").trim(), actions: [], overflow: [], terminal: issueTerminalView(target) };
+      }
+
       const issueTerminalView = target => ({ key: `${target.id}:${target.session_id || ""}` });
 
       function issuePairActions(windowId, state) {
         return {
-          open: number => requestKnowledgeDetail(windowId, state.kind, number),
+          open: (number, id) => number === null ? openLoneAgent(id) : requestKnowledgeDetail(windowId, state.kind, number),
           run(number, action) {
             const entry = state.entries.find(item => item.number === number);
             if (entry) runIssueRowAction(action, { ...issuePairContext(windowId, state, entry), at: "pair" });
@@ -3550,6 +3560,7 @@ export function createKnowledgeKanbanSurface({
         const fact = key => facts.find(item => item.key === key)?.label;
         const wait = group === "queued" ? queuedIssueWaitReason(entry) : null;
         const stuck = stuckOn(group, entry, work);
+        const unwatched = group === "active" && work?.managed_hook_health?.status === "degraded";
         // The state the list has no word for says what holds the task.
         const cause = ["needs", "error", "stopped", "queued"].includes(group) && !["Queued", TASK_GROUPS[group].label].includes(primary.label) ? primary.label : "";
         return {
@@ -3561,7 +3572,7 @@ export function createKnowledgeKanbanSurface({
           who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
           reason: fact("reason") || (wait?.scope === "issue" ? wait.text : "") || stuck?.reason || cause,
-          notes: [{ key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
+          notes: [{ key: "unwatched", text: unwatched ? "gwt cannot follow this agent: its hooks do not work" : "" }, { key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
             // Who holds the task is already the reason it is stuck.
             .filter(key => key !== "elsewhere" || stuck?.kind !== "conflict")
             .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))]
@@ -3585,6 +3596,7 @@ export function createKnowledgeKanbanSurface({
           held: Boolean(held),
           note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
           waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind) : null,
+          githubStop: githubStop()?.title ?? "",
           limit: counts.maxActive ? `Up to ${counts.maxActive} at once` : "Settings",
           limitTitle: [status.launch_profile_source === "saved" ? `Agent settings Saved: ${status.launch_profile_summary}` : "Tasks start with your accounts, in the order of Tools and accounts.",
             schedulerEffectiveLaunchText(status.effective_launch_profile)].filter(Boolean).join("\n"),
@@ -3650,6 +3662,7 @@ export function createKnowledgeKanbanSurface({
           startByHand,
           create: () => openNewIssue(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
+          openChat,
           openCapacity: () => {
             const notice = schedulerCapacityNotice();
             if (!notice) return;

@@ -2,8 +2,8 @@
 id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
-version: 8
-revision: 2
+version: 9
+revision: 1
 status: current
 depends_on:
   - operator-design-system
@@ -170,7 +170,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ### 消費（日・週、Consumption）
 
-- **FR-024**: gwt はローカル session 履歴（Codex rollout の `token_count.last_token_usage`、Claude transcript の assistant `message.usage`）からイベント timestamp の **local 日付**で消費トークンを集計し、`input(uncached)` / `output` / `cached` の内訳で保持する（Codex: input=input−cached, cached=cached_input_tokens / Claude: input=input_tokens, cached=cache_read+cache_creation）。集計するのは、このパソコンに足した全アカウントの会話とする。Codex は全アカウントの会話が 1 か所にあり、Claude Code は足したアカウントごとに置き場が分かれるので、既定の置き場と、足した各アカウントの置き場を合わせて数える。会話の写しに同じ答えがある時は 1 回だけ数える。
+- **FR-024**: gwt はローカル session 履歴（Codex rollout の `token_count.last_token_usage`、Claude transcript の assistant `message.usage`）からイベント timestamp の **local 日付**で消費トークンを集計し、`input(uncached)` / `output` / `cached` の内訳で保持する（Codex: input=input−cached, cached=cached_input_tokens / Claude: input=input_tokens, cached=cache_read+cache_creation）。集計するのは、このパソコンに足した全アカウントの会話とする。Codex は全アカウントの会話が 1 か所にあり、Claude Code は足したアカウントごとに置き場が分かれるので、既定の置き場と、足した各アカウントの置き場を合わせて数える。会話の写しに同じ答えがある時は 1 回だけ数える。 Grok は、会話ごとの `updates.jsonl` が閉じた turn に書いた合計から、同じ形で集計する（usage/multi-account-pool-proxy AC-008）。記録が 1 つも無い時は、行を出さない。
 - **FR-025**: 消費はプロバイダ別に **Today** と **This week** を内訳付きで表示する。This week は対象プロバイダの週次 rate-limit 窓（`weekly.resets_at − 7d`）に同期し、窓が無い場合は直近 7 日 rolling にフォールバックする。
 - **FR-026**: 消費は**直近 7 日のミニ棒グラフ**（日別合計、当日ハイライト）で表示する。集計は直近 N 日のファイルに限定し、上限超過時は明示する（silent truncation 禁止）。重い走査のため poller 内で短期キャッシュし、強制更新時は即時再計算する。
 - **FR-027**: アカウント枠の一時的な取得失敗（429 / 認証 / ネットワーク）は直前の good 値を `stale` 表示で維持し、表示を消さない（first-good が無い場合のみ劣化理由を出す）。Claude home は `CLAUDE_CONFIG_DIR` を尊重し、token は macOS では Keychain 優先・ファイル fallback とする。
@@ -365,3 +365,4 @@ status summary が表示されているとき、hover / focus / click / touch �
 - v7 r2（2026-12-26、#7007、全体のモックとの比べ直し）：設定の Usage & Limits を無くし、アカウントの詳細へ寄せたことを、FR-009・FR-028 に書いた。
 - v8 r1（2026-12-26、#7007）：意味変更。今の Claude Code の上限とサインイン切れの出し方を読むこと（FR-052、AC-049）と、上限の後に自分で打つ文を人の発言と読まないこと（FR-053、AC-050）を足した。出し方が変わっていて、どちらも読めなくなっていたため。
 - v8 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 10 件に、置き換えの印を付けた（廃止 4 件：AC-006、AC-011、AC-013、AC-014。一部置き換え 6 件：AC-001、AC-003、AC-4256-3、AC-034、AC-035、AC-038）。文面は変えていない。
+- v9 r1（2026-12-27、#8149）：意味変更。FR-024 の集計に Grok を足した。

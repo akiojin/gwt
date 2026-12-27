@@ -99,6 +99,13 @@ export function DeletionImpact({ impact }) {
   );
 }
 
+// What is taken from this computer with the row (runtime-environment-model FR-033).
+function whatGoes(row) {
+  if (!row.account) return `The sign-in inside ${row.toolName} stays.`;
+  if (row.keyMaker) return `gwt deletes this key from this computer once no task uses it. It stays valid at ${row.keyMaker} until you delete it there.`;
+  return "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it.";
+}
+
 export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   const projects = row.environment.projects || [];
   // The projects keep the tool while another sign-in of it remains.
@@ -106,7 +113,7 @@ export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   return (
     <AccountDialog title={`Delete ${row.title}?`} initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
       <div className="modal-body">
-        <p>{row.account ? "gwt stops using this sign-in, in every tool that uses the same plan." : `The sign-in inside ${row.toolName} stays.`}</p>
+        <p data-what-goes>{whatGoes(row)}</p>
         {listed ? <p>{`Taken off the list of ${projects.map(project => project.title).join(", ")}.`}</p> : null}
         {onlyIn.length ? <p data-only-in>{`${onlyIn.map(project => project.title).join(", ")} ${onlyIn.length > 1 ? "use" : "uses"} only this account. The Project Manager and the tasks there stop until you choose another.`}</p> : null}
         <DeletionImpact impact={row.deleteImpact} />
