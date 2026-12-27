@@ -102,7 +102,7 @@ pub const TABLE: &[HostOperation] = &[
         reach: Reach::Machine,
         params: &["agent", "id"],
         replies: &["agent_backend_deleted", "agent_backend_error"],
-        snapshot: None,
+        snapshot: Some("agent.backend.list"),
         effect: "Deletes this saved backend, including its stored key, from this machine.",
     },
     read(
@@ -404,10 +404,13 @@ pub const TABLE: &[HostOperation] = &[
             "open_screen",
             "measurement_enabled",
             "measurement_retention_days",
+            "worker_count",
+            "lower_when_busy",
+            "speed",
         ],
         replies: MACHINE_SETTINGS,
         snapshot: Some("settings.machine.read"),
-        effect: "Changes the shell of new terminals, where new projects are put, what gwt shows when it is opened, or whether gwt measures itself and how long it keeps the results.",
+        effect: "Changes the shell of new terminals, where new projects are put, what gwt shows when it is opened, whether gwt measures itself and how long it keeps the results, or how many tasks run at once and how fast. More tasks at once or a faster speed use the plan's limits sooner, and a faster speed costs extra where you allowed that.",
     },
     read(
         "settings.notifications.read",
@@ -593,6 +596,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Press Restart in gwt's Settings, under PM. It stops the PM that is running.",
     ),
     (
+        "RestartWedgedOwner",
+        "Press Restart daemon at the foot of the project's page in gwt. It is there while the project does not respond, and it stops every agent of this computer that runs under it.",
+    ),
+    (
         "ResumeNextPoolAccount",
         "gwt moves a session on by itself when its account runs out. To do it sooner, press Resume on the next sign-in beside the session on gwt's Accounts screen.",
     ),
@@ -679,6 +686,55 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
+
+/// Values of an action the PM may otherwise ask for that only the user gives:
+/// the event, the value, and what the PM tells the user to do.
+pub const OWNER_ONLY_VALUES: &[(&str, &str, &str)] = &[
+    (
+        "RetryBoardSharing",
+        "allow_public",
+        "Press Share them with everybody in gwt's Settings, under Notifications & messages. Everybody on the internet can then read this project's messages.",
+    ),
+    ("RunBranchCleanup", "delete_remote", FORCED_CLEANUP),
+    ("RunBranchCleanup", "force_filesystem_delete", FORCED_CLEANUP),
+    ("RunWorkspaceCleanup", "delete_remote", FORCED_CLEANUP),
+    (
+        "RunWorkspaceCleanup",
+        "force_filesystem_delete",
+        FORCED_CLEANUP,
+    ),
+    (
+        "SetProjectMark",
+        "picture",
+        "Choose the image in gwt's Settings, under This project.",
+    ),
+    (
+        "UpdateMachineSettings",
+        "daily_tokens_millions",
+        "Set Tell me when a day's tokens pass in gwt's Settings, under Measurement.",
+    ),
+    (
+        "UpdateMachineSettings",
+        "paid_speed_allowed",
+        "Turn Use speeds that cost extra on or off in gwt's Settings, under Tasks. It is paid on top of the plan.",
+    ),
+    (
+        "UpdateMachineSettings",
+        "worktree_cleanup",
+        "Choose what happens to the folders of finished tasks in gwt's Settings, under Tasks.",
+    ),
+    (
+        "UpdateSystemSettings",
+        "codex_trust_managed_hooks",
+        "Turn Let Codex run gwt's checks on or off in gwt's Settings, under Tasks.",
+    ),
+    (
+        "UpdateUserHooks",
+        "change",
+        "Add, turn off or remove a script of your own in gwt's Settings, under This project.",
+    ),
+];
+const FORCED_CLEANUP: &str = "Choose the branches on gwt's Branches screen, press Clean up, and tick what else to delete. The PM can ask for worktree.remove_merged, which deletes only what is merged and unused.";
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
 const ENTER_KEY: &str =
     "Enter the connection and its key in gwt's settings. Keys never go through the PM.";
@@ -824,6 +880,14 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "settings.machine.set" if params.is_empty() => {
             return Err(format!("set at least one of {:?}", operation.params))
         }
+        "settings.machine.set" => {
+            serde_json::from_value::<crate::machine_settings::MachineSettingsChange>(
+                Value::Object(params.clone()),
+            )
+            .map_err(|error| error.to_string())?
+            .check_numbers()
+            .map_err(|error| error.to_string())?;
+        }
         "settings.agent_resource.set" if !params.contains_key("agent_resource") => {
             return Err("agent_resource is required".into())
         }
@@ -963,6 +1027,18 @@ fn check_state(operation: &HostOperation, params: &Map<String, Value>) -> Result
     }
 }
 
+/// The screen waits with the number too, until gwt has decided the first one.
+fn check_machine_settings(params: &Map<String, Value>, before: &Value) -> Result<(), String> {
+    let slots = ["worker_count", "lower_when_busy"];
+    if slots.iter().any(|key| params.contains_key(*key)) && !before["worker_count"].is_u64() {
+        return Err(
+            "gwt has not read yet how many tasks run at once; open every project once, then ask again"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// The account and the service have to be the project's own, or the card would
 /// ask for a change that cannot work.
 fn check_container_use(params: &Map<String, Value>, before: &Value) -> Result<(), String> {
@@ -984,6 +1060,43 @@ fn check_container_use(params: &Map<String, Value>, before: &Value) -> Result<()
         ),
         _ => Ok(()),
     }
+}
+
+/// What holds now of a setting that no read operation returns by itself. Null
+/// when it cannot be read: the card then shows only what is asked for.
+fn current_setting(operation: &HostOperation, repo_path: &Path) -> Value {
+    let settings = || {
+        let path = gwt_core::paths::gwt_config_path();
+        if path.exists() {
+            gwt_config::Settings::load_from_path(&path).ok()
+        } else {
+            Some(gwt_config::Settings::default())
+        }
+    };
+    match operation.event {
+        "SetAgentAutoUpdate" => {
+            settings().map(|settings| json!({"enabled": settings.agent.auto_update}))
+        }
+        "SetClaudeAccountUsageEnabled" => {
+            settings().map(|settings| json!({"enabled": settings.usage.claude_account_enabled}))
+        }
+        "SetUpdateHours" => settings().map(|settings| {
+            json!({"hours": crate::update_settings::UpdateHours::from_setting(
+                settings.update_hours.as_deref())})
+        }),
+        "SetProjectMark" => settings().map(|settings| {
+            let key = gwt_core::paths::project_scope_hash(repo_path).to_string();
+            json!({"mark": settings.project_marks.get(&key),
+                "image": settings.project_pictures.contains_key(&key)})
+        }),
+        "SetPmLoopInterval" => crate::pm_registry::load_pm_prefs(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(repo_path),
+        )
+        .ok()
+        .map(|prefs| json!({"loop_interval_secs": prefs.settings.loop_interval_secs_clamped()})),
+        _ => None,
+    }
+    .unwrap_or_default()
 }
 
 /// `language` is mandatory on the settings event, so an operation that does
@@ -1219,6 +1332,15 @@ fn about(operation: &HostOperation, params: &Map<String, Value>, before: &Value)
             "Name",
             entry("agents", "id", "agent_id").and_then(|agent| agent.get("display_name")),
         ),
+        "DeleteAgentBackend" => named(
+            "Name",
+            entry("backends", "id", "id").and_then(|backend| backend.get("display_name")),
+        ),
+        "SetProjectMark" if before["image"] == true => Some(ChangeRow {
+            label: "The image you chose".into(),
+            before: None,
+            after: "Is taken off".into(),
+        }),
         "SetProjectEnvironmentDocker" => named(
             "Account name",
             entry("accounts", "environment_id", "environment_id")
@@ -1310,11 +1432,21 @@ pub fn run(
 
     check_state(operation, params)?;
     let before = match operation.snapshot.and_then(find) {
-        Some(snapshot) => match send(build_event(snapshot, &Map::new(), "auto")?, snapshot)? {
-            HostReply::Event(reply) if reply_failure(&reply).is_none() => visible(snapshot, reply),
-            _ => Value::Null,
-        },
-        None => Value::Null,
+        Some(snapshot) => {
+            // The list of one tool's backends is asked for by its tool.
+            let shared = params
+                .iter()
+                .filter(|(key, _)| snapshot.params.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            match send(build_event(snapshot, &shared, "auto")?, snapshot)? {
+                HostReply::Event(reply) if reply_failure(&reply).is_none() => {
+                    visible(snapshot, reply)
+                }
+                _ => Value::Null,
+            }
+        }
+        None => current_setting(operation, &request.repo_path),
     };
     // Only this window belongs on the card, and one that runs is not started
     // twice.
@@ -1331,6 +1463,9 @@ pub fn run(
     if operation.event == "SetProjectEnvironmentDocker" {
         check_container_use(params, &before)?;
     }
+    if operation.event == "UpdateMachineSettings" {
+        check_machine_settings(params, &before)?;
+    }
     let intent = OperationIntent {
         operation: operation.name.into(),
         params: request.params.clone(),
@@ -1346,7 +1481,7 @@ pub fn run(
             // Others show what runs right now, which moves by itself.
             operation
                 .snapshot
-                .is_some_and(|snapshot| {
+                .map_or(!before.is_null(), |snapshot| {
                     snapshot.starts_with("settings.") || snapshot.starts_with("project.")
                 })
                 .then_some(&before),
@@ -1467,7 +1602,8 @@ mod tests {
             "settings.agent_resource.set" => json!({"agent_resource":{
                 "enabled":true,"preset":"custom","priority":"idle","build_jobs":2}}),
             "settings.board_provider.set" => json!({"board_provider":"local"}),
-            "settings.machine.set" => json!({"measurement_retention_days":30}),
+            "settings.machine.set" => json!({"measurement_retention_days":30,"worker_count":3,
+                "lower_when_busy":true,"speed":"fast"}),
             "settings.notifications.set" => json!({"settings":{
                 "decision":true,"report":true,"info":false,"sound":true,
                 "quiet_hours":{"enabled":true,"start":"22:00","end":"07:00"}}}),
@@ -1611,6 +1747,12 @@ mod tests {
                 "settings.board_provider.set",
                 json!({"board_provider":"elsewhere"}),
             ),
+            ("settings.machine.set", json!({"worker_count":0})),
+            ("settings.machine.set", json!({"worker_count":33})),
+            ("settings.machine.set", json!({"speed":"cheapest"})),
+            // What costs extra or deletes without asking is only the user's.
+            ("settings.machine.set", json!({"paid_speed_allowed":true})),
+            ("settings.machine.set", json!({"worktree_cleanup":"auto"})),
             ("update.download", json!({"version":"latest"})),
             (
                 "agent.tool.maintain",
@@ -1864,6 +2006,127 @@ mod tests {
             1
         );
         assert!(fixture.audit().contains("confirmation_outdated"));
+    }
+
+    /// The settings that have no read operation of their own are on the card
+    /// too, and an approval holds only for them.
+    #[test]
+    fn a_card_shows_what_holds_now_and_binds_the_approval_to_it() {
+        let fixture = fixture();
+        let path = gwt_core::paths::gwt_config_path();
+        let key = gwt_core::paths::project_scope_hash(&fixture.repo).to_string();
+        let set = |change: &dyn Fn(&mut gwt_config::Settings)| {
+            gwt_config::Settings::update_at_path(&path, |settings| {
+                change(settings);
+                Ok(())
+            })
+            .unwrap();
+        };
+        set(&|settings| {
+            settings.project_marks.insert(key.clone(), "AB".into());
+            settings
+                .project_pictures
+                .insert(key.clone(), "one.png".into());
+        });
+        let mut sent = Vec::new();
+        let mut call = |operation: &str, params: Value| {
+            fixture
+                .call(operation, params, &mut sent, json!({"kind":"any"}))
+                .unwrap()
+        };
+        let summary = |id: &str| {
+            let queue = queue::snapshot(&fixture.repo).unwrap();
+            let item = queue.items.iter().find(|item| item.id == id).unwrap();
+            item.changed.as_ref().unwrap().summary()
+        };
+        for (operation, params, shown) in [
+            (
+                "agent.tool.auto_update.set",
+                json!({"enabled":true}),
+                "Update AI tools by itself: Off → On",
+            ),
+            (
+                "usage.claude_account.set",
+                json!({"enabled":true}),
+                "Read your Claude usage: Off → On",
+            ),
+            (
+                "update.hours.set",
+                json!({"hours":"night"}),
+                "Updates may start: At any time → Only from 23:00 to 6:00",
+            ),
+            (
+                "project.mark.set",
+                json!({"mark":"GW"}),
+                "\"AB\" → \"GW\"\nThe image you chose: Is taken off",
+            ),
+            (
+                "pm.loop_interval.set",
+                json!({"loop_interval_secs":3600}),
+                " → 1 hour",
+            ),
+        ] {
+            let id = call(operation, params).decision_id.unwrap();
+            assert!(summary(&id).contains(shown), "{}", summary(&id));
+        }
+
+        let mut hours = || call("update.hours.set", json!({"hours":"night"}));
+        let approve = |response: HostOperationResponse| {
+            let id = response.decision_id.unwrap();
+            queue::answer(
+                &fixture.repo,
+                &id,
+                queue::APPROVE_OPERATION,
+                AnsweredBy::User,
+            )
+            .unwrap();
+        };
+        approve(hours());
+        set(&|settings| settings.update_hours = Some("night".into()));
+        let again = hours();
+        assert_eq!(again.status, HostOperationStatus::ConfirmationRequired);
+        approve(again);
+        assert_eq!(hours().status, HostOperationStatus::Done);
+        assert_eq!(sent, ["update.hours.set"]);
+    }
+
+    /// Issue #9170: how much runs at once is asked for like the other settings
+    /// of the computer, once gwt knows the number that holds.
+    #[test]
+    fn tasks_at_once_are_changed_only_after_the_user_approves() {
+        let fixture = fixture();
+        let mut sent = Vec::new();
+        let mut call = |now: Value| {
+            fixture.call(
+                "settings.machine.set",
+                json!({"worker_count":5,"speed":"fast"}),
+                &mut sent,
+                now,
+            )
+        };
+        let unknown = json!({"kind":"machine_settings","speed":"normal"});
+        assert!(call(unknown).unwrap_err().contains("not read yet"));
+        let known = json!({"kind":"machine_settings","speed":"normal","worker_count":3});
+        let asked = call(known.clone()).unwrap();
+        assert_eq!(asked.status, HostOperationStatus::ConfirmationRequired);
+        let card = queue::snapshot(&fixture.repo).unwrap().items.remove(0);
+        let shown = card.changed.unwrap().summary();
+        assert!(shown.contains("Speed: Standard → Fast"), "{shown}");
+        assert!(shown.contains("Tasks at once: 3 → 5"), "{shown}");
+        queue::answer(
+            &fixture.repo,
+            &asked.decision_id.unwrap(),
+            queue::APPROVE_OPERATION,
+            AnsweredBy::User,
+        )
+        .unwrap();
+        assert_eq!(call(known).unwrap().status, HostOperationStatus::Done);
+        assert_eq!(
+            sent.iter()
+                .filter(|name| **name == "settings.machine.set")
+                .count(),
+            1
+        );
     }
 
     #[test]
