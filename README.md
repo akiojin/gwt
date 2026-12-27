@@ -1459,7 +1459,9 @@ each `work/*` worktree whose HEAD is merged into `origin/<base>`, that has no
 uncommitted or untracked changes, and that has neither a running process nor a
 live gwt launch, together with its local branch. An unqualified call is a dry
 run listing the candidates and every kept worktree with its reason; pass
-`dry_run: false` to remove and `branches: [...]` to limit the sweep. Shared
+`dry_run: false` to remove and `branches: [...]` to limit the sweep. When the
+PM removes, it also passes a `reason`, and nothing goes until you approve the
+card that names every folder and branch; other agents cannot remove. Shared
 base-branch workspaces and the same protected worktrees are never removed.
 A worktree that holds anything Git does not show in `git status` and gwt cannot
 recognize — an ignored `.env`, a test result — is kept and names the file. The

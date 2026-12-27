@@ -1720,6 +1720,16 @@ mod tests {
                     "expected gwtd bootstrap contract in {relative}: {required}"
                 );
             }
+            // Work is recorded by the gwtd that the running gwt uses, and only
+            // the verification runs through the checkout's (FR-W-BIN-2).
+            let (records, checkout) = skill
+                .split_once("The verification of the checkout goes through")
+                .unwrap_or_else(|| panic!("{relative}: the two gwtd have no split"));
+            let records = records.rsplit_once("The records of the").unwrap().1;
+            assert!(records.contains("`execution.*`, `workspace.*`, `build.*`"));
+            assert!(checkout
+                .trim_start()
+                .starts_with("`<checkout-root>/target/debug/gwtd`: `verify.*`, and any operation"));
         }
         for pair in [
             (
@@ -1751,6 +1761,8 @@ mod tests {
                 "expected AGENTS.md local verification rule to match canonical guidance: {required}"
             );
         }
+        assert!(agents.contains("`execution.*` / `workspace.*` / `build.*` / `issue.*`"));
+        assert!(agents.contains("`verify.*` \u{3068}\u{3001}checkout"));
     }
 
     #[test]
