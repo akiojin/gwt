@@ -88,6 +88,50 @@ test("Issue #7492 PM execution log starts when its delayed layout becomes availa
   expect(errors, "console and page errors").toEqual([]);
 });
 
+// mobile-remote-access FR-030, AC-038
+test("a terminal that a phone uses keeps the phone's size here until it is pressed", async ({ page }, info) => {
+  const errors: string[] = [];
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  if (!liveBase) await installEmbeddedRoutes(page);
+  await installPmBackend(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(appUrl);
+  await openPmTerminal(page);
+  await emit(page, "terminal_snapshot", "\x1b[H\x1b[2JPM initial snapshot");
+  const terminal = page.locator(`.workspace-window[data-id="${PM}"] .terminal-root`);
+  await expect(terminal.locator(".xterm-rows")).toContainText("PM initial snapshot");
+  await expectGridConverged(page);
+  const own = await metrics(page);
+  const sent = () => page.evaluate(() => (window as any).__pmTerminalFixture.sent
+    .filter((entry: any) => ["use_terminal_here", "update_terminal_grid"].includes(entry.kind)));
+  const size = async () => { const { cols, rows } = await metrics(page); return [cols, rows]; };
+
+  await page.evaluate(id => (window as any).__pmTerminalFixture.emit({ kind: "terminal_phone_grid", id, grid: [45, 48] }), PM);
+  await expect.poll(size).toEqual([45, 48]);
+  await expect(terminal).toHaveAttribute("data-phone-grid", "");
+  const held = await metrics(page);
+  expect(held.cellHeight * held.rows, "the last line shows as well").toBeLessThanOrEqual(held.hostHeight + 1);
+  // What this page does by itself leaves the size alone.
+  await page.setViewportSize({ width: 1400, height: 760 });
+  await settle(page);
+  expect(await size()).toEqual([45, 48]);
+  expect((await sent()).filter((entry: any) => entry.kind === "use_terminal_here")).toEqual([]);
+  await info.attach(`sized-for-phone-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await terminal.click();
+  await expect.poll(size).toEqual([own.cols, own.rows]);
+  await expect(terminal).not.toHaveAttribute("data-phone-grid", "");
+  await expectGridConverged(page);
+  const kinds = (await sent()).map((entry: any) => entry.kind);
+  expect(kinds.filter((kind: string) => kind === "use_terminal_here")).toHaveLength(1);
+  expect(kinds.at(-1)).toBe("update_terminal_grid");
+  expect(errors, "console and page errors").toEqual([]);
+});
+
 // Issue #7650 (SPEC #7007 T-032): the structured Logs window is the only log
 // surface, so the PM view carries no Log tab re-rendering notifications.
 // Returning to the page replaces the transport, which clears agent activity.

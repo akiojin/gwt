@@ -518,7 +518,7 @@ async function present(computer, connection) {
 
 function build(ProjectScreen, TerminalScreen, connection, asks) {
   const notice = element("p", { className: "notice", role: "status", hidden: true },
-    element("i", { ariaHidden: "true" }), "Reconnecting. This is what was shown last.");
+    element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
   const project = new ProjectScreen(element, {
     ask: ask => shown.asks.ask(ask),
     openTerminal: window => {

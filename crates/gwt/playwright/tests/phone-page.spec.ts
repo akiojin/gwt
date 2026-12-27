@@ -215,7 +215,7 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   const turn = (state: string) => page.evaluate(state => (window as any).phone.turn(state), state);
   const typed = () => page.evaluate(() => (window as any).phone.sent.filter((frame: any) => frame.type === "terminal_input"));
   const line = page.getByRole("textbox", { name: "Text to send" });
-  const notice = page.getByText("Reconnecting. This is what was shown last.");
+  const notice = page.getByText("Reconnecting. This may be old.");
   await expect(notice).toBeHidden();
 
   await turn("disconnected");
