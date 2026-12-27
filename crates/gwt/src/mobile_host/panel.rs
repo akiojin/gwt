@@ -138,7 +138,7 @@ impl MobileHost {
                 let project = ProjectKey::parse(&project).map_err(|_| "Unknown project.")?;
                 self.link()
                     .ok_or("Turn on phone connections first.")?
-                    .pair(project, create_repository)
+                    .pair(project, create_repository, (context.launcher.clock())())
                     .map_err(words)?;
             }
             PanelAction::CancelPairing {} => {

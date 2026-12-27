@@ -455,6 +455,10 @@ pub trait IssueClient: Send + Sync {
     /// usually does, because the person asked for the rest.
     fn read_themes_further(&self, _times: usize) {}
 
+    /// From now on a failure in what goes further leaves the listing cut off:
+    /// GitHub already took the change that the listing only shows.
+    fn accept_fewer_themes(&self) {}
+
     /// Read where one Issue sits between a theme and the issues under it.
     fn fetch_issue_placement(&self, _number: IssueNumber) -> Result<IssuePlacement, ApiError> {
         Err(ApiError::Unexpected(
