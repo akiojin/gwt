@@ -534,6 +534,20 @@ pub fn composed_policy_status(
     crate::window_state::apply_provider_api_error_block(composed, state.api_error.is_some())
 }
 
+/// Why an agent that `api_error` stopped waits. The error stays on the screen
+/// until the agent goes on, and is told for as long.
+pub fn api_error_detail(state: &RuntimePolicyState, agent_id: Option<&str>) -> Option<String> {
+    let error = state.api_error.as_ref()?;
+    let signs_in = agent_id.is_some_and(|agent_id| {
+        error.summary == crate::scheduler::provider_reauthentication_required_message(agent_id)
+    });
+    Some(if signs_in {
+        error.summary.clone()
+    } else {
+        gwt_core::usage::describe_provider_api_error(error, agent_id)
+    })
+}
+
 const ENDED_MID_TURN: &str = "The agent ended before it finished its turn";
 
 /// The existing exact-exit decision, separated from physical retirement so a
@@ -871,12 +885,8 @@ pub fn observe_screen_policy(
         });
     match detected {
         Some(error) if state.api_error.as_ref() != Some(&error) => {
-            outcome.detail = Some(if auth_agent.is_some() {
-                error.summary.clone()
-            } else {
-                gwt_core::usage::describe_provider_api_error(&error, input.agent_id)
-            });
             state.api_error = Some(error);
+            outcome.detail = api_error_detail(state, input.agent_id);
         }
         None if state.api_error.take().is_some() => outcome.clear_detail = true,
         _ => {}
