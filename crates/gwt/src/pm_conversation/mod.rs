@@ -105,6 +105,7 @@ fn serialize_messages<S: serde::Serializer>(
     )
 }
 
+pub(crate) mod broken_off;
 mod claude;
 mod codex;
 pub(crate) mod recorded;
