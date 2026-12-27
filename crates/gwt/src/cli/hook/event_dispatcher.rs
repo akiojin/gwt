@@ -106,6 +106,11 @@ fn handle_with_observation(
         }
         "PostToolUse" => handle_post_tool_use(event, input, completion),
         "Stop" => handle_stop(event, input, worktree_root, current_session, completion),
+        // The turn is over, and nothing gwt prints can make it go on.
+        "Interrupt" => run_step(event, "runtime-state", || {
+            crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
+        })
+        .map(|()| HookOutput::Silent),
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
     let result = result.map(|output| match IntentBoundaryEvent::from_name(event) {
@@ -263,9 +268,8 @@ fn handle_nested_event(
                 workflow_policy::handle_with_input(input)
             })
         }),
-        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" => {
-            Ok(HookOutput::Silent)
-        }
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure"
+        | "Interrupt" => Ok(HookOutput::Silent),
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
     diagnostics::record_unattributed_event(worktree_root, event, agent);
@@ -1682,10 +1686,10 @@ mod tests {
         );
     }
 
-    /// Issue #3616: the report reaches the Host as it came, and neither the
+    /// Issue #3616: the report reaches the Host with its cause, and neither the
     /// runtime sidecar nor a Stop check hears of it.
     #[test]
-    fn a_turn_refused_for_the_usage_limit_is_reported_and_changes_no_state() {
+    fn a_turn_that_an_error_ended_is_reported_and_changes_no_state() {
         use std::io::{Read, Write};
 
         let _env_lock = crate::env_test_lock()
@@ -1741,7 +1745,8 @@ mod tests {
             "hook_event_name": "StopFailure",
             "session_id": "native-usage-limit",
             "cwd": repo,
-            "error": "rate_limit",
+            "error": "server_error",
+            "last_assistant_message": "API Error: 529 Overloaded",
         })
         .to_string();
         let output = handle_with_input("StopFailure", &input, &repo, Some(&session.id));
@@ -1752,7 +1757,38 @@ mod tests {
         assert_eq!(event.source_event.as_deref(), Some("StopFailure"));
         assert_eq!(event.gwt_session_id.as_deref(), Some(session.id.as_str()));
         assert_eq!(event.status, None);
+        let failure = event.turn_failure.unwrap();
+        assert_eq!(failure.cause, "server_error");
+        assert_eq!(failure.said.as_deref(), Some("API Error: 529 Overloaded"));
         assert!(!runtime_path.exists());
+    }
+
+    /// skill-system-and-hooks FR-237: the turn a person cut off is over, and no
+    /// Stop check asks the agent to go on with it.
+    #[test]
+    fn an_interrupted_turn_leaves_the_agent_idle_and_runs_no_stop_check() {
+        super::super::health::browser_preflight_tests::with_source(|input, session, path, _| {
+            let root = &input.worktree_root;
+            let fire = |event: &str, body: &str| {
+                super::handle_with_input(event, body, root, Some(&session.id)).unwrap()
+            };
+            fire(
+                "PreToolUse",
+                r#"{"tool_name":"Read","tool_use_id":"call-1"}"#,
+            );
+            let working = gwt_agent::SessionRuntimeState::load(path).unwrap();
+            assert_eq!(working.status, gwt_agent::AgentStatus::Running);
+
+            let output = fire("Interrupt", r#"{"source":"user","reason":"stop"}"#);
+            assert_eq!(output, HookOutput::Silent);
+            let state = gwt_agent::SessionRuntimeState::load(path).unwrap();
+            assert_eq!(state.status, gwt_agent::AgentStatus::Idle);
+            assert_eq!(state.active_tool_calls, Some(Default::default()));
+            assert!(!state.is_current_normal_stop());
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let saved = Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
+            assert!(!saved.cut_off_at_work(), "gwt does not tell it to go on");
+        });
     }
 
     /// Issue #7270: the PM turn receipt is a durable fsync sidecar. On a slow

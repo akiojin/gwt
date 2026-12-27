@@ -2000,11 +2000,15 @@ impl AppRuntime {
         })
     }
 
-    fn pm_agent_capacity_failure(
-        &self,
-        window_id: &str,
-        current: WindowProcessStatus,
-    ) -> Option<&str> {
+    fn pm_agent_early_stop(&self, window_id: &str, current: WindowProcessStatus) -> Option<&str> {
+        if matches!(
+            current,
+            WindowProcessStatus::Waiting | WindowProcessStatus::Idle
+        ) {
+            if let Some(reason) = self.window_early_stops.get(window_id) {
+                return Some(reason);
+            }
+        }
         if current != WindowProcessStatus::Waiting
             || self.window_approval_waiting.contains_key(window_id)
             || self.provider_quota_holds.contains_key(window_id)
@@ -2015,6 +2019,31 @@ impl AppRuntime {
             .get(window_id)
             .filter(|error| error.is_codex_at_capacity() || error.is_codex_interrupted())
             .map(|error| error.summary.as_str())
+    }
+
+    /// Keep why the turn of `window_id` ended. A new reason comes from a turn
+    /// that ran, also when the pane read as waiting before the reason came.
+    pub(super) fn observe_early_stop(&mut self, window_id: &str, reason: Option<String>) {
+        let Some(reason) = reason else {
+            self.window_early_stops.remove(window_id);
+            return;
+        };
+        let before = self
+            .window_early_stops
+            .insert(window_id.to_string(), reason.clone());
+        if before.as_ref() == Some(&reason) {
+            return;
+        }
+        let context = self
+            .window_lookup
+            .get(window_id)
+            .and_then(|address| self.project_context(&address.tab_id));
+        if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
+            state
+                .pm_agent_idle_wakes
+                .running
+                .insert(window_id.to_string());
+        }
     }
 
     /// Observe the final composed edge, after approval and quota overlays.
@@ -2037,8 +2066,8 @@ impl AppRuntime {
         let context = self.project_context_for_root(&tab.project_root);
         let observed_running = current == WindowProcessStatus::Running
             && self.window_hook_states.get(window_id) == Some(&WindowProcessStatus::Running);
-        let capacity_failure = self.pm_agent_capacity_failure(window_id, current);
-        let needs_wake = current == WindowProcessStatus::Idle || capacity_failure.is_some();
+        let early_stop = self.pm_agent_early_stop(window_id, current);
+        let needs_wake = current == WindowProcessStatus::Idle || early_stop.is_some();
         let label = (window.preset == WindowPreset::Agent && needs_wake).then(|| {
             let title = window.purpose_title.as_deref().unwrap_or(&window.title);
             let title: String = title
@@ -2053,7 +2082,7 @@ impl AppRuntime {
                 Some(number) => format!("{title} (#{number})"),
                 None => title,
             };
-            match capacity_failure {
+            match early_stop {
                 Some(reason) => format!("{label}: {reason}"),
                 None => label,
             }
@@ -2188,7 +2217,7 @@ impl AppRuntime {
                 **id == window_id
                     || self.window_status(id).is_none_or(|status| {
                         status != WindowProcessStatus::Idle
-                            && self.pm_agent_capacity_failure(id, status).is_none()
+                            && self.pm_agent_early_stop(id, status).is_none()
                     })
             })
             .cloned()

@@ -1231,9 +1231,11 @@ fn another_tool_can_start(root: &std::path::Path, issue: u64, tool: &str) -> boo
 
 /// Whether the agent of a living pane may still be at work. A tool can go on
 /// past its limit until its turn ends, so only a turn that ended, or that the
-/// tool itself says was refused, lets another tool take the work.
+/// tool itself says was refused, lets another tool take the work. A hold is
+/// made only for an agent that stopped, also when its tool does not say so.
 fn at_work(runtime: &WindowRuntime) -> bool {
     let stopped = runtime.policy.quota_refusal_reported
+        || runtime.policy.quota_hold.is_some()
         || matches!(
             runtime.hook_status,
             Some(WindowProcessStatus::Idle | WindowProcessStatus::Waiting)
@@ -1485,13 +1487,15 @@ mod tests {
     fn a_limit_on_every_account_goes_to_the_scheduler_when_another_tool_is_free() {
         use super::super::{tests::unbound_fixture, CloseCause, OwnerMessage};
         use crate::persistence::WindowState::{Idle, Running};
-        for (no_other_account, other_tool_is_free, hook_status) in [
-            (false, true, Idle),
-            (false, true, Running),
-            (false, false, Idle),
-            (true, true, Idle),
-            (true, true, Running),
-            (true, false, Idle),
+        for (no_other_account, other_tool_is_free, hook_status, held) in [
+            (false, true, Idle, false),
+            (false, true, Running, false),
+            // Its tool does not tell that the turn ended, but gwt saw it.
+            (false, true, Running, true),
+            (false, false, Idle, false),
+            (true, true, Idle, false),
+            (true, true, Running, false),
+            (true, false, Idle, false),
         ] {
             let root = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
@@ -1503,7 +1507,13 @@ mod tests {
                 .unwrap();
             state.runtimes.get_mut("pane").unwrap().agent =
                 Some(scheduled_agent(&state, root.path(), &snapshot, current));
-            state.runtimes.get_mut("pane").unwrap().hook_status = Some(hook_status);
+            let runtime = state.runtimes.get_mut("pane").unwrap();
+            runtime.hook_status = Some(hook_status);
+            runtime.policy.quota_hold = held.then(|| crate::SchedulerFailure::ProviderUsageLimit {
+                provider: "codex".into(),
+                resets_at: None,
+                evidence: None,
+            });
             let reset = super::UtcTimestamp::now() + time::Duration::hours(3);
             let mut switch = AccountSwitchState {
                 request: Some(super::SwitchRequest {
@@ -1563,7 +1573,7 @@ mod tests {
                     break message;
                 }
             };
-            if other_tool_is_free && hook_status == Running {
+            if other_tool_is_free && hook_status == Running && !held {
                 // A tool can go on past its limit until its turn ends.
                 assert!(!state.account_switches.contains_key("pane"));
                 assert!(state.runtimes.contains_key("pane"));

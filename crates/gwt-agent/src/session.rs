@@ -3485,7 +3485,7 @@ pub fn persist_session_restore_window_on_startup(
 
 fn hook_event_status(event: &str) -> Option<AgentStatus> {
     match event {
-        "SessionStart" | "Stop" => Some(AgentStatus::Idle),
+        "SessionStart" | "Stop" | "Interrupt" => Some(AgentStatus::Idle),
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => Some(AgentStatus::Running),
         _ => None,
     }
