@@ -441,6 +441,9 @@ pub(crate) struct ProviderCapacityResume {
     pub(crate) incarnation: u64,
     pub(crate) binding: gwt_agent::SessionExecutionBinding,
     pub(crate) due: Option<std::time::Instant>,
+    /// Until then the agent is taken to go on: the try is due, or was sent a
+    /// moment ago.
+    pub(crate) until: Option<std::time::Instant>,
     pub(crate) input_revision: Option<u64>,
     pub(crate) attempted: bool,
     pub(crate) permit: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -461,6 +464,8 @@ pub struct RuntimePolicyState {
     /// The next hook of a turn takes both back.
     pub quota_refusal_reported: bool,
     pub turn_failure: Option<gwt_core::usage::TurnFailure>,
+    /// gwt tells the agent to go on, so the wait asks nobody for anything.
+    pub goes_on: bool,
     /// The model answered in this process, or its CLI reported a failure of it.
     /// What a resumed conversation shows until then is of the time before.
     pub heard_of_model: bool,
@@ -612,7 +617,11 @@ pub fn api_error_detail(state: &RuntimePolicyState, agent_id: Option<&str>) -> O
     Some(if signs_in {
         error.summary.clone()
     } else {
-        gwt_core::usage::describe_provider_api_error(error, agent_id)
+        let told = gwt_core::usage::describe_provider_api_error(error, agent_id);
+        match state.goes_on {
+            true => format!("{told} {}", crate::pm_hold::GOES_ON_BY_ITSELF),
+            false => told,
+        }
     })
 }
 
@@ -1073,10 +1082,17 @@ pub fn observe_screen_policy(
     }
     let mut not_the_limit = None;
     if state.quota_hold.is_none() {
-        let notice = input
-            .screen
-            .and_then(|screen| gwt_core::usage::detect_provider_limit_notice(screen, input.now))
-            .filter(|notice| notice.provider == quota_provider(input.agent_id));
+        // The tool can tell of the limit in words that its screen does not show.
+        let told = (state.turn_failure.as_ref()).and_then(|failure| failure.plan_limit.clone());
+        let (refusal, notice) = [input.screen, told.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|text| {
+                gwt_core::usage::detect_provider_limit_notice(text, input.now)
+                    .filter(|notice| notice.provider == quota_provider(input.agent_id))
+                    .map(|notice| (text, Some(notice)))
+            })
+            .unwrap_or_default();
         let stands = stands_still(state, &input);
         match notice {
             None => {
@@ -1094,12 +1110,7 @@ pub fn observe_screen_policy(
             Some(notice) => {
                 state.released_quota_notice = None;
                 let first_seen = *state.quota_candidate_since.get_or_insert(input.now);
-                let usage = limit_usage(
-                    input.accounts,
-                    input.screen.unwrap_or_default(),
-                    first_seen,
-                    input.now,
-                );
+                let usage = limit_usage(input.accounts, refusal, first_seen, input.now);
                 let settles = match (stands, usage) {
                     (StandsStill::Refused, _) | (StandsStill::Ended, LimitUsage::Full) => 0,
                     (StandsStill::Quiet, LimitUsage::Full) => QUIET_AT_LIMIT_SECS,
@@ -1121,7 +1132,7 @@ pub fn observe_screen_policy(
                     let evidence = refusal_evidence(
                         input.now,
                         input.window_id,
-                        input.screen.unwrap_or_default(),
+                        refusal,
                         input.agent_id,
                         input.accounts,
                     );
@@ -1487,6 +1498,45 @@ mod tests {
             &format!("{asked_again}\n\n❯ go on\n\n⏺ Reading it.")
         ));
         assert!(state.sign_in_notice.is_none());
+    }
+
+    /// skill-system-and-hooks FR-237: Claude Code says in its report that the
+    /// plan is used up, and its screen shows something else by then.
+    #[test]
+    fn a_limit_that_only_the_report_names_stops_the_agent_too() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let words = "You've hit your weekly limit";
+        let observe = |state: &mut RuntimePolicyState, screen| {
+            observe_screen_policy(
+                state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    hook_state: Some(crate::WindowState::Running),
+                    cli: Default::default(),
+                    screen: Some(screen),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            )
+        };
+        for (said, held) in [(words, true), ("API Error: 529 Overloaded.", false)] {
+            let mut state = RuntimePolicyState {
+                quota_refusal_reported: true,
+                turn_failure: Some(gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
+                ..Default::default()
+            };
+            let outcome = observe(&mut state, "● Done so far.\n\n❯ ");
+            assert_eq!(state.quota_hold.is_some(), held, "{said}");
+            assert_eq!(outcome.failure.is_some(), held);
+            let detail = outcome.detail.unwrap();
+            assert_eq!(detail.contains("usage limit reached"), held, "{detail}");
+            assert_eq!(state.api_error.is_some(), !held);
+            // The next look at the same words finds nothing new.
+            assert!(observe(&mut state, "❯ ").failure.is_none());
+        }
     }
 
     /// Owner's rule of 2026-12-27: a usage limit stopped an agent only when the
