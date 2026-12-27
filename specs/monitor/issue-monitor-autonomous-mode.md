@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 32
+version: 33
 revision: 1
 status: current
 depends_on: []
@@ -271,7 +271,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-062: Current-state semantics: Autonomous control は現在状態であることが文言から明確な英語ラベルを表示し、toggle button の `aria-pressed` を canonical status の真偽値に一致させる。Start / Stop control も `aria-pressed` で現在の enabled state を公開する。
 - FR-063: Server-authoritative rendering: Issue Monitor status snapshot を唯一の確定状態とする。click handler は確定状態を反転せず、要求対象を pending としてのみ保持する。
 - FR-064: Pending and duplicate suppression: control frame が transport へ書き込まれた後は、次の canonical status snapshot が届くまで対象 control を pending / disabled として表示し、同一状態に対する重複操作を抑止する。pending 表示は現在の確定状態を上書きしない。pending の間も、押した所のキーボードの位置は失わない（`aria-disabled` とする）。10 秒たっても snapshot が届かない時は、もう一度押せるようにする。表示は確定状態のままとする。（2026-12-27）
-- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。同じ扱いにするのは、作業を始める・止める・並べる・外す操作と、作業が自分で始まるようにする切り替えの全部（プロジェクトの開始と停止、「Work without asking」、待ち列の出し入れと順番、続きの開始、担当や窓の停止、PM の開始と見回りの設定、片付け）で、正本は `crates/gwt/web/connection-overlay.js` の一覧（2026-12-27、#8153）。
+- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。同じ扱いにするのは、作業を始める・止める・並べる・外す操作と、作業が自分で始まるようにする切り替えの全部（プロジェクトの開始と停止、「Work without asking」、待ち列の出し入れと順番、続きの開始、担当や窓の停止、プロジェクトの PM と全体の PM の開始、見回りの設定、コンテナの開始と停止、片付け）で、正本は `crates/gwt/web/connection-overlay.js` の一覧（2026-12-27、#8153）。
 - FR-066: Canonical settlement: backend が成功後の新状態または拒否後の旧状態を status snapshot として返した時点で pending を解消し、その snapshot をそのまま描画する。後続の外部 status 更新も常にローカル要求より優先する。
 
 ### Phase 11 addendum: deterministic daemon readiness and scan ownership（#3558）
@@ -718,6 +718,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 - v31 r1（2026-12-27、#7007）意味変更。サインイン切れのタスクを gwt が戻した時も担当に続きを促すことと、端末に残った前の文でもう一度止めないこと（FR-180、AC-191）を足した。
 - v32 r1（2026-12-27、#7007）意味変更。GitHub の承認だけを待つ PR を時間切れにせず、待たせるようにした（FR-019、AC-192）。差し戻し、取り込めない、時間切れの時に自動の取り込みを切ることを、オーナー決定として FR-018 に書いた。動きは変えていない。
+- v33 r1（2026-12-27、#8149）意味変更。つながっていない時に後で送らない操作に、全体の PM の開始と、コンテナの開始と停止を足した（FR-065）。
 - v25 r1（2026-12-26、#7007、全体のモックとの比べ直し）意味変更。プロジェクトを止める時に、動いているタスクを今すぐ全部止める方を選べるようにした（FR-178、AC-186）。初めに選ばれているのは、今まで通りの止め方。
 - 2026-12-04: Issue #3200 から転記（version 1, revision 1）
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B10 として、項目56・141・142・144・145・146・147・148・160・163 と項目140の分解単位 (h) を統合し、FR-080〜FR-097・AC-094〜AC-103 と用語（自律駆動・待ち行列・取り込み・取り込み条件・資格ラベル・除外ラベル・自動補充・再起動後の継続・起動候補）を追記した。対応表は specs/MIGRATION.md を参照。

@@ -786,21 +786,47 @@ async fn prove_registered_pm(ws_url: &str) -> Result<(), String> {
     ))
 }
 
-/// The live agents that work on `issue`; its reviewers do not.
+/// The live agents that work on `issue`; its reviewers do not. One whose tool
+/// takes no message counts only when no other works there: the send then names
+/// the tool, and nothing says that nobody is at work.
 fn agents_of_issue(windows: &[PersistedWindowState], issue: u64) -> Vec<&PersistedWindowState> {
-    windows
+    let (receives, takes_none): (Vec<_>, Vec<_>) = windows
         .iter()
         .filter(|window| {
             window.linked_issue_number == Some(issue)
                 && !window.is_pm
-                && resolve_pm_send_target(std::slice::from_ref(window), &window.id).is_ok()
+                && is_live_pm_send_target(window)
                 && !window
                     .session_id
                     .as_deref()
                     .and_then(crate::criteria_notice::load_session)
                     .is_some_and(|session| session.review_dispatch)
         })
-        .collect()
+        .partition(|window| {
+            crate::pm_registry::window_receives_pm_messages(
+                window.preset,
+                window.agent_id.as_deref(),
+            )
+        });
+    if receives.is_empty() {
+        takes_none
+    } else {
+        receives
+    }
+}
+
+/// An agent at work, whether or not gwt can type a message into it.
+fn is_live_pm_send_target(window: &PersistedWindowState) -> bool {
+    let receives =
+        crate::pm_registry::window_receives_pm_messages(window.preset, window.agent_id.as_deref());
+    (receives || (window.preset == WindowPreset::Agent && window.agent_id.is_some()))
+        && matches!(
+            window.status,
+            WindowState::Running | WindowState::Idle | WindowState::Waiting
+        )
+        && window.session_id.as_deref().is_some_and(|session_id| {
+            gwt_agent::validate_session_id_path_component(session_id).is_ok()
+        })
 }
 
 async fn name_pane(ws_url: &str, candidate: &str) -> Result<String, String> {
@@ -3691,6 +3717,24 @@ mod tests {
         assert_eq!(found(7), ["live"]);
         assert!(found(9).is_empty());
         assert!(agents_of_issue(&windows[..2], 7).is_empty());
+
+        // FR-220: a tool that shows no sign of a message is at work all
+        // the same. The send refuses with its name, and keeps no message.
+        let mut silent = agent("silent", 9, WindowState::Running);
+        silent.preset = WindowPreset::Agent;
+        silent.agent_id = Some("opencode".into());
+        let mut windows = vec![silent, agent("live", 7, WindowState::Idle)];
+        let ids = |windows: &[PersistedWindowState]| {
+            agents_of_issue(windows, 9)
+                .into_iter()
+                .map(|window| window.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&windows), ["silent"]);
+        let refusal = resolve_pm_send_target(&windows, "silent").unwrap_err();
+        assert!(refusal.contains("opencode") && refusal.contains("board.post"));
+        windows.push(agent("takes-it", 9, WindowState::Running));
+        assert_eq!(ids(&windows), ["takes-it"]);
     }
 
     #[test]

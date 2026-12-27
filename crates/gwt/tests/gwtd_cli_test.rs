@@ -2220,3 +2220,83 @@ fn scheduler_status_lists_the_candidates_of_an_ambiguous_layout_root() {
          response: {response}"
     );
 }
+
+/// Each tool call of each agent starts a gwtd. With GTK linked, about seventy
+/// libraries were loaded first, which was most of the time it took.
+#[cfg(target_os = "linux")]
+#[test]
+fn gwtd_starts_without_the_desktop_libraries() {
+    // glibc's loader prints what it would load, and does not run the program.
+    let output = hidden_command(env!("CARGO_BIN_EXE_gwtd"))
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .output()
+        .expect("list the libraries of gwtd");
+    let loaded = String::from_utf8_lossy(&output.stdout);
+
+    assert!(loaded.contains("libc.so"), "{loaded}");
+    for desktop in ["libgtk", "libgdk", "libgio", "libgobject", "libglib"] {
+        assert!(!loaded.contains(desktop), "{desktop} is loaded:\n{loaded}");
+    }
+}
+
+/// The checks before a tool call need the worktree root. At the root itself
+/// Git can only repeat the directory, and it was started for each command of
+/// each agent (Issue #8631).
+#[cfg(unix)]
+#[test]
+fn tool_call_checks_ask_git_for_the_root_only_below_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = tempfile::tempdir().expect("fixture");
+    let bin = fixture.path().join("bin");
+    let worktree = fixture.path().join("worktree");
+    let below = worktree.join("src");
+    let calls = fixture.path().join("calls");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&below).unwrap();
+    fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").unwrap();
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\necho '{}'\n",
+            calls.display(),
+            worktree.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    // What the hook answers, and whether it started Git to get there.
+    let check = |cwd: &Path, tool_command: &str| {
+        let _ = fs::remove_file(&calls);
+        let mut child = isolated_gwtd_command()
+            .args(["hook", "event", "PreToolUse"])
+            .current_dir(cwd)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the hook");
+        let input = serde_json::json!({
+            "session_id": "x",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": tool_command },
+        });
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().expect("hook result");
+        let refused = String::from_utf8_lossy(&output.stdout).contains("deny");
+        (refused, calls.exists())
+    };
+
+    assert_eq!(check(&worktree, "ls src"), (false, false));
+    // `cd ..` leaves the worktree from its root, and stays inside from below.
+    assert!(check(&worktree, "cd .. && ls").0);
+    assert_eq!(check(&below, "cd .. && ls"), (false, true));
+}
