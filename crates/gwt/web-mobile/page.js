@@ -107,6 +107,7 @@ visualViewport?.addEventListener("resize", () => {
   // The page ends where the keyboard begins, so that a phone has no reason to
   // move it. A page that is only drawn larger keeps its height.
   const keyboard = typing && visualViewport.scale < 1.05 && innerHeight - visualViewport.height > 80;
+  root.classList.toggle("keyboard", Boolean(keyboard));
   root.style.height = keyboard ? `${visualViewport.height}px` : "";
   if (keyboard || !document.activeElement?.matches("input, select, textarea")) scrollTo(0, 0);
   shown?.view.resize();

@@ -116,9 +116,20 @@ async function serveKnown(page: Page) {
           { type: "pane_grid", id: "w1", cols: 80, rows: 24 },
           { kind: "terminal_snapshot", id: "w1", data_base64: btoa("ready for you") },
         ];
-        const channel = { readyState: "open", send() {}, close() {} };
+        const phone = (window.phone ??= { sent: [], connects: 0 });
+        phone.connects += 1;
+        if (phone.connect === "wait") return new Promise(() => {});
+        if (phone.connect === "ended") throw new LinkFailure("ended");
+        const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
-        const follow = follower => frames.forEach(frame => follower.frame(JSON.stringify(frame)));
+        phone.turn = state => {
+          peer.connectionState = state;
+          peer.dispatchEvent(new Event("connectionstatechange"));
+        };
+        const follow = follower => {
+          phone.receive = frame => follower.frame(JSON.stringify(frame));
+          frames.forEach(phone.receive);
+        };
         return { connection: new Connection(peer, channel, { follow }, async () => {}) };
       }`));
   });
@@ -141,6 +152,105 @@ test("a phone that is let in shows the terminal", async ({ page }, info) => {
   const shot = info.outputPath("phone-terminal-466.png");
   await page.screenshot({ path: shot });
   await info.attach("phone-terminal-466", { path: shot, contentType: "image/png" });
+});
+
+// mobile-remote-access FR-030, AC-038
+test("a terminal used on the phone fits its screen", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.addInitScript(() => {
+    addEventListener("DOMContentLoaded", () => document.documentElement.style.setProperty("--edge-right", "84px"));
+  });
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.goto(`${ORIGIN}/`);
+  const view = page.locator(".terminal-view");
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const sizes = () => page.evaluate(() => (window as any).phone.sent.filter((frame: any) => frame.type === "terminal_size"));
+  const receive = (frame: object) => page.evaluate(frame => (window as any).phone.receive(frame), frame);
+  expect(await sizes(), "a phone that only looks changes nothing").toEqual([]);
+
+  await view.click();
+  await expect.poll(async () => (await sizes()).length).toBe(1);
+  const [{ window: used, cols, rows }] = await sizes();
+  expect(used).toBe("w1");
+  await receive({ type: "pane_grid", id: "w1", cols, rows });
+  await receive({ kind: "terminal_output", id: "w1", data_base64: btoa(`\r\n${"0123456789".repeat(12)}`) });
+  await expect(page.locator(".xterm-rows > div")).toHaveCount(rows);
+  const fits = () => view.evaluate(node => ({
+    aside: node.scrollWidth - node.clientWidth,
+    right: node.querySelector(".xterm-screen")!.getBoundingClientRect().right,
+  }));
+  expect((await fits()).aside, "nothing is read by moving sideways").toBeLessThanOrEqual(0);
+  expect((await fits()).right, "the text stays clear of the clock").toBeLessThanOrEqual(466 - 84);
+  const shot = info.outputPath("phone-terminal-fits-466.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-terminal-fits-466", { path: shot, contentType: "image/png" });
+
+  // A line is typed: the screen is lower, and the program is left as it is.
+  await page.getByRole("textbox", { name: "Text to send" }).focus();
+  await page.setViewportSize({ width: 466, height: 420 });
+  await page.waitForTimeout(400);
+  expect(await sizes()).toHaveLength(1);
+  // On its side the phone has room for other columns.
+  await page.setViewportSize({ width: 800, height: 420 });
+  await expect.poll(async () => (await sizes()).at(-1)!.cols).toBeGreaterThan(cols);
+  expect(await sizes()).toHaveLength(2);
+
+  // The computer took it back, until it is used here again.
+  await receive({ type: "pane_grid", id: "w1", ...(await sizes()).at(-1) });
+  await receive({ type: "pane_grid", id: "w1", cols: 160, rows: 40 });
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.waitForTimeout(400);
+  expect(await sizes()).toHaveLength(2);
+  await page.getByRole("button", { name: "Enter", exact: true }).click();
+  await expect.poll(async () => (await sizes()).length).toBe(3);
+});
+
+// mobile-remote-access FR-039, AC-039
+test("the last screen stays while a lost connection comes back", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.goto(`${ORIGIN}/`);
+  const rowsText = page.locator(".xterm-rows");
+  await expect(rowsText).toContainText("ready for you");
+  const turn = (state: string) => page.evaluate(state => (window as any).phone.turn(state), state);
+  const typed = () => page.evaluate(() => (window as any).phone.sent.filter((frame: any) => frame.type === "terminal_input"));
+  const line = page.getByRole("textbox", { name: "Text to send" });
+  const notice = page.getByText("Reconnecting. This is what was shown last.");
+  await expect(notice).toBeHidden();
+
+  await turn("disconnected");
+  await expect(notice).toBeVisible();
+  await expect(rowsText).toContainText("ready for you");
+  await line.fill("half written");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Enter", exact: true }).click();
+  expect(await typed(), "nothing is sent to a computer that is away").toEqual([]);
+  await expect(line).toHaveValue("half written");
+  const shot = info.outputPath("phone-reconnecting-466.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-reconnecting-466", { path: shot, contentType: "image/png" });
+
+  await turn("failed");
+  await expect(notice).toBeHidden();
+  expect(await page.evaluate(() => (window as any).phone.connects)).toBe(2);
+  await page.getByRole("button", { name: "Send" }).click();
+  expect((await typed()).map((frame: any) => frame.data)).toEqual(["half written\r"]);
+  await page.evaluate(() => { (window as any).phone.connect = "wait"; });
+
+  // Longer than most: how it goes is said instead, and nothing old is left.
+  await page.clock.install();
+  await turn("failed");
+  await expect(notice).toBeVisible();
+  await page.clock.runFor(8_500);
+  await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
+  await expect(rowsText).toHaveCount(0);
+
+  await page.reload();
+  await expect(rowsText).toContainText("ready for you");
+  await page.evaluate(() => { (window as any).phone.connect = "ended"; });
+  await turn("failed");
+  await expect(page.getByRole("heading", { name: "This phone’s access has ended" })).toBeVisible();
+  await expect(rowsText).toHaveCount(0);
 });
 
 test("a page that cannot open does not blame the computer", async ({ page }, info) => {

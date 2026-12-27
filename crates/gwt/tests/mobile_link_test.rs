@@ -584,6 +584,7 @@ async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_has_the_size_of_the_screen_that_used_it_last() {
     let stage = stage(unix_now).await;
+    stage.pc.turn_on().await;
     let (_phone, mut line) = stage.paired().await;
     let (cols, rows, _) = line.sized().await;
     assert_eq!((cols, rows), (100, 30));

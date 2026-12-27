@@ -24,6 +24,9 @@ textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-b
 body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 #page { display: flex; flex-direction: column; height: 100dvh; max-width: 480px; margin: 0 auto; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
 #page:has(.terminal-view) { max-width: none; }
+/* What is typed and what it is about need the room above a keyboard. */
+#page.keyboard { padding-bottom: 0; }
+#page.keyboard .tabs { display: none; }
 /* A phone that keeps its clock in a strip on the right (iPhone Duo, closed): the text stays clear of
    the strip, and the controls at the bottom, below the clock, use the whole width. */
 @media (max-width: 560px) {
