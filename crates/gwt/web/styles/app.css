@@ -6540,7 +6540,8 @@ select.issue-new-title { max-width: 100%; }
 .issue-detail-run > .issue-detail-operation { flex-wrap: nowrap; border: 0; border-radius: 0; }
 .issue-detail-run > .issue-detail-operation + .issue-detail-operation { border-top: 1px solid var(--color-border); }
 .issue-detail-run-note { margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-detail-run-note > .text-button { display: inline; min-height: 0; padding: 0; font-size: inherit; text-decoration: underline; }
+:is(.issue-detail-run-note, .issue-detail-run .issue-detail-operation-value) > .text-button { display: inline; min-height: 0; padding: 0; font-size: inherit; text-decoration: underline; }
+.issue-detail-operation-value > .text-button { color: var(--color-link); }
 .issue-detail-operation-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 
 /* Project execution health never replaces the browser connection indicator. */
@@ -8339,6 +8340,18 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   color: var(--color-text);
 }
 
+.phone-again {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+}
+
+.phone-again p {
+  flex: 1 1 280px;
+  margin: 0;
+}
+
 /* SPEC release-notes-window FR-026..FR-034: the "gwt updates" screen. */
 .gwt-updates { width: 100%; height: 100%; min-width: 0; overflow: auto; background: var(--color-canvas); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-base); line-height: var(--leading-body); overflow-wrap: anywhere; }
 .gwt-updates :is(button, a, h1):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
@@ -8545,6 +8558,12 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen__row--branch { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) 96px 64px 144px; }
 .repo-screen__row--worktree { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.2fr); }
 .repo-screen__row--github { grid-template-columns: minmax(0, 1fr) 64px 144px; }
+.repo-screen__row--saved { grid-template-columns: minmax(0, 1fr) auto; }
+.repo-screen__saved-files { color: var(--color-text-muted); font-size: var(--type-xs); }
+.repo-screen__saved-files > summary { width: fit-content; cursor: pointer; }
+.repo-screen__saved-files li { overflow-wrap: anywhere; }
+.repo-screen__saved-action { display: flex; flex-direction: column; align-items: flex-end; }
+.repo-screen__saved-command { grid-column: 1 / -1; overflow-wrap: anywhere; user-select: all; }
 .repo-screen__row:has(.repo-screen__open):hover { background: var(--color-surface-elevated); }
 .repo-screen__row[data-viewing] { background: var(--color-accent-soft); }
 .repo-screen__cell-pick, .repo-screen__pick { position: relative; z-index: 1; display: flex; }
@@ -8617,6 +8636,9 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
   .repo-screen__row--github { grid-template-columns: minmax(0, 1fr) auto; padding-left: var(--space-3); }
   .repo-screen__row--github > .repo-screen__cell-name { grid-column: 1 / -1; }
   .repo-screen__row--github > .repo-screen__cell-action { grid-column: 2; }
+  .repo-screen__row--saved { grid-template-columns: minmax(0, 1fr); padding-left: var(--space-3); }
+  .repo-screen__row--saved > .repo-screen__cell-action { align-items: flex-start; justify-self: start; }
+  .repo-screen__saved-files > summary { min-height: 44px; align-content: center; }
   .repo-screen__row--worktree { grid-template-columns: 44px minmax(0, 1fr); }
   .repo-screen__row--worktree > :is(.repo-screen__cell-agents, .repo-screen__cell-state) { grid-column: 2; justify-self: start; text-align: left; }
   .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select, .repo-screen__link { min-height: 44px; }

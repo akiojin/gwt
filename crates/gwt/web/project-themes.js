@@ -46,6 +46,7 @@ function themeRows(themes) {
       url: theme.url,
       total,
       completed,
+      completedToday: Math.min(completed, Math.max(0, Number(theme.issues_completed_today) || 0)),
       percent: total ? Math.round((completed / total) * 100) : 0,
       status: statusOf(theme, total, completed),
       recordedFrom: theme.recorded_from?.session_id && theme.recorded_from?.message_id ? {
@@ -64,8 +65,14 @@ function themeRows(themes) {
   });
 }
 
+// The host reads no further than this.
+const MAX_FURTHER = 9;
+const canReadRest = ({ truncated, further }) => truncated && further < MAX_FURTHER;
+
 const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, themes: [], completedToday: 0, truncated: false,
+  // How often the person had the rest of a list read that was cut off.
+  further: 0,
   selected: null, dialog: null, deleting: false, deleteError: null,
   // What the Tasks list says of the open theme's tasks, by number.
   states: {},
@@ -96,35 +103,43 @@ export function createProjectThemes({
   let hierarchyProject = null;
   let parents = new Map();
   let interruptedProject = null;
+  // How far the person wants the themes read, until an answer came.
+  let wanted = 0;
+  const readingRest = () => pending !== null && pending.further > model.read().further;
 
   const failure = (kind, message) => ({ [kind === "delete_theme" ? "deleteError" : kind === "change_theme" ? "changeError" : "error"]: message });
 
-  function request(message, waiting) {
+  function request(message, waiting, further = model.read().further) {
     const requestId = nextRequestId++;
-    if (send({ ...message, request_id: requestId }) === "unavailable") {
+    if (send({ ...message, ...(further ? { further } : {}), request_id: requestId }) === "unavailable") {
       pending = null;
       model.update(state => ({
         ...state, loading: false, deleting: false, changing: false, ...failure(message.kind, NOT_CONNECTED),
       }));
       return;
     }
-    pending = { requestId, kind: message.kind, number: message.number ?? null, project: getProjectKey(), change: message.change ?? null, why: message.why };
+    pending = { requestId, further, kind: message.kind, number: message.number ?? null, project: getProjectKey(), change: message.change ?? null, why: message.why };
     model.update(state => ({ ...state, ...waiting }));
+    if (readingRest()) onHierarchyChange();
   }
   function reload() {
     // A change answers with the themes too, and its own answer must be seen.
     if (CHANGES.includes(pending?.kind) && pending.project === getProjectKey()) return;
-    request({ kind: "load_themes" }, { loading: true, error: null });
+    // Nor does it cut short a longer read that the person asked for.
+    request({ kind: "load_themes" }, { loading: true, error: null }, Math.max(model.read().further, wanted));
   }
   function applyReply(reply) {
     if (!reply || !pending || reply.request_id !== pending.requestId || pending.project !== getProjectKey()) return;
     const answered = pending;
     pending = null;
+    const asked = answered.further > model.read().further;
+    if (answered.kind === "load_themes") wanted = 0;
     if (reply.kind === "theme_error") {
       model.update(state => ({
         ...state, loading: false, deleting: false, changing: false, ...failure(answered.kind, reply.message),
         ...(answered.change === "stop" ? { stopRefused: answered.number } : {}),
       }));
+      if (asked) onHierarchyChange();
       return;
     }
     const changed = answered.kind === "change_theme";
@@ -143,6 +158,7 @@ export function createProjectThemes({
       themes,
       completedToday: Math.max(0, Number(reply.view?.completed_today) || 0),
       truncated: Boolean(reply.view?.truncated),
+      further: answered.further,
       dialog: deleted ? null : state.dialog,
       ...(changed ? { change: null, changing: false, changeError: null, stopRefused: state.stopRefused === answered.number ? null : state.stopRefused } : {}),
       selected: themes.some(theme => theme.number === state.selected) ? state.selected : null,
@@ -162,8 +178,16 @@ export function createProjectThemes({
   }
   const release = repliesModel.subscribe(state => state.reply, applyReply);
 
+  // The themes stay as they are until the longer list is there.
+  function readRest() {
+    if (pending || !canReadRest(model.read())) return;
+    wanted = model.read().further + 1;
+    reload();
+  }
+
   const actions = {
     reload,
+    readRest,
     openTheme: number => {
       model.update(state => ({ ...state, selected: number, change: null, changeError: null, states: {} }));
       refreshStates();
@@ -211,15 +235,16 @@ export function createProjectThemes({
     return hierarchyProject === getProjectKey() ? parents.get(number) : undefined;
   }
   function view() {
-    const { themes, truncated, completedToday } = model.read();
+    const { themes, truncated, completedToday, error } = model.read();
     return hierarchyProject !== null && hierarchyProject === getProjectKey()
-      ? { themes, truncated, completedToday } : { themes: [], truncated: false, completedToday: null };
+      ? { themes, truncated, completedToday, reading: readingRest(), error, readRest: canReadRest(model.read()) ? readRest : null } : { themes: [], truncated: false, completedToday: null };
   }
   function updateConnection(connected) {
     if (!connected && pending) {
-      const { kind, number, change, project } = pending;
+      const { kind, number, change, project } = pending, asked = readingRest();
       interruptedProject = project;
       pending = null;
+      if (asked) onHierarchyChange();
       // The answer went to the lost connection. Nothing is sent twice: the
       // themes are read again, and the person sees what became of it.
       if (CHANGES.includes(kind)) {

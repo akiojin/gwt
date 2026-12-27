@@ -27,7 +27,7 @@ const DELIVERY_ACK_WINDOW: Duration = Duration::from_secs(60);
 const START_PAUSE: Duration = Duration::from_secs(60);
 /// How long the owner's words wait for a PM in the middle of a turn before
 /// they are typed in anyway. Every supported tool then takes them up itself.
-const OWNER_WAIT: Duration = Duration::from_secs(120);
+pub(super) const OWNER_WAIT: Duration = Duration::from_secs(120);
 /// How often to ask whether the overall PM has to leave a contract with little
 /// left.
 const LIMIT_CHECK_PAUSE: Duration = Duration::from_secs(30);

@@ -76,6 +76,11 @@ pub struct MachineSettingsChange {
     pub overall_pm_notice_read: Option<bool>,
 }
 
+/// How many tasks at once every way to change the number accepts.
+pub(crate) fn valid_worker_count(count: usize) -> bool {
+    (1..=MAX_WORKERS).contains(&count)
+}
+
 impl MachineSettingsChange {
     /// Whether every number is one that can be saved.
     pub fn check_numbers(&self) -> Result<(), MachineSettingsError> {
@@ -87,7 +92,7 @@ impl MachineSettingsChange {
         }
         if self
             .worker_count
-            .is_some_and(|count| !(1..=MAX_WORKERS).contains(&count))
+            .is_some_and(|count| !valid_worker_count(count))
         {
             return Err(MachineSettingsError::InvalidWorkerCount);
         }

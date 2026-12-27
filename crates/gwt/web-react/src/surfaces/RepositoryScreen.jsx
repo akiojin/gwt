@@ -77,6 +77,19 @@ const COPY = {
     outcomes: { removed: "Cleaned up", proposed: "Can be cleaned up", kept: "Kept", failed: "Failed" },
     records: path => `Its records are in ${path}`,
   },
+  saved: {
+    title: "Saved before a cleanup",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
+    unread: "The saved changes could not be read. Choose Refresh to try again.",
+    at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
+    files: count => `${plural(count, "file")} changed`,
+    more: count => `and ${count} more`,
+    copy: "Copy command",
+    copied: "Command copied.",
+    notCopied: "The command could not be copied. Copy it from below.",
+    copyOf: (branch, time) => `Copy command to bring back ${branch}, saved ${time}`,
+    older: (shown, total) => `The latest ${shown} of ${total} are listed.`,
+  },
   files: {
     title: "Files",
     lead: "Read only. Files that Git ignores and files that usually hold secrets are not shown.",
@@ -317,6 +330,48 @@ function Worktrees({ view, side, actions, onView }) {
   );
 }
 
+// What gwt set aside before it removed a worktree. Reading and copying only.
+function SavedWork({ view, actions }) {
+  const { saved_work: saved } = view.view;
+  const copy = COPY.saved;
+  if (saved === undefined || saved?.total === 0) return null;
+  const copies = saved?.copies ?? [];
+  return (
+    <section className="repo-screen__section" aria-label={copy.title} data-repo-saved>
+      <h2>{copy.title}{saved ? <span className="repo-screen__count">{saved.total}</span> : null}</h2>
+      <p className="repo-screen__lead">{copy.lead}</p>
+      {saved ? null : <p className="repo-screen__error" role="alert">{copy.unread}</p>}
+      {copies.length ? (
+        <ul className="repo-screen__table">{copies.map(entry => {
+          const unnamed = entry.file_count - entry.files.length;
+          const answered = view.savedCopied?.commit === entry.commit ? view.savedCopied : null;
+          return (
+            <li key={`${entry.commit}:${entry.branch}`} className="repo-screen__row repo-screen__row--saved" data-repo-saved-copy={entry.commit}>
+              <span className="repo-screen__cell-name">
+                <span className="repo-screen__mono repo-screen__name">{entry.branch}</span>
+                <span className="repo-screen__faint">{copy.at(shortTime(entry.saved_at), entry.based_on)}</span>
+                <details className="repo-screen__saved-files">
+                  <summary>{copy.files(entry.file_count)}</summary>
+                  <ul className="repo-screen__mono">
+                    {entry.files.map(file => <li key={file}>{file}</li>)}
+                    {unnamed > 0 ? <li>{copy.more(unnamed)}</li> : null}
+                  </ul>
+                </details>
+              </span>
+              <span className="repo-screen__cell-action repo-screen__saved-action">
+                <button type="button" data-repo-restore title={entry.restore} aria-label={copy.copyOf(entry.branch, shortTime(entry.saved_at))} onClick={() => actions.copyRestore(entry)}>{copy.copy}</button>
+                <span className="repo-screen__faint" role="status">{answered ? (answered.copied ? copy.copied : copy.notCopied) : ""}</span>
+              </span>
+              {answered && !answered.copied ? <code className="repo-screen__mono repo-screen__saved-command">{entry.restore}</code> : null}
+            </li>
+          );
+        })}</ul>
+      ) : null}
+      {saved && saved.total > copies.length ? <p className="repo-screen__lead">{copy.older(copies.length, saved.total)}</p> : null}
+    </section>
+  );
+}
+
 // What the ticked rows lead to. Rows are ticked in two lists, so this stays at
 // the foot of the screen, in sight from each of them.
 function Picked({ view, actions }) {
@@ -536,6 +591,7 @@ export function RepositoryScreen({ store, side, actions }) {
           <Branches view={view} actions={actions} onView={onView} />
           <OnGithub view={view} actions={actions} />
           <Worktrees side={side} view={view} actions={actions} onView={onView} />
+          <SavedWork view={view} actions={actions} />
           <Files view={view} actions={actions} sectionRef={filesRef} viewerRef={viewerRef} />
           <Picked view={view} actions={actions} />
         </>

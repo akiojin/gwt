@@ -248,7 +248,8 @@ const HowItRuns = ({ rows, number, actions }) => (
         <span className="issue-detail-operation-title">{row.title}</span>
         {row.note && <span className="issue-detail-operation-status">{row.note}</span>}
       </div>
-      {row.value && <span className="issue-detail-operation-value">{row.value}</span>}
+      {row.value && <span className="issue-detail-operation-value">{row.opens === "accounts"
+        ? <button type="button" className="text-button" data-action="open-accounts" onClick={actions.openAccounts}>{row.value}</button> : row.value}</span>}
     </div>)}</div>
     <p className="issue-detail-run-note">To change this, <button type="button" className="text-button" data-action="ask-for-change" onClick={actions.askForChange}>tell the PM</button>.{" "}
       <button type="button" className="text-button" data-action="show-results" onClick={actions.showResults}>See the results so far</button></p>
