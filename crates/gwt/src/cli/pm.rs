@@ -2432,7 +2432,10 @@ mod tests {
             .unwrap();
         assert!(cache.load_entry(gwt_github::IssueNumber(2)).is_none());
         assert_eq!(super::issue_standing(&cache, 1), Some(IssueStanding::Open));
-        assert_eq!(super::issue_standing(&cache, 2), Some(IssueStanding::Closed));
+        assert_eq!(
+            super::issue_standing(&cache, 2),
+            Some(IssueStanding::Closed)
+        );
         assert_eq!(super::issue_standing(&cache, 3), None);
     }
 
