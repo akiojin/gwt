@@ -54,19 +54,38 @@ pub fn collect_stale_runtime_namespaces_in_turn(
     interval: Duration,
     process_alive: impl Fn(u32) -> Option<bool>,
 ) -> io::Result<Option<RuntimeGcReport>> {
-    let looked = sessions_dir.join(".runtime-gc.done");
-    let recent = fs::metadata(&looked)
-        .and_then(|metadata| metadata.modified())
-        // A time ahead of the clock says nothing about the past minute.
-        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < interval));
-    if recent {
+    let turn = Turn {
+        done: sessions_dir.join(".runtime-gc.done"),
+        now,
+        interval,
+    };
+    if turn.is_taken() {
         return Ok(None);
     }
-    let report = collect_stale_runtime_namespaces(sessions_dir, now, min_age, process_alive)?;
-    if sessions_dir.is_dir() {
-        fs::write(&looked, "looked\n")?;
+    collect(sessions_dir, now, min_age, Some(turn), process_alive)
+}
+
+/// The mark that the look of an interval was made.
+struct Turn {
+    done: PathBuf,
+    now: SystemTime,
+    interval: Duration,
+}
+
+impl Turn {
+    fn is_taken(&self) -> bool {
+        fs::metadata(&self.done)
+            .and_then(|metadata| metadata.modified())
+            // Another process can finish after `now` was read. A time further
+            // ahead is a clock that was set back, and says nothing.
+            .is_ok_and(|at| {
+                let apart = self
+                    .now
+                    .duration_since(at)
+                    .unwrap_or_else(|ahead| ahead.duration());
+                apart < self.interval
+            })
     }
-    Ok(Some(report))
 }
 
 /// Collect only flat, readable, old namespaces with a decisively absent Host.
@@ -80,14 +99,24 @@ pub fn collect_stale_runtime_namespaces(
     min_age: Duration,
     process_alive: impl Fn(u32) -> Option<bool>,
 ) -> io::Result<RuntimeGcReport> {
+    collect(sessions_dir, now, min_age, None, process_alive).map(Option::unwrap_or_default)
+}
+
+fn collect(
+    sessions_dir: &Path,
+    now: SystemTime,
+    min_age: Duration,
+    turn: Option<Turn>,
+    process_alive: impl Fn(u32) -> Option<bool>,
+) -> io::Result<Option<RuntimeGcReport>> {
     let mut report = RuntimeGcReport::default();
     let root = sessions_dir.join("runtime");
     match fs::symlink_metadata(&root) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(report),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(report)),
         Err(error) => return Err(error),
         Ok(metadata) if !plain_directory(&metadata) => {
             report.retain("unknown_path");
-            return Ok(report);
+            return Ok(Some(report));
         }
         Ok(_) => {}
     }
@@ -100,6 +129,10 @@ pub fn collect_stale_runtime_namespaces(
         .write(true)
         .open(sessions_dir.join(".runtime-gc.lock"))?;
     lease.try_lock_exclusive()?;
+    // Looked at again under the lock: the holder before may have just finished.
+    if turn.as_ref().is_some_and(Turn::is_taken) {
+        return Ok(None);
+    }
     for entry in fs::read_dir(&root)? {
         let entry = entry?;
         let path = entry.path();
@@ -176,7 +209,10 @@ pub fn collect_stale_runtime_namespaces(
             Err(reason) => report.retain(reason),
         }
     }
-    Ok(report)
+    if let Some(turn) = turn {
+        fs::write(&turn.done, "looked\n")?;
+    }
+    Ok(Some(report))
 }
 
 fn namespace_still_safe(

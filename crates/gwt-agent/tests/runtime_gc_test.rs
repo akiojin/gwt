@@ -49,6 +49,8 @@ fn runtime_gc_looks_once_for_all_processes_of_an_interval() {
     let done = fs::metadata(root.path().join(".runtime-gc.done")).unwrap();
     let done = done.modified().unwrap();
     assert_eq!(look(done + interval / 2), None);
+    // Another process finished after this one read its clock.
+    assert_eq!(look(done - Duration::from_secs(1)), None);
     assert_eq!(look(done - Duration::from_secs(3600)), Some(0));
     set_mtime(root.path().join(".runtime-gc.done"), done);
     assert_eq!(look(done + interval), Some(1));

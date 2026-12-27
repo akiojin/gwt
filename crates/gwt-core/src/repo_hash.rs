@@ -248,8 +248,9 @@ pub struct RepoIdentityMemo {
     environment: [Option<OsString>; 4],
 }
 
-/// Kind, time, size, and on Unix which file it is, wherever a link leads.
-type IdentityStamp = Option<(fs::FileType, SystemTime, u64, (u64, u64))>;
+/// Kind, time, size, and on Unix which file it is, wherever a link leads, and
+/// when anything about it last changed, which no program can set back.
+type IdentityStamp = Option<(fs::FileType, SystemTime, u64, (u64, u64, i64, i64))>;
 
 thread_local! {
     static IDENTITY_MEMO: RefCell<Option<Rc<RepoIdentityMemo>>> = const { RefCell::new(None) };
@@ -323,10 +324,10 @@ fn identity_stamp(path: &Path) -> io::Result<IdentityStamp> {
             #[cfg(unix)]
             let file = {
                 use std::os::unix::fs::MetadataExt;
-                (meta.dev(), meta.ino())
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
             };
             #[cfg(not(unix))]
-            let file = (0, 0);
+            let file = (0, 0, 0, 0);
             Ok(Some((meta.file_type(), meta.modified()?, meta.len(), file)))
         }
         Err(error)
@@ -1760,6 +1761,22 @@ mod tests {
             detect_repo_hash(&plain),
             Some(compute_repo_hash("git@github.com:example/third.git"))
         );
+
+        // An edit of the same length whose time was set back is one as well.
+        #[cfg(unix)]
+        {
+            let config = repo.join(".git/config");
+            let modified = fs::metadata(&config).unwrap().modified().unwrap();
+            origin("git@github.com:example/second-two.git");
+            fs::File::options()
+                .write(true)
+                .open(&config)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            let edited = compute_repo_hash("git@github.com:example/second-two.git");
+            assert_eq!(detect_repo_hash(&repo), Some(edited));
+        }
 
         // An enclosing scope reads nothing again either, and still knows the
         // inputs its answer depends on.

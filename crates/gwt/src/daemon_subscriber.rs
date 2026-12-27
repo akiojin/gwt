@@ -1245,6 +1245,29 @@ static NEXT_OWNER_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::
 /// open project is asked, so on a computer at rest the question itself was a
 /// good part of the load.
 const OWNER_HEALTH_INTERVAL: Duration = Duration::from_secs(6);
+/// The longest time without the question, however much an owner says: it also
+/// makes the owner try a failed setup of the shared registry again.
+const OWNER_HEALTH_MAX_INTERVAL: Duration = Duration::from_secs(30);
+
+/// When one owner is asked next. Its events come from the loop that answers, so
+/// each of them starts the wait anew, up to the longest one.
+struct OwnerHealthSchedule {
+    answered: tokio::time::Instant,
+    heard: tokio::time::Instant,
+}
+
+impl OwnerHealthSchedule {
+    fn answered(now: tokio::time::Instant) -> Self {
+        Self {
+            answered: now,
+            heard: now,
+        }
+    }
+
+    fn due(&self) -> tokio::time::Instant {
+        (self.heard + OWNER_HEALTH_INTERVAL).min(self.answered + OWNER_HEALTH_MAX_INTERVAL)
+    }
+}
 pub(crate) const OWNER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const GUI_QUIT_DELIVERY_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new("GUI_QUIT_DELIVERY", Duration::from_secs(1));
@@ -1418,33 +1441,36 @@ impl DaemonSubscriber {
                         wedged_owners().lock().unwrap_or_else(|e| e.into_inner()).remove(&project_key);
                         wedge.observe(None, false);
                         publish(connection_id, Some(identity.clone()), State::Healthy, None);
-                        let mut interval = tokio::time::interval(OWNER_HEALTH_INTERVAL);
-                        interval.tick().await;
-                        // The loop that answers also sends the events, so an
-                        // event since the last look is an answer.
-                        let mut heard = false;
+                        let mut schedule = OwnerHealthSchedule::answered(tokio::time::Instant::now());
+                        let alarm = tokio::time::sleep_until(schedule.due());
+                        tokio::pin!(alarm);
                         loop {
                             use futures_util::StreamExt;
                             tokio::select! {
                                 event = stream.as_mut().expect("connected owner socket").next() => match event {
                                     Some(Ok(event)) => {
-                                        heard |= matches!(
+                                        if matches!(
                                             event,
                                             crate::project_runtime::events::OwnerEvent::Output { .. }
                                                 | crate::project_runtime::events::OwnerEvent::Hook { .. }
-                                        );
+                                        ) {
+                                            schedule.heard = tokio::time::Instant::now();
+                                        }
                                         on_event(connection_id, identity.clone(), event);
                                     }
                                     Some(Err(error)) => return Err(error),
                                     None => return Err("Project event connection ended".into()),
                                 },
-                                _ = interval.tick() => {
-                                    if std::mem::take(&mut heard) {
+                                () = alarm.as_mut() => {
+                                    if tokio::time::Instant::now() < schedule.due() {
+                                        alarm.as_mut().reset(schedule.due());
                                         continue;
                                     }
                                     let current = inspect_project_owner(&client, &endpoint).await?;
                                     wedge.observe(None, false);
                                     if current != identity { return Err("Project execution owner identity changed".into()); }
+                                    schedule = OwnerHealthSchedule::answered(tokio::time::Instant::now());
+                                    alarm.as_mut().reset(schedule.due());
                                 }
                             }
                         }
@@ -1719,6 +1745,24 @@ mod wedge_tests {
                 .is_none(),
             "stale action cannot even begin diagnostics"
         );
+    }
+
+    /// An owner that hangs is asked as long after its last word as after an
+    /// answer, and one that never falls silent is asked all the same.
+    #[test]
+    fn an_owner_is_asked_after_its_last_word_and_at_least_every_thirty_seconds() {
+        let start = tokio::time::Instant::now();
+        let second = Duration::from_secs(1);
+        let mut schedule = OwnerHealthSchedule::answered(start);
+        assert_eq!(schedule.due(), start + second * 6);
+        schedule.heard = start + second;
+        assert_eq!(schedule.due(), start + second * 7);
+        for heard in 2..60 {
+            schedule.heard = start + second * heard;
+            assert!(schedule.due() <= start + second * 30);
+        }
+        let schedule = OwnerHealthSchedule::answered(start + second * 31);
+        assert_eq!(schedule.due(), start + second * 37);
     }
 
     #[test]

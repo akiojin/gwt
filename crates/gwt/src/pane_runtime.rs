@@ -275,16 +275,17 @@ pub fn spawn_output_thread(
         while handoff.wait_until_due(reported) {
             // Every part carries the screen after the last one: nobody reads
             // the busy pane again, and the parts can still join on their way.
-            let held = pane.lock().ok().map(|mut pane| {
+            let held = pane.lock().ok().and_then(|mut pane| {
                 let parts = pane.take_held_output();
                 let screen = pane.screen();
-                (parts, screen.contents(), screen.contents_formatted())
+                // The report before can have taken what this one was for.
+                (!parts.is_empty()).then(|| (parts, screen.contents(), screen.contents_formatted()))
             });
-            reported = Some(Instant::now());
             handoff.taken();
             let Some((parts, screen, screen_ansi)) = held else {
                 continue;
             };
+            reported = Some(Instant::now());
             let screen_seq = parts.last().map_or(0, |(seq, _)| *seq);
             for (seq, data) in parts {
                 sink(PaneRuntimeEvent::Output {
@@ -427,8 +428,7 @@ fn parse_output(
             }
         }
         let answers_input = pty
-            .ordinary_input_observation()
-            .and_then(|(_, _, since)| since)
+            .since_human_key()
             .is_some_and(|since| since < OUTPUT_ANSWERS_INPUT);
         handoff.note(answers_input, held >= OUTPUT_BATCH_MAX_BYTES);
     }
@@ -584,12 +584,14 @@ mod tests {
     #[test]
     fn output_is_due_at_once_or_after_the_interval() {
         let handoff = OutputHandoff::default();
+        // test-hygiene: allow-wall-clock-deadline A moment in the past, which nothing waits for.
         let long_ago = || Instant::now().checked_sub(OUTPUT_REPORT_INTERVAL);
         handoff.note(false, false);
         assert!(handoff.wait_until_due(None));
         handoff.note(false, false);
         assert!(handoff.wait_until_due(long_ago()));
         // Neither of these waits: a report that is due an hour from now would.
+        // test-hygiene: allow-wall-clock-deadline A wait until then would hang the test instead of passing late.
         let in_an_hour = Instant::now() + Duration::from_secs(3600);
         handoff.note(true, false);
         assert!(handoff.wait_until_due(Some(in_an_hour)));

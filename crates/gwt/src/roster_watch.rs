@@ -80,9 +80,13 @@ impl RosterWatch {
                     let _ = told.send(());
                 }
             })?;
-        for folder in [sessions, registry_folder] {
-            watcher.watch(folder, notify::RecursiveMode::NonRecursive)?;
+        // One folder that cannot be watched does not silence the other.
+        let [first, second] = [sessions, registry_folder]
+            .map(|folder| watcher.watch(folder, notify::RecursiveMode::NonRecursive));
+        if let (Err(error), Ok(())) | (Ok(()), Err(error)) = (&first, &second) {
+            tracing::warn!(%error, "one of the two roster folders is not watched");
         }
+        first.or(second)?;
         let thread = thread::Builder::new()
             .name("gwt-roster-watch".into())
             .spawn(move || tell_settled(&news, changed))?;
@@ -125,6 +129,7 @@ mod tests {
     #[test]
     fn only_session_files_and_the_registry_matter() {
         let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let sessions = temp.path().join("sessions");
         let registry = temp.path().join("machine-state/roster.json");
         std::fs::create_dir_all(&sessions).unwrap();
@@ -147,6 +152,7 @@ mod tests {
     #[test]
     fn a_change_of_either_record_is_told_until_the_watch_ends() {
         let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let sessions = temp.path().join("sessions");
         let registry = temp.path().join("machine-state/roster.json");
         let (tell, told) = mpsc::channel();

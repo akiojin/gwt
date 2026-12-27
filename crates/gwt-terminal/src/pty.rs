@@ -457,6 +457,8 @@ struct PtyInputState {
     protected: bool,
     ordinary_input_revision: u64,
     last_human_input_at: Option<Instant>,
+    /// Any key of a person, also one that leaves the prompt as it is.
+    last_human_key_at: Option<Instant>,
     protected_transaction_revision: u64,
     queued: VecDeque<Arc<[u8]>>,
     /// Ordinary (unprotected) keystrokes that have not been submitted or
@@ -1664,6 +1666,13 @@ impl PtyHandle {
         ))
     }
 
+    /// How long ago a person pressed a key here. What the terminal sends by
+    /// itself is no key.
+    pub fn since_human_key(&self) -> Option<Duration> {
+        let at = self.input_state.lock().ok()?.last_human_key_at?;
+        Some(gwt_core::operation_deadline::now().saturating_duration_since(at))
+    }
+
     /// Atomically observe an empty composer after a full human quiet interval.
     pub fn quiet_ordinary_input_revision(&self, quiet_for: Duration) -> Option<u64> {
         let state = self.input_state.lock().ok()?;
@@ -2360,6 +2369,9 @@ impl PtyInputState {
     ) -> bool {
         if !data.is_empty() && !is_terminal_report(data) {
             self.ordinary_input_revision = self.ordinary_input_revision.saturating_add(1);
+            if human {
+                self.last_human_key_at = Some(gwt_core::operation_deadline::now());
+            }
         }
         if human
             && (chunk_has_prompt_content(data)
@@ -2736,6 +2748,7 @@ impl PtyInputReservation {
                     if !data.is_empty() && !is_terminal_report(data) {
                         state.ordinary_input_revision =
                             state.ordinary_input_revision.saturating_add(1);
+                        state.last_human_key_at = Some(gwt_core::operation_deadline::now());
                     }
                     if chunk_has_prompt_content(data)
                         || data.iter().any(|b| matches!(b, b'\r' | b'\n' | 3 | 21))
@@ -4137,7 +4150,17 @@ mod tests {
         assert!(handle.ordinary_input_revision().unwrap() > before);
         let human_time = handle.input_state.lock().unwrap().last_human_input_at;
         assert!(human_time.is_some());
+        // An arrow types nothing, but the person waits for what it moves.
+        handle.input_state.lock().unwrap().last_human_key_at = None;
+        handle.write_input(b"\x1b[A").unwrap();
+        assert!(handle.since_human_key().is_some());
+        let moved = handle.input_state.lock().unwrap().last_human_key_at;
+        assert_eq!(
+            handle.input_state.lock().unwrap().last_human_input_at,
+            human_time
+        );
         handle.write_machine_input(b"automated prompt\r").unwrap();
+        assert_eq!(handle.input_state.lock().unwrap().last_human_key_at, moved);
         handle.write_input(b"\x1b[1;1R").unwrap();
         let revision = handle.ordinary_input_revision();
         let reservation = Arc::clone(&handle).reserve_input_transaction().unwrap();
