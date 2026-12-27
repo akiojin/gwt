@@ -144,6 +144,7 @@ fn normalized_event(value: &str) -> &'static str {
         "PostToolUse" => "PostToolUse",
         "Stop" => "Stop",
         "StopFailure" => "StopFailure",
+        "Interrupt" => "Interrupt",
         _ => "invalid",
     }
 }

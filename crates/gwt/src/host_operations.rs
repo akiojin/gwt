@@ -188,7 +188,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["id"],
         replies: &[],
         snapshot: Some("pane.restart.candidates"),
-        effect: "Starts this stopped agent again in its own window, with its saved conversation. It uses the plan's limits.",
+        effect: "Starts this stopped agent again in its own window, with its saved conversation. It uses its account's limits, or is billed where that account is billed for each use.",
     },
     read(
         "pane.restart.candidates",

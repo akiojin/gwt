@@ -466,6 +466,10 @@ pub enum OwnerEvent {
         /// tell a hook-observed Running from the launch placeholder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hook_status: Option<crate::WindowProcessStatus>,
+        /// Why the turn of the agent ended before its end, when nothing goes on
+        /// by itself: what its PM hears.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<String>,
     },
     WindowRemoved {
         id: String,

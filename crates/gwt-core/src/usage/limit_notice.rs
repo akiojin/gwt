@@ -39,6 +39,9 @@ pub struct ProviderLimitScreenMatch {
     pub notice: ProviderLimitNotice,
     pub region: &'static str,
     pub pattern: &'static str,
+    /// Which limit the tool names, such as `weekly` or `fable weekly`, in lower
+    /// case. `None`: it names none, or says only that it is a usage limit.
+    pub limit: Option<String>,
 }
 
 /// Classify the tail of `screen` as a provider usage-limit notice.
@@ -79,10 +82,17 @@ fn detect_provider_limit_screen_match_with_clock(
                 },
                 region: "input_footer",
                 pattern: "claude_limit_footer",
+                limit: None,
             });
         }
     }
+    let mut standing = None;
     for response in native_screen_responses(&lines) {
+        // An answer or a tool call below a refusal: the agent went on.
+        if is_agent_output(response[0]) {
+            standing = None;
+            continue;
+        }
         let trimmed = response[0].trim();
         let text = normalize_tail(&response.join("\n"));
         let haystack = text.to_ascii_lowercase();
@@ -114,7 +124,8 @@ fn detect_provider_limit_screen_match_with_clock(
             let Some((provider, pattern)) = native else {
                 continue;
             };
-            if !states_a_limit_was_reached(&haystack)
+            if !(states_a_limit_was_reached(&haystack)
+                || pattern == "claude_usage_credits" && named_limit(&haystack).is_some())
                 || !states_a_consequence(&haystack)
                 || is_model_fallback(&haystack)
             {
@@ -129,16 +140,36 @@ fn detect_provider_limit_screen_match_with_clock(
         if resets_at.is_some_and(|reset| reset.timestamp() <= now.unix_timestamp()) {
             continue;
         }
-        return Some(ProviderLimitScreenMatch {
+        standing.get_or_insert(ProviderLimitScreenMatch {
             notice: ProviderLimitNotice {
                 provider: Some(provider),
                 resets_at,
             },
             region,
             pattern,
+            limit: named_limit(&haystack),
         });
     }
-    None
+    standing
+}
+
+/// The words between "hit your" and "limit" of a refusal.
+fn named_limit(haystack: &str) -> Option<String> {
+    let (_, rest) = haystack.split_once("hit your ")?;
+    let (name, _) = rest.split_once(" limit")?;
+    (name != "usage" && name.split(' ').count() <= 4).then(|| name.to_string())
+}
+
+/// Whether the end of `screen` shows that the tool works on a turn. Codex and
+/// Claude Code both say how to interrupt it for as long as they do.
+pub fn shows_work(screen: &str) -> bool {
+    let lines: Vec<&str> = screen
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..]
+        .iter()
+        .any(|line| line.contains("esc to interrupt"))
 }
 
 /// Newer Claude Code (seen on 2.1.358) says it under its own input box, where
@@ -921,6 +952,57 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
         ] {
             assert_eq!(detect_provider_auth_notice(words), None, "{words}");
         }
+    }
+
+    /// Codex goes on with a turn it began before the limit, and an agent goes on
+    /// after its account was changed. The old refusal stays on the screen.
+    #[test]
+    fn a_limit_notice_is_over_once_the_agent_goes_on_below_it() {
+        let notice = "■ You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.";
+        let now = datetime!(2026-12-27 09:00:00 +09:00);
+        for (below, stands) in [
+            ("", true),
+            ("\n\n› go on", true),
+            ("\n\n› go on\n\n• Working (3s • esc to interrupt)", false),
+            (
+                "\n\n› go on\n\n• Done.\n\n› Ask Codex to do anything",
+                false,
+            ),
+            (&format!("\n› go on\n• Reading.\n{notice}"), true),
+        ] {
+            let screen = format!("{notice}{below}");
+            assert_eq!(notice_at(&screen, now).is_some(), stands, "{screen}");
+        }
+        assert!(shows_work("• Working (3s • esc to interrupt)\n\n› \n"));
+        assert!(!shows_work(&format!(
+            "esc to interrupt\n{}",
+            "line\n".repeat(TAIL_LINES)
+        )));
+    }
+
+    #[test]
+    fn a_refusal_names_its_limit() {
+        let now = datetime!(2026-12-27 09:00:00 +09:00);
+        let limit = |screen: &str| {
+            detect_provider_limit_screen_match_with_clock(screen, || now).map(|it| it.limit)
+        };
+        let credits = "/usage-credits to finish what you are working on.";
+        for (name, is) in [
+            ("weekly", Some("weekly")),
+            ("session", Some("session")),
+            ("Fable weekly", Some("fable weekly")),
+            ("holiday", Some("holiday")),
+            ("usage", None),
+        ] {
+            assert_eq!(
+                limit(&format!("You've hit your {name} limit\n{credits}")),
+                Some(is.map(str::to_owned)),
+                "{name}"
+            );
+        }
+        let codex = "■ You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.";
+        assert_eq!(limit(codex), Some(None));
+        assert_eq!(limit(&format!("You've hit your stride\n{credits}")), None);
     }
 
     #[test]

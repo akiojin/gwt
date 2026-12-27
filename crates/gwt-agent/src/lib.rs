@@ -47,9 +47,9 @@ pub use backend_store::{
     save_backends_for_agent, update_backend,
 };
 pub use claude_capabilities::{
-    claude_capability_snapshot, claude_ultracode_supported, claude_workflows_enabled,
-    detect_claude_version_raw, parse_claude_semver, supports_ultracode, workflows_enabled_from,
-    ClaudeCapabilitySnapshot,
+    claude_capability_snapshot, claude_reports_failed_turns, claude_ultracode_supported,
+    claude_workflows_enabled, detect_claude_version_raw, parse_claude_semver, supports_ultracode,
+    workflows_enabled_from, ClaudeCapabilitySnapshot,
 };
 pub use codex_shared_state::{
     codex_shared_state_lock_detail, is_codex_shared_state_lock_failure, pace_shared_codex_spawn,
