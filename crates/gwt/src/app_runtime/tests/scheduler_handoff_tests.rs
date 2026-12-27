@@ -5792,13 +5792,13 @@ fn app_runtime_scheduler_configure_recovers_malformed_prefs_without_launching() 
     assert!(profile.skip_permissions);
 }
 
-fn queue_scheduler_profile_worker(runtime: &mut AppRuntime) -> BlockingTestTaskQueue {
+pub(super) fn queue_scheduler_profile_worker(runtime: &mut AppRuntime) -> BlockingTestTaskQueue {
     let (spawner, queued) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     queued
 }
 
-fn finish_queued_scheduler_profile_save(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
+pub(super) fn finish_queued_scheduler_profile_save(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
     let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
         panic!("profile save test needs a queued worker");
     };
@@ -5846,7 +5846,7 @@ fn replay_next_scheduler_profile_frontend(runtime: &mut AppRuntime) -> Option<Ve
     Some(runtime.handle_frontend_event_in_scope(client_id, event, &scope))
 }
 
-fn scheduler_profile_reasoning_edit(request_id: u64, reasoning: &str) -> FrontendEvent {
+pub(super) fn scheduler_profile_reasoning_edit(request_id: u64, reasoning: &str) -> FrontendEvent {
     serde_json::from_value(serde_json::json!({
         "kind": "issue_monitor_profiles_set",
         "profiles": [{"agent_id": "codex", "reasoning": reasoning}],
