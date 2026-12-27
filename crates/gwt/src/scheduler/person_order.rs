@@ -2,8 +2,8 @@
 //! it (pm-agent FR-016). What nobody moved is the Project Manager's to order.
 //!
 //! A change that would put another task before or behind such a task is not
-//! made. gwt asks the person instead, and the same change goes through once
-//! they agreed to it.
+//! made, nor one that takes it out of the queue. gwt asks the person instead,
+//! and the same change goes through once they agreed to it.
 use super::*;
 use gwt_core::decision_queue::{self as queue, StartAnswer, StartQuestion};
 use gwt_core::pm_authorization::OperationScope;
@@ -11,14 +11,15 @@ use gwt_core::pm_authorization::OperationScope;
 const SCOPE: &str = "issue.monitor.person_order";
 const OPTIONS: [&str; 2] = ["Change it", "Keep my order"];
 
-/// Two queued tasks that would trade places, the first one put where it is by
-/// a person.
+/// What would become of a queued task that a person put where it is: it trades
+/// places with another one, or leaves the queue.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct PersonOrderChange {
     pub placed: u64,
     /// When the person put it there.
     pub placed_at: String,
-    pub other: u64,
+    /// The other task. `None` where the placed one leaves the queue.
+    pub other: Option<u64>,
     /// Whether the other task would start before it from now on.
     pub other_first: bool,
 }
@@ -71,7 +72,16 @@ impl PersonOrder {
         let place = |order: &[u64], number: u64| order.iter().position(|item| *item == number);
         let mut changes = Vec::new();
         for (&placed, placed_at) in &self.placed {
-            let (Some(was), Some(is)) = (place(&self.before, placed), place(&after, placed)) else {
+            let Some(was) = place(&self.before, placed) else {
+                continue;
+            };
+            let Some(is) = place(&after, placed) else {
+                changes.push(PersonOrderChange {
+                    placed,
+                    placed_at: placed_at.clone(),
+                    other: None,
+                    other_first: false,
+                });
                 continue;
             };
             for (at, &other) in after.iter().enumerate() {
@@ -81,7 +91,7 @@ impl PersonOrder {
                     changes.push(PersonOrderChange {
                         placed,
                         placed_at: placed_at.clone(),
-                        other,
+                        other: Some(other),
                         other_first: is_first,
                     });
                 }
@@ -172,16 +182,18 @@ pub fn ask_about_order(
     }
     let mut lines = vec!["The Project Manager wants to change this:".to_string()];
     for change in changes {
-        lines.push(format!(
-            "- #{} would start {} #{}, which you put there",
-            change.other,
-            if change.other_first {
-                "before"
-            } else {
-                "after"
-            },
-            change.placed,
-        ));
+        let placed = change.placed;
+        lines.push(match change.other {
+            None => format!("- #{placed}, which you put in its place, would leave the queue"),
+            Some(other) => format!(
+                "- #{other} would start {} #{placed}, which you put there",
+                if change.other_first {
+                    "before"
+                } else {
+                    "after"
+                },
+            ),
+        });
     }
     if let Some(why) = why.map(str::trim).filter(|why| !why.is_empty()) {
         lines.push(format!("\nWhy: {why}"));
@@ -310,7 +322,7 @@ mod tests {
         let change = |placed, other, other_first| PersonOrderChange {
             placed,
             placed_at: NOW.into(),
-            other,
+            other: Some(other),
             other_first,
         };
         for (number, position, met) in [
@@ -356,6 +368,53 @@ mod tests {
             Ok(())
         });
         assert!(changes.unwrap().is_empty());
+    }
+
+    /// Taking such a task out asks too. Once it left the queue, its mark is
+    /// gone: joining again is a new place that nobody chose.
+    #[test]
+    fn a_placed_task_leaves_the_queue_only_after_a_yes() {
+        let mut monitor = queued(&[1, 2, 3]);
+        monitor.person_moves_in_queue(3, 0, NOW);
+        let leave = |number: u64| {
+            move |prefs: &mut SchedulerPrefs| {
+                let mut monitor =
+                    SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone());
+                monitor.terminal_queue_remove(&[number], NOW);
+                *prefs = monitor.prefs();
+                Ok(())
+            }
+        };
+        let nobody = AgreedOrders::default();
+        let mut prefs = monitor.prefs();
+        assert!(nobody.keep(&mut prefs, leave(2)).unwrap().is_empty());
+        let changes = nobody.keep(&mut prefs, leave(3)).unwrap();
+        assert_eq!(
+            changes,
+            [PersonOrderChange {
+                placed: 3,
+                placed_at: NOW.into(),
+                other: None,
+                other_first: false,
+            }]
+        );
+        assert_eq!(queue_of_this_computer(&prefs), [3, 1]);
+
+        let agreed = AgreedOrders(vec![scope(&changes)]);
+        assert!(agreed.keep(&mut prefs, leave(3)).unwrap().is_empty());
+        assert!(prefs.person_placed.is_empty());
+        let mut monitor = SchedulerState::with_prefs(SchedulerConfig::default(), prefs);
+        monitor.terminal_queue_push(&[3], "pm", LATER);
+        assert_eq!(queue_of_this_computer(&monitor.prefs()), [1, 3]);
+        assert!(monitor.prefs().person_placed.is_empty());
+
+        // It left without anyone taking it out, and is queued again.
+        monitor.person_moves_in_queue(3, 0, LATER);
+        for queue in monitor.terminal_queues.values_mut() {
+            queue.entries.retain(|entry| entry.number != 3);
+        }
+        monitor.terminal_queue_push(&[3], "pm", LATER);
+        assert!(monitor.prefs().person_placed.is_empty());
     }
 
     /// A new order of the whole list marks the tasks that came forward.

@@ -113,14 +113,17 @@ impl SchedulerState {
 
     /// Stop one exact launch and put its task at the front of the queue. Its
     /// attempts and its conversation stay, so it goes on where it stopped.
+    /// Only a person's own choice of the front holds against the Project
+    /// Manager (pm-agent FR-016).
     pub(crate) fn stop_to_queue_front(
         &mut self,
         target: &SchedulerStopTarget,
+        by: Option<TaskStopActor>,
         now: &str,
     ) -> SchedulerStopOutcome {
         let outcome = self.stop_for_save_and_return(target, now);
         if matches!(outcome, SchedulerStopOutcome::Stopped { .. }) {
-            self.queue_front(target.issue_number, now);
+            self.queue_front(target.issue_number, by, now);
         }
         outcome
     }
@@ -134,7 +137,7 @@ impl SchedulerState {
         now: &str,
     ) -> SchedulerStopOutcome {
         if stop.next == TaskStopNext::QueueFront {
-            let outcome = self.stop_to_queue_front(target, now);
+            let outcome = self.stop_to_queue_front(target, stop.by, now);
             if stop.renews && matches!(outcome, SchedulerStopOutcome::Stopped { .. }) {
                 self.require_fresh_launch_session(target.issue_number);
             }
@@ -161,9 +164,13 @@ impl SchedulerState {
         outcome
     }
 
-    pub(crate) fn queue_front(&mut self, issue_number: u64, now: &str) {
+    pub(crate) fn queue_front(&mut self, issue_number: u64, by: Option<TaskStopActor>, now: &str) {
         self.terminal_queue_push(&[issue_number], "operator", now);
-        self.person_moves_in_queue(issue_number, 0, now);
+        if by == Some(TaskStopActor::Person) {
+            self.person_moves_in_queue(issue_number, 0, now);
+        } else {
+            self.terminal_queue_move(issue_number, 0, now);
+        }
     }
 
     /// Every stop that waits for a save, and every task that stays stopped.
@@ -317,7 +324,9 @@ pub fn settle_task_stopped_by_hand(
             ));
         }
         match next {
-            TaskStopNext::QueueFront => monitor.queue_front(issue_number, &now),
+            TaskStopNext::QueueFront => {
+                monitor.queue_front(issue_number, Some(TaskStopActor::Person), &now);
+            }
             TaskStopNext::Hold => {
                 monitor.terminal_queue_remove(&[issue_number], &now);
                 monitor.record_task_stop(
@@ -464,7 +473,7 @@ mod tests {
         let target = target(&monitor, 42);
         let attempts = monitor.attempt_count(42);
         assert!(matches!(
-            monitor.stop_to_queue_front(&target, NOW),
+            monitor.stop_to_queue_front(&target, Some(TaskStopActor::Person), NOW),
             SchedulerStopOutcome::Stopped { .. }
         ));
         let queue: Vec<_> = monitor
