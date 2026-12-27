@@ -2,8 +2,8 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 3
-revision: 2
+version: 4
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -3321,6 +3321,13 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - FR-7496-2: Preserve installation/version detection and update behavior. Do not edit user startup files, infer external-shell PATH from gwt's hydrated PATH, or run interactive startup files to probe availability. Quote the detected absolute installation directory safely, independently of the terminal HOME. Keep raw installer/version redaction unchanged, protect trusted path guidance with process-console patterns and secret-env classification, and omit runnable placeholders when the directory contains protected data.（一部置き換え、2026-12-26 に明記：ツールを入れた時は、足す行を入れる前に見せてから、利用者の起動ファイルへ PATH を 1 行足す。後継は specs/core/tools-and-accounts.md。画面の PATH から外のシェルの PATH を推し量らないことは変わらない。削除せず明記して残す）
 
+### 2026-12-27 起動の前に端末が問いを出した時（#1921）
+
+- **FR-248**: gwt が Codex を始める時は、新規、再開、保存済みの引数のどれでも、更新の案内を出さない設定（`check_for_update_on_startup=false`）を起動の引数で渡す。利用者の設定ファイルは書き換えない。この設定を知らない古い Codex は、その引数を無視して始まる。ツールの更新は「Tools and accounts」で行う。
+- **FR-249**: 担当と PM が、始まった事を hook で知らせる前に、端末で選ぶ問い（更新、フォルダーの信頼、hook の確認など）を出したまま 20 秒たったら、状態を Starting から Waiting に変え、「〈ツール〉 asks something in its terminal before it can start. Answer it there; gwt does not answer it.」と出す。Codex のフォルダーの信頼の問いは、待たずにそう出す。gwt は答えない。問いが端末から消えたら Starting に戻し、hook が届いたらその状態にする。始まった後の問いは、これまでの決まりのままにする。
+- **FR-250**: Codex のフォルダーの信頼の問いは、Codex 0.156 からの文面（「Folder access」、フォルダー、「Trust this folder?」、「1. Trust and continue」「2. Quit」）でも見分ける。課題のタスクでの扱いは FR-232 と FR-233 のままで、文面だけが増える。
+- **FR-251**: Codex は最初の hook を最初の番と一緒に出す。そのため、することを渡さずに開いた会話（止めてあるプロジェクトの PM の再開など）は、始まった後も hook が届かない。Codex が入力欄で 20 秒休んでいて、作業も問いも出ていない時は、Starting ではなく Idle とする。hook が届いたら、その状態にする。始まった事の確かめを待っている起動（課題のタスク、作業の続き）には使わない。
+
 ## 受け入れ基準
 
 原典の節ごとに、SC・AC・AS の ID を持つ項目を原文どおり置く。ID は原典のものを保持し、AC への振り直しはしていない（転記注記参照）。
@@ -3688,6 +3695,11 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-103**: A fresh isolated HOME/CODEX_HOME smoke proves register → managed delete returns project-entry count to baseline while hook trust independence remains intact; affected/full Cargo, fmt, clippy, coverage 90%以上、tool-recorded verification、commit/push、user/PR gate evidenceを揃える。
 
+- **AC-1921-248**: Codex の新規、再開、保存済みの引数の起動すべてで、引数に `--config=check_for_update_on_startup=false` が1つだけある（FR-248）。
+- **AC-1921-249**: 始まる前の担当の端末に更新の案内が 20 秒立っていたら、状態は Waiting になり、答える場所を出す。それより前に消えた問いは出さない。答えた後は Starting に戻り、始まった後の同じ画面では変わらない（FR-249）。
+- **AC-1921-250**: 新しい文面の信頼の問いは、選択の位置や折り返しが変わっても同じ問いと見分ける。途中までの画面、文章の中の言葉、答えた後の画面、ほかのツールの画面は見分けない（FR-250）。
+- **AC-1921-251**: 入力欄で 20 秒休んだ Codex は Idle になる。途中で作業や問いが出た時は、数え直す。hook が届いた後と、ほかのツールと、確かめを待つ起動では変わらない（FR-251）。
+
 ## 非機能要件
 
 原典の節ごとに、NFR の ID を持つ項目を原文どおり置く。
@@ -3828,3 +3840,4 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - v2 r1（2026-12-26、#8149）：意味変更。FR-7496-2 に、起動ファイルへの PATH の追記の置き換えを明記した。文面は変えていない。
 - v3 r1（2026-12-27、#8149）：意味変更。FR-086 に、作業の途中で正常終了した担当は窓を残すことを明記した。
 - v3 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 30 件に、廃止または置き換えの印を付けた（SC-015、SC-017、SC-018、SC-019、SC-022、SC-024、SC-027、SC-028、SC-100、SC-034、SC-035、SC-036、SC-038、SC-039、SC-040、SC-041、SC-042、SC-043、SC-044、SC-045、SC-046、SC-047、SC-051、SC-055、SC-056、SC-057、SC-SPF-02、SC-074、SC-085、SC-087）。
+- v4 r1（2026-12-27、#1921）：意味変更。始まる前に端末で止まる問いの決まりを足した（FR-248〜FR-251、AC-1921-248〜251）。フォルダーの信頼を自動で登録する範囲（FR-231）は変えていない。

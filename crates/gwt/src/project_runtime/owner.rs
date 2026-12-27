@@ -11665,6 +11665,8 @@ impl OwnerState {
         runtime.policy.pending_account_post = None;
         runtime.policy.approval = None;
         runtime.policy.approval_settle_at = None;
+        runtime.policy.start_question_due = None;
+        runtime.policy.start_rest_due = None;
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
@@ -12076,7 +12078,13 @@ impl OwnerState {
                     .policy
                     .sign_in_notice
                     .and_then(|notice| notice.due());
-                [runtime.policy.approval_settle_at, quota, asked]
+                [
+                    runtime.policy.approval_settle_at,
+                    runtime.policy.start_question_due,
+                    runtime.policy.start_rest_due,
+                    quota,
+                    asked,
+                ]
             })
             .flatten()
             .chain(
@@ -12097,10 +12105,14 @@ impl OwnerState {
             .runtimes
             .iter()
             .filter(|(_, runtime)| {
-                runtime
-                    .policy
-                    .approval_settle_at
-                    .is_some_and(|due| now >= due)
+                [
+                    runtime.policy.approval_settle_at,
+                    runtime.policy.start_question_due,
+                    runtime.policy.start_rest_due,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|due| now >= due)
                     || runtime
                         .policy
                         .sign_in_notice
@@ -12212,6 +12224,21 @@ impl OwnerState {
                 monotonic_now,
             },
         );
+        // A launch that has to prove its start keeps waiting for the proof.
+        let owes_proof = runtime.agent.as_ref().is_none_or(|agent| {
+            agent.readiness_deadline.is_some() || agent.monitor_startup_at.is_some()
+        });
+        if !owes_proof
+            && super::runtime_events::started_without_a_turn(
+                &mut runtime.policy,
+                agent_id.as_deref(),
+                runtime.hook_status,
+                screen.as_deref(),
+                monotonic_now,
+            )
+        {
+            runtime.hook_status = Some(crate::WindowProcessStatus::Idle);
+        }
         if approval_settle_due {
             // Partial prompt evidence keeps Waiting until new output or input.
             // Consuming this deadline must not schedule another idle tick.
@@ -12252,12 +12279,15 @@ impl OwnerState {
             self.record_owner_permission_prompt(id, fingerprint);
         }
         if let Some(failure) = outcome.failure {
-            let message = detail.clone().unwrap_or_else(|| match &failure {
+            // The queue knows this one by its own words, whatever the page shows.
+            let message = match &failure {
                 crate::SchedulerFailure::CodexDirectoryTrustPrompt => {
                     gwt_core::pane_health::CODEX_DIRECTORY_TRUST_PROMPT_REASON.into()
                 }
-                _ => "Agent requires provider recovery".into(),
-            });
+                _ => detail
+                    .clone()
+                    .unwrap_or_else(|| "Agent requires provider recovery".into()),
+            };
             if !self.request_quota_account_switch(id, &failure, now) {
                 self.runtime_monitor_failure(id, &message, Some(failure), false);
             }
