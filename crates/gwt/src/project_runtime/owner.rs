@@ -11785,7 +11785,7 @@ impl OwnerState {
             && self
                 .policy_capacity_target(window_id)
                 .and_then(|(_, binding)| self.policy_capacity_resumes.get(&binding.session_id))
-                .is_some_and(|resume| !resume.attempted);
+                .is_some_and(|resume| !resume.attempted || resume.until.is_some());
         (!tried_again).then_some(reason)
     }
 
@@ -11797,7 +11797,38 @@ impl OwnerState {
         {
             resume.permit.store(false, Ordering::Release);
             resume.due = None;
+            resume.until = None;
         }
+    }
+
+    fn policy_capacity_goes_on(&self, window_id: &str, now: std::time::Instant) -> bool {
+        self.policy_capacity_resumes.values().any(|resume| {
+            resume.window_id == window_id && resume.until.is_some_and(|until| now < until)
+        })
+    }
+
+    /// The window says whether gwt goes on with its agent, until the agent works
+    /// again or did not answer.
+    fn tell_policy_capacity_resume(&mut self, window_id: &str, now: std::time::Instant) {
+        let goes_on = self.policy_capacity_goes_on(window_id, now);
+        let Some(runtime) = self
+            .runtimes
+            .get_mut(window_id)
+            .filter(|runtime| runtime.policy.goes_on != goes_on)
+        else {
+            return;
+        };
+        let agent = runtime.agent.as_ref();
+        let agent_id = agent.map(|agent| agent.active.agent_id.as_str());
+        let before = super::runtime_events::api_error_detail(&runtime.policy, agent_id);
+        runtime.policy.goes_on = goes_on;
+        let detail = super::runtime_events::api_error_detail(&runtime.policy, agent_id);
+        // Other words stand there for another reason.
+        if detail.is_none() || runtime.detail != before {
+            return;
+        }
+        let (incarnation, status) = (runtime.incarnation, Self::runtime_status(runtime));
+        self.publish_status(window_id.into(), incarnation, status, detail, false);
     }
 
     fn observe_policy_capacity_hook(&mut self, window_id: &str, state: WindowProcessStatus) {
@@ -11821,6 +11852,7 @@ impl OwnerState {
                 incarnation: target.registration.incarnation,
                 binding: binding.clone(),
                 due: None,
+                until: None,
                 input_revision: None,
                 attempted: false,
                 permit: Arc::new(AtomicBool::new(false)),
@@ -11850,14 +11882,33 @@ impl OwnerState {
         {
             return;
         }
-        resume.due = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        let now = std::time::Instant::now();
+        resume.due = Some(now + std::time::Duration::from_secs(60));
+        resume.until = Some(now + std::time::Duration::from_secs(120));
         resume.input_revision = target.handle.ordinary_input_revision();
         resume.permit = Arc::new(AtomicBool::new(true));
+        self.tell_policy_capacity_resume(window_id, now);
     }
 
     /// The existing convergence clock schedules a single revocable worker;
     /// no sleep, Session read or execution lease runs on the application loop.
     fn sweep_policy_capacity_resumes(&mut self, now: std::time::Instant) {
+        self.start_due_policy_capacity_resumes(now);
+        for resume in self.policy_capacity_resumes.values_mut() {
+            resume.until = resume.until.filter(|until| now < *until);
+        }
+        let told: Vec<_> = self
+            .runtimes
+            .iter()
+            .filter(|(_, runtime)| runtime.policy.goes_on)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in told {
+            self.tell_policy_capacity_resume(&id, now);
+        }
+    }
+
+    fn start_due_policy_capacity_resumes(&mut self, now: std::time::Instant) {
         let due: Vec<_> = self
             .policy_capacity_resumes
             .iter()
@@ -11891,6 +11942,7 @@ impl OwnerState {
             {
                 resume.permit.store(false, Ordering::Release);
                 resume.due = None;
+                resume.until = None;
                 continue;
             }
             // An ambiguous outcome consumes the same budget as a success.
@@ -12068,8 +12120,8 @@ impl OwnerState {
         let now = std::time::Instant::now();
         let wall = gwt_core::timestamp::UtcTimestamp::now();
         self.runtimes
-            .values()
-            .flat_map(|runtime| {
+            .iter()
+            .flat_map(|(id, runtime)| {
                 let quota = runtime
                     .policy
                     .quota_candidate_due
@@ -12078,19 +12130,21 @@ impl OwnerState {
                     .policy
                     .sign_in_notice
                     .and_then(|notice| notice.due());
+                let called_off = runtime.policy.goes_on && !self.policy_capacity_goes_on(id, now);
                 [
                     runtime.policy.approval_settle_at,
                     runtime.policy.start_question_due,
                     runtime.policy.start_rest_due,
                     quota,
                     asked,
+                    called_off.then_some(now),
                 ]
             })
             .flatten()
             .chain(
                 self.policy_capacity_resumes
                     .values()
-                    .filter_map(|resume| resume.due),
+                    .filter_map(|resume| resume.due.or(resume.until)),
             )
             .chain(self.next_account_switch_deadline(now, wall))
             .min()
@@ -12306,6 +12360,11 @@ impl OwnerState {
             || outcome.clear_detail
             || outcome.approval_reentered
         {
+            // Armed by now, the retry stands in it too.
+            let detail = self
+                .runtimes
+                .get(id)
+                .and_then(|runtime| runtime.detail.clone());
             self.publish_status(id.to_string(), incarnation, status, detail, false);
         }
         if outcome.recover_account_dialog {
