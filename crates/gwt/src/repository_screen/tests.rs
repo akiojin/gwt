@@ -251,6 +251,25 @@ fn a_view_shows_a_missing_folder_and_a_gone_upstream() {
     assert!(missing.expect("branch").worktree.is_none(), "not readable");
 }
 
+/// repository-browser-window AC-055.
+#[test]
+fn a_branch_that_was_never_pushed_has_no_upstream_yet() {
+    let fixture = Fixture::new();
+    let path = fixture.tmp.path().join("work").join("fresh");
+    gwt_git::WorktreeManager::new(&fixture.repo)
+        .create_from_base_tracking_unpublished_remote("origin/develop", "work/fresh", &path)
+        .expect("start");
+
+    let view = fixture.view(&[]);
+
+    let fresh = view.branches.iter().find(|b| b.name == "work/fresh");
+    let fresh = fresh.expect("branch");
+    assert_eq!(
+        (fresh.upstream_gone, fresh.upstream.as_deref()),
+        (false, None)
+    );
+}
+
 /// The bare repository in the middle of a gwt project folder is no worktree,
 /// and the folders beside it are named by their place in it.
 #[test]
