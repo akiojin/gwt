@@ -4538,6 +4538,7 @@ mod tests {
             drain: None,
             task_stops: Vec::new(),
             person_stops: Default::default(),
+            incident: None,
             needs_human_count: Some(0),
             decision_waits: None,
             max_active_agents: 1,
