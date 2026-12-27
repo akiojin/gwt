@@ -706,7 +706,13 @@ impl Store {
     pub(crate) fn how_work_is_paid(&self) -> Option<WorkIsPaid> {
         let (mut plan, mut asked, mut unasked) = (false, false, false);
         for account in &self.accounts {
-            if !takes_work(&account.tool) {
+            // An account pays for nothing where no tool in use here starts
+            // work on it.
+            let mut places = self.environments.iter();
+            let works = |place: &ExecutionEnvironment| {
+                takes_work(&place.via_tool) && self.runs_in(account, place)
+            };
+            if !takes_work(&account.tool) || !places.any(works) {
                 continue;
             }
             crate::account_homes::learn_how_it_is_billed(account);
@@ -2559,6 +2565,10 @@ mod tests {
         assert!(!waits(&store_with(&["gh", "codex"])));
         let unasked = store_with(&["gh", "codex"]).how_work_is_paid();
         assert_eq!(unasked, Some(WorkIsPaid::UseUnasked));
+        // Nor does one pay for the work that no tool in use here runs on.
+        let mut unused = store_with(&["codex"]);
+        unused.environments.clear();
+        assert_eq!(unused.how_work_is_paid(), None);
 
         // Nor by leaving the plan out in one project.
         let mut store = with_plan(&["claude", "codex"]);
