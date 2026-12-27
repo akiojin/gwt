@@ -11,6 +11,7 @@ use gwt_github::{
     Cache, IssueClient, IssueNumber, IssueSnapshot, IssueState, SpecOpsError,
 };
 
+use crate::scheduler::person_order::{AgreedOrders, PersonOrder, PersonOrderChange};
 use crate::scheduler_settlement::IssueSettlement;
 
 use crate::cli::{
@@ -1812,31 +1813,54 @@ fn run_monitor_priority_move<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let project_root = scheduler_project_root(env, project_root)?;
     let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
-    let (prefs, ()) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+    let agreed = AgreedOrders::read(&project_root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         check_expected_priority_order(&prefs.priority_order, expected_priority_order)?;
-        prefs.priority_order.retain(|existing| *existing != number);
-        let index = match position {
-            SchedulerPriorityPosition::Head => 0,
-            SchedulerPriorityPosition::Index(index) => index,
-        };
-        if index > prefs.priority_order.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "position {index} is outside priority_order length {}",
-                    prefs.priority_order.len()
-                ),
-            ));
-        }
-        prefs.priority_order.insert(index, number);
-        reorder_local_terminal_queue_by_priority(prefs);
-        record_priority_reason(prefs, reason)?;
-        Ok(())
+        agreed.keep(prefs, |prefs| {
+            prefs.priority_order.retain(|existing| *existing != number);
+            let index = match position {
+                SchedulerPriorityPosition::Head => 0,
+                SchedulerPriorityPosition::Index(index) => index,
+            };
+            if index > prefs.priority_order.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "position {index} is outside priority_order length {}",
+                        prefs.priority_order.len()
+                    ),
+                ));
+            }
+            prefs.priority_order.insert(index, number);
+            reorder_local_terminal_queue_by_priority(prefs);
+            record_priority_reason(prefs, reason)
+        })
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&project_root, &person, reason, out);
+    }
     out.push_str(&monitor_priority_reply(&project_root, &prefs, &[number]).to_string());
     out.push('\n');
     Ok(0)
+}
+
+/// pm-agent FR-016: nothing was changed, because a person put these tasks in
+/// order. gwt asks them, and the answer says how that stands.
+fn ask_the_person_about_their_order(
+    project_root: &Path,
+    changes: &[PersonOrderChange],
+    why: Option<&str>,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    let question = crate::scheduler::person_order::ask_about_order(project_root, changes, why)
+        .map_err(io_as_api_error)?;
+    let mut reply = serde_json::to_value(&question).map_err(super::serde_as_api_error)?;
+    reply["changed"] = false.into();
+    reply["person_order"] = serde_json::json!(changes);
+    out.push_str(&reply.to_string());
+    out.push('\n');
+    Ok(1)
 }
 
 /// Issue #5079: admission walks this host's stored terminal queue, never
@@ -1906,14 +1930,19 @@ fn run_monitor_priority_set<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let project_root = scheduler_project_root(env, project_root)?;
     let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
-    let (prefs, ()) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+    let agreed = AgreedOrders::read(&project_root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         check_expected_priority_order(&prefs.priority_order, expected_priority_order)?;
-        prefs.priority_order = issue_numbers.to_vec();
-        reorder_local_terminal_queue_by_priority(prefs);
-        record_priority_reason(prefs, reason)?;
-        Ok(())
+        agreed.keep(prefs, |prefs| {
+            prefs.priority_order = issue_numbers.to_vec();
+            reorder_local_terminal_queue_by_priority(prefs);
+            record_priority_reason(prefs, reason)
+        })
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&project_root, &person, reason, out);
+    }
     out.push_str(&monitor_priority_reply(&project_root, &prefs, issue_numbers).to_string());
     out.push('\n');
     Ok(0)
@@ -2663,7 +2692,9 @@ fn run_monitor_queue_push<E: CliEnv>(
             outcomes.push(QueuePushOutcome::accepted(*number));
         }
     }
-    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    let agreed = AgreedOrders::read(&root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let person_order = PersonOrder::of(prefs);
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         monitor.set_source_repository(
@@ -2758,13 +2789,21 @@ fn run_monitor_queue_push<E: CliEnv>(
             );
             monitor.set_priority_order(priority);
         }
+        // The tasks join the queue all the same, behind what a person placed.
+        let person = person_order.changed_in(&monitor.prefs());
+        let person = if agreed.allow(&person) {
+            Vec::new()
+        } else {
+            monitor.join_behind(&person_order);
+            person
+        };
         *prefs = monitor.prefs();
         for number in &accepted_numbers {
             prefs
                 .decide_work_settings(*number, &settings, decided_by)
                 .map_err(io::Error::other)?;
         }
-        Ok(())
+        Ok(person)
     })
     .map_err(io_as_api_error)?;
     // Issue #4819 AC-1: the written queue is the only proof that a number was
@@ -2813,6 +2852,14 @@ fn run_monitor_queue_push<E: CliEnv>(
             .collect::<Vec<_>>(),
         "refused": refused,
     });
+    if !person.is_empty() {
+        let question = crate::scheduler::person_order::ask_about_order(&root, &person, None)
+            .map_err(io_as_api_error)?;
+        payload["person_order"] = serde_json::json!({
+            "question": question, "changes": person,
+            "detail": "queued at the end; a person put the tasks before them in order",
+        });
+    }
     if agent_member_id.is_some() {
         payload["member_choice"] = crate::scheduler::MEMBER_CHOICE_NOT_USED.into();
     }
@@ -3061,15 +3108,21 @@ fn run_monitor_queue_move<E: CliEnv>(
     let root = scheduler_project_root(env, project_root)?;
     let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    let agreed = AgreedOrders::read(&root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
-        let mut monitor =
-            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
-        monitor.terminal_queue_move(number, position, &now);
-        *prefs = monitor.prefs();
-        Ok(())
+        agreed.keep(prefs, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+            monitor.terminal_queue_move(number, position, &now);
+            *prefs = monitor.prefs();
+            Ok(())
+        })
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&root, &person, None, out);
+    }
     out.push_str(&serde_json::to_string(&prefs.terminal_queues).expect("queue serializes"));
     out.push('\n');
     Ok(0)
@@ -18655,6 +18708,75 @@ mod tests {
             crate::load_scheduler_prefs(&path).unwrap().priority_order,
             vec![7]
         );
+    }
+
+    /// pm-agent FR-016 (AC-065): every way to change the order leaves alone
+    /// what a person put in order, and asks them.
+    #[test]
+    fn an_order_a_person_set_is_only_changed_after_they_agree() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let now = "2026-12-27T00:00:00Z";
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+            monitor.terminal_queue_push(&[1, 2, 3], "pm", now);
+            monitor.person_moves_in_queue(3, 0, now);
+            *prefs = monitor.prefs();
+            Ok(())
+        })
+        .expect("a person moves #3 to the front");
+        let order = || {
+            crate::load_scheduler_prefs(&path).unwrap().terminal_queues
+                [&crate::process::current_hostname()]
+                .entries
+                .iter()
+                .map(|entry| entry.number)
+                .collect::<Vec<_>>()
+        };
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let head = || IssueCommand::MonitorPriorityMove {
+            reason: Some("It fixes the build.".into()),
+            expected_priority_order: None,
+            project_root: Some(repo.clone()),
+            number: 2,
+            position: crate::cli::SchedulerPriorityPosition::Head,
+        };
+        let mut asked = Vec::new();
+        for command in [
+            head(),
+            IssueCommand::MonitorPrioritySet {
+                reason: None,
+                expected_priority_order: None,
+                project_root: Some(repo.clone()),
+                issue_numbers: vec![2, 3, 1],
+            },
+            IssueCommand::MonitorQueueMove {
+                project_root: Some(repo.clone()),
+                expected_queue_order: None,
+                number: 2,
+                position: 0,
+            },
+        ] {
+            let mut out = String::new();
+            assert_eq!(run(&mut env, command, &mut out).unwrap(), 1, "{out}");
+            let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(reply["status"], "asked", "{out}");
+            assert_eq!(reply["changed"], false);
+            asked.push(reply["decision_id"].as_str().unwrap().to_string());
+            assert_eq!(order(), [3, 1, 2]);
+        }
+        asked.dedup();
+        assert_eq!(asked.len(), 1, "the person is asked once");
+
+        use gwt_core::decision_queue as queue;
+        queue::answer(&repo, &asked[0], "Change it", queue::AnsweredBy::User).unwrap();
+        let mut out = String::new();
+        assert_eq!(run(&mut env, head(), &mut out).unwrap(), 0, "{out}");
+        assert_eq!(order(), [2, 3, 1]);
     }
 
     #[test]

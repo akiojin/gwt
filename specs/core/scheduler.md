@@ -473,7 +473,7 @@ specs/monitor/ のほかの 10 仕様の機能要件 72 件の行き先：起動
 
 - 依存を Monitor が判定する（v5 で向きが同じになった。FR-004。以下は経緯として残す）：specs/monitor/issue-auto-improve-monitor.md FR-085（依存の印の読み取り）、FR-086（解けていない依存を飛ばして選ぶ）、FR-087（依存が終わるまで起動しない）、FR-088（循環の検知と無効化）。specs/pm/pm-agent.md FR-048 の「ready の判定は Monitor の仕組みを使う」も同じ向き。
 - 完了やマージを Monitor が確定させる：specs/monitor/issue-auto-improve-monitor.md FR-019、FR-024、FR-090、FR-127、FR-147。specs/monitor/issue-monitor-autonomous-mode.md FR-028、FR-070。
-- 順序に Monitor が関与する：specs/monitor/issue-auto-improve-monitor.md FR-007・FR-054（利用者の手での並べ替えを常に優先）。同じ仕様の注記が「PM が順序を持つ間は成り立たない」と述べている。
+- 順序に Monitor が関与する：specs/monitor/issue-auto-improve-monitor.md FR-007・FR-054（利用者の手での並べ替えを常に優先）。同じ仕様の注記が「PM が順序を持つ間は成り立たない」と述べている。（2026-12-27 のオーナー決定で解消：利用者が並べた順は PM も守る。specs/pm/pm-agent.md FR-016）
 
 - 割当や補充を Monitor が自動で行う：specs/monitor/issue-monitor-autonomous-mode.md FR-087〜FR-089（資格のラベルで投入待ちへ自動で補充する。FR-088 は自分で「置き換わる当面の方式」と書いている）。specs/monitor/issue-auto-improve-monitor.md FR-003・FR-159（開いている課題の全部を候補にする、空なら全件から作る）。
 - 失敗の後に Monitor が自動で立て直す・段を替える：specs/monitor/issue-monitor-autonomous-mode.md FR-095 の前段（立て直しは基本は自動）と、推論の段の自動の上げ下げ（specs/monitor/agent-tier-auto-selection.md の側。本仕様の付表の外）。2026-12-10 の裁定（梯子は無くす、やり直すか回すかは PM）との線引きは未決事項 6。
@@ -500,7 +500,7 @@ specs/monitor/issue-auto-improve-monitor.md：
 ## 変更履歴
 
 - v30 r1（2026-12-27、#7007）：意味変更。切れたサインインを 1 回の断りで見分け、ほかの課題を始めずに待たせること（FR-103、AC-067）、サインインし直した後に gwt が自分で続けること（FR-104、AC-068）、始まるのを待つだけのレビューを失敗に数えないこと（FR-105、AC-069）を足した。
-- v31 r1（2026-12-27、#7007）：意味変更。戻る時刻の無い上限を試し直す時に、使わないツールを数えないこと（FR-044）と、担当の一覧を読む時の時間切れを試行に数えないこと（FR-046）を足した（AC-070）。
+- v31 r1（2026-12-27、#7007）：意味変更。戻る時刻の無い上限を試し直す時に、使わないツールを数えないこと（FR-044）と、担当の一覧を読む時の時間切れを試行に数えないこと（FR-046）を足した（AC-070）。人が並べた順と PM の順の食い違いを解消した注記を足した（specs/pm/pm-agent.md FR-016）。
 - v29 r1（2026-12-27、#7007）：意味変更。ツールとアカウントの一覧を読めずに始まらない時は、その原因と直し方を理由に出すようにした（FR-072）。
 - v28 r1（2026-12-27、#7936）：意味変更。担当が「する事が無い」で終わり、未達の条件が残る課題を、自動で起動し直さずに PM へ渡すことを FR-014 の補足と AC-066 に足した。
 - v27 r1（2026-12-27、#8526）：意味変更。開始待ちで断られた課題は、同じ条件が続く間、印のコメントを付けないことを FR-102 と AC-065 に足した。

@@ -1560,9 +1560,11 @@ body cannot hold `plan` / `tasks` sections.
   reported as fully stopped from this snapshot.
 - Reflect the semantic order with `scheduler.priority.set`
   (full order) or `scheduler.priority.move` (single issue).
-  Your ordering decision takes precedence over a GUI reorder: the GUI
-  is an observation and emergency surface, and the user's ordering
-  intent reaches you through conversation. Re-read status before every
+  What a person moved on the screen keeps its place; the rest is yours to
+  order. A change that would put a task before or behind one of those is not
+  made: the reply says `asked`, and gwt has asked the user with your `reason`.
+  Send it again once they agree. On `kept`, their order stays. Do not go
+  around it with another operation. Re-read status before every
   write and pass its full saved `priority_order` as `expected_priority_order`.
   Never reconstruct that array from the active snapshot or queue. The
   comparison and write share the prefs lock; on conflict, re-read status and reconsider
@@ -4262,8 +4264,9 @@ mod tests {
             "`scheduler.timing`",
             // FR-015: the PM must be able to account for its own ordering.
             "explain the current order",
-            // FR-016: PM ordering beats a GUI reorder (後勝ち).
-            "takes precedence over a GUI reorder",
+            // FR-016: an order a person set is changed after they agreed.
+            "What a person moved on the screen keeps its place",
+            "Send it again once they agree",
             // FR-017: milestone-only digest, escalations never batched.
             "one digest",
             "never held for a digest",

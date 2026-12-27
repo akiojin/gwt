@@ -2,8 +2,8 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 28
-revision: 2
+version: 29
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -143,7 +143,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-004: closed Issue は queue から除外されなければならない
 - FR-005: `gwt-spec` label 付き Issue は `LinkedIssueKind::Spec`、それ以外は `LinkedIssueKind::Issue` として launch routing しなければならない
 - FR-006: Issue Monitor は通常 Agent pane とは別の Monitor card／queue list／Toast で状態を表示しなければならない
-- FR-007: queue list はユーザー操作で priority order を変更でき、変更は project-local state に保存されなければならない
+- FR-007: queue list はユーザー操作で priority order を変更でき、変更は project-local state に保存されなければならない（2026-12-27 のオーナー決定：この順は PM も勝手に変えない。変えたい時は人に聞く。specs/pm/pm-agent.md FR-016）
 - FR-008: max active agents は default 1 で、UI から変更可能かつ project-local state に保存されなければならない
 - FR-009: Monitor は active work 数が max active agents 未満の場合のみ次の Issue を起動しなければならない
 - FR-010: GitHub claim は起動直前に just-in-time で取得し、scan 時に全 Issue を claim してはならない
@@ -348,7 +348,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 - FR-156: Issue Monitor は `terminal_queues` を project-local state に永続する。キーは正規化済み hostname、値は `entries`（Issue 番号・`queued_at`・`queued_by`）と `last_seen_at`。
 - FR-157: スキャンのキュー母集団は自 hostname の `entries` とする。未エンキューの open Issue は候補に含めない。`hold` / readiness の既存除外は維持する。
-- FR-158（Issue #5079 改定）: 通常の admission 順序は `priority_order` を正本とする。`priority.set` / `priority.move` は保存済み local terminal queue の entries を同じ順序に並べる。未掲載の Issue はその後に既存の queued 順（`queued_at` に由来する FIFO）を stable に維持する。bounded urgent head は通常順序の上に重なり、既存の urgent 優先を維持する。queue membership の正本は引き続き terminal queue の entries とし、priority 操作だけで新規投入しない。（urgent の先頭枠の部分は 2026-12-25 に置き換え：`urgent` ラベルは並びを変えない。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
+- FR-158（Issue #5079 改定）: 通常の admission 順序は `priority_order` を正本とする。`priority.set` / `priority.move` は保存済み local terminal queue の entries を同じ順序に並べる。未掲載の Issue はその後に既存の queued 順（`queued_at` に由来する FIFO）を stable に維持する。bounded urgent head は通常順序の上に重なり、既存の urgent 優先を維持する。queue membership の正本は引き続き terminal queue の entries とし、priority 操作だけで新規投入しない。（urgent の先頭枠の部分は 2026-12-25 に置き換え：`urgent` ラベルは並びを変えない。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009）（2026-12-27：`priority.set`／`priority.move`／`queue.move`／`queue.push` の位置の指定は、人が動かしたタスクの前後を入れ替える時は、人が同意するまで通らない。specs/pm/pm-agent.md FR-016）
 - FR-159: 自 hostname の `entries` が空（未定義を含む）の repository では、従来の全件 derive にフォールバックする。更新直後に既存プロジェクトの Monitor が空になってはならない。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、キューが空のときに Monitor が全件から候補を作る部分は置き換え。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-160: `issue.monitor.queue.list` / `.push` / `.remove` / `.move` を提供する。`push` は複数 Issue 番号を受け取り、重複を作らない。`remove` は実行中の launch を打ち切らない。これらに「OFF 方向のみ JSON 可」の非対称制限は課さない。
 - FR-161: GUI・PM・JSON operation は同一の operation を経由する。GUI 専用の書き込み経路を作らない。
@@ -1093,3 +1093,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v27 r1（2026-12-27、#8526）：意味変更。まとめた課題の PR の独立レビューが、Primary だけでなく member の受け入れ条件も判定するようにした（FR-091）。
 - v28 r1（2026-12-26、#7007）：意味変更。タスクの行から起動の設定を開く規則（FR-177）が、タスクの内容の「How it runs」に置き換わったことを明記した。
 - v28 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 71 件に、廃止または一部置き換えの印を付けた（AC-001、AC-019、AC-023、AC-026、AC-027、AS-BASE-1、AS-D0707a-14、AS-D0707a-17、AS-D0707b-20、AS-D0707c-22、AS-D0707c-24、AS-D0707c-25、AS-D0707c-26、AS-D0707c-27、AS-D0708-28、AS-D0722a-33、AS-D0722a-34、AS-D0722a-35、AS-D0722a-36、AS-D0722a-37、AS-D0722a-38、AS-D0722a-39、AS-D0722a-40、AS-D0722a-42、AS-D0722a-43、AS-D0722b-44、AS-D0722b-47、AS-D0722b-48、AS-D0722b-49、AS-D0722b-50、AS-D0722b-51、AS-D0722b-52、AS-D0722b-53、AS-D0727-57、AS-D0727-59、AS-3736-73、AS-3747-90、AS-3747-95、AS-3785-114、AS-3785-115、AS-3821a-117、AS-3821a-118、AS-3821a-119、AS-3821a-122、AS-3821b-123、AS-3821b-124、AS-3821b-125、AS-D0910-125、AC-050、AC-051、AC-052、AC-053、AC-055、AC-056、AC-057、AC-058、AC-062、AC-063、AC-064、AC-065、AC-066、AC-067、AC-068、AC-072、AC-073、AC-082、AC-106、AC-110、AC-115、AC-118、AC-150）。文面は変えていない。
+- v29 r1（2026-12-27、#7007、オーナー決定）：意味変更。人が画面で並べた順を、PM の操作でも勝手に変えないことを FR-007 と FR-158 に書いた（specs/pm/pm-agent.md FR-016）。

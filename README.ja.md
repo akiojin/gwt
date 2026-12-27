@@ -1238,6 +1238,10 @@ move/remove の前に現在端末の list を読み、その配列を `expected_
 成功後も status と queue list を読み戻します。各ガードは省略可能で、`[]` は対応する保存順序が
 空の場合だけ一致し、`null` は拒否します。配列内の10進 u64 文字列は既存互換で受理します。
 キュー比較は urgent metadata、他の設定、途中の変更履歴を保護しません。
+人が画面で並べた順は、人の物です。`priority.move`、`priority.set`、`queue.move` が、人が
+置いたタスクの場所を変える時は、何も変えずに `"status": "asked"` を返し、gwt が人に
+聞きます。人が認めた後に同じ操作をもう一度行うと、変わります。`"status": "kept"` は、
+人が断ったことを示します。人が動かしていないタスクは、今までどおり並べられます。
 既存の `scheduler.priority.move` と `scheduler.priority.set` も利用できます。
 途中の優先順変更を上書きしないため、`scheduler.status` の保存済み全順序
 `priority_order` を読み、いずれの優先順操作または `scheduler.launch_now` にも同じ配列を

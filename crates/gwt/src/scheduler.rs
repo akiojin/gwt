@@ -35,6 +35,7 @@ pub use launch_reservation::{
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
 mod incident;
+pub mod person_order;
 mod person_pause;
 mod person_stop;
 mod schedule;
@@ -1264,6 +1265,9 @@ pub struct SchedulerPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_active_last_change: Option<SchedulerMaxActiveChange>,
     pub priority_order: Vec<u64>,
+    /// The queued tasks a person put where they are, and when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub person_placed: BTreeMap<u64, String>,
     /// Latest launch-now target; ordinary order writes clear this provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_launch_now: Option<u64>,
@@ -1689,6 +1693,7 @@ impl Default for SchedulerPrefs {
             max_active_agents_mode: SchedulerMaxActiveMode::Auto,
             max_active_last_change: None,
             priority_order: Vec::new(),
+            person_placed: BTreeMap::new(),
             priority_launch_now: None,
             priority_reason_note: None,
             allowed_labels: Vec::new(),
@@ -6395,6 +6400,8 @@ pub struct SchedulerState {
     monitor_runtime_stop_requests: Vec<SchedulerRuntimeStopRequest>,
     retired_completed_sessions: BTreeSet<String>,
     priority_order: Vec<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    person_placed: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     priority_launch_now: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10278,6 +10285,7 @@ impl SchedulerState {
             sub_issue_exclusions: Vec::new(),
             unconfirmed_departures: BTreeMap::new(),
             priority_order: Vec::new(),
+            person_placed: BTreeMap::new(),
             priority_launch_now: None,
             priority_reason_note: None,
             monitor_runtime_counts: BTreeMap::new(),
@@ -10405,6 +10413,7 @@ impl SchedulerState {
         state.allowed_labels_review = prefs.pending_allowed_labels_review();
         state.allowed_labels = prefs.allowed_labels;
         state.priority_order = prefs.priority_order;
+        state.person_placed = prefs.person_placed;
         state.priority_launch_now = prefs.priority_launch_now;
         state.priority_reason_note = prefs.priority_reason_note;
         state.monitor_runtime_counts = prefs.monitor_runtime_counts;
@@ -10602,6 +10611,7 @@ impl SchedulerState {
             max_active_agents_mode: self.max_active_agents_mode,
             max_active_last_change: self.max_active_last_change.clone(),
             priority_order: self.priority_order.clone(),
+            person_placed: self.person_placed.clone(),
             priority_launch_now: self.priority_launch_now,
             priority_reason_note: self.priority_reason_note.clone(),
             allowed_labels: self.allowed_labels.clone(),
@@ -14660,6 +14670,7 @@ impl SchedulerState {
         self.max_active_last_change = disk.max_active_last_change.clone();
         self.apply_agent_capacity_limit();
         self.priority_order = disk.priority_order.clone();
+        self.person_placed = disk.person_placed.clone();
         self.priority_launch_now = disk.priority_launch_now;
         self.priority_reason_note = disk.priority_reason_note.clone();
         self.terminal_queues = disk.terminal_queues.clone();
@@ -23441,10 +23452,6 @@ impl SchedulerState {
         });
         self.apply_priority_order_to_inbox();
         true
-    }
-
-    pub fn reorder_queued_issues(&mut self, issue_numbers: &[u64]) {
-        self.set_priority_order(issue_numbers.to_vec());
     }
 
     pub fn set_priority_order(&mut self, issue_numbers: Vec<u64>) {
@@ -32931,7 +32938,7 @@ mod tests {
             serde_json::to_value(stale_gui.prefs()).unwrap()["priority_reason_note"],
             note
         );
-        stale_gui.reorder_queued_issues(&[2, 1]);
+        stale_gui.set_priority_order(vec![2, 1]);
         assert_eq!(stale_gui.prefs().priority_launch_now, None);
     }
 

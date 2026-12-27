@@ -163,7 +163,7 @@ impl SchedulerState {
 
     pub(crate) fn queue_front(&mut self, issue_number: u64, now: &str) {
         self.terminal_queue_push(&[issue_number], "operator", now);
-        self.terminal_queue_move(issue_number, 0, now);
+        self.person_moves_in_queue(issue_number, 0, now);
     }
 
     /// Every stop that waits for a save, and every task that stays stopped.

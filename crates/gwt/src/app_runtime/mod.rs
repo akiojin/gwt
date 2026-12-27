@@ -8818,7 +8818,7 @@ impl AppRuntime {
                 project_root,
                 fallback_timeout,
                 |monitor| {
-                    monitor.terminal_queue_move(*issue_number, *position, now);
+                    monitor.person_moves_in_queue(*issue_number, *position, now);
                 },
             ),
         };
@@ -14397,7 +14397,10 @@ impl AppRuntime {
                     publication,
                     "reorder",
                     |monitor| {
-                        monitor.reorder_queued_issues(&priority_order);
+                        monitor.person_puts_in_order(
+                            &priority_order,
+                            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                        );
                     },
                 )
             }

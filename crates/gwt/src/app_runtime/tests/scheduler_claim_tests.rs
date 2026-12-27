@@ -6315,21 +6315,36 @@ fn app_runtime_scheduler_reorder_persists_and_reorders_cached_inbox() {
     )));
     assert_saved_order(&mut env, &[3166, 3167, 3165]);
 
-    assert_eq!(
-        gwt::cli::run(
-            &mut env,
-            gwt::cli::CliCommand::Issue(gwt::cli::IssueCommand::MonitorPriorityMove {
-                project_root: Some(repo.clone()),
-                expected_priority_order: None,
-                reason: None,
-                number: 3165,
-                position: gwt::cli::SchedulerPriorityPosition::Head,
-            }),
-        )
-        .expect("CLI priority move"),
-        0
-    );
-    assert_saved_order(&mut env, &[3165, 3166, 3167]);
+    // pm-agent FR-016: a person put #3166 there, so the command does not start
+    // another task before it. What nobody moved is free.
+    for (position, code, expected) in [
+        (
+            gwt::cli::SchedulerPriorityPosition::Head,
+            1,
+            [3166, 3167, 3165],
+        ),
+        (
+            gwt::cli::SchedulerPriorityPosition::Index(1),
+            0,
+            [3166, 3165, 3167],
+        ),
+    ] {
+        assert_eq!(
+            gwt::cli::run(
+                &mut env,
+                gwt::cli::CliCommand::Issue(gwt::cli::IssueCommand::MonitorPriorityMove {
+                    project_root: Some(repo.clone()),
+                    expected_priority_order: None,
+                    reason: None,
+                    number: 3165,
+                    position,
+                }),
+            )
+            .expect("CLI priority move"),
+            code
+        );
+        assert_saved_order(&mut env, &expected);
+    }
 
     let events = runtime.handle_frontend_event(
         "client-1".to_string(),

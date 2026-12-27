@@ -5734,7 +5734,10 @@ fn apply_routine_scheduler_control(
             true
         }
         SchedulerControl::PriorityOrder(issue_numbers) => {
-            monitor.set_priority_order(issue_numbers);
+            monitor.person_puts_in_order(
+                &issue_numbers,
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
             true
         }
         SchedulerControl::TerminalQueuePush(issue_numbers) => {
@@ -5755,7 +5758,7 @@ fn apply_routine_scheduler_control(
         SchedulerControl::TerminalQueueMove {
             issue_number,
             position,
-        } => monitor.terminal_queue_move(
+        } => monitor.person_moves_in_queue(
             issue_number,
             position,
             &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
