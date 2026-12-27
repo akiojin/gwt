@@ -1372,6 +1372,41 @@ mod tests {
         );
     }
 
+    /// Issue #7936: the scheduler reads that this execution delivered nothing.
+    #[test]
+    fn the_scheduler_sees_which_execution_ended_without_action() {
+        for (session_id, no_action) in [("sess-1", false), ("sess-2", true)] {
+            let fx = fixture();
+            let mut session =
+                gwt_agent::Session::new(fx.path(), "work/issue-3290", gwt_agent::AgentId::Codex);
+            session.id = session_id.into();
+            session.linked_issue_number = Some(3290);
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            fx.launch(session_id);
+            crate::cli::execution_state::ensure_generation_ledger(
+                fx.path(),
+                crate::cli::execution_state::ExecutionOwnerKey {
+                    kind: ExecutionOwnerKind::Issue,
+                    number: 3290,
+                },
+                crate::cli::execution_state::LegacyActiveDisposition::Live,
+            )
+            .unwrap();
+            if no_action {
+                record_no_action(fx.path(), session_id, "nothing here can be done").unwrap();
+            } else {
+                settle(fx.path(), session_id, ExecutionSettlement::Completed).unwrap();
+            }
+            let observed = crate::scheduler_worker::read_execution_observations(fx.path(), &[3290]);
+            assert_eq!(
+                observed[&3290].settlement,
+                crate::scheduler::SchedulerExecutionSettlement::Completed,
+                "{session_id}"
+            );
+            assert_eq!(observed[&3290].no_action, no_action, "{session_id}");
+        }
+    }
+
     // AC-2 / AS-218: the audit records the settlement without asking for
     // verification evidence or a PR, and settles this session's obligations.
     #[test]

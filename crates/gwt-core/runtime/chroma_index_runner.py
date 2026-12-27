@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence
@@ -6888,6 +6889,89 @@ def _load_spec_files(project_root: Optional[str]) -> List[Dict[str, Any]]:
     return specs
 
 
+_SPEC_WORD_RE = re.compile(r"[a-z0-9_\u00c0-\u024f]+|[^\W\d_a-z\u00c0-\u024f\u3040-\u309f]+")
+_SPEC_WORDS_LEFT_OUT = frozenset(
+    "a an and are by do does for from how in is it of on or that the this to what when where which who why with".split()
+)
+# How much of a specification says what it is about: its headings and the text
+# up to here. Reading more makes long specifications answer everything.
+_SPEC_WORD_TEXT = 3_000
+_SPEC_WORD_TITLE_WEIGHT = 3
+_SPEC_WORD_BEST = 5
+_SPEC_WORD_ADDED = 3
+_SPEC_WORD_SHARE = 0.5
+
+
+def _spec_words(text: str) -> List[str]:
+    """Words of the text. Scripts without spaces give pairs of characters.
+    Hiragana, which mostly joins words, and the words that do so in English
+    give none."""
+    words: List[str] = []
+    for word in _SPEC_WORD_RE.findall(text.casefold()):
+        if word in _SPEC_WORDS_LEFT_OUT:
+            continue
+        if word[0] < "\u0250":
+            words.append(word[:-1] if len(word) > 3 and word.endswith("s") else word)
+        else:
+            words += [word[at:at + 2] for at in range(max(1, len(word) - 1))]
+    return words
+
+
+def _specs_by_words(specs: List[Dict[str, Any]], query: str) -> List[tuple]:
+    """Specifications without a SPEC Issue that answer the query by its words.
+
+    Nothing holds a vector for them (FR-441), so a semantic search could not
+    show them at all. Every specification is ranked (BM25), and one of these is
+    shown only when it is among the best of all of them and holds at least half
+    of what the query says. A different word for the same thing is not found.
+    """
+    if all(spec["supersedes"] for spec in specs):
+        return []
+    asked = set(_spec_words(query))
+    if not asked:
+        return []
+    counts = []
+    for spec in specs:
+        if "words" not in spec:
+            texts = [record["metadata"]["chunk_heading"] for record in spec["records"]]
+            room = _SPEC_WORD_TEXT
+            for record in spec["records"]:
+                texts.append(record["document"][:room])
+                room -= len(record["document"])
+                if room <= 0:
+                    break
+            words = Counter(_spec_words("\n".join(texts)))
+            title = spec["records"][0]["metadata"]["title"] if spec["records"] else ""
+            for word in set(_spec_words(title)):
+                words[word] += _SPEC_WORD_TITLE_WEIGHT
+            spec["words"] = (words, sum(words.values()))
+        counts.append(spec["words"])
+    average = sum(length for _, length in counts) / len(counts) or 1
+    weight = {}
+    for word in asked:
+        holding = sum(word in words for words, _ in counts)
+        weight[word] = math.log(1 + (len(specs) - holding + 0.5) / (holding + 0.5))
+    whole = sum(weight.values())
+    ranked = []
+    for spec, (words, length) in zip(specs, counts):
+        shared = [word for word in asked if words[word]]
+        score = sum(
+            weight[word] * words[word] * 2.2 / (words[word] + 1.2 * (0.25 + 0.75 * length / average))
+            for word in shared
+        )
+        ranked.append((-score, spec["path"], spec, sum(weight[word] for word in shared) / whole))
+    ranked.sort(key=lambda entry: entry[:2])
+    chosen = [
+        spec for score, _, spec, share in ranked[:_SPEC_WORD_BEST]
+        if score < 0 and share >= _SPEC_WORD_SHARE and spec["records"] and not spec["supersedes"]
+    ][:_SPEC_WORD_ADDED]
+    # The section that shares the most words; the purpose, which is first, on a tie.
+    return [
+        (spec, max(spec["records"], key=lambda record: len(asked.intersection(_spec_words(record["document"])))))
+        for spec in chosen
+    ]
+
+
 def _spec_file_items(
     project_root: Optional[str],
     items: List[Dict[str, Any]],
@@ -6898,7 +6982,9 @@ def _spec_file_items(
 
     An Issue's vector still says how near its specification is, so the file
     takes over the distance. With `all_terms`, every section that holds all
-    the words is added from the files themselves; it has no distance.
+    the words is added from the files themselves; it has no distance. A
+    semantic search adds, the same way, the specifications no SPEC Issue
+    stands for, by the words they share with the query.
     """
     specs = _load_spec_files(project_root)
     if not specs:
@@ -6942,6 +7028,13 @@ def _spec_file_items(
                 continue
             exact.append((-named, -len(full), spec["path"], item(spec, full[0], spec["supersedes"], None)))
         out += [entry[-1] for entry in sorted(exact, key=lambda entry: entry[:-1])]
+    elif match_mode != "all_terms":
+        near = {found["metadata"].get("dir_name") for found in out}
+        out += [
+            item(spec, record, spec["supersedes"], None)
+            for spec, record in _specs_by_words(specs, query)
+            if spec["path"] not in near
+        ]
     return out
 
 
@@ -10057,7 +10150,13 @@ def _format_scope_results(
     if scope in ("files", "files-docs"):
         return _format_file_results(items)[:n_results]
     if scope == "specs":
-        return _format_spec_results(items)[:n_results]
+        # A specification found by its words has no distance and comes last; a
+        # third of the page stays open for those, as in the search window.
+        formatted = _format_spec_results(items)
+        near = [result for result in formatted if result["distance"] is not None]
+        by_words = [result for result in formatted if result["distance"] is None]
+        kept = min(len(by_words), max(n_results // 3, n_results - len(near)))
+        return near[:n_results - kept] + by_words[:kept]
     if scope == "memory":
         return _format_memory_results(items, n_results)
     if scope == "discussions":

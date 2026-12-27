@@ -37,6 +37,10 @@ const COPY = {
     ...(check?.asking ? {} : { action: { id: "github-app-retry", label: "Try again now" } }) }),
   appWrites: "gwt can write to GitHub again.",
   signedIn: "gwt is signed in to GitHub again.",
+  automaticOff: (names, all) => ({ steps: names.length > 2 && !all ? names : [],
+    title: `Run automatically is off in ${all ? "every project" : names.length > 2 ? `${names.length} projects` : names.join(" and ")}`,
+    text: `No task starts ${all ? "" : "there "}by itself, not even what went on before gwt was closed. To turn it on, press Start in Projects.`,
+    action: { id: "open-projects", label: "Open Projects" } }),
   limitOver: "GitHub's request limit is over. New tasks can start.",
   accountsFull: (until, hint) => ({ title: "Every chosen account is at its limit", steps: [],
     text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}${hint}`,
@@ -56,6 +60,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   let limitUntil = null;
   let limitTimer = null;
   let accounts = null;
+  let automaticOff = "[[],false]";
   let signIn = null;
   let appStop = null;
   let stopped = null;
@@ -106,6 +111,15 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
       else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clock(waiting.until), freeResetHint({ ...waiting, now: now() })));
       else show("accounts", "error", COPY.accountsUnusable);
     },
+    // The open projects whose "Run automatically" is off, by name, out of how
+    // many (FR-066). On again needs no word: what goes on says it itself.
+    setAutomaticOff(names, total) {
+      const all = total > 1 && names.length === total, next = JSON.stringify([names, all]);
+      if (next === automaticOff) return;
+      automaticOff = next;
+      if (names.length) show("automatic-off", "wait", COPY.automaticOff(names, all));
+      else drop("automatic-off");
+    },
     // What github-apps.js says of this project's repository
     // (github-identity-separation FR-052).
     setAppGuide(guide) {
@@ -155,10 +169,10 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
 }
 
 // The mark on Home: the most pressing notice in a few words. What concerns one
-// project is told in its own chat.
-const OF_ONE_PROJECT = ["accounts", "github-app-install", "github-app-stop"];
+// project is told in its own chat, and what the person chose is no trouble.
+const UNMARKED = ["accounts", "github-app-install", "github-app-stop", "automatic-off"];
 export function noticeMark(all) {
-  const live = all.filter(({ id }) => !OF_ONE_PROJECT.includes(id));
+  const live = all.filter(({ id }) => !UNMARKED.includes(id));
   const notice = live.find(({ tone }) => tone === "error") ?? live[0];
   return notice ? { tone: notice.tone, label: notice.title } : null;
 }

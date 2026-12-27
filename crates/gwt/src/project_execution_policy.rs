@@ -286,6 +286,36 @@ pub fn revoke_saved_observation(
     }
 }
 
+fn last_opened_path(repo: &Path) -> PathBuf {
+    store::policy_path(repo).with_file_name("project-last-opened.json")
+}
+
+/// A person opened the Project under this policy revision. The observation
+/// speaks for one run of gwt, so what outlives a run is kept beside it.
+pub fn note_opened(repo: &Path, policy_revision: u64) -> io::Result<()> {
+    gwt_core::atomic_file::write_atomic(
+        &last_opened_path(repo),
+        &serde_json::to_vec(&policy_revision)?,
+    )
+}
+
+/// The policy revision a person last opened the Project under. It says what
+/// they did, and never lets anything start by itself.
+pub fn last_opened(repo: &Path) -> Option<u64> {
+    if let Some(revision) = std::fs::read(last_opened_path(repo))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    {
+        return Some(revision);
+    }
+    // Saved by a gwt that did not keep it yet.
+    let _lock = lock_observation(repo).ok()?;
+    let bytes = std::fs::read(observation_path(repo)).ok()?;
+    let saved: RuntimeObservation = serde_json::from_slice(&bytes).ok()?;
+    (saved.schema_version == 1 && saved.project_key == store::project_key(repo))
+        .then_some(saved.last_open_receipt?.admitted_policy_revision)
+}
+
 pub fn actual_open(repo: &Path) -> Result<bool, String> {
     let policy = store::load(repo).map_err(|error| error.to_string())?;
     let Some(observed) = observation(repo)? else {
