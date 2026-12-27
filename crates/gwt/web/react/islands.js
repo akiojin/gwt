@@ -11894,6 +11894,7 @@ const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).p
 const day = (unix) => new Date(unix * 1e3).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 const clockTime = (unix) => new Date(unix * 1e3).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 const moment = (unix, now) => day(unix) === day(now) ? clockTime(unix) : `${day(unix)}, ${clockTime(unix)}`;
+const waitOver = (unix, now) => unix > now ? moment(Math.ceil(unix / 60) * 60, now) : "";
 const Outside = ({ href, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "phone-link", href, target: "_blank", rel: "noopener noreferrer", children });
 const Press = ({ primary = false, onClick, children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button${primary ? " primary" : ""}`, onClick, ...rest, children });
 function Guarded({ title, help, question, label, keep, onConfirm }) {
@@ -11917,7 +11918,7 @@ function Copy({ onCopy }) {
   const [label, setLabel] = (0, import_react.useState)("Copy code");
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => onCopy().then(() => setLabel("Copied"), () => setLabel("Could not copy")), children: label });
 }
-function Pairing({ pairing, page, qr, now, actions }) {
+function Pairing({ pairing, page, qr, held, now, actions }) {
   const cancel = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.cancelPairing, children: "Cancel" });
   switch (pairing.stage) {
     case "preparing":
@@ -11935,9 +11936,14 @@ function Pairing({ pairing, page, qr, now, actions }) {
           ", in your GitHub account. Only you can see it. Your phone and this computer use it to find each other."
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "No code, conversation or terminal text is ever stored there. Those go directly between the two, encrypted." }),
+        held && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+          "GitHub asked gwt to wait. You can continue at ",
+          held,
+          "."
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-actions", children: [
           cancel,
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(true), children: "Create and continue" })
+          !held && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(true), children: "Create and continue" })
         ] })
       ] });
     case "approve_at_github":
@@ -11977,7 +11983,7 @@ function Pairing({ pairing, page, qr, now, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "The code works once, for one phone. It lets a phone ask for access, so do not share it." }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-actions", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Copy, { onCopy: actions.copyCode }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => actions.pair(), children: "New code" }),
+          !held && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => actions.pair(), children: "New code" }),
           cancel
         ] })
       ] });
@@ -12006,7 +12012,11 @@ function Pairing({ pairing, page, qr, now, actions }) {
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: "The phone was not added" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: pairing.reason }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Try again" })
+        held ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+          "You can try again at ",
+          held,
+          "."
+        ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Try again" })
       ] });
     default:
       return null;
@@ -12029,7 +12039,18 @@ function presenceOf(presence, now) {
   if (!presence?.last) return "";
   return presence.connected ? `Connected since ${moment(presence.last, now)}. ` : `Last connected ${moment(presence.last, now)}. `;
 }
-function Phones({ devices, presence, link, now, actions }) {
+function Withdrawals({ link, enabled, now }) {
+  if (!link.revocations_left) return null;
+  const until = waitOver(link.withdrawal_wait_until, now);
+  const left = link.keys_left > 0 ? "gwt is still withdrawing its key at GitHub" : "Its key is withdrawn. gwt still has to tidy up at GitHub";
+  const next = enabled ? until ? `, and goes on at ${until}, when GitHub lets it.` : " and tries again by itself." : until ? `. Open this again after ${until}, when GitHub lets gwt go on.` : " and tries again each time you open this.";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+    "Access that ended here lets nobody in. ",
+    left,
+    next
+  ] });
+}
+function Phones({ devices, presence, link, enabled = false, now, actions }) {
   const allowed = devices.filter((device) => !device.revoked);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
@@ -12050,7 +12071,7 @@ function Phones({ devices, presence, link, now, actions }) {
       device.device_id
     )),
     allowed.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
-    link.revocations_left > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself, also each time you open this." })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Withdrawals, { link, enabled, now })
   ] });
 }
 function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, actions }) {
@@ -12074,12 +12095,12 @@ function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, action
   ] });
 }
 function GithubProblem({ link, now, actions }) {
-  const until = link.github_wait_until > now ? link.github_wait_until : null;
+  const until = waitOver(link.github_wait_until, now);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem phone-again", role: "status", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
       link.github_problem,
       ".",
-      until && ` gwt asks again at ${moment(until, now)}.`,
+      until && ` gwt asks again at ${until}.`,
       " New connections wait until this is solved; phones already connected keep working."
     ] }),
     !until && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-row-control", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.lookAgain, "aria-disabled": link.looking_again || void 0, children: link.looking_again ? "Trying…" : "Try again now" }) })
@@ -12088,11 +12109,12 @@ function GithubProblem({ link, now, actions }) {
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const idle = pairing.stage === "none" || pairing.stage === "paired";
+  const held = waitOver(link.pairing_wait_until, now);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GithubProblem, { link, now, actions }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.", children: idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
-    !idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "phone-pairing", role: "group", "aria-label": "Add a phone", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairing, { pairing, page: view.page, qr, now, actions }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link, now, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: idle && held ? `GitHub asked gwt to wait. You can show a code at ${held}.` : "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.", children: idle && !held && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
+    !idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "phone-pairing", role: "group", "aria-label": "Add a phone", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairing, { pairing, page: view.page, qr, held, now, actions }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link, enabled: true, now, actions }),
     link.last_failure && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
       "Last connection that did not work: ",
       link.last_failure,
