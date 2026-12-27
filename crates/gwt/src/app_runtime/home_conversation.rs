@@ -116,7 +116,6 @@ impl AppRuntime {
             .collect();
         let sessions_dir = self.sessions_dir.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let now = gwt_core::timestamp::UtcTimestamp::now();
             let mut projects: Vec<_> = projects
                 .into_iter()
                 .map(
@@ -135,15 +134,8 @@ impl AppRuntime {
                             gwt::pm_current::load_decisions_with(&root, &answers)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
-                        // Home reads every open project. It draws no answers, and
-                        // of what was taken back only the last day.
                         if !in_project {
-                            project.withdrawn.retain(|item| {
-                                item.withdrawal.as_ref().is_some_and(|ended| {
-                                    now.whole_seconds_since(ended.withdrawn_at) < 24 * 60 * 60
-                                })
-                            });
-                            project.answered = Vec::new();
+                            project.trim_for_home();
                         } else {
                             project.pm_present = gwt::pm_current::PmPresent::read(
                                 &root,
@@ -353,8 +345,14 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
+            // The overall PM's own question waits like those of a project.
+            let own = gwt::overall_pm::enabled()
+                .then(gwt::overall_pm::home_root)
+                .filter(|root| gwt_core::decision_queue::queue_path(root).exists())
+                .map(|root| (gwt::overall_pm::project_key(&root), root, 0, Vec::new()));
             let projects = projects
                 .into_iter()
+                .chain(own)
                 .map(|(project_key, root, checks_count, asking)| {
                     let queue = gwt::pm_current::waiting_queue(&root);
                     gwt::DecisionCountView {
@@ -387,7 +385,8 @@ impl AppRuntime {
     }
 
     /// Issue #7742: answer (`Some`) or defer (`None`) one decision of an open
-    /// project from Home. No PM has to be running: the queue is the project's.
+    /// project, or of the overall PM's own, from Home. No PM has to be running:
+    /// the queue is the project's.
     pub(super) fn home_decision_events(
         &self,
         client_id: ClientId,
@@ -399,6 +398,13 @@ impl AppRuntime {
         let root = self.tabs.iter().find_map(|tab| {
             (self.project_key_for_tab(&tab.id)?.as_str() == project_key)
                 .then(|| tab.project_root.clone())
+        });
+        // The overall PM's place is open only while it runs, but Home shows its
+        // question whenever it is on.
+        let root = root.or_else(|| {
+            let home = gwt::overall_pm::home_root();
+            (gwt::overall_pm::enabled() && gwt::overall_pm::project_key(&home) == project_key)
+                .then_some(home)
         });
         let Some(root) = root else {
             return vec![OutboundEvent::reply(
