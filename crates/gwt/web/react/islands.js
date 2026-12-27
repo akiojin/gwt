@@ -9168,6 +9168,7 @@ var import_IssueDetail = require("src/surfaces/IssueDetail.jsx");
 function Pair({ pair, current, actions }) {
   const { number, windowId, role, badge, elapsed, output, terminal } = pair;
   const run = (action) => actions.run(number, action);
+  const of = number === null ? pair.title : `task #${number}`;
   const size = pair.expanded ? "Shrink" : "Expand";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "div",
@@ -9180,15 +9181,15 @@ function Pair({ pair, current, actions }) {
       "aria-current": current ? "true" : void 0,
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-split-header", onClick: (event) => {
-          if (!event.target.closest(".knowledge-row-actions")) actions.open(number);
+          if (!event.target.closest(".knowledge-row-actions")) actions.open(number, windowId);
         }, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-split-title-wrap", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-title", children: pair.title }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-number", children: role ? `#${number} · ${role}` : `#${number}` })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-number", children: [number === null ? "One-off task" : `#${number}`, role].filter(Boolean).join(" · ") })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-badge", "data-tone": badge.tone, "data-state-key": badge.key, ...(0, import_explained.explainedProps)(badge.explained, { focusable: true }), children: badge.label }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-split-elapsed", title: elapsed ? `${badge.label} for ${elapsed}` : "", children: elapsed }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-row-actions", role: "group", "aria-label": `Task #${number} actions`, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-row-actions", role: "group", "aria-label": number === null ? `Actions of ${of}` : `Task #${number} actions`, children: [
             pair.actions.map((action) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueAction, { action, onRun: run }, action.id)),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
               "button",
@@ -9197,7 +9198,7 @@ function Pair({ pair, current, actions }) {
                 className: "wizard-button is-compact knowledge-row-action",
                 "data-action": "toggle-pair-size",
                 "aria-expanded": pair.expanded,
-                "aria-label": `${size} the agent pane for task #${number}`,
+                "aria-label": `${size} the agent pane for ${of}`,
                 onClick: () => actions.resize(windowId, !pair.expanded),
                 children: size
               }
@@ -9205,7 +9206,7 @@ function Pair({ pair, current, actions }) {
             pair.overflow.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueMenu, { number, actions: pair.overflow, onRun: run }) : null
           ] })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueDetail.StopTask, { stop: pair.stop, number, onStop: (options) => actions.stop(number, options), onClose: actions.closeStop }),
+        pair.stop ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueDetail.StopTask, { stop: pair.stop, number, onStop: (options) => actions.stop(number, options), onClose: actions.closeStop }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-output", title: output, children: output }),
         terminal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-terminal", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalHost.BorrowedTerminal, { id: windowId, open: actions.openTerminal }, terminal.key) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-placeholder", children: "Shown in its own window. Input goes there." })
       ]
@@ -9214,14 +9215,14 @@ function Pair({ pair, current, actions }) {
 }
 function Choices({ choices, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-choices", role: "group", "aria-label": "Terminals to show, up to 4", children: choices.map(({ id, number, title, role, on }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "issue-split-choice", "data-pair-choice": id, "aria-pressed": on, title, onClick: () => actions.choose(id), children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: `#${number}` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: number === null ? "One-off" : `#${number}` }),
     " ",
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: role ? `${role} · ${title}` : title })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: number === null || !role ? title : `${role} · ${title}` })
   ] }, id)) });
 }
 function IssuePairs({ pairs, choices, selected, actions }) {
   if (!pairs.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-empty", children: "No running agents to show side by side" });
-  const list = pairs.map((pair) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pair, { pair, current: pair.number === selected, actions }, pair.windowId));
+  const list = pairs.map((pair) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pair, { pair, current: pair.number !== null && pair.number === selected, actions }, pair.windowId));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     choices?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choices, { choices, actions }) : null,
     list
@@ -18528,6 +18529,11 @@ function Conversation({ view, actions, askToStop }) {
         !view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length && !view.place && !view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet." }) : null,
         view.sessions.map((session) => session.launch && !session.launch.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { session }, session.id) : null),
         view.typing.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Typing, { agent }, agent.id)),
+        view.githubStop ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": view.githubStop.title, "data-github-stop": "", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: view.githubStop.title }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.githubStop.text }),
+          view.githubStop.action ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "github-retry", onClick: actions.retryGithub, children: view.githubStop.action.label }) }) : null
+        ] }) : null,
         view.sessions.map((session) => session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unheard, { session, actions, askToStop }, session.id) : null),
         view.sessions.map((session) => session.standsIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StandIn, { session, number: view.number, askToStop }, session.id) : null),
         view.sessions.map((session) => session.unwatched && !session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unwatched, { session, number: view.number, actions, askToStop }, session.id) : null),
@@ -18740,6 +18746,13 @@ function RunBar({ run, autonomy, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", "data-role": "run-note", "data-held": run.held || void 0, children: run.note }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.KeepRunning, { run: project })
       ] }),
+      run.githubStop ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__note", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-run__waits", role: "status", "data-role": "github-stop", "data-stopped": "", children: [
+          run.githubStop,
+          "."
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "github-stop", onClick: actions.openChat, children: "See why in the PM's chat" })
+      ] }) : null,
       run.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__waits", role: "status", "data-role": "decision-waits", "data-stopped": run.waits.stopped || void 0, children: run.waits.text }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__counts", children: [

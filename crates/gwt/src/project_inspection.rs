@@ -84,6 +84,10 @@ pub struct ProjectInspection {
     /// Checks GitHub requires before a change is merged into that branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_checks: Option<usize>,
+    /// GitHub refuses force pushes to that branch. Read only where checks are
+    /// required: without them no task starts by itself anyway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub force_push_refused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issues: Option<IssueSummary>,
     /// Instruction files for agents at the top of the project.
@@ -331,30 +335,32 @@ fn inspect_github(
         _ => None,
     };
     at(InspectionStep::Tasks);
-    let (required_checks, branches, (issues, instructions)) = std::thread::scope(|scope| {
-        let checks = scope.spawn(|| {
-            base_branch
+    let ((required_checks, force_push_refused), branches, (issues, instructions)) =
+        std::thread::scope(|scope| {
+            let checks = scope.spawn(|| {
+                base_branch
+                    .as_deref()
+                    .map(|branch| merge_conditions(&read, branch))
+            });
+            let branches = scope.spawn(|| branch_names(&read));
+            let issues = scope.spawn(|| issue_summary(&read, can_write));
+            let instructions = base_branch
                 .as_deref()
-                .and_then(|branch| required_checks(&read, branch))
+                .and_then(|branch| read(&format!("/contents?ref={}", encoded(branch))))
+                .and_then(|answer| github_instructions(&answer));
+            (
+                checks.join().ok().flatten().unwrap_or_default(),
+                branches.join().unwrap_or_default(),
+                (issues.join().ok().flatten(), instructions),
+            )
         });
-        let branches = scope.spawn(|| branch_names(&read));
-        let issues = scope.spawn(|| issue_summary(&read, can_write));
-        let instructions = base_branch
-            .as_deref()
-            .and_then(|branch| read(&format!("/contents?ref={}", encoded(branch))))
-            .and_then(|answer| github_instructions(&answer));
-        (
-            checks.join().ok().flatten(),
-            branches.join().unwrap_or_default(),
-            (issues.join().ok().flatten(), instructions),
-        )
-    });
     Ok(ProjectInspection {
         repository: Some(repository.to_owned()),
         can_write,
         base_branch,
         branches,
         required_checks,
+        force_push_refused,
         issues,
         instructions,
         folder: None,
@@ -395,13 +401,38 @@ fn encoded(branch: &str) -> String {
     encoded
 }
 
-/// Checks from branch protection and from rulesets, each counted once. Both
-/// have to be read: without required checks no task starts by itself.
+/// What has to hold before a task starts by itself (the scheduler judges it
+/// again with `gwt_git::branch_protection`): how many checks GitHub requires,
+/// and whether it refuses force pushes. `None` is what could not be read.
+fn merge_conditions(
+    read: &(impl Fn(&str) -> Option<GithubAnswer> + Sync),
+    branch: &str,
+) -> (Option<usize>, Option<bool>) {
+    let branch = encoded(branch);
+    let Some((checks, refused_by_rule)) = required_checks(read, &branch) else {
+        return (None, None);
+    };
+    let refused = match (checks, refused_by_rule) {
+        (0, _) => None,
+        (_, true) => Some(true),
+        // Only an administrator is told what the protection of a branch allows.
+        _ => {
+            read(&format!("/branches/{branch}/protection")).and_then(|answer| match answer.status {
+                200 => Some(answer.body["allow_force_pushes"]["enabled"] == false),
+                404 if answer.body["message"] == "Branch not protected" => Some(false),
+                _ => None,
+            })
+        }
+    };
+    (Some(checks), refused)
+}
+
+/// Checks from branch protection and from rulesets, each counted once, and
+/// whether a ruleset refuses force pushes. Both places have to be read.
 fn required_checks(
     read: &(impl Fn(&str) -> Option<GithubAnswer> + Sync),
     branch: &str,
-) -> Option<usize> {
-    let branch = encoded(branch);
+) -> Option<(usize, bool)> {
     let protection = read(&format!("/branches/{branch}")).filter(|answer| answer.status == 200)?;
     let rules =
         read(&format!("/rules/branches/{branch}?per_page=100")).filter(|a| a.status == 200)?;
@@ -420,7 +451,10 @@ fn required_checks(
             }
         }
     }
-    Some(names.len())
+    let refused = array(&rules.body)
+        .iter()
+        .any(|rule| rule["type"] == "non_fast_forward");
+    Some((names.len(), refused))
 }
 
 fn issue_summary(

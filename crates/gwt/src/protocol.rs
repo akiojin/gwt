@@ -2455,6 +2455,9 @@ pub struct ProjectAutonomyView {
     pub pm_paused: bool,
     /// Agents Issues launched that are still finishing their work.
     pub active_agents: u32,
+    /// Tasks that wait for their turn; absent until the scheduler told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_tasks: Option<u32>,
     /// The next Start also turns automatic work on; tell the user first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub start_notice: bool,

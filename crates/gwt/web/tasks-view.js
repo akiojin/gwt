@@ -168,10 +168,11 @@ const ONE_OFF_MARKS = { starting: "running", running: "running", waiting: "waiti
 
 // Work that belongs to no issue: agents started by hand, and terminals. They
 // have no other place, so they stand under the whole list (FR-067).
+export const isLooseAgent = (data, issueOf) => ["agent", "claude", "codex"].includes(data.preset) && !data.is_pm && !issueOf(data);
 export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf }) {
   if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], terminals: [] };
   const titleOf = data => data.purpose_title || data.title || "";
-  const agents = windows.filter(data => ["agent", "claude", "codex"].includes(data.preset) && !data.is_pm && !issueOf(data)).map(data => {
+  const agents = windows.filter(data => isLooseAgent(data, issueOf)).map(data => {
     const tool = toolOf(data) || "Agent";
     return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? "Unknown", title: titleOf(data) || tool, meta: [tool, data.branch].filter(Boolean) };
   });

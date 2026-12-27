@@ -9,7 +9,7 @@ import { mountHubApp } from "../hub-app.js";
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const KEY = "0123456789abcdef";
 const found = {
-  repository: "example/library-desk", can_write: true, base_branch: "main", required_checks: 2,
+  repository: "example/library-desk", can_write: true, base_branch: "main", required_checks: 2, force_push_refused: true,
   issues: { open: 9, more: false, outside: 2, unconfirmed: 0 }, instructions: ["AGENTS.md"],
 };
 
@@ -201,6 +201,18 @@ test("what could not be read is said, never shown as none", () => {
   answer({ repository: "example/library-desk", can_write: true, base_branch: "main" });
   assert.match(open().textContent, /No task starts by itself yet: the checks GitHub requires before a merge could not be read/);
   assert.equal((open().textContent.match(/Could not be read/g) || []).length, 3);
+});
+
+// first-run-setup FR-027: required checks alone do not let a task start by itself.
+test("a branch that allows force pushes says why nothing starts by itself", () => {
+  const opened = refused => {
+    const { type, answer, open } = fixture("?view=open&from=url");
+    type("https://github.com/example/library-desk");
+    answer({ ...found, force_push_refused: refused });
+    return open().textContent;
+  };
+  assert.match(opened(false), /No task starts by itself yet: GitHub allows force pushes to this branch\..*Force pushes\s*Allowed/s);
+  assert.match(opened(undefined), /gwt could not check whether GitHub blocks force pushes/);
 });
 
 test("a repository without write access opens for talking only", () => {

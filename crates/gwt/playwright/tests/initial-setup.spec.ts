@@ -152,7 +152,7 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
           this.reply({ kind: "project_inspection_step", request_id: message.request_id, step: "branches" });
         } else if (message.kind === "inspect_project") {
           this.reply({ kind: "project_inspected", request_id: message.request_id, clone_parent: "/home/dev/Workspace", inspection: {
-            repository: "example/library-desk", can_write: true, base_branch: message.base_branch ?? "main", branches: ["main", "release/next"], required_checks: 2,
+            repository: "example/library-desk", can_write: true, base_branch: message.base_branch ?? "main", branches: ["main", "release/next"], required_checks: 2, force_push_refused: true,
             issues: { open: 9, more: false, outside: 0, unconfirmed: 0 }, instructions: ["AGENTS.md"],
           } });
         }

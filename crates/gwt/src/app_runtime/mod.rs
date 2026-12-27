@@ -10527,6 +10527,7 @@ impl AppRuntime {
             if let Some(last) = state.last_hub_autonomy.borrow().as_ref() {
                 return last.monitor_enabled != status.enabled
                     || last.drain != status.drain
+                    || last.queued_tasks.unwrap_or(0) as usize != status.queue_len
                     || (!status.enabled && last.active_agents as usize != status.active_count);
             }
             let cached = state.scheduler_status_cache.borrow();
@@ -15585,11 +15586,12 @@ impl AppRuntime {
                 (
                     status.enabled,
                     status.active_count,
+                    Some(status.queue_len),
                     status.automatic_start_notice,
                     status.drain.clone(),
                 )
             });
-        let (monitor_enabled, active_agents, start_notice, drain) = match cached {
+        let (monitor_enabled, active_agents, queued, start_notice, drain) = match cached {
             Some(observed) => observed,
             None => {
                 let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
@@ -15602,6 +15604,7 @@ impl AppRuntime {
                 (
                     enabled,
                     monitor.active_issue_numbers().len(),
+                    None,
                     monitor.start_turns_automatic_on(),
                     monitor.project_drain(),
                 )
@@ -15617,6 +15620,7 @@ impl AppRuntime {
             monitor_enabled,
             pm_paused,
             active_agents: u32::try_from(active_agents).unwrap_or(u32::MAX),
+            queued_tasks: queued.map(|queued| u32::try_from(queued).unwrap_or(u32::MAX)),
             start_notice,
             drain,
         })

@@ -154,6 +154,10 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   };
 }
 
+// gwt cannot write to GitHub for this project, for the screens that show its
+// tasks (github-identity-separation FR-053).
+export const githubStopOf = ({ live }) => live.find(({ id }) => id === "github-app-stop") ?? null;
+
 // The mark on Home: the most pressing notice in a few words. What concerns one
 // project is told in its own chat.
 const OF_ONE_PROJECT = ["accounts", "github-app-install", "github-app-stop"];
