@@ -75,6 +75,14 @@ pub fn supports_ultracode(version_raw: &str, workflows_enabled: bool) -> bool {
             .is_some_and(|version| version >= ultracode_min_version())
 }
 
+/// Whether this Claude Code (raw `--version` string) has the `StopFailure`
+/// hook event. An unparseable version yields `false`: before 2.1.101 one
+/// unknown event makes Claude Code ignore the settings it stands in.
+pub(crate) fn reports_usage_limit(version_raw: &str) -> bool {
+    parse_claude_semver(version_raw)
+        .is_some_and(|version| version >= semver::Version::new(2, 1, 78))
+}
+
 /// Path to the user's global Claude Code settings (`~/.claude/settings.json`).
 ///
 /// Resolves the home directory from `HOME` / `USERPROFILE` (matching

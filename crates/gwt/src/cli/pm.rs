@@ -682,7 +682,27 @@ pub(super) fn run<E: CliEnv>(
                     tracing::warn!(%error, "the beginnings of the waits could not be read");
                     waits::WaitTimes::default()
                 });
-                waits::waiting_issues(&with_themes, monitor, &times, &standing, now)
+                let bundle = |issue| {
+                    cache
+                        .load_entry(gwt_github::IssueNumber(issue))
+                        .map(|entry| {
+                            crate::scheduler::parse_scheduler_dependencies(
+                                &entry.snapshot.body,
+                                issue,
+                            )
+                            .bundle_with
+                        })
+                        .unwrap_or_default()
+                };
+                waits::waiting_issues(
+                    &with_themes,
+                    &themes,
+                    monitor,
+                    &times,
+                    &standing,
+                    &bundle,
+                    now,
+                )
             });
             let progress = theme_progress::theme_progress(
                 &with_themes,

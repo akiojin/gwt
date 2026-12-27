@@ -11548,6 +11548,19 @@ impl OwnerState {
         if session_start {
             self.begin_readiness(&id, readiness_nonce, false, None);
         }
+        if event.source_event.as_deref() == Some(crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT) {
+            if let Some(runtime) = self.runtimes.get_mut(&id) {
+                runtime.policy.quota_refusal_reported = true;
+            }
+            // The notice may be painted already, or arrive with later output.
+            self.observe_owner_screen_policy(
+                &id,
+                gwt_core::timestamp::UtcTimestamp::now(),
+                std::time::Instant::now(),
+                None,
+            );
+            return;
+        }
         let hook_status = crate::window_state::runtime_hook_window_state(&event);
         let grok = self
             .runtimes
@@ -11612,6 +11625,7 @@ impl OwnerState {
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
+        runtime.policy.quota_refusal_reported = false;
         runtime.policy.released_quota_notice = None;
         runtime.hook_status = Some(hook_status);
         if crate::window_state::is_live_agent_hook_state(hook_status) {

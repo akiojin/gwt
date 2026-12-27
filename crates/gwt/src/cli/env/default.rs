@@ -518,6 +518,13 @@ impl CliEnv for DefaultCliEnv {
             number,
         )
     }
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead> {
+        crate::cli::pr::fetch_pr_head_via_gh(
+            &format!("{}/{}", self.owner, self.repo),
+            &self.repo_path,
+            number,
+        )
+    }
     fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
         let (owner, repo) = self
             .github_repository()

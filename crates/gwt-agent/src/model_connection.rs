@@ -311,13 +311,6 @@ const OF_ANOTHER_SERVICE: [&str; 8] = [
 /// cannot remove a variable, only empty it, and must not hold the key.
 fn pin_claude_settings(config: &mut LaunchConfig) -> Result<(), String> {
     use serde_json::{Map, Value};
-    let place = config.args.iter().position(|arg| arg == "--settings");
-    let given = place.and_then(|at| config.args.get(at + 1)).cloned();
-    let mut settings = match &given {
-        None => Map::new(),
-        Some(given) if given.trim_start().starts_with('{') => read_settings(given)?,
-        Some(path) => read_settings(&std::fs::read_to_string(path).map_err(|_| NOT_PINNED)?)?,
-    };
     let env: Map<String, Value> = OF_ANOTHER_SERVICE
         .iter()
         .map(|name| ((*name).to_string(), Value::from("")))
@@ -334,12 +327,51 @@ fn pin_claude_settings(config: &mut LaunchConfig) -> Result<(), String> {
                 .map(|(name, value)| (name.clone(), Value::from(value.as_str()))),
         )
         .collect();
-    settings.insert("env".into(), Value::Object(env));
-    settings.insert("apiKeyHelper".into(), Value::from(KEY_HELPER));
-    let json = Value::Object(settings).to_string();
+    edit_claude_settings(config, |settings| {
+        settings.insert("env".into(), Value::Object(env));
+        settings.insert("apiKeyHelper".into(), Value::from(KEY_HELPER));
+    })
+    .map_err(|_| NOT_PINNED.into())
+}
+
+/// Have this launch of Claude Code tell gwt when the usage limit ends a turn.
+/// `hooks` go beside the hooks of its settings files; Claude Code runs both.
+/// A version that does not know the event is not told of it, nor is one gwt
+/// could not ask: a container keeps its own Claude Code.
+pub fn report_claude_usage_limit(
+    config: &mut LaunchConfig,
+    hooks: serde_json::Map<String, serde_json::Value>,
+) -> std::io::Result<()> {
+    if config.agent_id != AgentId::ClaudeCode
+        || config.runtime_target != LaunchRuntimeTarget::Host
+        || !config
+            .tool_version
+            .as_deref()
+            .is_some_and(crate::claude_capabilities::reports_usage_limit)
+    {
+        return Ok(());
+    }
+    edit_claude_settings(config, |settings| {
+        settings.insert("hooks".into(), serde_json::Value::Object(hooks));
+    })
+}
+
+/// Change what one launch gives Claude Code in its single `--settings`.
+fn edit_claude_settings(
+    config: &mut LaunchConfig,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) -> std::io::Result<()> {
+    let place = config.args.iter().position(|arg| arg == "--settings");
+    let mut settings = match place.and_then(|at| config.args.get(at + 1)) {
+        None => serde_json::Map::new(),
+        Some(given) if given.trim_start().starts_with('{') => serde_json::from_str(given)?,
+        Some(path) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
+    };
+    edit(&mut settings);
+    let json = serde_json::Value::Object(settings).to_string();
     let value = if config.runtime_target == LaunchRuntimeTarget::Host {
         // JSON does not survive every shell of a host launch.
-        save_settings(&json).map_err(|_| NOT_PINNED)?
+        save_settings(&json)?
     } else {
         json
     };
@@ -403,10 +435,6 @@ const KEY_HELPER: &str = if cfg!(windows) {
 } else {
     "printenv GWT_MODEL_API_KEY"
 };
-
-fn read_settings(text: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    serde_json::from_str(text).map_err(|_| NOT_PINNED.into())
-}
 
 /// One file for each content, so launches at the same time never disagree.
 fn save_settings(json: &str) -> std::io::Result<String> {
@@ -534,6 +562,52 @@ mod tests {
                 .contains(MODEL_KEY_ENV));
             assert_eq!(settings.get("fastMode").is_some(), fast);
         }
+    }
+
+    /// Claude Code before 2.1.101 ignores settings with an event it does not
+    /// know, so only a version that has this one is given it.
+    #[test]
+    fn only_a_claude_that_knows_the_event_is_asked_to_report_the_usage_limit() {
+        let hooks = || {
+            let value = serde_json::json!({"StopFailure": [{"matcher": "rate_limit"}]});
+            value.as_object().unwrap().clone()
+        };
+        let launch = |version: Option<&str>, target, fast| {
+            let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode)
+                .fast_mode(fast)
+                .runtime_target(target)
+                .build();
+            config.tool_version = version.map(str::to_owned);
+            config
+        };
+        for (version, target) in [
+            (Some("2.1.77"), LaunchRuntimeTarget::Host),
+            (Some("installed"), LaunchRuntimeTarget::Host),
+            (None, LaunchRuntimeTarget::Host),
+            (Some("2.1.358"), LaunchRuntimeTarget::Docker),
+        ] {
+            let mut config = launch(version, target, false);
+            let before = config.args.clone();
+            report_claude_usage_limit(&mut config, hooks()).unwrap();
+            assert_eq!(config.args, before, "{version:?}");
+        }
+        for version in ["2.1.78", "2.1.100", "2.1.358"] {
+            for fast in [false, true] {
+                let mut config = launch(Some(version), LaunchRuntimeTarget::Host, fast);
+                report_claude_usage_limit(&mut config, hooks()).unwrap();
+                let settings = pinned(&config);
+                assert_eq!(settings["hooks"]["StopFailure"][0]["matcher"], "rate_limit");
+                assert_eq!(settings.get("fastMode").is_some(), fast);
+            }
+        }
+        // The address of a chosen server stays pinned.
+        let mut config = launch(Some("2.1.358"), LaunchRuntimeTarget::Host, false);
+        let messages = server(&[ApiForm::Messages]);
+        connect(&mut config, &messages, Some(KEY), "qwen3-coder").unwrap();
+        report_claude_usage_limit(&mut config, hooks()).unwrap();
+        let settings = pinned(&config);
+        assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], LOCAL);
+        assert!(settings["hooks"]["StopFailure"].is_array());
     }
 
     fn started(agent: AgentId) -> LaunchConfig {
