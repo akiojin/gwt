@@ -705,6 +705,30 @@ test("a record opens under its own row, stays open while others arrive, and clos
   assert.ok(!body.querySelector(".logs-entry-more"));
 });
 
+// FR-015: scrolling goes by whole pixels, and a row is 55.4 pixels high.
+test("an open record does not creep away over many arriving records", async t => {
+  const { body, receive, record, click, window } = await recordsFixture();
+  receive("log_entries", { entries: [record(1, "info"), record(2, "info")] });
+  const timeline = body.querySelector(".logs-timeline");
+  let scrolled = 0;
+  Object.defineProperty(timeline, "scrollTop", { get: () => scrolled, set: value => { scrolled = Math.floor(value); } });
+  const topOf = row => [...timeline.querySelectorAll(".logs-entry")].indexOf(row) * 55.4 - scrolled;
+  const { prototype } = window.HTMLElement, own = Object.getOwnPropertyDescriptor(prototype, "getBoundingClientRect");
+  Object.defineProperty(prototype, "getBoundingClientRect", { configurable: true, writable: true, value() { return { top: topOf(this) }; } });
+  t.after(() => (own ? Object.defineProperty(prototype, "getBoundingClientRect", own) : delete prototype.getBoundingClientRect));
+  click('[data-log-id="1"] .logs-entry-main');
+  const top = () => topOf(body.querySelector('[data-log-id="1"]')), before = top();
+  for (let id = 10; id < 110; id += 1) {
+    receive("log_entry_appended", { entry: record(id, "info") });
+    assert.ok(Math.abs(top() - before) <= 1, `after ${id - 9}: ${top() - before}`);
+  }
+  // A person who scrolls puts it somewhere else, and there it stays.
+  scrolled -= 40;
+  const moved = top();
+  for (let id = 110; id < 130; id += 1) receive("log_entry_appended", { entry: record(id, "info") });
+  assert.ok(Math.abs(top() - moved) <= 1);
+});
+
 test("each level button counts what it would show under the other filters", async () => {
   const { body, receive, record, click, rows, surface, state } = await recordsFixture();
   receive("log_entries", { entries: [record(1, "debug"), record(2, "info", { kind: "git" }),

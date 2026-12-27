@@ -89,6 +89,7 @@ fn policy_owner_hook(
 }
 
 /// The report Claude Code sends when an error ended a turn.
+#[cfg(unix)]
 fn policy_owner_turn_failure(
     owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
     pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
@@ -259,6 +260,15 @@ fn codex_capacity_resume_submits_once_after_a_quiet_minute() {
     let screen = "■ Selected model is at capacity. Please try again later.\n› ";
     let current = policy_owner_screen(&owner, &pane, screen);
     let due = current.capacity_resume.unwrap().due.unwrap();
+    // decision-queue FR-019: the window says that nobody has to answer.
+    let goes_on = || {
+        let probe = owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap();
+        assert_eq!(probe.status, WindowProcessStatus::Waiting);
+        let detail = probe.detail.unwrap();
+        assert!(detail.contains("Selected model is at capacity"), "{detail}");
+        detail.ends_with(gwt::pm_hold::GOES_ON_BY_ITSELF)
+    };
+    assert!(goes_on());
     policy_owner_hook(&owner, &pane, "Stop", "waiting");
     assert_eq!(
         owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation))
@@ -294,6 +304,7 @@ fn codex_capacity_resume_submits_once_after_a_quiet_minute() {
     policy_owner_screen(&owner, &pane, "Working again\n› ");
     policy_owner_hook(&owner, &pane, "PreToolUse", "running");
     policy_owner_screen(&owner, &pane, screen);
+    assert!(!goes_on(), "it failed once more");
     owner_fixture_block_on(owner.tick_runtime_policy(due + Duration::from_secs(120))).unwrap();
     let retried = owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation))
         .unwrap()
@@ -313,6 +324,7 @@ fn codex_capacity_resume_submits_once_after_a_quiet_minute() {
 #[cfg(unix)]
 #[test]
 fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
+    use gwt::pm_hold::GOES_ON_BY_ITSELF;
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let (owner, pane) = policy_owner_fixture(
@@ -342,6 +354,7 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     let error = billing.policy.api_error.unwrap();
     assert!(!error.transient && error.summary == "Payment required");
     assert!(billing.capacity_resume.unwrap().due.is_none());
+    assert!(!billing.detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
     assert_eq!(told().as_deref(), Some("Payment required"));
 
     // The next turn ends on one that passes, already painted when it is told.
@@ -356,6 +369,11 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     owner_fixture_block_on(owner.tick_runtime_policy(due)).unwrap();
     let observed = capacity_output_through(&mut output, "verification gates still apply.\r\n");
     assert!(observed.contains("[gwt] Automated retry"), "{observed}");
+    assert!(probe().detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
+    // It did not answer, so it waits for someone after all.
+    owner_fixture_block_on(owner.tick_runtime_policy(due + Duration::from_secs(61))).unwrap();
+    assert!(!probe().detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
+    assert!(told().unwrap().contains("Overloaded"));
 
     // It failed again: gwt does not go round in circles.
     policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
@@ -370,6 +388,7 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
     let later = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
     assert!(later.capacity_resume.unwrap().due.is_some());
+    assert!(later.detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
 
     // Someone cut the turn off meanwhile, and says how it goes on.
     policy_owner_hook(&owner, &pane, "Interrupt", "idle");

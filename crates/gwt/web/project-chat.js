@@ -46,6 +46,8 @@ export function createProjectChat({ document, window, projectKey, send, sendToPr
     // Each opens its tab on one thing: a message, a decision, or a new message
     // that starts with what it is about.
     openMessage(message, session = null) { home.show({ message, session }); onAskPm(); },
+    // What a request to the PM was recorded from: it names no conversation.
+    openSource(sourceKey) { home.show({ message: sourceKey, bySource: true }); onAskPm(); },
     openDecision(decision) { home.show({ decision }); onOpenNeeds(); },
     ask: ({ number, spec, theme, title, request = "" }) => home.ask(`About ${spec ? `the spec ${spec}` : theme ? `theme #${theme}` : `issue #${number}`} “${String(title || "").trim()}”:\n${request}`),
     // What was typed where the PM no longer reads. It waits as a draft.

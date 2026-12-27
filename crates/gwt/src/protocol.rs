@@ -755,6 +755,10 @@ pub enum FrontendEvent {
         cols: u16,
         rows: u16,
     },
+    /// A person uses a terminal here that a phone had sized (FR-030).
+    UseTerminalHere {
+        id: String,
+    },
     ListWindows,
     /// Read live pane identities without inferring generations from Session metadata.
     ListFleetPanes,
@@ -2513,6 +2517,9 @@ pub struct SideProjectView {
     pub picture: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
+    /// Agents that take one of the places of this computer: all that have a
+    /// process, also one that waits for an answer or reviews a task.
+    pub places: usize,
     /// A task of it failed.
     pub error: bool,
     /// Its own PM could not start or ended with an error.
@@ -4309,6 +4316,12 @@ pub enum BackendEvent {
     TerminalSnapshot {
         id: String,
         data_base64: String,
+    },
+    /// The columns and rows a phone gave this terminal, or `None` once it is
+    /// used on this computer again (mobile-remote-access FR-030).
+    TerminalPhoneGrid {
+        id: String,
+        grid: Option<(u16, u16)>,
     },
     PmConversation {
         id: String,
@@ -6699,6 +6712,7 @@ impl BackendEvent {
             BackendEvent::TerminalOutput { .. } => "terminal_output",
             BackendEvent::TerminalPreview { .. } => "terminal_preview",
             BackendEvent::TerminalSnapshot { .. } => "terminal_snapshot",
+            BackendEvent::TerminalPhoneGrid { .. } => "terminal_phone_grid",
             BackendEvent::PmConversation { .. } => "pm_conversation",
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",

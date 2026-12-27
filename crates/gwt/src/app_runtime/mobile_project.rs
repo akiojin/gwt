@@ -50,6 +50,17 @@ impl AppRuntime {
                 );
                 Vec::new()
             }
+            MobileProjectRequest::Resize {
+                project,
+                window,
+                cols,
+                rows,
+            } => {
+                if self.project_key_for_window(&window) != Some(&project) {
+                    return Vec::new();
+                }
+                self.update_terminal_grid_events(&window, cols, rows)
+            }
             MobileProjectRequest::Ask(request) => {
                 let MobileAskRequest {
                     access,

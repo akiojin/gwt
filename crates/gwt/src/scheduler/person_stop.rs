@@ -72,6 +72,9 @@ impl SchedulerState {
     ) {
         switched(&mut self.person_stops.project, enabled, now);
         switched(&mut self.person_stops.automatic, autonomous_mode, now);
+        if enabled.is_some() {
+            self.start_gate.person_switched();
+        }
     }
 }
 

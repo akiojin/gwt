@@ -344,7 +344,7 @@ test("a long list starts with fifty rows and counts them all", async () => {
 test("branches that are only on GitHub can be started here", async () => {
   const page = fixture();
   await page.open();
-  assert.match(page.text(".repo-screen__github"), /On GitHub only2.*Last checked Dec 26, 2026/);
+  assert.match(page.text(".repo-screen__github"), /On GitHub only2.*Last checked Dec 26, (2026, )?\d\d:\d\d\./);
   assert.match(page.text('[data-repo-github="fix/login"]'), /^fix\/loginAki Mori · Last commit Dec 22, 2026Start here$/);
   assert.match(page.text('[data-repo-github="work/issue-21-notes"]'), /Merged.*Last commit Dec 2, 2026.*#21.*Start here/);
   await page.click('[data-repo-github="work/issue-21-notes"] [aria-label="Open task #21"]');
@@ -416,7 +416,7 @@ test("the changes gwt set aside are listed with the command that brings one back
   await page.open({ ...VIEW, saved_work: { total: 32, copies: [copy] } });
   const section = page.text("[data-repo-saved]");
   assert.match(section, /^Saved before a cleanup32/);
-  assert.match(section, /work\/issue-31Saved Dec 26, 2026.*, on top of 012345678925 files changed/);
+  assert.match(section, /work\/issue-31Saved Dec 26, .*, on top of 012345678925 files changed/);
   assert.match(section, /src\/a\.rs資料\.txtand 23 more/);
   assert.match(section, /The latest 1 of 32 are listed\./);
   assert.doesNotMatch(section, /delete(?!s them)|remove(?!d their)/i, "it only shows and copies");

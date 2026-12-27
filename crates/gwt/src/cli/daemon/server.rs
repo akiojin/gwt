@@ -6454,11 +6454,7 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
             {
                 // The caller checked this too; a person may have stopped the
                 // project since then.
-                if disk
-                    .person_stops
-                    .refusal(*enabled, *autonomous_mode)
-                    .is_some()
-                {
+                if disk.switch_on_refusal(*enabled, *autonomous_mode).is_some() {
                     rejected = Some(SchedulerControlCommit::Rejected);
                     return Ok(());
                 }

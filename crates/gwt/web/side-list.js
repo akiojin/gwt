@@ -89,7 +89,7 @@ function projectRow(project, waiting, current, icon, errors) {
     // What keeps the project itself from working, and its tasks with an error,
     // for the list of projects (project-list-screen FR-012).
     trouble: project.disconnected || project.pm_error ? note : "", errors: project.disconnected ? 0 : errors,
-    mark, note, running: project.running, needs, needsLabel: needs ? `${needs} waiting for you` : "",
+    mark, note, running: project.running, places: project.places || 0, needs, needsLabel: needs ? `${needs} waiting for you` : "",
     current: project.project_key === current,
   };
 }
@@ -146,7 +146,13 @@ function sideView({ list, waiting, currentKey, open }) {
   // to the tasks of the project whose task presses most, or to the questions.
   const counts = list.loaded ? { running, waiting: asking, error, url: !inTasks ? HUB_DECISIONS_URL_PATH : rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
     label: `Open ${inTasks ? "Tasks" : "Needs you"}. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
-  return { loaded: list.loaded, counts, projects, tasks: shown, more, next, pm: list.pm };
+  // The same for the project of this page, for its own bar.
+  const ownIn = state => list.tasks.reduce((count, task) => count + (task.project_key === currentKey && task.state === state), 0);
+  const own = list.loaded && currentKey ? { ...Object.fromEntries(ORDER.map(state => [state, ownIn(state)])),
+    // What its row says: the questions, once they are counted, and its trouble.
+    ...(Number.isSafeInteger(waiting[currentKey]) && { waiting: projects.find(project => project.current)?.needs ?? Math.max(0, waiting[currentKey]) }),
+    asking: ownIn("waiting"), trouble: projects.some(project => project.current && project.trouble) } : null;
+  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {

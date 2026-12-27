@@ -1010,8 +1010,8 @@ pub struct StartQuestion<'a> {
     pub reason: &'a str,
 }
 
-/// Ask a [`StartQuestion`]. The open card of the same scope is reused; one of
-/// the same target about something else is replaced, because the user must
+/// Ask a [`StartQuestion`]. The open card of the same scope and question is
+/// reused; one of the same target about something else is replaced, because the user must
 /// agree to what is asked now.
 pub fn register_start_question(
     repo_path: &Path,
@@ -1024,7 +1024,9 @@ pub fn register_start_question(
     }
     update(repo_path, |queue| {
         if let Some(open) = queue.items.iter().find(|item| {
-            item.status == DecisionStatus::Open && item.confirms.as_ref() == Some(asked.scope)
+            item.status == DecisionStatus::Open
+                && item.confirms.as_ref() == Some(asked.scope)
+                && item.question == asked.question
         }) {
             return Ok((open.clone(), false));
         }
@@ -1070,6 +1072,8 @@ pub enum StartAnswer {
     Waiting,
     Agreed {
         answered_at: UtcTimestamp,
+        /// What they said yes to.
+        question: String,
     },
     /// The user's own words: another option, or what they typed.
     Other {
@@ -1104,6 +1108,7 @@ pub fn start_answers(
                 {
                     StartAnswer::Agreed {
                         answered_at: answer.answered_at,
+                        question: item.question.clone(),
                     }
                 } else {
                     StartAnswer::Other {

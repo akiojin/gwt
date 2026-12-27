@@ -28,7 +28,7 @@ export { typesByTouch } from "../hosts/keys.js";
 export { focusElement, focusWhenShown, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { chooseFiles } from "../hosts/file-input.js";
-export { focusTerminal, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
+export { focusTerminal, markPhoneGrid, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyText, copyThroughSelection } from "../hosts/clipboard.js";
 export { createCanvas, createDialogShell, createPageMain, focusPage, keepKeyboardOnScreen, loadPageModule, markPageRoute, markPageView, nameMain, replacePage, setCovered, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";

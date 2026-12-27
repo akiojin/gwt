@@ -35,6 +35,22 @@ function localTime(date, now, timeZone, before = " ") {
         : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}${before === " " ? ", " : before}${clock}`;
 }
 
+// The one way a moment is written where its age says too little: "13:05",
+// "Dec 27, 13:05" and "Dec 27, 2026", whatever language the browser is in.
+const momentOf = value => { const at = new Date(value ?? NaN); return Number.isNaN(at.getTime()) ? null : at; };
+export function clockOf(value) {
+  const date = momentOf(value), at = date && parts(date);
+  return at ? `${at.hour}:${at.minute}` : "";
+}
+export function dateOf(value) {
+  const date = momentOf(value), at = date && parts(date);
+  return at ? `${at.month} ${at.day}, ${at.year}` : "";
+}
+export function dateAndClock(value, now = new Date()) {
+  const date = momentOf(value), at = date && parts(date);
+  return at ? `${at.month} ${at.day}${at.year === parts(now).year ? "" : `, ${at.year}`}, ${at.hour}:${at.minute}` : "";
+}
+
 // How long something has lasted, in its largest unit.
 export function formatElapsed(value, now = new Date()) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;

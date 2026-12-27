@@ -18,3 +18,8 @@ export function moveTerminal(terminal, place) {
   const element = terminal?.element;
   if (element && element.parentElement !== place) place.appendChild(element);
 }
+
+// Say on a terminal's element that it has the size a phone gave it.
+export function markPhoneGrid(root, held) {
+  root?.toggleAttribute("data-phone-grid", held);
+}

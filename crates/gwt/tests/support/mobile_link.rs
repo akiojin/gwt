@@ -16,11 +16,12 @@ use gwt::{
     agent_capability::AgentCapabilityRegistry,
     mobile_connection::MobileInputRequest,
     mobile_host::{
-        github::{Endpoints, MobileApp, LINK_DESCRIPTION, LINK_REPOSITORY},
+        github::{Endpoints, GitHubWaits, MobileApp, LINK_DESCRIPTION, LINK_REPOSITORY},
         link::LinkSetup,
         panel::{PanelAction, PanelContext},
         MobileHost,
     },
+    mobile_project::MobileProjectRequest,
     mobile_transport::MobileSessionLauncher,
     persistence::{default_workspace_state, ProjectKind},
     project_transport::{ClientHub, ClientScope, OutboundEvent, TransportEvent, TransportState},
@@ -68,6 +69,8 @@ pub struct GitHubState {
     pub down: bool,
     /// The PC used up its hourly allowance: seconds until GitHub answers again.
     pub limited: Option<u64>,
+    /// The same for withdrawing keys, which GitHub counts apart.
+    pub withdrawals_limited: Option<u64>,
     /// The person has not approved the phone at GitHub yet.
     pub undecided: bool,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
@@ -151,10 +154,13 @@ async fn admit(
         .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
         .map(str::to_owned);
     let open = path.starts_with("/login/") || path == "/credentials/revoke";
-    let limited = github
-        .lock()
-        .limited
-        .filter(|_| token.as_deref() == Some(PC_TOKEN));
+    let limited = {
+        let state = github.lock();
+        match path.as_str() {
+            "/credentials/revoke" => state.withdrawals_limited,
+            _ => state.limited.filter(|_| token.as_deref() == Some(PC_TOKEN)),
+        }
+    };
     let refused = {
         let state = github.lock();
         let phone = token
@@ -402,9 +408,12 @@ pub fn own_repository() -> Value {
 pub struct Pc {
     host: Arc<Mutex<MobileHost>>,
     launcher: MobileSessionLauncher,
+    /// What the Project's screens on this PC share with the phone.
+    pub hub: ClientHub,
     home: Arc<tempfile::TempDir>,
     endpoint: String,
     now: fn() -> u64,
+    github_waits: GitHubWaits,
     /// Calls that spent the hourly allowance.
     pub spent: Arc<Mutex<u32>>,
     /// The PC lost its own GitHub sign-in.
@@ -439,10 +448,11 @@ impl Pc {
         // A browser on the PC already shows the terminal at this size.
         let project = ProjectKey::parse(PROJECT).unwrap();
         hub.register_scoped("browser".into(), ClientScope::Project(project));
-        hub.record_pane_grid("browser", PANE, 100, 30);
+        hub.record_pane_grid("browser", PANE, 100, 30).unwrap();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         Self {
             host: Arc::default(),
+            hub: hub.clone(),
             launcher: MobileSessionLauncher::new(
                 tokio::runtime::Handle::current(),
                 transport,
@@ -453,6 +463,7 @@ impl Pc {
             home: Arc::new(tempfile::tempdir().unwrap()),
             endpoint,
             now,
+            github_waits: GitHubWaits::new(now),
             spent: Arc::default(),
             signed_out: Arc::default(),
             held,
@@ -511,6 +522,7 @@ impl Pc {
         let action: PanelAction = serde_json::from_value(action).expect("a panel action");
         let (endpoint, spent) = (self.endpoint.clone(), self.spent.clone());
         let signed_out = self.signed_out.clone();
+        let waits = self.github_waits.clone();
         let setup = move |app: MobileApp| {
             let (spent, signed_out) = (spent.clone(), signed_out.clone());
             let mut setup = LinkSetup::new(
@@ -520,6 +532,7 @@ impl Pc {
                         .then(|| Zeroizing::new(PC_TOKEN.to_owned()))
                 }),
                 Arc::new(move || *spent.lock().unwrap() += 1),
+                waits.clone(),
             );
             setup.endpoints = Endpoints {
                 api: endpoint.clone(),
@@ -582,6 +595,21 @@ fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
                     },
                 )]);
             }
+        }
+        // The program in the terminal draws itself anew.
+        TransportEvent::MobileProject(MobileProjectRequest::Resize {
+            project,
+            window,
+            cols,
+            rows,
+        }) => {
+            hub.dispatch(vec![OutboundEvent::project(
+                project,
+                BackendEvent::TerminalOutput {
+                    id: window,
+                    data_base64: base64(format!("drawn at {cols}x{rows}").as_bytes()),
+                },
+            )]);
         }
         _ => {}
     }

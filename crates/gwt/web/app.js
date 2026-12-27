@@ -105,7 +105,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createGithubSignIn } from "/github-sign-in.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
-      import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
+      import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, markPhoneGrid, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNoticeCards, createNoticeList } from "/notice-list.js";
       import { createNotificationStorage } from "/notification-storage.js";
@@ -143,6 +143,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         attachContainerResizeReflow,
         attachHostResizeReflow,
         classifyProjectWindowVisibility,
+        createPhoneGrids,
         createTerminalFitScheduler,
         createTerminalSnapshotWriteCoordinator,
         createTerminalViewportRefreshScheduler,
@@ -487,6 +488,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const decisionCountsModel = createUiStateStore({ applied: 0, total: null, atLeast: 0, own: null });
       // Decisions registered by other processes appear within this period, as on Home.
       const DECISION_COUNTS_REFRESH_MS = 5_000;
+      const DECISION_COUNTS_HIDDEN_MS = 60_000;
+      let decisionCountsReadAt = 0;
       const projectExecutionPolicy = createProjectExecutionPolicyModel(routeProjectKey);
       const projectViewReadiness = createProjectViewReadiness({ document, projectKey: routeProjectKey, send });
       const { model: agentActivityModel, applyAgentActivitySnapshot, clearAgentActivity } = createAgentActivityModel(routeProjectKey);
@@ -1376,6 +1379,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (pending.message.kind === "request_work_advisory") replayedWorkAdvisoryIds.push(pending.message.request_id);
         }
         resyncWorkAdvisory(replayedWorkAdvisoryIds);
+        phoneGrids.reconnect();
         // Issue #4433 AC-2: this client has a new client_id, so it missed
         // every cleanup event emitted while it was away. Re-subscribe to the
         // operations it still shows as running.
@@ -2268,6 +2272,25 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       terminalFitScheduler = createTerminalFitScheduler({ fitTerminal });
 
+      // Until when a fit of this page only draws, and leaves the size to another one.
+      const unsizedTerminals = new Map();
+      const phoneGrids = createPhoneGrids({
+        // A fit that only looks at the element's size would see no change, so
+        // each one is made whole. What it sends is `sendGeometry`'s to decide.
+        refit(id, here) {
+          if (here || document.hasFocus()) unsizedTerminals.delete(id);
+          else unsizedTerminals.set(id, performance.now() + 2_000);
+          scheduleTerminalFit(id, true);
+        },
+        release: id => send({ kind: "use_terminal_here", id }),
+        changed: showPhoneGrid,
+      });
+      function showPhoneGrid(windowId) {
+        markPhoneGrid(terminalMap.get(windowId)?.terminalContainer, phoneGrids.has(windowId));
+      }
+      const phoneGridModel = createUiStateStore(null);
+      phoneGridModel.subscribe(state => state, state => state && phoneGrids.receive(state));
+
       // SPEC-2014 Phase C4: coalesce pointermove-driven `style.width/height`
       // writes via requestAnimationFrame. Without this, fast trackpads /
       // 120Hz pointers can cause Windows WebView2 to spend more time in
@@ -2563,6 +2586,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function sendGeometry(windowId, cols, rows) {
+        // The phone sizes it, or another page where a person uses it now.
+        if (phoneGrids.has(windowId) || unsizedTerminals.get(windowId) > performance.now()) return;
         send(updateTerminalGridMessage(windowId, cols, rows));
       }
 
@@ -2722,8 +2747,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function recomputeOperatorTelemetry() {
         if (!window.__operatorShell?.applyTelemetryCounts) return;
-        // RUNNING / BLOCK / IDLE / ERROR come only from the server aggregate
-        // summary, also used by the tab title, Works and Agents.
+        // The counts come only from the derived summary, also used by the tab
+        // title, Works and Agents.
         const summary = projectAgentSummaryModel?.read() ?? projectAgentSummary();
         const counts = {
           running: summary.running,
@@ -3107,6 +3132,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const readOnly = options.readOnly === true;
         terminalContainer.title =
           "Scroll to review history. Hold Shift+drag to select text (Option+drag on macOS).";
+        const useHere = () => phoneGrids.use(windowId);
+        if (!readOnly) for (const kind of ["pointerdown", "keydown"]) terminalContainer.addEventListener(kind, useHere, true);
         const copyCleanup = installTerminalCopyHandlers(windowId, terminalContainer, terminal);
         const imagePasteCleanup = readOnly
           ? noopCleanup
@@ -3144,6 +3171,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           shouldSkip: () => false,
         });
         return () => {
+          for (const kind of ["pointerdown", "keydown"]) terminalContainer.removeEventListener(kind, useHere, true);
+          markPhoneGrid(terminalContainer, false);
           copyCleanup();
           imagePasteCleanup();
           fileDropCleanup();
@@ -3181,6 +3210,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           runtime.terminal,
           { readOnly },
         );
+        showPhoneGrid(windowId);
         if (typeof reconcileAttachmentProgress === "function") reconcileAttachmentProgress();
         // Reparenting is a reveal even when Agents never selects this window.
         scheduleInitialFitHandshake(windowId);
@@ -3237,6 +3267,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         pendingSnapshotMap.delete(windowId);
         terminalOutputBatcher.clear(windowId);
         renderedTerminalPackets.delete(windowId);
+        phoneGrids.forget(windowId);
+        unsizedTerminals.delete(windowId);
         removePmWindowState(windowId);
         return true;
       }
@@ -3341,7 +3373,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const runtime = {
           nativeIdentity,
           terminal,
-          fitAddon,
+          fitAddon: phoneGrids.fitAddon(windowId, terminal, fitAddon),
           cleanup,
           viewportRefreshPending: false,
           activationFrame: null,
@@ -3396,6 +3428,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         terminalMap.set(windowId, runtime);
         if (typeof reconcileAttachmentProgress === "function") reconcileAttachmentProgress();
         decoderMap.set(windowId, new TextDecoder());
+        showPhoneGrid(windowId);
         runtime.snapshotWriteCoordinator = createTerminalSnapshotWriteCoordinator({
           terminal,
           hasPendingSnapshot: () => pendingSnapshotMap.has(windowId),
@@ -3970,6 +4003,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         confirm: confirmSheet.ask,
         onChanged: (windowId) => renderKnowledgeBridge(windowId),
         activeWorkspace,
+        projectRoot: () => activeProjectTab()?.project_root || "",
         agentStatusLabel,
         getActiveWorkProjection: () => activeWorkProjection,
         openWorkspaceCleanup,
@@ -4771,6 +4805,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         readImage: address => readImage(window, address),
       });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      // It answers and waits for its limit at the same time; the header says so too.
+      appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.pm === "limit",
+        limited => footerInfo.setProjectManager({ limited }));
+      appChrome.side.subscribe(({ own }) => JSON.stringify(own), own => projectPageMetadata.applyTasks(JSON.parse(own)));
+      projectPageMetadata.applyTasks(appChrome.side.read().own);
       appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.picture ?? null,
         picture => projectPageMetadata.setPicture(picture));
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
@@ -5139,6 +5178,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "terminal_snapshot":
             applyPmWindowReceiveEvent(event);
+            break;
+          case "terminal_phone_grid":
+            phoneGridModel.update(() => ({ id: event.id, grid: event.grid }));
             break;
           case "terminal_status":
             terminalStatusModel.update(() => ({
@@ -5577,8 +5619,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // project queues themselves, as Home does, whether or not a PM window is
       // open. The header's PM is the device's, so it counts every open
       // project; the status bar counts this project's queue.
-      function requestDecisionCounts() {
-        if (document.visibilityState === "hidden") return;
+      // The title of a hidden tab shows the count too: it is read once a minute
+      // there, and at once when a task starts or stops asking.
+      function requestDecisionCounts({ now = false } = {}) {
+        if (!now && document.visibilityState === "hidden" && Date.now() - decisionCountsReadAt < DECISION_COUNTS_HIDDEN_MS) return;
+        decisionCountsReadAt = Date.now();
         send({ kind: "load_decision_counts", request_id: ++decisionCountsRequested });
       }
       decisionCountsModel.subscribe(state => `${state.total}|${state.atLeast}`, syncAppChromePm);
@@ -5586,8 +5631,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       decisionCountsModel.subscribe(state => state.own, own => {
         applyPmDecisions("decision-queue", own == null ? null : { waiting: own });
       });
-      // A hidden page skips the read; the next tick after it shows again catches up.
-      window.setInterval(requestDecisionCounts, DECISION_COUNTS_REFRESH_MS);
+      window.setInterval(() => requestDecisionCounts(), DECISION_COUNTS_REFRESH_MS);
+      appChrome.side.subscribe(({ own }) => own?.asking, () => requestDecisionCounts({ now: true }));
       schedulerModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
       let renderedRosterNames = null;
       rosterModel.subscribeFrame(state => JSON.stringify([state.revision === null, ...state.members.map(member =>
@@ -5730,6 +5775,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           requestPmTaskReopen, markPmTaskDetailUnavailable, markPmTaskMutationUnavailable },
         onChange: () => renderAllKnowledgeBridgeWindows(),
         onClose: () => openSurface("issues"),
+        onOpenIssue: issue => openTask({ issue }),
+        onOpenMessage: projectChat && (sourceKey => projectChat.openSource(sourceKey)),
       });
       const setRequestHost = hostedScreen(projectRequests.element, projectRequests.setShown);
       // Progress is GitHub's, read each time the screen opens.
@@ -5896,6 +5943,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else if (target === "settings") openSettingsScreen("machine");
           else if (target === "project-settings") openSettingsScreen("project");
           else if (target === "pm-settings") openToolSettings("pm");
+          else if (target === "task-settings") openToolSettings("work");
           else if (target === "chat" && message) projectChat?.openMessage(message);
           else if (target === "needs" && decision) projectChat?.openDecision(decision);
           else openSurface(target);

@@ -5,8 +5,8 @@ use gwt_core::timestamp::UtcTimestamp;
 use serde_json::Value;
 
 use super::{
-    claude_person_words, file_title, plain_fields, title_line, ConversationKey, Said,
-    SessionStepKind, SessionStepState, StepNews,
+    claude_person_words, command_title, file_title, plain_fields, title_line, ConversationKey,
+    Said, SessionStepKind, SessionStepState, StepNews,
 };
 use crate::pm_conversation::PmConversationRole;
 
@@ -81,7 +81,7 @@ fn step(id: &str, starts: bool, update: &Value, key: &ConversationKey) -> Said {
     // Its own title describes the step in words of its own; what the step
     // works on is the same for every tool.
     let title = command(input)
-        .map(|command| title_line(&command))
+        .map(|command| command_title(&command, None))
         .or_else(|| {
             update["locations"][0]["path"]
                 .as_str()

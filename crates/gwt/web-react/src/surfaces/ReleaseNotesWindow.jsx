@@ -55,6 +55,7 @@ const COPY = {
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   nothingStops: "Nothing is running now, so updating stops no work.",
   running: list => `Running now: ${list}.`,
+  toolUpdate: "gwt cannot restart until the update of the AI tool is done.",
   allContinue: "The agents keep working while gwt restarts.",
   stops: "If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.",
   someStop: (stopping, agents) => `If you update now, ${stopping} of ${agents} agents stop and the others keep working. Before gwt restarts, it asks you and can wait until all of them finish.`,
@@ -191,8 +192,9 @@ function restartNotice(impact) {
   if (!impact) return COPY.restart;
   const running = runningNow(impact);
   if (!running.length) return COPY.nothingStops;
-  const { agents, continuing, stopsWork } = interruption(impact);
-  const effect = !stopsWork ? COPY.allContinue
+  const { agents, continuing, stopsWork, toolUpdate } = interruption(impact);
+  const effect = toolUpdate ? COPY.toolUpdate
+    : !stopsWork ? COPY.allContinue
     : !continuing ? COPY.stops
       : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
   return `${COPY.running(running.join(", "))} ${effect}`;

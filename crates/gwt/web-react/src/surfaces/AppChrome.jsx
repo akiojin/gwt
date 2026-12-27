@@ -18,6 +18,7 @@ import { ThemeToggle } from "./ThemeToggle.jsx";
 const selectModel = state => state;
 const selectProjects = state => state.projects;
 const selectFooterVersion = state => state.footer.version;
+const selectCurrentProject = state => state.projects.find(project => project.current) ?? null;
 
 // One line icon for each screen, drawn with the text's colour.
 const ICONS = {
@@ -31,11 +32,22 @@ const ICONS = {
   open: ["M12 5v14", "M5 12h14"],
   tasks: ["M4 6h16", "M4 12h16", "M4 18h10"],
   more: ["M4 4h6v6H4z", "M14 4h6v6h-6z", "M4 14h6v6H4z", "M14 14h6v6h-6z"],
+  history: ["M3.5 12a8.5 8.5 0 1 0 2.8-6.3", "M4 4v4.5h4.5", "M12 8v4.5l3 2"],
+  specs: ["M6 3h8l4 4v14H6z", "M14 3v4h4", "M9 12h6", "M9 16h6"],
+  index: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z", "M20 20l-4-4"],
+  branches: ["M6 9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M6 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M18 9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M6 9v6", "M18 9c0 4-5 4.5-9.5 7"],
+  logs: ["M3 5h18v14H3z", "M7 9.5l3 2.5-3 2.5", "M12.5 15H17"],
 };
+ICONS["project-settings"] = ICONS.settings;
+
+const ScreenIcon = ({ name }) => ICONS[name] ? (
+  <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    {ICONS[name].map(path => <path key={path} d={path} />)}
+  </svg>
+) : null;
 
 function Entry({ entry, onActivate }) {
   const expanded = entry.expanded;
-  const icon = ICONS[entry.icon];
   return (
     <button
       type="button"
@@ -53,11 +65,7 @@ function Entry({ entry, onActivate }) {
       aria-expanded={expanded === undefined ? undefined : String(expanded)}
       onClick={event => onActivate(entry, event.currentTarget)}
     >
-      {icon ? (
-        <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          {icon.map(path => <path key={path} d={path} />)}
-        </svg>
-      ) : null}
+      <ScreenIcon name={entry.icon} />
       <span className="app-head__label">{entry.label}</span>
       {entry.mark ? <TaskMark state={entry.mark} /> : null}
       {entry.state ? <span className="app-head__project-state app-head__state" data-state={entry.state.tone}>{entry.state.label}</span> : null}
@@ -297,7 +305,7 @@ export function ProjectScreens({ store, onChoose }) {
       <div className="project-screens__menu" id="project-more" role="menu" aria-label="More screens" hidden={!open} ref={menuRef}>
         {rest.map(entry => (
           <button type="button" key={entry.id} role="menuitem" data-destination={entry.id} data-surface={entry.surface}
-            title={entry.title} aria-current={entry.current ? "page" : undefined} onClick={() => choose(entry)}>{entry.label}</button>
+            title={entry.title} aria-current={entry.current ? "page" : undefined} onClick={() => choose(entry)}><ScreenIcon name={entry.icon} />{entry.label}</button>
         ))}
       </div>
     </nav>
@@ -317,7 +325,7 @@ const selectSwitchLabel = state => state.switchLabel;
 // On a phone the navigation is a sheet, so the project's name switches the
 // project: the same rows as in the navigation, in a menu of their own.
 function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
-  const projects = useStoreSelector(side, selectProjects);
+  const projects = useStoreSelector(side, selectProjects), current = useStoreSelector(side, selectCurrentProject);
   const [open, setOpen] = useState(false);
   const button = useRef(null), menu = useRef(null);
   useEffect(() => {
@@ -343,6 +351,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
     <div className="project-switch">
       <button type="button" className="project-switch__button" data-project-switch ref={button} aria-label={`${label}: ${name}`}
         aria-expanded={open} aria-controls="project-switch-menu" onClick={() => setOpen(!open)}>
+        {current ? <ProjectIcon project={current} /> : null}
         <span className="app-head__project-name">{name}</span>
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
       </button>
@@ -351,7 +360,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
           {projects.map(project => <li key={project.key}><ProjectRow project={project} onFollow={follow} data-switch-project={project.key} /></li>)}
           <li>
             <button type="button" className="side-row" data-switch-open onClick={() => { setOpen(false); onChoose("open"); }}>
-              <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{ICONS.open.map(path => <path key={path} d={path} />)}</svg>
+              <ScreenIcon name="open" />
               <span className="side-row__name">Open a project</span>
             </button>
           </li>
@@ -401,6 +410,25 @@ function OwnPm({ store, onChoose }) {
   ) : null;
 }
 
+const CurrentProjectIcon = ({ side }) => {
+  const project = useStoreSelector(side, selectCurrentProject);
+  return project ? <ProjectIcon project={project} /> : null;
+};
+
+const selectPage = state => state.page;
+
+// Which screen of gwt this is, on a page without a project. The screen keeps
+// its own heading for a screen reader, so this one is for the eye.
+function PageTitle({ store }) {
+  const page = useStoreSelector(store, selectPage);
+  return page ? (
+    <p className="app-head__page" data-page-title>
+      <b>{page.title}</b>
+      {page.about ? <span title={page.about}>{page.about}</span> : null}
+    </p>
+  ) : null;
+}
+
 // The project of a project page, with its state as a shape and a word, not
 // colour alone.
 export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
@@ -412,6 +440,7 @@ export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavi
       {show}
       <ProjectSwitch name={project.name} label={label} side={side} onChoose={onChoose} onFollow={onFollow} />
       <span className="app-head__project">
+        <CurrentProjectIcon side={side} />
         <span className="app-head__project-name" title={project.name}>{project.name}</span>
         {project.state ? (
           <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
@@ -430,6 +459,7 @@ export function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation 
     <header className="app-head">
       <span className="app-head__brand">{brand}</span>
       <AppHeaderContext store={store} side={side} onChoose={onChoose} onFollow={onFollow} onToggleNavigation={onToggleNavigation} />
+      <PageTitle store={store} />
       <div className="app-head__row">
         <AppHeaderNav store={store} onChoose={onChoose} />
       </div>
