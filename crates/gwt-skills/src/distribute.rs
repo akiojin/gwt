@@ -387,7 +387,6 @@ fn prune_managed_asset_roots_for_targets(
             worktree,
             &worktree.join(".claude/skills"),
             Some(RootEntryKind::Directories),
-            true,
             tracked_paths,
             &generated_below(&worktree.join(".claude/skills")),
             plan,
@@ -397,7 +396,6 @@ fn prune_managed_asset_roots_for_targets(
             worktree,
             &worktree.join(".claude/commands"),
             Some(RootEntryKind::Files),
-            false,
             tracked_paths,
             &[],
             plan,
@@ -411,7 +409,6 @@ fn prune_managed_asset_roots_for_targets(
             worktree,
             &worktree.join(".codex/skills"),
             Some(RootEntryKind::Directories),
-            true,
             tracked_paths,
             &generated_below(&worktree.join(".codex/skills")),
             plan,
@@ -426,7 +423,6 @@ fn prune_managed_asset_roots_for_targets(
                 worktree,
                 &worktree.join(target.skills_root()),
                 Some(RootEntryKind::Directories),
-                true,
                 tracked_paths,
                 &generated_below(&worktree.join(target.skills_root())),
                 plan,
@@ -576,11 +572,11 @@ fn prune_dir_against_source(
     worktree: &Path,
     dest: &Path,
     root_kind: Option<RootEntryKind>,
-    root_gwt_only: bool,
     tracked_paths: &HashSet<PathBuf>,
     generated: &[PathBuf],
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
+    let root_gwt_only = matches!(root_kind, Some(RootEntryKind::Directories));
     if !dest.exists() {
         return Ok(());
     }
@@ -661,7 +657,6 @@ fn prune_dir_against_source(
             worktree,
             &dest.join(subdir_name),
             None,
-            false,
             tracked_paths,
             &[],
             plan,
