@@ -1072,6 +1072,9 @@ pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignm
         .is_none_or(|key| key == gwt_core::paths::project_scope_hash(root).as_str())
 }
 
+/// Every place that could take the work has some already.
+pub(crate) const NO_IDLE_MEMBER: &str = "No idle Agent member is available";
+
 /// Resolve a retained Session through its exact source, without changing its
 /// bytes. `None` is a session without a registered member, whether or not it
 /// recorded an id: that is no reason to refuse it (work-slots FR-021).
@@ -2161,6 +2164,11 @@ pub(crate) fn reserve_review_member(
 
 fn session_belongs_to_project(root: &Path, session: &gwt_agent::Session) -> bool {
     let expected = gwt_core::paths::project_scope_hash(root);
+    if session.project_state_root.is_none() && !session.worktree_path.exists() {
+        // A worktree that was cleaned up cannot be asked any more, so what was
+        // recorded while it was there decides alone.
+        return session.repo_hash.as_deref() == Some(expected.as_str());
+    }
     session
         .repo_hash
         .as_deref()
@@ -2523,7 +2531,7 @@ fn reserve_project_member_inner(
                         .position(|member| matches_tool(member) && member.assignment.is_none() && !pinned_elsewhere(&member.agent_member_id))
                 })
         }
-        .ok_or_else(|| std::io::Error::other("No idle Agent member is available"))?;
+        .ok_or_else(|| std::io::Error::other(NO_IDLE_MEMBER))?;
         if !matches_tool(&roster.members[index]) {
             return Err(std::io::Error::other("Selected Agent has a different registered person or fixed tool; waiting for its exact registered profile"));
         }
@@ -3258,6 +3266,22 @@ pub fn release_project_member(
     Ok(())
 }
 
+/// What still speaks for a running agent, so that a refusal can be acted on.
+fn retained_evidence(observed: &crate::session_inventory::SessionInventory) -> String {
+    let running = observed
+        .sessions
+        .iter()
+        .map(|session| format!("; still running: {session:?}"));
+    let unread = observed.uncertainties.iter().map(|uncertainty| {
+        format!(
+            "; {}: {}",
+            uncertainty.reason,
+            uncertainty.runtime_path.display()
+        )
+    });
+    running.chain(unread).collect()
+}
+
 /// The physical owner may release only its exact reaped reservation while
 /// holding the captured Session path lease, including an already removed Session.
 pub(crate) fn release_reaped_project_member(
@@ -3346,9 +3370,10 @@ pub(crate) fn release_reaped_project_member(
             {
                 let observed = crate::session_inventory::observe_session(&current, sessions_dir);
                 if !observed.sessions.is_empty() || !observed.uncertainties.is_empty() {
-                    return Err(std::io::Error::other(
-                        "Agent reservation retains live or uncertain runtime evidence",
-                    ));
+                    return Err(std::io::Error::other(format!(
+                        "Agent reservation retains live or uncertain runtime evidence{}",
+                        retained_evidence(&observed)
+                    )));
                 }
                 matches!(
                     current.status,
@@ -3511,9 +3536,10 @@ pub(crate) fn release_reaped_pm_member(
             {
                 let observation = crate::session_inventory::observe_session(&current, sessions_dir);
                 if !observation.sessions.is_empty() || !observation.uncertainties.is_empty() {
-                    return Err(std::io::Error::other(
-                        "PM reservation retains live or uncertain runtime evidence",
-                    ));
+                    return Err(std::io::Error::other(format!(
+                        "PM reservation retains live or uncertain runtime evidence{}",
+                        retained_evidence(&observation)
+                    )));
                 }
             }
             gwt_agent::SessionPathState::Present(_) => {

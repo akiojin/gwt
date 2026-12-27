@@ -20,7 +20,6 @@ use sha2::{Digest, Sha256};
 /// No generic command, credential, arbitrary-repository or destructive API grant.
 pub const OPERATIONS: &[&str] = &[
     "discussion.create",
-    "board.config.set",
     "repository.required_checks.update",
     "update.settings.set",
     "actions.release_policy.add",
@@ -86,15 +85,10 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
 /// Neither autonomous authority, an instruction nor a stored approval replaces
 /// it.
 pub fn needs_confirmation(operation: &str) -> bool {
-    operation == BOARD_COPY
-        || HOST_OPERATIONS
-            .iter()
-            .any(|(name, confirm)| *name == operation && *confirm)
+    HOST_OPERATIONS
+        .iter()
+        .any(|(name, confirm)| *name == operation && *confirm)
 }
-
-/// Copies Board posts to the repository's Discussions, where everybody who can
-/// open the repository reads them, so only the user allows it.
-pub const BOARD_COPY: &str = "board.config.set";
 
 fn is_supported(operation: &str) -> bool {
     OPERATIONS.contains(&operation) || HOST_OPERATIONS.iter().any(|(name, _)| *name == operation)

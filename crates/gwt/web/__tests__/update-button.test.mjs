@@ -87,13 +87,15 @@ test("manual update check displays errors and the rate-limit retry deadline", ()
     checking: false,
     result: { state: "failed", message: "GitHub rate limit", retry_at: "2026-11-05T10:00:00Z" },
   });
-  assert.match(fixture.document.getElementById("update-check-status").textContent, /GitHub rate limit.*2026-11-05T10:00:00Z/);
+  const said = fixture.document.getElementById("update-check-status");
+  assert.equal(said.textContent, "Check failed", "the bar has no room for the reason");
+  assert.match(said.title, /GitHub rate limit.*2026-11-05T10:00:00Z/);
   const detail = fixture.document.getElementById("update-check-detail");
   assert.equal(detail.hidden, false);
   assert.equal(fixture.document.getElementById("update-check-reason").textContent, "Check failed: GitHub rate limit — Retry after 2026-11-05T10:00:00Z");
   assert.equal(fixture.document.getElementById("update-check-button").disabled, false);
   fixture.controller.handleUpdateCheckResult({ checking: false, result: { state: "failed", message: "Network unavailable" } });
-  assert.equal(fixture.document.getElementById("update-check-status").textContent, "Check failed: Network unavailable");
+  assert.equal(fixture.document.getElementById("update-check-status").textContent, "Check failed");
   assert.equal(fixture.document.getElementById("update-check-reason").textContent, "Check failed: Network unavailable");
   fixture.controller.handleUpdateCheckResult({ checking: false, result: { state: "up_to_date" } });
   assert.equal(detail.hidden, true);

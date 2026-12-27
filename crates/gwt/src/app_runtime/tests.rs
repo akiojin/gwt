@@ -2091,6 +2091,7 @@ fn sample_runtime_with_events(
         project_aggregates: HashMap::new(),
         sent_side_list: None,
         notices: Default::default(),
+        board_copies_looked_at: Default::default(),
         next_project_aggregate_revision: 0,
         notification_coordinator: Default::default(),
         project_tab_incarnations,
@@ -2856,6 +2857,8 @@ fn scheduler_autonomous_record(
         acceptance_snapshot: None,
         criteria_change: None,
         review_criteria: None,
+        bundle_reviews: Vec::new(),
+        person_pause: None,
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,
@@ -2878,6 +2881,7 @@ fn scheduler_autonomous_record(
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
+        tries: Vec::new(),
         switch_halt: None,
         cancelled_claim_phase: None,
     }
@@ -3860,6 +3864,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
                 slice: None,
                 design: None,
+                bundle: Vec::new(),
             }));
         }
         if case == "review" || case == "restored_review" {
@@ -11748,7 +11753,7 @@ fn assert_pm_ensure_spawns_from_default_branch(
     }
     let (snapshot, session) = match completion.result.as_ref().unwrap() {
         super::RemoteOwnerLaunchOutcome::Runtime(snapshot, session) => {
-            (snapshot.clone(), session.clone())
+            (snapshot.as_ref().clone(), session.clone())
         }
         _ => panic!("expected actual PM runtime"),
     };

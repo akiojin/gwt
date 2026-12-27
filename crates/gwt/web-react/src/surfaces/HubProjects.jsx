@@ -26,7 +26,7 @@ export function HubNotices({ store }) {
 // What this computer did today and how many tasks it runs at once. A number
 // that is not known is not here (project-list-screen FR-010).
 function Now({ store, canChange, onChange }) {
-  const { today, atOnce } = useStoreSelector(store, selectState);
+  const { today, hours, atOnce } = useStoreSelector(store, selectState);
   if (!today.length && !atOnce) return null;
   return (
     <div className="gwt-hub__now" data-hub-now="">
@@ -34,6 +34,9 @@ function Now({ store, canChange, onChange }) {
         <p className="gwt-hub__today">
           <span>Today</span>
           {today.map(({ kind, value, label }) => <span key={kind} data-today={kind}><b>{value}</b> {label}</span>)}
+          {hours ? <span className="gwt-hub__hours" role="img" aria-label={hours.label} data-hours="">
+            {hours.bars.map(({ share, label }) => <i key={label} title={label} data-used={share ? "" : undefined} style={{ height: `${share ? Math.max(12, share) : 4}%` }} />)}
+          </span> : null}
         </p>
       ) : null}
       {atOnce ? (

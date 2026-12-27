@@ -114,14 +114,15 @@ pub fn write_language(path: &Path, language: &str) -> Result<String, SystemSetti
     Ok(write_settings(path, language, None, None, None)?.language)
 }
 
-pub fn write_settings(
+/// What is `None` stays as it was saved.
+pub fn write_settings<'a>(
     path: &Path,
-    language: &str,
+    language: impl Into<Option<&'a str>>,
     codex_trust_managed_hooks: Option<bool>,
     board_provider: Option<&str>,
     agent_resource: Option<&AgentResourceConfig>,
 ) -> Result<SystemSettingsSnapshot, SystemSettingsError> {
-    let canonical = validate_language(language)?;
+    let language = language.into().map(validate_language).transpose()?;
     // Only the one source can be asked for, so there is nothing to store, and a
     // choice saved earlier stays as it was written.
     board_provider.map(validate_board_provider).transpose()?;
@@ -131,7 +132,9 @@ pub fn write_settings(
             .map_err(|error| SystemSettingsError::InvalidAgentResource(error.to_string()))?;
     }
     let settings = Settings::update_at_path(path, |settings| {
-        settings.ai.language = Some(canonical.clone());
+        if let Some(language) = &language {
+            settings.ai.language = Some(language.clone());
+        }
         if let Some(value) = codex_trust_managed_hooks {
             settings.agent.codex_trust_managed_hooks = Some(value);
         }
@@ -143,7 +146,11 @@ pub fn write_settings(
     .map_err(|error| SystemSettingsError::Storage(error.to_string()))?;
     Ok(SystemSettingsSnapshot {
         auto_apply_updates: settings.auto_apply_updates.unwrap_or(false),
-        language: canonical,
+        language: settings
+            .ai
+            .language
+            .clone()
+            .unwrap_or_else(|| "auto".into()),
         codex_trust_managed_hooks: Some(codex_trust_managed_hooks_enabled(&settings)),
         board_provider: BoardProviderKind::Local.as_str().to_string(),
         agent_resource: settings.agent.resource.clone(),
@@ -427,7 +434,7 @@ pub fn get_event(path: &Path) -> BackendEvent {
 /// Build the `BackendEvent` reply for `FrontendEvent::UpdateSystemSettings`.
 pub fn update_event(
     path: &Path,
-    language: String,
+    language: impl Into<Option<String>>,
     codex_trust_managed_hooks: Option<bool>,
     board_provider: Option<String>,
     agent_resource: Option<AgentResourceSettings>,
@@ -446,7 +453,7 @@ pub fn update_event(
     };
     match write_settings(
         path,
-        &language,
+        language.into().as_deref(),
         codex_trust_managed_hooks,
         board_provider.as_deref(),
         agent_resource.as_ref(),
@@ -874,6 +881,17 @@ mod tests {
         let snapshot = write_settings(&path, "ja", None, None, None).unwrap();
         assert_eq!(snapshot.language, "ja");
         assert_eq!(snapshot.agent_resource, resource);
+        // Another window that never saw the new language leaves it alone.
+        let change: crate::protocol::FrontendEvent = serde_json::from_str(
+            r#"{"kind":"update_system_settings","codex_trust_managed_hooks":false}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            change,
+            crate::protocol::FrontendEvent::UpdateSystemSettings { language: None, .. }
+        ));
+        let snapshot = write_settings(&path, None, Some(false), None, None).unwrap();
+        assert_eq!(snapshot.language, "ja");
         let reloaded = Settings::load_from_path(&path).unwrap();
         assert_eq!(reloaded.agent.resource, resource);
     }

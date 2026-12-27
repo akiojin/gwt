@@ -60,6 +60,21 @@ JSON
 JSON
 ```
 
+See how long tasks take here before you promise a date: medians from adding a
+task to its certification, from its first start to its landing, and of its wait
+in the queue, how many landed tasks needed another start, and the times of the
+latest 20. `count` is how many tasks a median stands on, so a few say little.
+`excluded` counts tasks whose beginning nobody recorded: a task made on GitHub
+itself has no time of adding, and tasks started by an older gwt have no queue
+time. No task gives no median, not 0. Nothing is saved, so do not copy a median
+into the plan; ask again:
+
+```bash
+"$GWT_BIN" <<'JSON'
+{"schema_version":1,"operation":"scheduler.timing","params":{}}
+JSON
+```
+
 The registered project PM and the user decide which Issues start, the order, and
 when a seat starts or stops. Nobody chooses who works on an Issue. From any other
 agent Session, the operations that change these (`priority.*`,

@@ -60,6 +60,9 @@ use super::transport::{
 #[path = "scheduler_admission.rs"]
 mod scheduler_admission;
 
+#[path = "wake_gap.rs"]
+mod wake_gap;
+
 #[cfg(test)]
 #[path = "scheduler_scan_frequency_tests.rs"]
 mod scheduler_scan_frequency_tests;
@@ -85,6 +88,8 @@ const ACCEPT_BACKOFF_MS: u64 = 50;
 const SCHEDULER_SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 const SCHEDULER_SCAN_BUDGET_CEILING: Duration = Duration::from_secs(60);
 const SCHEDULER_SCAN_RETRY_DELAY: Duration = Duration::from_secs(5);
+/// How long a finished scan waits before it is saved again.
+const SCHEDULER_SCAN_SAVE_RETRY_DELAY: Duration = Duration::from_secs(2);
 const SCHEDULER_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// The prefs read-lock-modify-write budget (Issue #4033, SPEC #4740).
 const SCHEDULER_PREFS_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
@@ -562,6 +567,8 @@ impl OwnerDaemonFixture {
             effect_override: None,
             #[cfg(test)]
             capacity_override: None,
+            #[cfg(test)]
+            wake_clock: None,
             #[cfg(test)]
             grant_override: None,
             #[cfg(test)]
@@ -1672,6 +1679,9 @@ struct SchedulerWorkerTestHooks {
     effect_override: Option<Arc<SchedulerEffectOverride>>,
     #[cfg(test)]
     capacity_override: Option<Arc<SchedulerCapacityOverride>>,
+    /// Issue #3737: the clocks the driver looks at for a sleep, and how often.
+    #[cfg(test)]
+    wake_clock: Option<(Arc<wake_gap::Clock>, Duration)>,
     #[cfg(test)]
     grant_override: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     #[cfg(any(test, feature = "test-gh-guard"))]
@@ -2493,7 +2503,21 @@ fn spawn_scheduler_worker(
         let mut claim_heartbeat_interval =
             tokio::time::interval(Duration::from_secs(monitor.claim_heartbeat_interval_secs()));
         claim_heartbeat_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut capacity_interval = tokio::time::interval(Duration::from_secs(5));
+        let clocks = || {
+            #[cfg(test)]
+            if let Some((clock, _)) = &test_hooks.wake_clock {
+                return clock();
+            }
+            (std::time::SystemTime::now(), Instant::now())
+        };
+        let capacity_period = Duration::from_secs(5);
+        #[cfg(test)]
+        let capacity_period = test_hooks
+            .wake_clock
+            .as_ref()
+            .map_or(capacity_period, |(_, period)| *period);
+        let mut capacity_interval = tokio::time::interval(capacity_period);
+        let mut wake_gap = wake_gap::WakeGapProbe::new(clocks());
         let mut launch_stall = crate::scheduler::SchedulerLaunchStallTracker::default();
         let mut revision = 0_u64;
         let mut scan_requested = false;
@@ -3070,7 +3094,7 @@ fn spawn_scheduler_worker(
                     in_flight_scan = None;
                     match scan_result {
                         Ok(Ok(scanned_monitor)) => {
-                            let accepted = accept_completed_full_scheduler_scan(
+                            let acceptance = accept_completed_full_scheduler_scan(
                                     &scope.project_root,
                                     &prefs_path,
                                     &mut monitor,
@@ -3080,7 +3104,22 @@ fn spawn_scheduler_worker(
                                     captured_authority_epoch,
                                     captured_deadline,
                             );
-                            if accepted {
+                            if let ScanAcceptance::SaveLater(kept) = acceptance {
+                                // The scan keeps its lane, revision, authority and
+                                // deadline: a control or another writer that wins
+                                // meanwhile still rejects it, and the watchdog
+                                // names a store that stays busy.
+                                in_flight_scan = Some(InFlightSchedulerScan {
+                                    revision: captured_revision,
+                                    authority_epoch: captured_authority_epoch,
+                                    handle: tokio::spawn(async move {
+                                        tokio::time::sleep(SCHEDULER_SCAN_SAVE_RETRY_DELAY).await;
+                                        Ok(*kept)
+                                    }),
+                                    deadline: captured_deadline,
+                                    watchdog_fired: false,
+                                });
+                            } else if matches!(acceptance, ScanAcceptance::Committed) {
                                 let Some(next_revision) = revision.checked_add(1) else {
                                     tracing::error!("Issues revision exhausted; stopping worker");
                                     break;
@@ -3324,6 +3363,13 @@ fn spawn_scheduler_worker(
                     }
                 }
                 _ = capacity_interval.tick() => {
+                    // Issue #3737: the reads kept from before the sleep are as
+                    // old as the sleep, so this scan reads GitHub again. It
+                    // waits its turn behind a running one like any request.
+                    if wake_gap.slept(clocks()) && scheduler_needs_periodic_scan(&monitor, &prefs_path) {
+                        tracing::info!("the computer woke up; the Issues scan starts now");
+                        scan_requested = true;
+                    }
                     let previous_limit = monitor.effective_max_active_agents();
                     let previous_policy = monitor.max_active_agents_policy();
                     monitor.refresh_agent_capacity(&scope.project_root);
@@ -4056,6 +4102,7 @@ enum SchedulerControl {
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::scheduler::ProjectExecutionEnvironment>),
     EnvironmentChoice(crate::scheduler::ProjectEnvironmentChoice),
+    RunsOn(gwt_agent::LaunchRuntimeTarget),
     DeliveryLimits(crate::scheduler::DeliveryLimitsChange),
     /// SPEC-3431 FR-006: request one immediate scan without changing any
     /// state. This cannot authorize a second implementation session.
@@ -5389,6 +5436,10 @@ fn apply_routine_scheduler_control(
             monitor.set_environment_choice(choice);
             true
         }
+        SchedulerControl::RunsOn(target) => {
+            monitor.set_runs_on(target);
+            true
+        }
         SchedulerControl::DeliveryLimits(change) => monitor.set_delivery_limits(change).is_ok(),
         SchedulerControl::TerminalQueueRemove(issue_numbers) => {
             monitor.terminal_queue_remove(
@@ -5922,6 +5973,7 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
                             _ => converged_result,
                         };
                     converged.set_last_control_receipt(receipt.clone());
+                    converged.keep_recorded_tries(disk);
                     // Authority change is historical receipt evidence; compare
                     // project-owned fields independently of the shared policy.
                     if converged_result != Some(receipt.should_scan)
@@ -8756,6 +8808,11 @@ fn decode_scheduler_control_in_repo(
                     .ok()
                     .map(SchedulerControl::EnvironmentChoice);
             }
+            if let Some(target) = payload.get("runs_on") {
+                return serde_json::from_value(target.clone())
+                    .ok()
+                    .map(SchedulerControl::RunsOn);
+            }
             if let Some(change) = payload.get("delivery_limits") {
                 return serde_json::from_value(change.clone())
                     .ok()
@@ -8885,6 +8942,8 @@ fn spawn_scheduler_scan_with_deadline(
         // Issue #5767: the same pass hands over the tasks that completed.
         #[cfg(not(test))]
         crate::worktree::maintain(&scope.project_root, &monitor);
+        // Issue #9163: what the PM left for an Issue that ended is given up.
+        crate::pm_held_messages::drop_ended(&scope.project_root);
         #[cfg(any(test, feature = "test-gh-guard"))]
         if !test_hooks.working_set_reader {
             return scan_scheduler_from_source(
@@ -8899,12 +8958,19 @@ fn spawn_scheduler_scan_with_deadline(
         if !cfg!(test) {
             crate::scheduler::queue_places::maintain(&scope.project_root, &mut monitor);
         }
-        scan_scheduler_with_runtime_reconciliation(
+        let project_root = scope.project_root.clone();
+        let scanned = scan_scheduler_with_runtime_reconciliation(
             scope,
             monitor,
             gui_connected,
             native_owner.as_ref(),
-        )
+        );
+        // Issue #9157: when each wait of the queue began outlives a restart.
+        if let Ok(monitor) = &scanned {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            crate::pm_policy::waits::note(&project_root, monitor, now);
+        }
+        scanned
     })
 }
 
@@ -9128,6 +9194,7 @@ pub(crate) fn commit_scheduler_scan_if_current(
         captured_authority_epoch,
         None,
     )
+    .is_ok()
 }
 
 /// Execution observations and the moment they were read.
@@ -9160,23 +9227,21 @@ fn commit_scheduler_scan_observed(
     scanned: crate::SchedulerState,
     captured_authority_epoch: u64,
     observed: Option<ObservedExecutions>,
-) -> bool {
-    match try_commit_scheduler_scan(
+) -> Result<(), ScanDiscard> {
+    let result = try_commit_scheduler_scan(
         project_root,
         prefs_path,
         monitor,
         scanned,
         captured_authority_epoch,
         observed,
-    ) {
-        Ok(()) => true,
-        Err(reason) => {
-            tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
-                captured_authority_epoch, current_authority_epoch = monitor.effect_authority_epoch(),
-                ?reason, "Issues scan proposal rejected");
-            false
-        }
+    );
+    if let Err(reason) = &result {
+        tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
+            captured_authority_epoch, current_authority_epoch = monitor.effect_authority_epoch(),
+            ?reason, "Issues scan proposal rejected");
     }
+    result
 }
 
 /// `observed` stands in for the commit's own read when it answers for every
@@ -9393,6 +9458,28 @@ fn try_commit_scheduler_scan(
     }
 }
 
+/// What became of a completed full scan.
+enum ScanAcceptance {
+    Committed,
+    Rejected,
+    /// The preferences were busy. The scan starts work, so it is kept and
+    /// saved again instead of being repeated from the beginning.
+    SaveLater(Box<crate::SchedulerState>),
+}
+
+/// Whether `scanned` starts an Issue that `live` does not start yet.
+fn scan_proposes_new_claims(scanned: &crate::SchedulerState, live: &crate::SchedulerState) -> bool {
+    scanned.pending_effects().iter().any(|effect| {
+        matches!(
+            effect.payload,
+            crate::SchedulerEffectPayload::AcquireClaim { .. }
+        ) && !live
+            .pending_effects()
+            .iter()
+            .any(|known| known.effect_id == effect.effect_id)
+    })
+}
+
 /// Accept a completed full scan against the live monitor.
 #[allow(clippy::too_many_arguments)]
 fn accept_completed_full_scheduler_scan(
@@ -9404,7 +9491,7 @@ fn accept_completed_full_scheduler_scan(
     current_revision: u64,
     captured_authority_epoch: u64,
     captured_deadline: Instant,
-) -> bool {
+) -> ScanAcceptance {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
     // The live refresh and the commit read the same evidence moments apart:
     // observe every owner either of them asks about once, for both.
@@ -9426,21 +9513,24 @@ fn accept_completed_full_scheduler_scan(
     crate::scheduler_worker::apply_process_holds(monitor, &live_observations);
     let expired = gwt_core::operation_deadline::now() >= captured_deadline;
     if expired || captured_revision != current_revision {
-        return reject_completed_scheduler_scan(
-            project_root,
-            captured_revision,
-            current_revision,
-            expired,
-        );
+        reject_completed_scheduler_scan(project_root, captured_revision, current_revision, expired);
+        return ScanAcceptance::Rejected;
     }
-    commit_scheduler_scan_observed(
+    let kept = scan_proposes_new_claims(&scanned, monitor).then(|| Box::new(scanned.clone()));
+    match commit_scheduler_scan_observed(
         project_root,
         prefs_path,
         monitor,
         scanned,
         captured_authority_epoch,
         Some((observations, observed_at)),
-    )
+    ) {
+        Ok(()) => ScanAcceptance::Committed,
+        Err(ScanDiscard::NotStored) => {
+            kept.map_or(ScanAcceptance::Rejected, ScanAcceptance::SaveLater)
+        }
+        Err(_) => ScanAcceptance::Rejected,
+    }
 }
 
 fn reject_completed_scheduler_scan(
@@ -16134,6 +16224,7 @@ exit 0
             linked_issue_kind: crate::LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         });
         monitor.set_autonomous_mode(true);
         monitor.escalate_to_needs_human(
@@ -18476,6 +18567,8 @@ exit 0
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -18498,6 +18591,7 @@ exit 0
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -18599,6 +18693,8 @@ exit 0
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -18621,6 +18717,7 @@ exit 0
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -25184,6 +25281,8 @@ exit 0
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -25206,6 +25305,7 @@ exit 0
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -25714,6 +25814,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -25736,6 +25838,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -27991,16 +28094,19 @@ exit 1
         );
         let reads = crate::scheduler_worker::execution_observation_reads();
 
-        assert!(super::accept_completed_full_scheduler_scan(
-            temp.path(),
-            &prefs_path,
-            &mut canonical,
-            scanned,
-            9,
-            9,
-            7,
-            // test-hygiene: allow-wall-clock-deadline The operation deadline only bounds a stuck fixture; nothing asserts on elapsed time.
-            Instant::now() + Duration::from_secs(30),
+        assert!(matches!(
+            super::accept_completed_full_scheduler_scan(
+                temp.path(),
+                &prefs_path,
+                &mut canonical,
+                scanned,
+                9,
+                9,
+                7,
+                // test-hygiene: allow-wall-clock-deadline The operation deadline only bounds a stuck fixture; nothing asserts on elapsed time.
+                Instant::now() + Duration::from_secs(30),
+            ),
+            super::ScanAcceptance::Committed
         ));
         assert_eq!(
             crate::scheduler_worker::execution_observation_reads() - reads,
@@ -28014,6 +28120,62 @@ exit 1
             canonical.process_hold_unproven_issues(),
             refreshed.process_hold_unproven_issues()
         );
+    }
+
+    /// Busy preferences do not cost the start a finished scan prepared.
+    #[test]
+    fn a_scan_that_starts_work_is_saved_again_when_the_preferences_were_busy() {
+        let temp = TempDir::new().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let initial = scheduled_scheduler_prefs(
+            crate::SchedulerPrefs {
+                enabled: true,
+                effect_authority_epoch: 7,
+                ..crate::SchedulerPrefs::default()
+            },
+            &[42],
+        );
+        crate::save_scheduler_prefs(&prefs_path, &initial).expect("seed prefs");
+        let mut canonical = test_monitor_with_prefs(crate::SchedulerConfig::default(), initial);
+        let idle = canonical.clone();
+        let mut scanned = canonical.clone();
+        scanned.prepare_effect(crate::PendingSchedulerEffect {
+            effect_id: "claim:42:7".to_string(),
+            authority_epoch: 7,
+            attempt: 0,
+            state: crate::SchedulerEffectState::Prepared,
+            payload: crate::SchedulerEffectPayload::AcquireClaim {
+                issue_number: 42,
+                claim_id: "claim-42".to_string(),
+                owner: "host/session".to_string(),
+                heartbeat_at: "2026-12-26T00:00:00Z".to_string(),
+                expires_at: "2026-12-26T01:00:00Z".to_string(),
+                launched_work_id: None,
+                bundle: Vec::new(),
+            },
+        });
+        let mut accept = |scan: crate::SchedulerState| {
+            super::accept_completed_full_scheduler_scan(
+                temp.path(),
+                &prefs_path,
+                &mut canonical,
+                scan,
+                9,
+                9,
+                7,
+                gwt_core::test_support::hang_deadline(),
+            )
+        };
+        let lock = scheduler_prefs_lock_for_test(&prefs_path);
+        assert!(matches!(accept(idle), super::ScanAcceptance::Rejected));
+        let super::ScanAcceptance::SaveLater(kept) = accept(scanned) else {
+            panic!("the prepared start was dropped");
+        };
+        assert_eq!(kept.pending_effects().len(), 1);
+        drop(lock);
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        assert!(matches!(accept(*kept), super::ScanAcceptance::Committed));
     }
 
     #[test]
@@ -30745,6 +30907,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -30767,6 +30931,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -30826,6 +30991,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -30848,6 +31015,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -30959,6 +31127,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -30981,6 +31151,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 },
@@ -30993,6 +31164,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -31015,6 +31188,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 },
@@ -31077,6 +31251,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -31099,6 +31275,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -32045,6 +32222,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -32067,6 +32246,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -32171,6 +32351,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -32193,6 +32375,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -32324,6 +32507,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -32346,6 +32531,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -32758,6 +32944,8 @@ exit 1
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -32780,6 +32968,7 @@ exit 1
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -33010,6 +33199,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -33032,6 +33223,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -34071,6 +34263,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -34093,6 +34287,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -34380,6 +34575,8 @@ exit 1
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -34402,6 +34599,7 @@ exit 1
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };

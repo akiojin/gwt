@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use gwt_agent::{Session, SessionLaunchOrigin, SessionRuntimeState};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,29 @@ struct CachedRuntime {
 }
 
 static RUNTIME_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedRuntime>>> = OnceLock::new();
+
+/// The sidecars one Host left, as last read. Sidecars are replaced by rename, so
+/// the time of the folder vouches for all of them (Issue #8121): most folders
+/// belong to a Host that ended and never change again.
+struct CachedNamespace {
+    modified: SystemTime,
+    read_at: Instant,
+    sidecars: Vec<(PathBuf, Arc<SessionRuntimeState>)>,
+}
+
+static NAMESPACE_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<CachedNamespace>>>> = OnceLock::new();
+
+/// Every sidecar is looked at again this often, should one be written in place.
+const NAMESPACE_STANDS: Duration = Duration::from_secs(30);
+/// A folder that changed a moment ago can change again under the same time.
+const NAMESPACE_SETTLES_AFTER: Duration = Duration::from_secs(2);
+
+fn namespace_cache() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Arc<CachedNamespace>>> {
+    NAMESPACE_CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -301,7 +324,7 @@ fn finish_machine_inventory(
                 &runtime,
                 host_pid,
                 &resources.processes,
-                crate::process::is_process_group_alive,
+                crate::process::exited_child_group_is_alive,
                 direct_child,
             ))
     });
@@ -840,7 +863,7 @@ fn observe_candidate_resources(
         candidates,
         &resources.processes,
         &resources.epochs,
-        crate::process::is_process_group_alive,
+        crate::process::exited_child_group_is_alive,
         inventory,
         &resources.legacy_processes,
     );
@@ -1115,7 +1138,7 @@ pub(crate) fn observe_with_processes(
         candidates,
         processes,
         processes,
-        group_alive,
+        |pid, _| group_alive(pid),
         &mut inventory,
         &[],
     );
@@ -1166,7 +1189,7 @@ fn historical_runtime(
     runtime: &SessionRuntimeState,
     host_pid: u32,
     processes: &BTreeMap<u32, u64>,
-    group_alive: impl Fn(u32) -> bool,
+    group_alive: impl Fn(u32, Option<u64>) -> bool,
     exact_direct_child: bool,
 ) -> bool {
     if exact_direct_child {
@@ -1174,7 +1197,7 @@ fn historical_runtime(
     }
     if let Some(pid) = runtime.child_pid.filter(|pid| *pid > 0) {
         return match processes.get(&pid) {
-            None => !group_alive(pid),
+            None => !group_alive(pid, runtime.child_started_at),
             Some(started) if *started > 0 => runtime
                 .child_started_at
                 .filter(|expected| *expected > 0)
@@ -1182,7 +1205,7 @@ fn historical_runtime(
             Some(_) => {
                 runtime.status == gwt_agent::AgentStatus::Stopped
                     && !processes.contains_key(&host_pid)
-                    && !group_alive(pid)
+                    && !group_alive(pid, runtime.child_started_at)
             }
         };
     }
@@ -1328,6 +1351,7 @@ fn read_candidates_with_liveness(
         .and_then(gwt_core::repo_hash::detect_repo_identity)
         .map(|identity| identity.hash.as_str().to_string());
     let mut runtimes = Vec::new();
+    let mut namespaces = HashSet::new();
     let runtime_root = sessions_dir.join("runtime");
     for entry in read_entries(&runtime_root, inventory) {
         let namespace = entry.path();
@@ -1342,11 +1366,42 @@ fn read_candidates_with_liveness(
         else {
             continue;
         };
+        namespaces.insert(namespace.clone());
+        let modified = std::fs::metadata(&namespace)
+            .and_then(|metadata| metadata.modified())
+            .ok();
+        let known = namespace_cache().get(&namespace).cloned();
+        if let Some(known) = known.filter(|known| {
+            Some(known.modified) == modified && known.read_at.elapsed() < NAMESPACE_STANDS
+        }) {
+            runtimes.extend(
+                known
+                    .sidecars
+                    .iter()
+                    .filter(|(path, _)| {
+                        session_id.is_none_or(|expected| {
+                            path.file_stem().and_then(|name| name.to_str()) == Some(expected)
+                        })
+                    })
+                    .map(|(path, runtime)| (host_pid, path.clone(), Ok(Arc::clone(runtime)))),
+            );
+            continue;
+        }
+        let read_at = Instant::now();
+        let first = runtimes.len();
+        let settled = modified.filter(|modified| {
+            modified
+                .elapsed()
+                .is_ok_and(|age| age >= NAMESPACE_SETTLES_AFTER)
+        });
+        let uncertain = inventory.uncertainties.len();
+        let mut linked = false;
         for entry in read_entries(&namespace, inventory) {
             let path = entry.path();
             if !inventory.check_deadline(&runtime_root) {
                 break;
             }
+            linked |= entry.file_type().map_or(true, |kind| kind.is_symlink());
             if path.extension().is_none_or(|extension| extension != "json") {
                 continue;
             }
@@ -1371,6 +1426,35 @@ fn read_candidates_with_liveness(
             let runtime = cached_runtime_entry(&entry, &path);
             runtimes.push((host_pid, path, runtime));
         }
+        // Keep only what was read whole and without a doubt.
+        let sidecars = settled
+            .filter(|_| {
+                session_id.is_none() && !linked && inventory.uncertainties.len() == uncertain
+            })
+            .zip(
+                runtimes[first..]
+                    .iter()
+                    .map(|(_, path, runtime)| {
+                        Some((path.clone(), Arc::clone(runtime.as_ref().ok()?)))
+                    })
+                    .collect::<Option<Vec<_>>>(),
+            );
+        match sidecars {
+            Some((modified, sidecars)) => {
+                namespace_cache().insert(
+                    namespace,
+                    Arc::new(CachedNamespace {
+                        modified,
+                        read_at,
+                        sidecars,
+                    }),
+                );
+            }
+            None if session_id.is_none() => {
+                namespace_cache().remove(&namespace);
+            }
+            None => {}
+        }
     }
     if session_id.is_none()
         && gwt_core::operation_deadline::ensure_remaining("session census").is_ok()
@@ -1388,6 +1472,7 @@ fn read_candidates_with_liveness(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|path, _| !path.starts_with(&root) || seen.contains(path.as_path()));
         }
+        namespace_cache().retain(|path, _| !path.starts_with(&root) || namespaces.contains(path));
     }
     let mut candidates = Vec::new();
     for (host_pid, path, runtime) in runtimes {
@@ -1491,7 +1576,7 @@ fn observe_candidates(
     candidates: Vec<RuntimeCandidate>,
     processes: &BTreeMap<u32, u64>,
     epochs: &BTreeMap<u32, u64>,
-    group_alive: impl Fn(u32) -> bool,
+    group_alive: impl Fn(u32, Option<u64>) -> bool,
     inventory: &mut SessionInventory,
     legacy_processes: &[LegacyProcessObservation],
 ) {
@@ -1566,9 +1651,9 @@ fn observe_candidates(
             // Sessions. Census counts children; recovery fences the Host
             // separately in observe_candidate_resources.
             if unidentified_child
-                || runtime
-                    .child_pid
-                    .is_some_and(|pid| processes.contains_key(&pid) || group_alive(pid))
+                || runtime.child_pid.is_some_and(|pid| {
+                    processes.contains_key(&pid) || group_alive(pid, runtime.child_started_at)
+                })
             {
                 inventory.uncertain(
                     &path,
@@ -1591,7 +1676,7 @@ fn observe_candidates(
                 }
                 Some(_) => continue, // Recycled PID, not this PTY.
                 None => {
-                    if group_alive(child_pid) {
+                    if group_alive(child_pid, Some(child_started_at)) {
                         inventory.uncertain(
                             &path,
                             Some(&session.id),
@@ -1905,6 +1990,71 @@ mod tests {
                 "scoped and unknown failures survive"
             );
         }
+    }
+
+    /// Issue #8121: most folders belong to a Host that ended. The time of such a
+    /// folder vouches for the sidecars in it until one is replaced.
+    #[cfg(unix)] // Windows does not open a folder to change its time.
+    #[test]
+    fn a_folder_that_did_not_change_is_not_read_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("sessions");
+        let namespace = sessions.join("runtime/4100");
+        let path = |id: &str| namespace.join(format!("{id}.json"));
+        let folder_changed_a_minute_ago = || {
+            std::fs::File::open(&namespace)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+        };
+        let read = |session_id: Option<&str>| {
+            let mut seen = Vec::new();
+            let mut inventory = SessionInventory::default();
+            read_candidates_with_liveness(
+                None,
+                &sessions,
+                session_id,
+                &mut inventory,
+                |host_pid, runtime| {
+                    seen.push((host_pid, runtime.status));
+                    false
+                },
+            );
+            assert!(inventory.uncertainties.is_empty());
+            seen
+        };
+        SessionRuntimeState::new(AgentStatus::Running)
+            .save(&path("one"))
+            .unwrap();
+        // Just written, so nothing is kept yet.
+        assert_eq!(read(None), [(4100, AgentStatus::Running)]);
+        std::fs::File::options()
+            .append(true)
+            .open(path("one"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, b" \n"))
+            .unwrap();
+        folder_changed_a_minute_ago();
+        assert_eq!(read(None), [(4100, AgentStatus::Running)]);
+
+        // gwt never writes in place; doing so here shows what is not read again.
+        std::fs::write(
+            path("one"),
+            serde_json::to_string(&SessionRuntimeState::new(AgentStatus::Idle)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read(None), [(4100, AgentStatus::Running)]);
+        assert_eq!(read(Some("one")), [(4100, AgentStatus::Running)]);
+        assert_eq!(read(Some("two")), []);
+
+        SessionRuntimeState::new(AgentStatus::Stopped)
+            .save(&path("two"))
+            .unwrap();
+        assert_eq!(
+            read(None),
+            [(4100, AgentStatus::Idle), (4100, AgentStatus::Stopped)]
+        );
+        std::fs::remove_dir_all(&namespace).unwrap();
+        assert_eq!(read(None), []);
     }
 
     #[test]
@@ -2440,56 +2590,56 @@ mod tests {
         runtime.child_pid = Some(201);
         runtime.child_started_at = Some(20);
         assert!(
-            !historical_runtime(&runtime, 100, &BTreeMap::new(), |_| false, true),
+            !historical_runtime(&runtime, 100, &BTreeMap::new(), |_, _| false, true),
             "a current exact direct child must retain missing-ledger uncertainty"
         );
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::new(),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 99)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 20)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(100, 10), (201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| true,
+            |_, _| true,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             true
         ));
         runtime.status = AgentStatus::Running;
@@ -2497,7 +2647,7 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         runtime.status = AgentStatus::Stopped;
@@ -2505,7 +2655,7 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::new(),
-            |_| true,
+            |_, _| true,
             false
         ));
         runtime.child_pid = None;
@@ -2514,14 +2664,14 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::from([(100, 999)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(100, 999)]),
-            |_| false,
+            |_, _| false,
             true
         ));
     }
@@ -2613,7 +2763,7 @@ mod tests {
             candidates,
             processes,
             processes,
-            |_| false,
+            |_, _| false,
             &mut inventory,
             &[],
         );
@@ -2926,7 +3076,7 @@ mod tests {
             candidates,
             &processes,
             &processes,
-            |_| false,
+            |_, _| false,
             &mut observed,
             &[LegacyProcessObservation {
                 pid: 202,
@@ -2967,7 +3117,7 @@ mod tests {
             candidates,
             &processes,
             &processes,
-            |_| false,
+            |_, _| false,
             &mut inventory,
             &[LegacyProcessObservation {
                 pid: 201,
@@ -3090,7 +3240,7 @@ mod tests {
                 candidates,
                 processes,
                 processes,
-                |_| false,
+                |_, _| false,
                 &mut inventory,
                 &legacy_processes,
             );

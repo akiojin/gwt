@@ -1122,7 +1122,7 @@ pub(crate) enum RemoteOwnerLaunchOutcome {
         detail: String,
     },
     CompensatedFailure(gwt::project_runtime::events::OwnerCompensatedLaunchFailure),
-    Runtime(RemoteRuntimeSnapshot, Option<gwt_agent::Session>),
+    Runtime(Box<RemoteRuntimeSnapshot>, Option<gwt_agent::Session>),
     Failed {
         failure: gwt::project_runtime::events::OwnerLaunchFailure,
         session: Option<gwt_agent::Session>,
@@ -1209,6 +1209,9 @@ pub(crate) struct RemoteRuntimeSnapshot {
     pub(crate) screen: String,
     pub(crate) screen_ansi: Vec<u8>,
     pub(crate) screen_seq: u64,
+    /// The columns and rows the screen was drawn for.
+    #[serde(default)]
+    pub(crate) grid: Option<(u16, u16)>,
     pub(crate) has_unsent_user_input: bool,
     #[serde(default)]
     pub(crate) input_observation: Option<gwt::project_runtime::events::OwnerInputObservation>,
@@ -2461,6 +2464,8 @@ pub struct AppRuntime {
     pub(crate) sent_side_list: Option<side_list::SideList>,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
+    /// Projects that were asked whether their older Board copy ended.
+    pub(crate) board_copies_looked_at: HashSet<String>,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -4450,7 +4455,7 @@ impl PreparedScheduledSchedulerScan {
             let root = &self.project_root;
             let gone = &self.gone_question_issues;
             self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
-                pm::pm_has_standing_durable_work(root)
+                pm::pm_standing_durable_work(root)
             });
         }
         self
@@ -5737,6 +5742,7 @@ impl AppRuntime {
             project_aggregates: HashMap::new(),
             sent_side_list: None,
             notices: Default::default(),
+            board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -9803,7 +9809,15 @@ impl AppRuntime {
                                 .map(|at| at.to_rfc3339_seconds()),
                             session_id: window.session_id.clone(),
                             issue_number,
-                            status: window.status,
+                            // A seat that ended in the middle of its turn does
+                            // not work any more and must not keep its place.
+                            status: if window.status == WindowProcessStatus::Interrupted
+                                && !self.window_is_live(&window_id)
+                            {
+                                WindowProcessStatus::Stopped
+                            } else {
+                                window.status
+                            },
                             window_id,
                         })
                     })
@@ -12539,7 +12553,14 @@ impl AppRuntime {
                 text,
                 request_id,
                 attachments,
-            } => self.home_pm_send_events(client_id, &project_key, &text, request_id, attachments),
+            } => self.home_pm_send_events(
+                client_id,
+                &project_key,
+                &text,
+                request_id,
+                attachments,
+                None,
+            ),
             FrontendEvent::HomeAnswerDecision {
                 project_key,
                 decision_id,
@@ -12776,6 +12797,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
@@ -14049,6 +14071,7 @@ impl AppRuntime {
                     &words,
                     request_id,
                     Vec::new(),
+                    None,
                 ),
                 Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },
@@ -14506,6 +14529,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
@@ -14977,12 +15001,18 @@ impl AppRuntime {
             .filter(|window| window.preset.is_agent_terminal())
             .filter_map(|window| {
                 let id = combined_window_id(&context.tab_id, &window.id);
-                status_for(&id).map(|status| {
-                    (
-                        id,
-                        gwt::idle_seats::status_for_attention(status, window.released),
-                    )
-                })
+                let status =
+                    gwt::idle_seats::status_for_attention(status_for(&id)?, window.released);
+                // The PM has its own mark, and works on no task: while nothing
+                // is wrong with it, "1 running" would name work that is not there.
+                let quiet = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Idle
+                );
+                (!quiet || !self.window_is_pm(&context.project_root, &id, window))
+                    .then_some((id, status))
             })
             .collect()
     }
@@ -15859,6 +15889,21 @@ impl AppRuntime {
 
     pub(crate) fn window_status(&self, window_id: &str) -> Option<WindowProcessStatus> {
         self.window_status_with_row(window_id, |address| self.addressed_window(address))
+    }
+
+    /// Whether the process behind the window still runs. `Interrupted` is also
+    /// what a live agent shows after its turn was cut short, so there the
+    /// confirmed exit decides, or, for a restored window, that nothing reports.
+    pub(crate) fn window_is_live(&self, window_id: &str) -> bool {
+        self.window_status(window_id)
+            .is_some_and(|status| match status {
+                WindowProcessStatus::Stopped | WindowProcessStatus::Error => false,
+                WindowProcessStatus::Interrupted => match self.runtimes.get(window_id) {
+                    Some(runtime) => !runtime.exit_confirmed,
+                    None => self.window_hook_states.contains_key(window_id),
+                },
+                _ => true,
+            })
     }
 
     fn window_status_with_row<'a>(
@@ -17036,7 +17081,8 @@ impl AppRuntime {
         if matches!(
             status,
             WindowProcessStatus::Error | WindowProcessStatus::Stopped
-        ) {
+        ) || (status == WindowProcessStatus::Interrupted && !self.window_is_live(id))
+        {
             if let Some(context) = self.project_context(&address.tab_id) {
                 if let Some(event) =
                     self.cached_active_work_projection_broadcast_for_tab(&address.tab_id)
@@ -17400,6 +17446,7 @@ impl AppRuntime {
                         WindowProcessStatus::Error
                             | WindowProcessStatus::Waiting
                             | WindowProcessStatus::Stopped
+                            | WindowProcessStatus::Interrupted
                     ) {
                     (runtime.status, runtime.detail.clone())
                 } else {
@@ -17701,7 +17748,9 @@ fn read_owner_diagnostic_outcome(
         serde_json::from_value(receipt["status"].clone()).map_err(|error| error.to_string())?;
     if !matches!(
         status,
-        WindowProcessStatus::Error | WindowProcessStatus::Stopped
+        WindowProcessStatus::Error
+            | WindowProcessStatus::Stopped
+            | WindowProcessStatus::Interrupted
     ) {
         return Err("owner diagnostic exit has no terminal status".into());
     }
@@ -18191,7 +18240,7 @@ impl AppRuntime {
                     snapshot.session_id.as_deref() == Some(registration.session_id.as_str())
                 }).map(Box::new);
                 let session = read_owner_session(&snapshot, &sessions_dir);
-                Ok(RemoteOwnerLaunchOutcome::Runtime(snapshot, session))
+                Ok(RemoteOwnerLaunchOutcome::Runtime(Box::new(snapshot), session))
                 }.await;
                 if !launch_sent {
                     cancel_ack.lock().await.confirm_unsent_by_worker();
@@ -18604,7 +18653,7 @@ impl AppRuntime {
                     self.record_restore_window_outcome(&window_id, Ok(()));
                     self.restore_launch_windows.remove(&window_id);
                     self.install_remote_owner_projection(
-                        &context, &window_id, client, snapshot, session,
+                        &context, &window_id, client, *snapshot, session,
                     )
                 }
                 Err(error) => {
@@ -18623,7 +18672,9 @@ impl AppRuntime {
                             && refusal.message == error
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
-                    let mut notification = if genuine_restore_failure {
+                    // A PM that starts over says so itself, with this reason.
+                    let mut notification = if genuine_restore_failure && pm_restore_retry.is_none()
+                    {
                         let detail = Self::restore_failure_detail(
                             &error,
                             restore_refusal

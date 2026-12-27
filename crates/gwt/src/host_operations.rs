@@ -611,6 +611,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Choose the accounts this project uses in gwt's Settings, under This project.",
     ),
     (
+        "SetProjectRunsOn",
+        "Choose where this project's tasks run in gwt's Settings, under This project.",
+    ),
+    (
         "SetSchedulerDeliveryLimits",
         "Choose how long gwt waits for a merge and how often it corrects a pull request in gwt's Settings, under This project.",
     ),
@@ -661,6 +665,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
     ("UpdateExecutionEnvironment", ACCOUNT_LIST),
+    (
+        "UpdateProjectBoardConfig",
+        "Bring a project's messages back to this computer in gwt's settings, under Notifications & messages.",
+    ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
@@ -1478,7 +1486,7 @@ mod tests {
         let set = find("settings.board_provider.set").unwrap();
         let event = build_event(set, sample(set.name).as_object().unwrap(), "ja").unwrap();
         assert!(
-            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language == "ja")
+            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language.as_deref() == Some("ja"))
         );
     }
 

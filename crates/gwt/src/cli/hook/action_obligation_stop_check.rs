@@ -79,6 +79,11 @@ pub(crate) fn directive_context(
     let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
     let session = session?.trim();
     let paused = action_obligation::paused_since(&worktree, session);
+    if let Some(issue) = issue_at_work(&worktree, session)
+        .filter(|_| paused.is_some() && action_obligation::takes_all_back(&prompt))
+    {
+        return Some(user_directive::taken_back_context(issue));
+    }
     let Some(directive) = directive else {
         return paused
             .map(|since| user_directive::still_paused_context(&since.to_rfc3339_seconds()));
@@ -182,6 +187,12 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     };
     if let Err(error) = recorded {
         tracing::warn!(?error, "action obligation arming failed");
+    }
+    if action_obligation::takes_all_back(&prompt) && issue_at_work(&resolved, &session_id).is_some()
+    {
+        if let Err(error) = action_obligation::pause(&resolved, &session_id) {
+            tracing::warn!(%error, "the pause could not be recorded");
+        }
     }
 }
 
@@ -676,6 +687,15 @@ mod tests {
             ),
             HookOutput::Silent
         );
+
+        // Taking the task back pauses it: the scheduler must not go on alone.
+        assert_eq!(say("続けて"), None);
+        assert_eq!(action_obligation::paused_since(worktree, session), None);
+        let told = say("やっぱりやめて").unwrap();
+        assert!(told.contains("no review, merge or new start"), "{told}");
+        assert!(action_obligation::paused_since(worktree, session).is_some());
+        assert_eq!(say("やっぱりやめて。バグを修正して"), None);
+        assert_eq!(action_obligation::paused_since(worktree, session), None);
 
         let pm = |prompt: &str| {
             let input = serde_json::json!({ "prompt": prompt }).to_string();

@@ -299,7 +299,7 @@ function openProjectView(state) {
 }
 
 const EMPTY = Object.freeze({
-  connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, results: null,
+  connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, searched: "", results: null,
   // The person's own repositories, read once each time the screen opens.
   own: null, ownAsked: false, ownError: "",
   // And the folders beside their projects.
@@ -355,7 +355,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     submit: () => {
       const { source, query, url, path } = state.read();
       if (source === "github" && query.trim()) {
-        set({ searching: true, error: "", query: query.trim() });
+        set({ searching: true, searched: query.trim(), error: "", query: query.trim() });
         send({ kind: "github_repository_search", query: query.trim() });
       } else if (source === "url" && url.trim()) {
         const repository = repositoryOf(url);
@@ -415,13 +415,14 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     const mine = event.request_id && event.request_id === current.requestId;
     const cloning = current.opening && !current.target.path;
     switch (event.kind) {
+      // The person may have typed on since, so an answer goes by what was sent.
       case "github_repository_search_results":
         if (!event.query) set({ own: event.repositories || [], ownError: "" });
-        else if (current.searching && event.query === current.query) set({ searching: false, results: event.repositories || [] });
+        else if (current.searching && event.query === current.searched) set({ searching: false, results: event.repositories || [] });
         break;
       case "github_repository_search_error":
         if (!event.query) set({ ownError: event.message || "GitHub gave no answer." });
-        else if (current.searching && event.query === current.query) set({ searching: false, error: event.message || "The search failed." });
+        else if (current.searching && event.query === current.searched) set({ searching: false, error: event.message || "The search failed." });
         break;
       case "project_folders":
         set({ folders: event.folders || [] });

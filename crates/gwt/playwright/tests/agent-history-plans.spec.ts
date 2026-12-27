@@ -60,7 +60,7 @@ test.describe("Agent history and planned assignments", () => {
     await expect(rows.nth(1).locator("td")).toHaveText(
       ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 09:00"]);
     await expect(rows.nth(2).locator("td")).toHaveText(
-      ["Oda", "#7047", "codex (not one of this project's tools)", "Tool default", "Tool default", "Stopped", "2026-11-19 10:00"]);
+      ["Oda", "#7047", "Codex (not one of this project's tools)", "Tool default", "Tool default", "Stopped", "2026-11-19 10:00"]);
     await expect(rows.nth(3)).toHaveAttribute("data-session-id", "moved");
     await expect(history).toBeVisible();
 

@@ -71,9 +71,7 @@ fn locate(project_root: &Path, branch: &str) -> Result<Place, String> {
     if !is_gwt_workspace_branch(branch) {
         return Err("not a gwt work/ branch".to_string());
     }
-    if super::protected_by_settings().contains(branch) {
-        return Err("protected in the gwt settings".to_string());
-    }
+    super::settings_let_go_of(branch)?;
     let repo_path =
         dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let git_root = worktree_gc::git_root_for(&repo_path);

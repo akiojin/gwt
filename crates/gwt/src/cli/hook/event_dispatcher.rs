@@ -69,6 +69,20 @@ fn handle_with_observation(
     if let Some(agent) = nested {
         return handle_nested_event(event, input, worktree_root, agent, started);
     }
+    // Claude Code ignores what this event prints, and the person's scripts have
+    // no name for it.
+    if event == crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT {
+        run_value(event, "forward", || {
+            crate::daemon_runtime::handle_turn_refused(input)
+        });
+        diagnostics::record_event_total(
+            event,
+            started.elapsed(),
+            "ok",
+            diagnostics::event_metrics(0),
+        );
+        return Ok(HookOutput::Silent);
+    }
     // Before any turn state is recorded: a dropped prompt starts no turn.
     if event == "UserPromptSubmit" {
         if let Some(reason) = pm_loop_stop_check::cancelled_delivery(worktree_root, input) {
@@ -115,7 +129,20 @@ fn handle_with_observation(
             let handover = run_value(event, "conversation-handover", || {
                 conversation_handover(intent_event, input, worktree_root, current_session, is_pm)
             });
-            append_additional_context(output, intent_event, handover)
+            let output = append_additional_context(output, intent_event, handover);
+            // Taking what the PM left spends it, so only where it is shown.
+            if matches!(
+                (&output, intent_event),
+                (
+                    HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. },
+                    IntentBoundaryEvent::SessionStart | IntentBoundaryEvent::UserPromptSubmit
+                )
+            ) {
+                let kept = crate::pm_held_messages::hand_over(worktree_root, event);
+                append_additional_context(output, intent_event, kept)
+            } else {
+                output
+            }
         }
         None => output,
     });
@@ -126,7 +153,13 @@ fn handle_with_observation(
                 HookOutput::Silent | HookOutput::PreToolUseAdditionalContext(_)
             )
         {
-            append_boundary_advisory(output, event, gate_remediation_context(worktree_root))
+            let output =
+                append_boundary_advisory(output, event, gate_remediation_context(worktree_root));
+            append_boundary_advisory(
+                output,
+                event,
+                crate::pm_held_messages::hand_over(worktree_root, event),
+            )
         } else {
             output
         }
@@ -231,7 +264,9 @@ fn handle_nested_event(
                 workflow_policy::handle_with_input(input)
             })
         }),
-        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => Ok(HookOutput::Silent),
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" => {
+            Ok(HookOutput::Silent)
+        }
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
     diagnostics::record_unattributed_event(worktree_root, event, agent);
@@ -665,9 +700,6 @@ fn same_receipt_path(left: &Path, right: &Path) -> bool {
 }
 
 fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
-    use crate::cli::execution_state::{
-        execution_binding_authorizes_current_generation, ExecutionOwnerKey, ExecutionOwnerKind,
-    };
     use sha2::{Digest, Sha256};
     let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     gwt_agent::validate_session_id_path_component(&session_id).ok()?;
@@ -700,25 +732,7 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
     if reason.is_none() && change.is_none() {
         return None;
     }
-    let identity = gwt_agent::SessionExecutionIdentity::from_session(&session).ok()??;
-    let kind = match identity.execution_binding.owner_kind.as_str() {
-        "issue" => ExecutionOwnerKind::Issue,
-        "spec" => ExecutionOwnerKind::Spec,
-        _ => return None,
-    };
-    if !execution_binding_authorizes_current_generation(
-        worktree_root,
-        ExecutionOwnerKey {
-            kind,
-            number: issue,
-        },
-        &session.id,
-        &identity.execution_binding.identity,
-    )
-    .unwrap_or(false)
-    {
-        return None;
-    }
+    let binding = &crate::criteria_notice::leading_binding(&session)?;
     // A gate failure remains pending until the corrected head starts review.
     // Track notification separately so every hook process sees the same receipt
     // without clearing the Monitor's failure or touching its review authority.
@@ -729,7 +743,6 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
             texts.sort();
         }
     }
-    let binding = &identity.execution_binding.identity;
     let notice = match change {
         Some(change) => serde_json::to_vec(&(binding, issue, "criteria", &change.revision)),
         None => serde_json::to_vec(&(
@@ -758,6 +771,7 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
         Err(error) => tracing::warn!(%error, issue, "remediation notification receipt unavailable"),
     }
     if let Some(change) = change {
+        crate::criteria_notice::told(worktree_root, issue, &session.id, change);
         return Some(format!("The acceptance criteria of Issue #{issue} changed after this work started ({}).\nRead the current Issue through issue.view now, and work to its criteria as they are. Keep what still fits, and stop what is no longer wanted. If a criterion that changed cannot be met with the work at hand, say so to the Project Manager. This is an automated Monitor notice, not human approval.", change.describe()));
     }
     let reason = reason?;
@@ -1647,6 +1661,79 @@ mod tests {
         );
     }
 
+    /// Issue #3616: the report reaches the Host as it came, and neither the
+    /// runtime sidecar nor a Stop check hears of it.
+    #[test]
+    fn a_turn_refused_for_the_usage_limit_is_reported_and_changes_no_state() {
+        use std::io::{Read, Write};
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let session = Session::new(&repo, "work/usage-limit", AgentId::ClaudeCode);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let runtime_path = gwt_agent::runtime_state_path(&sessions, &session.id);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _forward_url = ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            format!(
+                "http://{}/internal/hook-live",
+                listener.local_addr().unwrap()
+            ),
+        );
+        let _forward_token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
+        let _attempt_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_runtime::HOOK_LIVE_ATTEMPT_BUDGET,
+        );
+        let host = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let event = loop {
+                let mut chunk = [0; 1024];
+                let read = stream.read(&mut chunk).unwrap();
+                assert!(read > 0, "the report arrives whole");
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some(event) = text
+                    .split_once("\r\n\r\n")
+                    .and_then(|(_, body)| serde_json::from_str(body).ok())
+                {
+                    break event;
+                }
+            };
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                .unwrap();
+            event
+        });
+
+        let input = serde_json::json!({
+            "hook_event_name": "StopFailure",
+            "session_id": "native-usage-limit",
+            "cwd": repo,
+            "error": "rate_limit",
+        })
+        .to_string();
+        let output = handle_with_input("StopFailure", &input, &repo, Some(&session.id));
+
+        assert_eq!(output.unwrap(), HookOutput::Silent);
+        let event: crate::RuntimeHookEvent = host.join().unwrap();
+        assert_eq!(event.kind, crate::RuntimeHookEventKind::Forward);
+        assert_eq!(event.source_event.as_deref(), Some("StopFailure"));
+        assert_eq!(event.gwt_session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(event.status, None);
+        assert!(!runtime_path.exists());
+    }
+
     /// Issue #7270: the PM turn receipt is a durable fsync sidecar. On a slow
     /// Windows disk it consumed the whole 200ms prompt deadline before the
     /// RuntimeState publication could start, so the PM never showed Running.
@@ -1817,6 +1904,16 @@ mod tests {
     /// execution generation of its owner Issue, saved under the test HOME.
     fn bound_issue_session(worktree: &Path, issue: u64) -> Session {
         use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
+        gwt_core::process::run_git_logged(
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/repo.git",
+            ],
+            Some(worktree),
+        )
+        .unwrap();
         let mut session = Session::new(worktree, format!("work/issue-{issue}"), AgentId::Codex);
         session.linked_issue_number = Some(issue);
         let owner = ExecutionOwnerKey {
@@ -1853,6 +1950,216 @@ mod tests {
             .unwrap();
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
         session
+    }
+
+    /// Issue #9153 AC-3 and AC-5: told and read are two times, and only the
+    /// session that leads the task has them.
+    #[test]
+    fn criteria_that_changed_are_told_and_then_read_by_the_agent_at_work() {
+        use crate::criteria_notice::{add_times, shown};
+        use crate::scheduler::{AutonomousIssueRecord, AutonomousPhase, SchedulerPrefs};
+        use crate::scheduler_gate::classify_acceptance_criteria;
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let worktree = home.path().join("repo");
+        std::fs::create_dir_all(&worktree).unwrap();
+        init_git_repo(&worktree);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut session = bound_issue_session(&worktree, 9153);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let body = |words: &str| format!("## Acceptance Criteria\n\n- [ ] AC-1: {words}\n");
+        let entry = |words: &str| {
+            gwt_github::CacheEntry::from_snapshot(gwt_github::IssueSnapshot {
+                number: gwt_github::IssueNumber(9153),
+                author_login: None,
+                title: "Task".into(),
+                body: body(words),
+                labels: Vec::new(),
+                state: gwt_github::IssueState::Open,
+                updated_at: gwt_github::UpdatedAt::new("t1"),
+                comments: Vec::new(),
+            })
+        };
+        let snapshot = classify_acceptance_criteria(&body("first")).snapshot();
+        let changed = classify_acceptance_criteria(&body("second"));
+        let change = snapshot
+            .change_to(&changed, "2026-12-26T01:00:00Z")
+            .unwrap();
+        let mut record = AutonomousIssueRecord::new(9153);
+        record.phase = AutonomousPhase::Implementing;
+        record.active_launch_id = Some("tab::agent-1".into());
+        record.acceptance_snapshot = Some(snapshot);
+        record.criteria_change = Some(change.clone());
+        let prefs = SchedulerPrefs {
+            autonomous_records: vec![record],
+            ..SchedulerPrefs::default()
+        };
+        let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree);
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+        let times = || {
+            let mut seen = change.clone();
+            add_times(&worktree, 9153, &mut seen);
+            (seen.told_at.is_some(), seen.read_at.is_some())
+        };
+
+        assert_eq!(times(), (false, false));
+        assert!(gate_remediation_context(&worktree).is_some());
+        assert_eq!(times(), (true, false));
+        shown(&worktree, &entry("first"));
+        assert_eq!(times(), (true, false), "an older copy of the Issue");
+        {
+            let _other = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "another-session");
+            shown(&worktree, &entry("second"));
+            assert_eq!(times(), (true, false), "somebody else read it");
+        }
+        shown(&worktree, &entry("second"));
+        assert_eq!(times(), (true, true));
+
+        let mut next = change.clone();
+        next.revision = "the next change".into();
+        add_times(&worktree, 9153, &mut next);
+        assert_eq!((next.told_at, next.read_at), (None, None));
+
+        // The Issue is another session's now.
+        session.execution_binding = None;
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        assert_eq!(times(), (false, false));
+
+        // Nothing that cannot be written keeps the agent from its work.
+        let notices = prefs_path.with_file_name("criteria-notices");
+        std::fs::remove_dir_all(&notices).unwrap();
+        std::fs::write(&notices, "in the way").unwrap();
+        shown(&worktree, &entry("second"));
+        assert_eq!(times(), (false, false));
+    }
+
+    /// Issue #9163: what the PM left for an Issue comes with the first input of
+    /// the session that leads it, once.
+    #[test]
+    fn a_message_kept_for_an_issue_comes_with_the_first_input_of_its_agent() {
+        use crate::pm_registry::messages::{hold_pm_message, read_pm_message, PmMessageRequest};
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let worktree = home.path().join("repo");
+        std::fs::create_dir_all(&worktree).unwrap();
+        init_git_repo(&worktree);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+        // A slow machine spends the prompt's time limit before it gets here.
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+        let mut session = bound_issue_session(&worktree, 9163);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let receipts = crate::cli::message_receipts_path(&worktree);
+        let now = gwt_core::timestamp::UtcTimestamp::from_unix_seconds(1_800_000_000).unwrap();
+        let keep = |issue, id: &str, text: &str| {
+            let request = PmMessageRequest {
+                operation_id: id.into(),
+                target_window_id: String::new(),
+                text: text.into(),
+                reply_timeout_secs: Some(900),
+                replaces: None,
+            };
+            hold_pm_message(&receipts, issue, &request, now).unwrap();
+        };
+        let first = "11111111-1111-4111-8111-111111111111";
+        keep(9163, first, "Rebase onto the base branch");
+        keep(
+            916,
+            "22222222-2222-4222-8222-222222222222",
+            "for another Issue",
+        );
+        {
+            let _other = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "another-session");
+            assert!(crate::pm_held_messages::hand_over(&worktree, "UserPromptSubmit").is_none());
+        }
+        let text = |event: &str, input: &str| match handle_with_input(
+            event,
+            input,
+            &worktree,
+            Some(&session.id),
+        )
+        .unwrap()
+        {
+            HookOutput::HookSpecificAdditionalContext { text, .. }
+            | HookOutput::PreToolUseAdditionalContext(text) => text,
+            _ => String::new(),
+        };
+        let told = text("UserPromptSubmit", r#"{"prompt":"go on"}"#);
+        assert!(told.contains("Rebase onto the base branch"), "{told}");
+        assert!(told.contains("pm.message.reply"), "{told}");
+        assert!(!told.contains("for another Issue"), "{told}");
+        assert!(!text("UserPromptSubmit", r#"{"prompt":"go on"}"#).contains("Rebase"));
+        assert_eq!(
+            read_pm_message(&receipts, first, now)
+                .unwrap()
+                .target_session_id,
+            Some(session.id.clone())
+        );
+
+        // One that comes while the agent starts is seen at its next tool.
+        keep(
+            9163,
+            "33333333-3333-4333-8333-333333333333",
+            "Then run the tests",
+        );
+        let read = r#"{"tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
+        assert!(text("PreToolUse", read).contains("Then run the tests"));
+        assert!(!text("PreToolUse", read).contains("Then run the tests"));
+
+        // Another project may have an Issue of that number.
+        keep(9163, "44444444-4444-4444-8444-444444444444", "Now rest");
+        let elsewhere = home.path().join("other");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        init_git_repo(&elsewhere);
+        let theirs = crate::cli::message_receipts_path(&elsewhere);
+        assert_ne!(theirs, receipts);
+        let request = PmMessageRequest {
+            operation_id: "55555555-5555-4555-8555-555555555555".into(),
+            target_window_id: String::new(),
+            text: "for the other project".into(),
+            reply_timeout_secs: None,
+            replaces: None,
+        };
+        hold_pm_message(&theirs, 9163, &request, now).unwrap();
+        assert!(crate::pm_held_messages::hand_over(&elsewhere, "UserPromptSubmit").is_none());
+
+        // An agent that shows no context at a tool gets it with a prompt.
+        session.agent_id = AgentId::OpenCode;
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        for event in ["SessionStart", "PreToolUse"] {
+            assert!(crate::pm_held_messages::hand_over(&worktree, event).is_none());
+        }
+
+        // Once the Issue closed, nobody gets it, though the cache keeps only a
+        // note of the Issue by then.
+        let note = gwt_github::IssueSnapshot {
+            number: gwt_github::IssueNumber(9163),
+            author_login: None,
+            title: "Task".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Closed,
+            updated_at: gwt_github::UpdatedAt::new("t1"),
+            comments: Vec::new(),
+        };
+        gwt_github::Cache::new(
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&worktree),
+        )
+        .release_closed_if_generation(&note, None)
+        .unwrap()
+        .unwrap();
+        assert!(crate::pm_held_messages::hand_over(&worktree, "UserPromptSubmit").is_none());
+        assert_eq!(
+            read_pm_message(&receipts, "44444444-4444-4444-8444-444444444444", now)
+                .unwrap()
+                .state,
+            crate::pm_registry::messages::PmMessageState::NotNeeded
+        );
     }
 
     #[test]

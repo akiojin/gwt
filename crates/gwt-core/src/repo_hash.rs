@@ -12,10 +12,12 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     rc::Rc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use sha2::{Digest, Sha256};
+
+use crate::file_version::FileVersion;
 
 const HASH_HEX_LEN: usize = 16;
 
@@ -323,6 +325,18 @@ fn observe_identity_path(path: &Path) {
     });
 }
 
+/// What `path` is, taken from the one look that also records it as an input.
+fn observed_file_type(path: &Path) -> Option<fs::FileType> {
+    let memo = IDENTITY_MEMO.with_borrow(Clone::clone);
+    let Some(memo) = memo else {
+        return fs::metadata(path).ok().map(|metadata| metadata.file_type());
+    };
+    observe_identity_path(path);
+    let stamps = memo.stamps.borrow();
+    let stamp = stamps.get(path)?.as_ref().ok()?;
+    stamp.map(|(file_type, _, _)| file_type)
+}
+
 fn identity_canonical_path(path: &Path) -> PathBuf {
     IDENTITY_MEMO.with_borrow(|memo| {
         if let Some(memo) = memo {
@@ -383,6 +397,12 @@ fn resolve_repo_identity_uncached(repo_root: &Path) -> RepoIdentityResolution {
         });
     }
 
+    if let Some(identity) = recent_layout_identity(repo_root) {
+        return RepoIdentityResolution::Resolved(identity);
+    }
+    // A folder made in the same clock tick as the last change leaves the root's
+    // time as it was, so a root that only just changed is looked through again.
+    let root = FileVersion::read(repo_root).filter(FileVersion::is_settled);
     let candidates: Vec<_> = child_bare_repositories(repo_root)
         .into_iter()
         .filter_map(|bare| repository_identity_candidate(&bare))
@@ -394,13 +414,67 @@ fn resolve_repo_identity_uncached(repo_root: &Path) -> RepoIdentityResolution {
         .iter()
         .all(|candidate| candidate.normalized_origin == first.normalized_origin)
     {
-        return RepoIdentityResolution::Resolved(RepoIdentity {
+        let identity = RepoIdentity {
             hash: first.hash.clone(),
             source: RepoIdentitySource::NestedBareRepository(first.path.clone()),
-        });
+        };
+        if let Some(root) = root {
+            recent_layouts().insert(
+                repo_root.to_path_buf(),
+                RecentLayout {
+                    identity: identity.clone(),
+                    root,
+                    looked_at: Instant::now(),
+                },
+            );
+        }
+        return RepoIdentityResolution::Resolved(identity);
     }
 
     RepoIdentityResolution::Ambiguous(candidates)
+}
+
+/// How long the look through the folders of a layout root answers for the next
+/// ones. Creating, removing or renaming one of them is seen at once; only a
+/// folder that was already there and becomes a second repository waits.
+const LAYOUT_LOOK_STANDS: Duration = Duration::from_secs(2);
+
+/// The repository a layout root was found to hold.
+struct RecentLayout {
+    identity: RepoIdentity,
+    root: FileVersion,
+    looked_at: Instant,
+}
+
+fn recent_layouts() -> std::sync::MutexGuard<'static, HashMap<PathBuf, RecentLayout>> {
+    static RECENT: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, RecentLayout>>> =
+        std::sync::LazyLock::new(Default::default);
+    RECENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Issue #8121: nearly every path gwt keeps for a project starts from the
+/// identity of its root. Looking through every folder of a layout root for each
+/// of them was the largest part of the load while seats work. A memo judges its
+/// inputs later, so it always looks for itself.
+fn recent_layout_identity(repo_root: &Path) -> Option<RepoIdentity> {
+    if IDENTITY_MEMO.with_borrow(Option::is_some) {
+        return None;
+    }
+    let (identity, root) = recent_layouts()
+        .get(repo_root)
+        .filter(|layout| layout.looked_at.elapsed() < LAYOUT_LOOK_STANDS)
+        .map(|layout| (layout.identity.clone(), layout.root.clone()))?;
+    let RepoIdentitySource::NestedBareRepository(bare) = &identity.source else {
+        return None;
+    };
+    // Judged without the lock, as in `shared_repository_identity_candidate`.
+    (FileVersion::read(repo_root).is_some_and(|now| now == root)
+        && has_bare_repository_layout(bare)
+        && repository_identity_candidate(bare)
+            .is_some_and(|candidate| candidate.hash == identity.hash))
+    .then_some(identity)
 }
 
 fn repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandidate> {
@@ -508,6 +582,7 @@ fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentity
 #[cfg(test)]
 thread_local! {
     static CANDIDATE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAYOUT_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn repository_identity_candidate_uncached(repo_root: &Path) -> Option<RepoIdentityCandidate> {
@@ -580,6 +655,8 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 /// hijack the identity of an enclosing directory. Sorting keeps diagnostics
 /// stable; resolution itself never chooses between distinct origins by order.
 pub fn child_bare_repositories(repo_path: &Path) -> Vec<PathBuf> {
+    #[cfg(test)]
+    LAYOUT_LOOKS.with(|count| count.set(count.get() + 1));
     observe_identity_path(repo_path);
     let Ok(entries) = fs::read_dir(repo_path) else {
         return Vec::new();
@@ -593,7 +670,6 @@ pub fn child_bare_repositories(repo_path: &Path) -> Vec<PathBuf> {
             let kind = entry.file_type().ok()?;
             let path = entry.path();
             let bare = if kind.is_dir() {
-                observe_identity_path(&path);
                 has_bare_repository_layout(&path)
             } else {
                 !kind.is_file() && is_bare_repository(&path)
@@ -670,10 +746,14 @@ fn is_bare_repository(path: &Path) -> bool {
 }
 
 fn has_bare_repository_layout(path: &Path) -> bool {
-    for component in ["HEAD", "objects", "refs"] {
-        observe_identity_path(&path.join(component));
-    }
-    path.join("HEAD").is_file() && path.join("objects").is_dir() && path.join("refs").is_dir()
+    // A folder without the first of them is no repository until that one
+    // appears, so the others are neither looked at nor inputs.
+    let is = |component: &str, expected: fn(&fs::FileType) -> bool| {
+        observed_file_type(&path.join(component)).is_some_and(|kind| expected(&kind))
+    };
+    is("HEAD", fs::FileType::is_file)
+        && is("objects", fs::FileType::is_dir)
+        && is("refs", fs::FileType::is_dir)
 }
 
 /// The `origin` URL Git would report for `repo_root`, read from its config
@@ -1158,7 +1238,7 @@ fn clean_git_config_value(value: &str) -> &str {
 mod tests {
     use std::{fs, path::Path};
 
-    use crate::process::scrub_git_env;
+    use crate::{process::scrub_git_env, test_support::open_directory_for_times};
 
     use super::*;
 
@@ -1186,6 +1266,93 @@ mod tests {
         let second = make("second.git");
         assert_eq!(child_bare_repositories(root.path()), vec![first, second]);
         assert_eq!(repository_common_dir(root.path()), None);
+    }
+
+    /// Issue #8121: the paths of a project are derived from its root many times
+    /// a second. One look through its folders answers for the next moment, and
+    /// a folder that comes or goes is still seen at once.
+    #[test]
+    fn a_layout_root_is_looked_through_once_for_a_moment() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let make = |name: &str, origin: &str| {
+            let path = root.path().join(name);
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(
+                path.join("config"),
+                format!("[remote \"origin\"]\n\turl = https://example.test/{origin}.git\n"),
+            )
+            .expect("config");
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            path
+        };
+        let resolve = || {
+            LAYOUT_LOOKS.with(|count| count.set(0));
+            let resolution = resolve_repo_identity(root.path());
+            (resolution, LAYOUT_LOOKS.with(std::cell::Cell::get))
+        };
+        let change_root_at = |at: SystemTime| {
+            open_directory_for_times(root.path())
+                .and_then(|directory| directory.set_modified(at))
+                .expect("root time");
+        };
+        assert_eq!(resolve(), (RepoIdentityResolution::NotFound, 1));
+        let first = make("first.git", "one");
+        fs::create_dir(root.path().join("work")).expect("plain directory");
+        change_root_at(SystemTime::now() - Duration::from_secs(60));
+        let (found, looks) = resolve();
+        assert!(matches!(found, RepoIdentityResolution::Resolved(_)));
+        assert_eq!(looks, 1);
+        assert_eq!(resolve(), (found.clone(), 0));
+
+        let second = make("second.git", "two");
+        let (both, looks) = resolve();
+        assert!(matches!(both, RepoIdentityResolution::Ambiguous(_)));
+        assert_eq!(looks, 1);
+        fs::remove_dir_all(second).expect("remove");
+        assert_eq!(resolve().0, found);
+        fs::write(
+            first.join("config"),
+            "[remote \"origin\"]\n\turl = https://example.test/moved.git\n",
+        )
+        .expect("config");
+        assert_ne!(resolve().0, found, "a changed origin is another identity");
+        fs::remove_file(first.join("HEAD")).expect("remove");
+        assert_eq!(resolve().0, RepoIdentityResolution::NotFound);
+    }
+
+    /// Two folders made within one tick of the clock leave the same time on the
+    /// root, so a look at a root that only just changed answers for itself only.
+    #[test]
+    fn a_second_repository_made_in_the_same_clock_tick_is_seen_at_once() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let tick = SystemTime::now() + Duration::from_secs(60);
+        let make = |name: &str| {
+            let path = root.path().join(name);
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(
+                path.join("config"),
+                format!("[remote \"origin\"]\n\turl = https://example.test/{name}\n"),
+            )
+            .expect("config");
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            open_directory_for_times(root.path())
+                .and_then(|directory| directory.set_modified(tick))
+                .expect("root time");
+        };
+        make("first.git");
+        assert!(matches!(
+            resolve_repo_identity(root.path()),
+            RepoIdentityResolution::Resolved(_)
+        ));
+        make("second.git");
+        assert!(matches!(
+            resolve_repo_identity(root.path()),
+            RepoIdentityResolution::Ambiguous(_)
+        ));
     }
 
     #[test]

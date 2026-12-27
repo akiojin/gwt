@@ -542,6 +542,7 @@ fn format_scheduler_help() -> String {
         "  scheduler.launch_now | scheduler.stop",
         "  scheduler.failover | scheduler.requeue",
         "  scheduler.questions | scheduler.question.answer",
+        "  scheduler.timing",
         "  scheduler.wait | scheduler.wait.invalidate",
         "  scheduler.quota_hold.list | scheduler.quota_hold.clear",
         "  scheduler.reconcile | scheduler.release_idle",
@@ -572,7 +573,9 @@ fn format_scheduler_help() -> String {
         "  launch_agent                          Switch the saved launch profile's agent",
         "                                        (codex / claude); model resets to default",
         "  handoff_id, answer                    Answer one parked autonomous question",
-        "  enabled=true / autonomous_mode=true require an explicit GUI action",
+        "  enabled=true / autonomous_mode=true   Only the screen or this project's registered",
+        "                                        PM turns these on; what a person turned off",
+        "                                        on the screen, only a person turns on again",
         "",
     ]
     .join("\n")
@@ -996,6 +999,8 @@ fn format_pm_help() -> String {
         "  pm.message.send Deliver text to an authorized live agent pane in this project.",
         "               PM principal only. Params: id, text (operation_id to replay a delivery).",
         "               Use it instead of pane.send, which is self-only.",
+        "               issue=<number> instead of id reaches the agent at work on that Issue,",
+        "               or is kept for its next one and handed over once. It starts nobody.",
         "               reply_required=true asks the agent to answer within 15 minutes;",
         "               reply_timeout_seconds (60..86400) sets another limit.",
         "               replaces=<operation_id> withdraws that undelivered message first.",
@@ -1018,12 +1023,17 @@ fn format_pm_help() -> String {
         "               Use scheduler.profiles.set to select the member for Issues launches.",
         "  pm.plan.status Read the stored typed planning snapshot (read-only, ownerless-safe).",
         "                 Params must be empty; no derived health or WIP projections.",
+        "                 progress counts the Issues of each milestone, and of each goal and",
+        "                 link that names a theme, and says when a milestone is late.",
+        "                 waiting lists the queued Issues that wait, the longest first, with",
+        "                 the reasons, their beginnings and the limits they have passed.",
         "                 Returns the 5 newest change receipts; older_audit_receipts says whether more exist.",
         "  pm.plan.receipts Read the receipts of past planning changes, newest first (read-only).",
         "                 Params: limit (1..200; default 50), before_revision (next_before_revision of a page).",
         "  pm.plan.apply Create, replace or delete one typed planning record (registered PM only).",
         "                Required: action {kind, value}, expected_revision, reason, idempotency_key.",
         "                kind: goal|milestone|risk|decision|policy|recurring|link; link uses RoadmapItem.",
+        "                goal, link and milestone take theme=<Issue number of a theme>.",
         "                kind=delete takes value {kind, id}; a record that a link still references is refused.",
         "                reason and idempotency_key must be nonempty. Exact retries return the receipt.",
         "                No project_root, path, or actor override; the current PM supplies authority.",
@@ -1226,6 +1236,25 @@ fn dispatch_json_envelope(prog: &str, input: &str) -> i32 {
 }
 
 fn json_envelope_env(repo_path: PathBuf, input: &str) -> gwt::cli::DefaultCliEnv {
+    let env = caller_env(repo_path, input);
+    // An explicit project owns the whole operation, its GitHub part included.
+    let named = serde_json::from_str::<serde_json::Value>(input)
+        .ok()
+        .and_then(|envelope| {
+            let root = envelope
+                .get("params")?
+                .get("project_root")?
+                .as_str()?
+                .trim();
+            (!root.is_empty()).then(|| PathBuf::from(root))
+        });
+    match named {
+        Some(project_root) => env.for_named_project(&project_root),
+        None => env,
+    }
+}
+
+fn caller_env(repo_path: PathBuf, input: &str) -> gwt::cli::DefaultCliEnv {
     // Local search needs only the resolved worktree. The canonical dispatcher
     // still validates the full envelope and preserves its governance path.
     if serde_json::from_str::<serde_json::Value>(input).is_ok_and(|envelope| {
@@ -1412,6 +1441,56 @@ mod tests {
             env.cache_root(),
             gwt::issue_cache::detached_issue_cache_root(),
             "local search must not resolve the repository Issue cache before dispatch"
+        );
+    }
+
+    /// Issue #5909.
+    #[test]
+    fn an_explicit_project_chooses_the_github_repository() {
+        use gwt::cli::CliEnv;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _repo = ScopedEnvOverride::set("GWT_GITHUB_REPO", "fixture/caller");
+        let caller = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for (dir, remote) in [(&caller, "caller"), (&other, "other")] {
+            let remote = format!("https://github.com/fixture/{remote}.git");
+            for args in [
+                vec!["init"],
+                vec!["remote", "add", "origin", remote.as_str()],
+            ] {
+                assert!(gwt_core::process::hidden_command("git")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap()
+                    .status
+                    .success());
+            }
+        }
+        let repository = |params: serde_json::Value| {
+            let input = serde_json::json!({
+                "schema_version": 1,
+                "operation": "scheduler.queue.push",
+                "params": params,
+            });
+            json_envelope_env(caller.path().to_path_buf(), &input.to_string())
+                .client_repository()
+                .map(|(owner, repo)| format!("{owner}/{repo}"))
+        };
+        let own = Some("fixture/caller".to_string());
+        assert_eq!(repository(serde_json::json!({"numbers": [1]})), own);
+        for root in [serde_json::json!(caller.path()), serde_json::json!(" ")] {
+            assert_eq!(repository(serde_json::json!({"project_root": root})), own);
+        }
+        assert_eq!(
+            repository(serde_json::json!({"project_root": other.path()})),
+            Some("fixture/other".to_string())
         );
     }
 
@@ -1882,6 +1961,7 @@ mod tests {
             // SPEC #3914 FR-011: the launch candidate pool.
             "scheduler.profiles",
             "scheduler.profiles.set",
+            "scheduler.timing",
             "scheduler.launch_now",
             "scheduler.stop",
             "scheduler.failover",
@@ -1911,7 +1991,8 @@ mod tests {
             "autonomous_mode=false",
             "enabled=true",
             "autonomous_mode=true",
-            "explicit GUI action",
+            "Only the screen or this project's registered",
+            "only a person turns on again",
         ] {
             assert!(
                 help.contains(expected),

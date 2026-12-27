@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_names::{PresetKind, Proficiency};
 
+pub mod timing;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Event {
+    /// gwt added the Issue. One that somebody made on GitHub has no such line.
+    Created,
     Started {
         tool: String,
         /// Unset when the tool chose its own model.
@@ -32,7 +36,11 @@ enum Event {
         /// not fail.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         limited: Vec<String>,
+        /// When the Issue was put in the queue it started from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued_at: Option<String>,
     },
+    PrOpened,
     Landed,
 }
 
@@ -102,6 +110,7 @@ pub(crate) struct WorkStart<'a> {
     pub level: Option<Proficiency>,
     pub sent_back: bool,
     pub limited: Vec<String>,
+    pub queued_at: Option<String>,
 }
 
 pub(crate) fn record_start(
@@ -116,8 +125,23 @@ pub(crate) fn record_start(
         level: start.level,
         sent_back: start.sent_back,
         limited: start.limited,
+        queued_at: start.queued_at,
     };
     append(project_root, issue_number, event)
+}
+
+/// The time an Issue came to be and the time of its pull request are for the
+/// numbers alone, so what they belong to goes on without them.
+pub fn record_created(project_root: &Path, issue_number: u64) {
+    if let Err(error) = append(project_root, issue_number, Event::Created) {
+        tracing::warn!(%error, issue_number, "when this task was added could not be recorded");
+    }
+}
+
+pub(crate) fn record_pr_opened(project_root: &Path, issue_number: u64) {
+    if let Err(error) = append(project_root, issue_number, Event::PrOpened) {
+        tracing::warn!(%error, issue_number, "when this pull request was opened could not be recorded");
+    }
 }
 
 pub(crate) fn record_landing(project_root: &Path, issue_number: u64) -> io::Result<()> {
@@ -148,7 +172,7 @@ pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
         .filter(|line| line.issue_number == issue_number)
         .find_map(|line| match line.event {
             Event::Started { tool, .. } => Some(tool),
-            Event::Landed => None,
+            Event::Created | Event::PrOpened | Event::Landed => None,
         })
 }
 
@@ -214,6 +238,7 @@ fn finished(lines: &[Line]) -> Vec<FinishedTask> {
                     .map_or(line.at.as_str(), |(_, _, since)| since);
                 running.insert(line.issue_number, (tool, model.as_deref(), since));
             }
+            Event::Created | Event::PrOpened => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some((tool, model, since)) = running.remove(&line.issue_number) else {
@@ -311,6 +336,7 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                 level,
                 sent_back,
                 limited,
+                ..
             } => {
                 let worker = Worker {
                     tool: tool.clone(),
@@ -348,6 +374,7 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                     },
                 );
             }
+            Event::Created | Event::PrOpened => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some(run) = runs.get_mut(&line.issue_number).filter(|run| !run.landed) else {
@@ -409,6 +436,7 @@ mod tests {
                 level: Some(Proficiency::Level2),
                 sent_back: false,
                 limited: Vec::new(),
+                queued_at: None,
             },
         }
     }
@@ -560,6 +588,7 @@ mod tests {
             level: Some(Proficiency::Level3),
             sent_back: false,
             limited: Vec::new(),
+            queued_at: None,
         };
         record_start(&root, 7, start).unwrap();
         let mut file = std::fs::OpenOptions::new()

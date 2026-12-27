@@ -21,7 +21,7 @@ test("only the button that names the act says yes", async () => {
   await new Promise(setImmediate);
   assert.equal(dialog().querySelector("h2").textContent, "Delete this set");
   assert.deepEqual([...dialog().querySelectorAll("p")].map(line => line.textContent), ['Delete "review"?', "Its values are gone too."]);
-  assert.deepEqual([...dialog().querySelectorAll("button")].map(button => button.textContent), ["Cancel", "Delete"]);
+  assert.deepEqual([...dialog().querySelectorAll(".modal-footer button")].map(button => button.textContent), ["Cancel", "Delete"]);
   await press("no");
   assert.equal(await first, false);
   assert.equal(dialog(), null, "the sheet is gone once answered");

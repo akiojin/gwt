@@ -2878,6 +2878,8 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         acceptance_snapshot: None,
         criteria_change: None,
         review_criteria: None,
+        bundle_reviews: Vec::new(),
+        person_pause: None,
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,
@@ -2900,6 +2902,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
+        tries: Vec::new(),
         switch_halt: None,
         cancelled_claim_phase: None,
     });

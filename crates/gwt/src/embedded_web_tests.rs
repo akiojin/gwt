@@ -2060,10 +2060,6 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "a task must open the sheet that starts it by hand",
     );
     assert!(
-        html.contains("Refreshing cached work items"),
-        "expected a reload of the tasks to describe cache-backed reads",
-    );
-    assert!(
         !html.contains("data-knowledge-scope="),
         "expected Kanban bridge to remove legacy open/closed cache tabs",
     );
@@ -2072,12 +2068,13 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected Kanban bridge requests to omit legacy issue list scope",
     );
     assert!(
-        html.contains("Loading cache-backed work items"),
-        "expected knowledge bridge loading copy to describe cache-backed reads",
+        html.contains("Reading the tasks…")
+            && html.contains("Reading the tasks is taking longer than usual."),
+        "a list that is still being read must say so instead of showing nothing",
     );
     assert!(
-        html.contains("No cached work items"),
-        "expected knowledge bridge empty copy to stay cache-backed",
+        html.contains("The tasks could not be read"),
+        "a failed read must say so instead of looking like an empty list",
     );
     assert!(
         !html.contains("gh issue") && !html.contains("gh pr"),
@@ -2824,10 +2821,10 @@ fn embedded_web_workspace_layout_primitives_define_shared_contracts() {
             ".workspace-empty-state {",
             // SPEC-2356 — empty state typography flows through tokens so
             // the surface respects dual-theme text colour and the body
-            // font scale. The numeric pixel value moved into `--type-sm`.
+            // font scale. The numeric pixel value moved into `--type-base`.
             &[
                 "padding: 16px 12px",
-                "font-size: var(--type-sm)",
+                "font-size: var(--type-base)",
                 "color: var(--color-text-muted)",
             ],
         ),
@@ -2943,7 +2940,9 @@ fn embedded_web_modal_frame_primitives_define_shared_contracts() {
             ".modal-header {",
             &["display: flex", "align-items: flex-start"],
         ),
-        (".modal-body {", &["flex: 1", "min-height: 0"]),
+        // operator-design-system FR-086: the middle keeps its height, so the
+        // buttons never lie on a field.
+        (".modal-body {", &["flex: 1 0 auto"]),
         (
             ".modal-footer {",
             &["display: flex", "justify-content: flex-end"],
@@ -3493,7 +3492,7 @@ fn embedded_web_issues_settings_offer_no_launch_candidates() {
     let css = static_asset_text("/styles/components.css");
     let control_styles = js_braced_block_after(css, ":root[data-theme] .settings-input")
         .expect("Settings input styles");
-    assert!(control_styles.contains("var(--color-border)"));
+    assert!(control_styles.contains("var(--color-border-strong)"));
     assert!(control_styles.contains("var(--type-"));
     assert!(!control_styles.contains("rgba("));
     assert!(!control_styles.contains("rgb("));

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 mod reports;
 mod tasks;
-pub use reports::{load_decisions, load_decisions_with, waiting_decisions, PmReportsReader};
+pub use reports::{
+    load_decisions, load_decisions_with, waiting_queue, PmReportsReader, WaitingQueue,
+};
 pub use tasks::{task_detail, PmTaskDetail, PmTaskOverview};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -897,6 +899,7 @@ mod tests {
                 review_state: Some(gwt_git::pr_status::PrReviewState {
                     unresolved_threads: 2,
                     coderabbit_review_complete: true,
+                    held_as_draft: Some(false),
                 }),
             },
         );

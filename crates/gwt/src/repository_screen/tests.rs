@@ -417,6 +417,8 @@ fn files_are_listed_one_level_at_a_time_without_hidden_ones() {
         ("src/node_modules/x/index.js", "noise"),
         ("new file.txt", "not committed yet"),
         ("--odd.txt", "odd"),
+        // Windows has no file of this name.
+        #[cfg(unix)]
         (":(glob)*.txt", "odd"),
     ] {
         write(fixture.repo.join(path), content);
@@ -438,6 +440,7 @@ fn files_are_listed_one_level_at_a_time_without_hidden_ones() {
             ("--odd.txt", false),
             (".env.example", false),
             (".gitignore", false),
+            #[cfg(unix)]
             (":(glob)*.txt", false),
             ("new file.txt", false),
             ("README.md", false),

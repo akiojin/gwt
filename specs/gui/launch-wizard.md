@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -215,7 +215,7 @@ Windows ユーザーとして、複数プロジェクトや連続 Agent 起動�
 ユーザーとして、Launch Agent で選んだ Host / Docker の切り替え、Docker service、Docker lifecycle が同じ repo を再度開いたときに初期値として復元されてほしい。
 
 1. 同じ repo の最後に成功した session が `runtime_target=Host` で残っている時、その repo で Launch Agent を再度開くと、Docker context が検出できる場合でも `runtime_target` の初期値は `Host` になる。
-2. 同じ repo の最後の session が `runtime_target=Docker` かつ `docker_service=<S>` かつ `docker_lifecycle_intent=<L>` で残っている時、その repo で再度開き現在の Docker context にも `<S>` が存在すると、3値は session の値で復元される。
+2. 同じ repo の最後の session が `runtime_target=Docker` かつ `docker_service=<S>` かつ `docker_lifecycle_intent=<L>` で残っている時、その repo で再度開き現在の Docker context にも `<S>` が存在すると、3値は session の値で復元される。（v11 で一部を置き換え、2026-12-27：`Restart` と `Recreate` は 1 回だけの指示なので復元せず、`Connect` として扱う。`specs/workspace/docker-devcontainer-ui.md` FR-018）
 3. 同じ repo の最後の session が `runtime_target=Docker` で残っている時、その repo の compose 設定が削除されて Docker context が検出されないと、`runtime_target` は FR-013 と同じ規則で `Host` に正規化され、`docker_service` / `docker_lifecycle_intent` も適用されない。
 4. 同じ repo の最後の session が `runtime_target=Docker` かつ saved `docker_service=<S>` で残っている時、現在の Docker context に `<S>` が無ければ FR-013 の正規化（suggested service → first service → Host fallback）に従う。
 5. ある repo で Launch Agent を一度も成功させていない時、その repo で開くと `runtime_target` は Docker context 有無の既定（有 → Docker / 無 → Host）になる。
@@ -663,7 +663,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-163**: Agent preference の復元対象は model、reasoning、version、execution mode、skip permissions、Codex fast mode に限定する（原典 FR-025・2026-05-11 節。ID 重複のため付番変更）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
 - **FR-164**: Agent preference は repo / branch を跨いで適用し、runtime target、Docker service/lifecycle、Windows shell、selected branch、linked issue、resume session id、live window focus state は復元対象に含めない（原典 FR-026・2026-05-11 節。ID 重複のため付番変更。なお runtime / Docker 系の除外は 2026-05-12 節で改訂され、repo-local previous profile path が runtime / Docker 系を担う）
 - **FR-165**: 復元優先順は open Wizard draft、local user last-used agent preference、agent defaults とする（原典 FR-027・2026-05-11 節。ID 重複のため付番変更）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
-- **FR-032**: Launch Wizard は repo-local 最新 successful Launch Agent session metadata から `runtime_target` / `docker_service` / `docker_lifecycle_intent` を復元し、通常フォーム初期値に適用する
+- **FR-032**: Launch Wizard は repo-local 最新 successful Launch Agent session metadata から `runtime_target` / `docker_service` / `docker_lifecycle_intent` を復元し、通常フォーム初期値に適用する（v11 で一部を置き換え、2026-12-27：`Restart` と `Recreate` は復元しない。US-18 の 2 の注記）
 - **FR-033**: Saved `runtime_target=Host` の場合、現在の Docker context の有無に関わらず初期 `runtime_target` を `Host` として表示する
 - **FR-034**: Saved `runtime_target=Docker` の場合、現在 Docker context が無ければ `Host` に fallback し、context はあるが saved `docker_service` が現在の services に無ければ既存 FR-013 の正規化 (suggested → first → Host) に従う
 - **FR-035**: Launch Wizard の `runtime_target` / `docker_service` / `docker_lifecycle_intent` の復元優先順は `open Wizard draft` → `repo-local previous session` → `docker context default (context 有 → Docker / 無 → Host)` とする
@@ -997,3 +997,4 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - v10 r1（2026-12-26、#8149）：意味変更。モデルと担当を選ぶ昔のシナリオ（US-3・US-13・US-17・US-34）の頭に、FR-183・FR-189 への置き換えを明記した。文面は変えていない。
 - v11 r1（2026-12-26、#7007）：意味変更。始められなかった時に、書いた内容が消えないようにした（FR-191、AC-126）。
 - v13 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。手で始める入り口を、段に分かれた起動の画面から、1 枚の「Start by hand」に替えた（FR-192、AC-127）。モデル、推論、速さ、権限、Docker のサービスは、この 1 枚では選ばない。保存済みの値は消さず、起動は今までと同じ決め方で使う。
+- v14 r1（2026-12-27、#1936）：意味変更。US-18 と FR-032 の復元から、1 回だけの `Restart` と `Recreate` を外した。docker-devcontainer-ui の FR-018・AC-013 と逆だったためである。

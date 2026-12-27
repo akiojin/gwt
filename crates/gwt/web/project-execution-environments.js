@@ -62,9 +62,23 @@ export function accountsWaiting(view, usage) {
 }
 
 // The Docker values of the project's environments (runtime-environment-model
-// FR-025), shown only in a project that has a Docker setup.
-function dockerOf({ entries = [], docker_services: services = [] }) {
+// FR-025), shown only in a project that has a Docker setup and runs in it.
+function dockerOf({ entries = [], docker_services: services = [], runs_on: target }) {
+  if (target === "Host") return null;
   return services.length || entries.some(entry => entry.docker_service) ? { entries, services } : null;
+}
+
+// Where the project's tasks run (runtime-environment-model FR-042). Without a
+// Docker setup they run on this computer, whatever is chosen.
+function placeOf({ runs_on: target, docker_services: services = [] }) {
+  const docker = services.length > 0;
+  return {
+    value: target ?? "", docker,
+    text: !docker ? "This project has no Docker setup, so its tasks run on this computer."
+      : target === "Docker" ? "The tasks that gwt starts here run in this project's Docker setup."
+        : target ? "The tasks that gwt starts here run on this computer itself."
+          : "Its accounts were set up differently before. Choose one for all of them.",
+  };
 }
 
 // Issue #7741: host of the accounts inside a project's settings. The React
@@ -78,8 +92,8 @@ export function renderProjectExecutionEnvironments(panel, { view, error = null, 
   const chosen = !project || project.same ? null : project.accounts || [];
   const model = project ? {
     loaded: true, choice: accountChoice(view, chosen, chosenBefore.get(project.project_root)),
-    docker: dockerOf(project), later: !project.same && Boolean(project.takes_later), error,
-  } : { loaded: Boolean(view), choice: null, docker: null, later: false, error };
+    place: placeOf(project), docker: dockerOf(project), later: !project.same && Boolean(project.takes_later), error,
+  } : { loaded: Boolean(view), choice: null, place: null, docker: null, later: false, error };
   const mounted = mounts.get(panel);
   if (mounted) {
     Object.assign(mounted, { send, project, chosen });
@@ -95,6 +109,7 @@ export function renderProjectExecutionEnvironments(panel, { view, error = null, 
       if (!ids && mount.chosen?.length) chosenBefore.set(mount.project.project_root, mount.chosen);
       mount.send({ kind: "set_project_accounts", account_ids: ids });
     },
+    onRunOn: target => mount.send({ kind: "set_project_runs_on", target }),
     onSaveDocker: (id, docker) => mount.send({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onManage: () => document.dispatchEvent(
       new document.defaultView.CustomEvent("environments:open", { detail: { view: "environments" } })),
