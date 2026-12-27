@@ -373,6 +373,16 @@ impl AppRuntime {
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;
+                let issue = number.and_then(|number| issues.get(&number));
+                // The agent of a task that landed ended; nothing was stopped.
+                if state == SideTaskState::Stopped
+                    && issue.is_some_and(|item| {
+                        use MonitorInboxState::{Merged, Released};
+                        matches!(item.state, Merged | Released)
+                    })
+                {
+                    continue;
+                }
                 if let Some(row) = number.and_then(|number| rows.get(&number)) {
                     let task: &mut SideTaskView = &mut list.tasks[*row];
                     // Two agents at rest: the later one says how the task
@@ -394,7 +404,6 @@ impl AppRuntime {
                 if let Some(number) = number {
                     rows.insert(number, list.tasks.len());
                 }
-                let issue = number.and_then(|number| issues.get(&number));
                 list.tasks.push(SideTaskView {
                     id: match number {
                         Some(number) => format!("{key}:{number}"),

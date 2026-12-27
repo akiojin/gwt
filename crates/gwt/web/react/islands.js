@@ -8425,7 +8425,7 @@ function Header({ view, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Title, { title: view.title, number: view.number, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-status", children: [
       status.group && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-state", "data-group": status.group.key, children: status.group.label }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { badge: status.badge }),
+      status.plain ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { badge: status.badge }),
       status.reason && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-secondary-item", "data-key": "reason", children: status.reason }),
       status.pr && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-secondary-item", "data-key": "pr", children: status.pr }),
       status.labels.map((label) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-chip", children: label }, label))
@@ -16410,7 +16410,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
 }
 function AutoApplyUpdates({ store, onSwitch }) {
   const { loaded, auto_apply_updates_effective: effective, draft } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSwitch, { "aria-label": "Auto-apply updates", checked: draft ?? effective, disabled: !loaded, onSwitch });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSwitch, { "aria-label": "Update automatically", checked: draft ?? effective, disabled: !loaded, onSwitch });
 }
 function UpdateHours({ store, onChoose }) {
   const { loaded, auto_apply_updates_effective: effective, draft, update_hours: hours, hoursDraft } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
@@ -16591,7 +16591,7 @@ function SettingsGeneral({ id, active, project, theme, setupUrl, stores, actions
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         import_SettingsRow.SettingsRow,
         {
-          title: "Auto-apply updates",
+          title: "Update automatically",
           help: "Applies across all projects when at least one open project works without asking. Updates wait until agents finish.",
           details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { "data-update-settings-status": true, role: "status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateState, { store: stores.update, projectRoot: project.root, onOpenLog: actions.openLogs }) }),

@@ -917,8 +917,9 @@ function agentView(agent, agentStatusLabel) {
 // The folders gwt makes for the Project Manager and for agents that only read,
 // like a reviewer. Nobody continues, closes or discards what is in them.
 const GWTS_OWN_FOLDER = /[\\/](?:\.intake[^\\/]*|pm[\\/]worktree)[\\/]?$/;
+const plainPath = path => String(path || "").replace(/[\\/]+$/, "");
 
-export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
+export function createIssueOtherSurface({ confirm, activeWorkspace, projectRoot = () => "", agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
   focusLogMessage, launchPending, continueWork, onChanged, startByHand = null }) {
   // One list for each Issues window: what is selected in it, and its island.
   const windows = new Map();
@@ -932,7 +933,11 @@ export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusL
   function present(entry) {
     const { selectedId, lane, branches } = entry.state.read(), projection = getActiveWorkProjection();
     const known = workspacesFromProjection(projection, activeWorkspace()?.title);
-    const items = [...known.filter(item => item.linked_issue_numbers?.length === 0 && !GWTS_OWN_FOLDER.test(item.worktree_path)), ...remoteStartWorkItems(branches, known)];
+    // The project's own folder is no work of its own before an agent was in it.
+    const root = plainPath(projectRoot());
+    const isWork = item => item.linked_issue_numbers?.length === 0 && !GWTS_OWN_FOLDER.test(item.worktree_path)
+      && !(root && plainPath(item.worktree_path) === root && ![item, ...item.works].some(work => work.agents.length));
+    const items = [...known.filter(isWork), ...remoteStartWorkItems(branches, known)];
     const shown = workspacesInListOrder(items).filter(item => lane === "all" || attentionForWorkspace(item).lane === lane);
     const selected = shown.find(item => item.id === selectedId) ?? shown[0] ?? null;
     if (selected && selected.id !== selectedId) entry.state.update(state => ({ ...state, selectedId: selected.id }));

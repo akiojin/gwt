@@ -222,6 +222,26 @@ fn a_finished_task_is_not_shown_as_stopped_for_an_earlier_agent() {
             assert_eq!(task.unwrap()["state"], shown);
         }
     }
+    // The last round ended with a waiting and an idle agent. Now both ended.
+    for (merged, listed) in [(false, true), (true, false)] {
+        let tab = &mut runtime.tabs[0];
+        let mut persisted = tab.workspace.persisted().clone();
+        for window in &mut persisted.windows {
+            window.status = WindowProcessStatus::Stopped;
+        }
+        tab.workspace = WindowRegistry::from_persisted(persisted);
+        let root = tab.project_root.clone();
+        let state = if merged {
+            gwt::MonitorInboxState::Merged
+        } else {
+            gwt::MonitorInboxState::Launched
+        };
+        runtime.replace_knowledge_monitor_snapshot(&root, &[pm_wake_inbox_item(42, state)]);
+        runtime.sent_side_list = None;
+        let list = change(&mut runtime).expect("the whole list");
+        let mut tasks = list["tasks"].as_array().unwrap().iter();
+        assert_eq!(tasks.any(|task| task["issue_number"] == 42), listed);
+    }
 }
 
 /// decision-queue FR-019: what gwt goes on with by itself needs nobody, and a

@@ -208,12 +208,16 @@ test("work in the folders gwt makes for itself is not listed, and an empty list 
   const work = (id, worktree_path) => ({ id, title: id, worktree_path, linked_issue_numbers: [], lifecycle_state: "active", status_category: "active", agents: [] });
   const own = [work("work-session-1", "/home/me/.gwt/projects/0a1b/pm/worktree"), work("work-session-2", "/repo/.intake"), work("work-session-3", "C:\\repo\\.intake-2")];
   const listed = (projection, fixture = createFixture()) => {
-    createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
+    createSurface(fixture, projection, { projectRoot: () => "/repo/develop/" }).renderInto(fixture.body, fixture.windowData.id);
     return [Array.from(fixture.body.querySelectorAll(".workspace-overview-row[data-workspace-id]"), row => row.dataset.workspaceId),
       /Nothing is worked on without a task/.test(fixture.body.querySelector(".workspace-overview-detail-pane").textContent)];
   };
   assert.deepEqual(listed({ active_works: [...own, work("mine", "/repo/work/mine")] }), [["mine"], false]);
   assert.deepEqual(listed({ active_works: own }), [[], true]);
+  // The project's own folder, unless an agent works in it.
+  const main = work("main", "/repo/develop");
+  assert.deepEqual(listed({ active_works: [main] }), [[], true]);
+  assert.deepEqual(listed({ active_works: [{ ...main, agents: [{ session_id: "s-1" }] }] }), [["main"], false]);
 });
 
 test("Workspace list filters explicit attention separately from PR metadata", () => {

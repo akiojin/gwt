@@ -2233,6 +2233,9 @@ body {
 
 :root[data-theme] .settings-tabs .settings-label {
   align-self: center;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  font-weight: 400;
   flex: 0 0 auto;
   max-width: 260px;
   margin: 0;

@@ -91,6 +91,13 @@ test("only what the person answers needs them, and a task says who stopped it", 
   assert.match(row(6), /A question about it waits for your answer\./);
   assert.match(row(7), /You stopped this task at /);
   assert.doesNotMatch(row(7), /decision|no reason given/);
+  // The "Issue" tab says the same, and nothing about a start that is over.
+  const told = number => { const pane = page.openDetail(issue(number, number === 7 ? "needs_human" : "launched"));
+    return [pane.querySelector(".issue-detail-status").textContent, /Next to start|in line to start/.test(pane.textContent)]; };
+  assert.match(told(3)[0], /^StuckThe usage limit of Claude is reached\. It goes on when it resets\.$/);
+  assert.match(told(7)[0], /^StoppedYou stopped this task at [^.]+\.?$/);
+  assert.deepEqual([told(3)[1], told(4)[1]], [false, false]);
+  page.show([issue(3, "launched"), issue(4, "launched"), issue(5, "launched"), issue(6, "launched"), issue(7)]);
   asked[3] = "running";
   changed();
   assert.deepEqual(page.rows().find(([number]) => number === 3), [3, "Running"]);

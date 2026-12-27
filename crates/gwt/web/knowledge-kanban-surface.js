@@ -2969,7 +2969,9 @@ export function createKnowledgeKanbanSurface({
         const row = issueRowStateModel(context);
         const band = issueDetailActionModel(context);
         // FR-046: the list's name for the state comes first, then its cause.
-        const group = issueListGroupForEntry(entry, windowId), groupName = TASK_GROUPS[group].label;
+        // The list and the conversation say how a stopped or a waiting task stands.
+        const task = issueTask(entry, issueProjectWindows(windowId)), { group } = task;
+        const groupName = task.halted ? taskState(task).state : TASK_GROUPS[group].label;
         const waitsForPerson = entry.human_attention || entry.review_attention || entry.steering_attention;
         const prState = String(work?.pr_state || "").trim(), stuck = stuckOn(group, entry, work);
         const source = entry.queued_by === "auto-refill" ? "Earlier version"
@@ -2979,12 +2981,16 @@ export function createKnowledgeKanbanSurface({
           title: { text: detail.title, editable: open, draft: open ? issueDraft(context.state, "title", number) : undefined,
             busy: issueEditPending(context.state, number), error: issueEditError(context.state, number, "title") },
           status: {
+            // What the agent or the record of a task did last says nothing
+            // more once it is done, stopped or on hold.
+            plain: task.halted || task.paused || group === "done" && /^(agent|work):/.test(row.primary.key),
             group: groupName === row.primary.label ? null : { key: group, label: groupName },
             // Beside the state of the task, "Idle" alone reads as its opposite.
-            badge: { ...row.primary, ...(group === "active" && row.primary.key === "agent:idle" ? { label: "Agent is idle" } : null), explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
-            reason: waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label
+            badge: { ...row.primary, ...(row.primary.key === "agent:idle" ? { label: "Agent is idle" } : null), explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
+            reason: task.halted || task.paused ? task.reason : waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label
               : [stuck?.label, stuck?.reason].filter(Boolean).join(": "),
-            pr: work?.pr_number ? `PR #${work.pr_number}${prState ? ` · ${prState}` : ""}` : "",
+            // The state of a pull request is read less often than the task's.
+            pr: work?.pr_number ? `PR #${work.pr_number}${prState && !(group === "done" && /^open$/i.test(prState)) ? ` · ${prState}` : ""}` : "",
             labels: visibleKnowledgeLabels(detail.labels || []),
           },
           queuedBy: entry.queued_by ? { label: `Queued by: ${source}`,
@@ -3010,13 +3016,14 @@ export function createKnowledgeKanbanSurface({
         const { entry, queue } = context;
         const past = (detail.related_works || []).flatMap(work => work.agents || [])
           .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
-        const live = issueRowActionAvailable("open-window", context), group = issueListGroupForEntry(entry, context.windowId);
+        const live = issueRowActionAvailable("open-window", context);
+        const started = issueHasLocalAgent(entry) || issueListGroupForEntry(entry, context.windowId) === "active";
         // A button that the band above already shows is not repeated here.
         const above = issueDetailActionModel(context).actions;
         return {
           priority: {
-            status: group === "active" ? "It has started" : queue ? `Position ${queue.index + 1} of ${queue.length} in the launch queue` : "Not in the launch queue",
-            actions: group === "active" ? [] : (queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"])
+            status: started ? "It has started" : queue ? `Position ${queue.index + 1} of ${queue.length} in the launch queue` : "Not in the launch queue",
+            actions: started ? [] : (queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"])
               .filter(action => !above.includes(action) && issueRowActionAvailable(action, context))
               .map(action => issueRowActionView(action, context)),
           },
@@ -3146,8 +3153,9 @@ export function createKnowledgeKanbanSurface({
       // tasks next to it in the queue.
       function issuePlaceView(windowId, { entry, queue, state }) {
         const group = issueListGroupForEntry(entry, windowId);
-        // The queue still names a task for a moment after it started.
-        if (group === "active") return null;
+        // The queue still names a task for a moment after it started, and one
+        // that asks or waits has started too.
+        if (group === "active" || issueHasLocalAgent(entry)) return null;
         if (!queue) {
           return group === "backlog"
             ? { title: "Not in the queue yet", waits: [{ text: "The PM decides when it joins the queue. If it is urgent, add it here.", help: null }], near: [] } : null;
@@ -3591,7 +3599,7 @@ export function createKnowledgeKanbanSurface({
         const cause = ["needs", "error", "stopped", "queued"].includes(group) && !["Queued", TASK_GROUPS[group].label].includes(primary.label) ? primary.label : "";
         return {
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
-          halted, idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status)),
+          halted, paused, idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status)),
           // How it goes back into the queue, when a person can put it there.
           putBack: ["requeue-issue", "queue-push"].find(action => issueRowActionAvailable(action, { entry, work })) ?? null,
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),

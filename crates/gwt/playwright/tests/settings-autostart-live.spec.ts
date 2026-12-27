@@ -114,7 +114,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const panel = settings.locator("[data-update-settings-status]");
-      const toggle = settings.getByLabel("Auto-apply updates", { exact: true });
+      const toggle = settings.getByLabel("Update automatically", { exact: true });
       const status = { auto_apply_updates: true, auto_apply_updates_effective: true, update_drain: null };
       transport!.send(JSON.stringify({ kind: "update_settings", project_root: PROJECT, status }));
       await expect(toggle).toBeChecked();
