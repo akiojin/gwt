@@ -11,8 +11,6 @@ const RETRY_MS = [0, 2_000, 5_000];
 
 /// How long the last screens of a lost connection stay while it comes back.
 const HOLD_MS = 8_000;
-/// And the time a computer that is there again has to send all of them.
-const ENOUGH_MS = 3_000;
 
 let attempt = null;
 let session = null;
@@ -113,9 +111,22 @@ visualViewport?.addEventListener("resize", () => {
   root.style.height = keyboard ? `${visualViewport.height}px` : "";
   if (keyboard || !document.activeElement?.matches("input, select, textarea")) scrollTo(0, 0);
   if (!shown) return;
-  shown.view.keyboard = Boolean(keyboard);
+  shown.view.uncovered = keyboard ? uncovered : null;
   shown.view.resize();
 });
+
+/// Look at the page as it is without the keyboard, which nobody sees.
+function uncovered(look) {
+  const { height } = root.style;
+  root.classList.remove("keyboard");
+  root.style.height = "";
+  try {
+    return look();
+  } finally {
+    root.classList.add("keyboard");
+    root.style.height = height;
+  }
+}
 
 function stop() {
   attempt?.abort();
@@ -143,6 +154,10 @@ function away(is) {
   shown.project.node.classList.toggle("away", is);
   shown.notice.hidden = !is;
 }
+
+/// How long the last screens may still stay, from when nothing arrived any
+/// more. That is before the connection ended.
+const heldFor = () => (shown ? HOLD_MS - (Date.now() - shown.since) : 0);
 
 const isApple = () =>
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -396,13 +411,16 @@ async function resume(tries = RETRY_MS) {
   const control = (attempt = new AbortController());
   let step = "finding";
   away(true);
-  // From when nothing arrived any more, which is before the connection ended.
-  const left = shown ? HOLD_MS - (Date.now() - shown.since) : 0;
-  let held = left > 0;
-  const hold = held && setTimeout(() => {
+  let held = heldFor() > 0;
+  let hold;
+  const wait = () => {
+    // The page may have been put away meanwhile, which starts the time again.
+    const left = heldFor();
+    if (left > 0) return (hold = setTimeout(wait, left));
     held = false;
     if (attempt === control && !control.signal.aborted && !session) progress(step);
-  }, left);
+  };
+  if (held) wait();
   control.signal.addEventListener("abort", () => clearTimeout(hold), { once: true });
   const progress = now => {
     step = now;
@@ -495,19 +513,29 @@ async function present(computer, connection) {
     shown = build(ProjectScreen, TerminalScreen, connection, asks);
   }
   const { project, view } = shown;
-  // What is seen is old until all of it came again, or a moment has passed for
-  // a computer that has nothing more to send.
-  const missing = new Set(["terminal", ...(project.view ? ["project"] : [])]);
+  // What is seen is old until all of it came again.
+  const came = new Set();
+  let old = shown.away;
   let silent = false;
-  let enough;
-  const judge = () => session?.connection === connection && away(silent || missing.size > 0);
+  const judge = () => {
+    if (session?.connection !== connection) return;
+    if (came.has("workspace") && (!view.shown || came.has(view.shown)) && (!project.view || came.has("project"))) old = false;
+    away(silent || old);
+  };
   const arrived = event => {
-    if (event.kind === "workspace_state") {
-      enough ??= setTimeout(() => (missing.clear(), judge()), ENOUGH_MS);
-      if (!view.shown) missing.delete("terminal");
-    }
-    if (event.kind === "terminal_snapshot" && event.id === view.shown) missing.delete("terminal");
-    if (event.kind === "mobile_project") missing.delete("project");
+    if (event.kind === "workspace_state") came.add("workspace");
+    if (event.kind === "terminal_snapshot") came.add(event.id);
+    if (event.kind === "mobile_project") came.add("project");
+    judge();
+  };
+  // A computer that is there again may have nothing to send for a part of it.
+  const drop = () => {
+    if (session?.connection !== connection || !old) return;
+    const left = heldFor();
+    if (left > 0) return setTimeout(drop, left);
+    if (!came.has("project")) project.forget();
+    view.forget(came);
+    old = false;
     judge();
   };
   session = { connection };
@@ -541,6 +569,7 @@ async function present(computer, connection) {
   };
   connection.start();
   connection.send({ type: "project_open" });
+  drop();
 }
 
 function build(ProjectScreen, TerminalScreen, connection, asks) {

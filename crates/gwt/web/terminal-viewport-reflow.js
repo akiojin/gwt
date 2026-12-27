@@ -1100,7 +1100,7 @@ export function createPhoneGrids({ refit, release, changed }) {
           if (!grid) return own.fit();
           // A tall phone has more lines than a low window here: smaller letters
           // keep the last ones in view.
-          for (let size = fontSize; size > SMALLEST_LETTERS; size -= 1) {
+          for (let size = fontSize; size >= SMALLEST_LETTERS; size -= 1) {
             letters(size);
             const room = own.proposeDimensions();
             if (!room || (room.cols >= grid.cols && room.rows >= grid.rows)) break;

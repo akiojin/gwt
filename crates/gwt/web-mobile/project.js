@@ -183,6 +183,14 @@ export class ProjectScreen {
     this.open(this.kept.tab);
   }
 
+  /// What the computer said before is not true any more, and it says nothing
+  /// new: as at first, until it does.
+  forget() {
+    this.view = null;
+    this.nav.hidden = true;
+    this.open("terminal");
+  }
+
   toEnd() {
     this.log.scrollTop = this.log.scrollHeight;
   }

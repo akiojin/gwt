@@ -279,6 +279,11 @@ pub fn resolve_launch_worktree_request(
                 env_vars,
             )?;
         }
+        // Without `origin` there is no newer base to look for (launch-wizard FR-194).
+        let inspect_base = inspect_base
+            && gwt_git::WorktreeManager::new(&main_repo_path)
+                .has_origin_remote()
+                .unwrap_or(true);
         if inspect_base {
             if let Some(worktree) = working_dir.as_deref() {
                 base_freshness::refresh_and_record(&main_repo_path, &branch_name, worktree);

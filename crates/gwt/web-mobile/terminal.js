@@ -46,8 +46,8 @@ export class TerminalScreen {
     this.fitted = Boolean(kept.size);
     // The keyboard takes lines away while it is open. The terminal keeps the
     // size it has without, by the width of the screen, so that a program is
-    // not drawn anew each time.
-    this.keyboard = false;
+    // not drawn anew each time. `uncovered` looks at the screen without it.
+    this.uncovered = null;
     this.sizes = new Map();
     // The computer is away: what is pressed waits for it.
     this.away = false;
@@ -99,6 +99,16 @@ export class TerminalScreen {
     for (const pane of this.content.values()) pane.sized = false;
   }
 
+  /// Drop the output of every terminal that the computer did not send again.
+  forget(came) {
+    for (const [id, pane] of this.content) {
+      if (came.has(id)) continue;
+      pane.parts = [pane.grid];
+      pane.size = 0;
+      if (id === this.shown) this.draw();
+    }
+  }
+
   type(data) {
     if (!this.shown) return;
     this.use();
@@ -124,9 +134,10 @@ export class TerminalScreen {
 
   askToFit() {
     const width = this.view.offsetWidth;
-    const wanted = (this.keyboard && this.sizes.get(width)) || this.measure();
+    // The keyboard only covers the screen: the size is the one without it.
+    const wanted = this.uncovered ? this.sizes.get(width) ?? this.uncovered(() => this.measure()) : this.measure();
     if (!wanted) return;
-    if (!this.keyboard) this.sizes.set(width, wanted);
+    this.sizes.set(width, wanted);
     if (!this.kept.fits || !this.shown || this.away) return;
     const id = this.shown;
     if (this.isOurs(id, wanted)) return;

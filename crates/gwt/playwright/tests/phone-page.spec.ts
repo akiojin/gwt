@@ -116,7 +116,7 @@ async function serveKnown(page: Page) {
           { type: "pane_grid", id: "w1", cols: 80, rows: 24 },
           { kind: "terminal_snapshot", id: "w1", data_base64: btoa("ready for you") },
         ];
-        const phone = (window.phone ??= { sent: [], connects: 0 });
+        const phone = (window.phone ??= { sent: [], connects: 0, without: null });
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
         if (phone.connect === "ended") throw new LinkFailure("ended");
@@ -128,7 +128,7 @@ async function serveKnown(page: Page) {
         };
         const follow = follower => {
           phone.receive = frame => follower.frame(JSON.stringify(frame));
-          frames.forEach(phone.receive);
+          frames.filter(({ kind }) => kind !== phone.without).forEach(phone.receive);
         };
         return { connection: new Connection(peer, channel, { follow }, async () => {}) };
       }`));
@@ -202,11 +202,19 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   const lowered = info.outputPath("phone-terminal-keyboard-466.png");
   await page.screenshot({ path: lowered });
   await info.attach("phone-terminal-keyboard-466", { path: lowered, contentType: "image/png" });
+  // Turned with the keyboard open, it gets the lines it has without.
+  await page.getByRole("textbox", { name: "Text to send" }).focus();
+  await keyboard(390);
+  await page.setViewportSize({ width: 430, height: 700 });
+  await expect.poll(async () => (await sizes()).length).toBe(2);
   await keyboard(null);
+  await page.waitForTimeout(400);
+  expect(await sizes()).toHaveLength(2);
+  await receive({ type: "pane_grid", id: "w1", ...(({ cols, rows }) => ({ cols, rows }))((await sizes()).at(-1)!) });
   // On its side the phone has room for other columns.
   await page.setViewportSize({ width: 800, height: 420 });
   await expect.poll(async () => (await sizes()).at(-1)!.cols).toBeGreaterThan(cols);
-  expect(await sizes()).toHaveLength(2);
+  expect(await sizes()).toHaveLength(3);
 
   // The computer took it back, until it is used here again.
   const { cols: wide, rows: low } = (await sizes()).at(-1)!;
@@ -214,9 +222,9 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await receive({ type: "pane_grid", id: "w1", cols: 160, rows: 40 });
   await page.setViewportSize({ width: 466, height: 678 });
   await page.waitForTimeout(400);
-  expect(await sizes()).toHaveLength(2);
+  expect(await sizes()).toHaveLength(3);
   await page.getByRole("button", { name: "Enter", exact: true }).click();
-  await expect.poll(async () => (await sizes()).length).toBe(3);
+  await expect.poll(async () => (await sizes()).length).toBe(4);
 });
 
 // mobile-remote-access FR-042, AC-042
@@ -249,13 +257,32 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   expect(await page.evaluate(() => (window as any).phone.connects)).toBe(2);
   await page.getByRole("button", { name: "Send" }).click();
   expect((await typed()).map((frame: any) => frame.data)).toEqual(["half written\r"]);
-  await page.evaluate(() => { (window as any).phone.connect = "wait"; });
+  await page.clock.install();
+
+  // A computer that is there again but sends no screen: nothing old stays.
+  await page.evaluate(() => { (window as any).phone.without = "terminal_snapshot"; });
+  await turn("failed");
+  await page.clock.runFor(5_000);
+  await expect(notice).toBeVisible();
+  await expect(rowsText).toContainText("ready for you");
+  await page.clock.runFor(3_500);
+  await expect(notice).toBeHidden();
+  await expect(rowsText).not.toContainText("ready for you");
+  await page.evaluate(() => { (window as any).phone.without = null; });
+  await turn("failed");
+  await page.clock.runFor(500);
+  await expect(rowsText).toContainText("ready for you");
 
   // Longer than most: how it goes is said instead, and nothing old is left.
-  await page.clock.install();
+  // The time starts again when the phone is looked at again.
+  await page.evaluate(() => { (window as any).phone.connect = "wait"; });
   await turn("failed");
   await expect(notice).toBeVisible();
-  await page.clock.runFor(8_500);
+  await page.clock.runFor(7_000);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.clock.runFor(7_000);
+  await expect(notice).toBeVisible();
+  await page.clock.runFor(1_500);
   await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
   await expect(rowsText).toHaveCount(0);
 
