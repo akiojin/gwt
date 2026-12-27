@@ -890,8 +890,12 @@ fn an_open_agent_goes_on_once_its_task_no_longer_waits_for_the_sign_in() {
     state.pm_sessions.clear();
     state.saved_pm_session = None;
     let reason = gwt::scheduler::provider_reauthentication_required_message("claude");
-    runtime.window_details.insert(id, reason.clone());
+    runtime.window_details.insert(id.clone(), reason.clone());
     let mut told = |state, message: Option<&str>| {
+        // The window of an agent that stopped there says why.
+        if let Some(message) = message {
+            runtime.window_details.insert(id.clone(), message.into());
+        }
         let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
             panic!("queued fixture workers");
         };
