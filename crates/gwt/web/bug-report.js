@@ -211,7 +211,7 @@ function outcome(report, action) {
     case "uncertain": return { tone: "error", text: "gwt could not confirm that the report arrived. Check it before you send it again." };
     default: return action === "check"
       ? { tone: "info", text: "The report did not arrive. Open it below to send it again." }
-      : { tone: "error", text: "The report was not sent. It is kept on this machine; open it below to try again." };
+      : { tone: "error", text: "The report was not sent. It is kept on this computer; open it below to try again." };
   }
 }
 

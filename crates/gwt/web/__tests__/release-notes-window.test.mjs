@@ -544,7 +544,7 @@ test("a release without a download for this machine offers its page, not an upda
   const { load, cta, q } = makeFixture({ current: "9.37.0" });
   load({ current_version: "9.37.0" });
   cta.handleUpdateCheckResult({ checking: false, result: { state: "available", current: "9.37.0", latest: "9.38.0", release_url: "https://example.test/r" } });
-  assert.match(q(".gwt-updates__card").textContent, /9\.38\.0 is out.*no download for this machine/);
+  assert.match(q(".gwt-updates__card").textContent, /9\.38\.0 is out.*no download for this computer/);
   assert.ok(!q("[data-updates-apply]"));
   assert.equal(q(".gwt-updates__notice a").getAttribute("href"), "https://example.test/r");
 });

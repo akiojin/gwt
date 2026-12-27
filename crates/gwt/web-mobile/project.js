@@ -13,6 +13,7 @@ const TASKS = {
   waiting: ["Waiting for you", "–"],
   error: ["Problem", "×"],
   running: ["Working", "●"],
+  paused: ["Paused", "‖"],
   stopped: ["Stopped", "‖"],
   idle: ["Ready", "○"],
 };

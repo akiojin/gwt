@@ -1013,6 +1013,9 @@ pub fn apply_windows_host_shell_wrapper(
     Ok(())
 }
 
+/// How gwt's own first words to an agent start when its task is in a file.
+pub const TASK_IN_A_FILE: &str = "Read the complete initial task from the UTF-8 file";
+
 /// Move the long task out of argv only after the actual worktree is known.
 /// The returned guard follows the launch into its runtime, including failures.
 pub fn prepare_initial_prompt(
@@ -1042,7 +1045,7 @@ pub fn prepare_initial_prompt(
         file.display().to_string()
     };
     config.append_initial_prompt(format!(
-        "Read the complete initial task from the UTF-8 file `{path}`, then follow its instructions."
+        "{TASK_IN_A_FILE} `{path}`, then follow its instructions."
     ));
     Ok(Some(file))
 }

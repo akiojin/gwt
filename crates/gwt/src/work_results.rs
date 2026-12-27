@@ -220,9 +220,9 @@ pub struct FinishedWork {
 pub const FINISHED_LIMIT: usize = 200;
 
 pub fn finished_work(project_root: &Path) -> io::Result<FinishedWork> {
-    let mut finished = finished(&read(project_root)?);
-    finished.truncate(FINISHED_LIMIT);
     let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
+    let mut finished = finished(&read(project_root)?, &closed_in(&cache));
+    finished.truncate(FINISHED_LIMIT);
     for task in &mut finished {
         task.title = crate::issue_cache::load_issue_title_from_cache(&cache, task.issue_number);
     }
@@ -239,14 +239,24 @@ pub fn finished_since(
     start: gwt_core::timestamp::UtcTimestamp,
 ) -> io::Result<usize> {
     let now = gwt_core::timestamp::UtcTimestamp::now();
-    Ok(finished(&read(project_root)?)
+    let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
+    let tasks = finished(&read(project_root)?, &closed_in(&cache));
+    Ok(tasks
         .iter()
         .filter_map(|task| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&task.landed_at))
         .filter(|landed| (start..=now).contains(landed))
         .count())
 }
 
-fn finished(lines: &[Line]) -> Vec<FinishedTask> {
+/// Whether the last read of GitHub saw the Issue closed.
+fn closed_in(cache: &Path) -> impl Fn(u64) -> bool + '_ {
+    move |number| crate::issue_cache::issue_is_open_in_cache(cache, number) == Some(false)
+}
+
+/// An agent says that its task landed, or its pull request was merged and
+/// somebody else, mostly the Project Manager, closed the Issue.
+fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
+    let mut merged: BTreeMap<u64, &str> = BTreeMap::new();
     let mut running: BTreeMap<u64, (&str, Option<&str>, &str)> = BTreeMap::new();
     let mut landed: Vec<FinishedTask> = Vec::new();
     for line in lines {
@@ -256,12 +266,15 @@ fn finished(lines: &[Line]) -> Vec<FinishedTask> {
                     .get(&line.issue_number)
                     .map_or(line.at.as_str(), |(_, _, since)| since);
                 running.insert(line.issue_number, (tool, model.as_deref(), since));
+                merged.remove(&line.issue_number);
+            }
+            Event::Merged { .. } => {
+                merged.insert(line.issue_number, &line.at);
             }
             Event::Created
             | Event::PrOpened
             | Event::ReviewStarted { .. }
-            | Event::GatesPassed { .. }
-            | Event::Merged { .. } => {}
+            | Event::GatesPassed { .. } => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some((tool, model, since)) = running.remove(&line.issue_number) else {
@@ -279,9 +292,31 @@ fn finished(lines: &[Line]) -> Vec<FinishedTask> {
             }
         }
     }
+    for (issue_number, at) in merged {
+        // Only what is still open in these records is looked up.
+        if !running.contains_key(&issue_number) || !closed(issue_number) {
+            continue;
+        }
+        if let Some((tool, model, since)) = running.remove(&issue_number) {
+            landed.retain(|task| task.issue_number != issue_number);
+            landed.push(FinishedTask {
+                issue_number,
+                title: None,
+                tool: tool.to_string(),
+                model: model.map(str::to_string),
+                landed_at: at.to_string(),
+                minutes: minutes(since, at),
+            });
+        }
+    }
     // Work that started again is not finished.
     landed.retain(|task| !running.contains_key(&task.issue_number));
     landed.reverse();
+    landed.sort_by_key(|task| {
+        std::cmp::Reverse(gwt_core::timestamp::UtcTimestamp::parse_rfc3339(
+            &task.landed_at,
+        ))
+    });
     landed
 }
 
@@ -583,7 +618,8 @@ mod tests {
             started(1, 30, "claude"),
             landed(1, 34),
         ];
-        let seen: Vec<_> = finished(&lines)
+        let open = |_| false;
+        let seen: Vec<_> = finished(&lines, &open)
             .into_iter()
             .map(|task| (task.issue_number, task.tool, task.model, task.minutes))
             .collect();
@@ -595,7 +631,33 @@ mod tests {
             ],
             "the latest first; work that started again is not finished"
         );
-        assert_eq!(finished(&lines[..5])[0].minutes, Some(10));
+        assert_eq!(finished(&lines[..5], &open)[0].minutes, Some(10));
+    }
+
+    #[test]
+    fn a_merged_task_that_somebody_else_closed_is_finished_too() {
+        let merged = |issue_number, minute| Line {
+            issue_number,
+            at: at(minute),
+            event: Event::Merged {
+                pr_number: 90 + issue_number,
+                merged_sha: "abc".into(),
+            },
+        };
+        let lines = [
+            started(1, 1, "claude"),
+            started(2, 2, "claude"),
+            merged(1, 9),
+            merged(2, 10),
+            started(3, 11, "codex"),
+            merged(3, 12),
+            started(3, 13, "codex"),
+        ];
+        let seen: Vec<_> = finished(&lines, &|number| number != 2)
+            .into_iter()
+            .map(|task| (task.issue_number, task.minutes))
+            .collect();
+        assert_eq!(seen, [(1, Some(8))], "an open task goes on after its merge");
     }
 
     #[test]

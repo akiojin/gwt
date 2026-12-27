@@ -568,7 +568,7 @@ impl AppRuntime {
         provider: &str,
     ) -> Vec<OutboundEvent> {
         let message = match gwt::system_settings::validate_board_provider(provider) {
-            Ok(_) => "The Board on this machine needs no sign-in.".to_string(),
+            Ok(_) => "The Board on this computer needs no sign-in.".to_string(),
             Err(error) => error.to_string(),
         };
         self.board_auth_status_events(client_id, Some(message))

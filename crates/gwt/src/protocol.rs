@@ -2592,6 +2592,8 @@ pub enum SideTaskState {
     Waiting,
     Error,
     Running,
+    /// gwt goes on with it by itself: a usage limit, or another account.
+    Paused,
     Stopped,
     Idle,
 }

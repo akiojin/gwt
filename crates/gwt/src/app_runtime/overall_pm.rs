@@ -32,7 +32,7 @@ const OWNER_WAIT: Duration = Duration::from_secs(120);
 /// left.
 const LIMIT_CHECK_PAUSE: Duration = Duration::from_secs(30);
 
-const OVERALL_PM_OFF: &str = "The overall Project Manager is off on this machine.";
+const OVERALL_PM_OFF: &str = "The overall Project Manager is off on this computer.";
 
 /// What one look at the machine's files found.
 #[derive(Debug, Clone)]
