@@ -8249,20 +8249,12 @@ fn run_issue_settle<E: CliEnv>(
     let lapsed_hand_overs =
         settlement::lapsed_hand_overs(env.client(), &project_root, number, &criteria[judged..])?;
     criteria.retain(|criterion| !lapsed_hand_overs.contains_key(&criterion.id));
-    let (missing_evidence, proven) = settlement::prove_deliveries(
+    let (missing_evidence, _) = settlement::prove_deliveries(
         &project_root,
         number,
         &mut criteria,
         |pr_number, reviewed_sha| env.merged_required_ci_passed(pr_number, reviewed_sha),
     );
-    // Also show an earlier judgment that only now has its evidence.
-    let recorded = criteria
-        .iter()
-        .enumerate()
-        .filter(|(index, criterion)| *index < judged || proven.contains(&criterion.id))
-        .map(|(_, criterion)| criterion.clone())
-        .collect::<Vec<_>>();
-    let comment = settlement::render_certification_comment(&recorded);
     settlement::save_judgments(
         &project_root,
         &settlement::IssueCertification {
@@ -8279,12 +8271,23 @@ fn run_issue_settle<E: CliEnv>(
         already_closed,
     )
     .map_err(io_as_api_error)?;
-    if !current
-        .comments
-        .iter()
-        .any(|existing| existing.body.contains(&comment))
+    // Every judgment that stands, so an earlier one that only now has its
+    // evidence is shown too.
+    let standing = settlement::load_certification(&project_root, number)
+        .map_err(io_as_api_error)?
+        .map(|saved| saved.criteria)
+        .unwrap_or_default();
+    let writer = env.github_writer();
+    if let Some(comment) = settlement::tell_certified(
+        env.client(),
+        &project_root,
+        &current,
+        &standing,
+        writer.as_ref(),
+    )
+    .map_err(settlement_api_error)?
     {
-        run_issue_comment(env, number, &comment, &mut String::new())?;
+        after_issue_comment(env, number, comment.0);
     }
     if current.state == IssueState::Closed && withdrawn {
         return run_issue_set_state(env, number, IssueState::Open, None, None, out);
@@ -8353,6 +8356,7 @@ fn run_issue_settle<E: CliEnv>(
         // This certification is behind that close too (FR-019).
         if code == 0 {
             settlement::retire_certification(&project_root, number, true);
+            say_completed(env, &project_root, number);
         }
         return Ok(code);
     }
@@ -8379,6 +8383,27 @@ fn run_issue_settle<E: CliEnv>(
     );
     out.push('\n');
     Ok(0)
+}
+
+fn settlement_api_error(error: gwt_github::client::OwnerMutationError) -> SpecOpsError {
+    use gwt_github::client::OwnerMutationError::{PreSubmit, RemoteOutcomeUnknown};
+    let (PreSubmit(error) | RemoteOutcomeUnknown(error)) = error;
+    SpecOpsError::from(error)
+}
+
+/// The comment of the merge said that the Issue waits for this certification.
+/// The Issue is closed already, so a failure is only a warning.
+fn say_completed<E: CliEnv>(env: &mut E, project_root: &Path, number: u64) {
+    let told = refresh_issue_cache(env, IssueNumber(number)).and_then(|entry| {
+        crate::scheduler_settlement::tell_completed(env.client(), project_root, &entry.snapshot)
+            .map_err(settlement_api_error)
+    });
+    if let Err(error) = told {
+        super::operation_warnings::push(
+            "issue_finish_comment_not_updated",
+            format!("Issue #{number} is closed, but its comment about the merge still says that it waits: {error}"),
+        );
+    }
 }
 
 /// issue-completion-settlement FR-010 and FR-014: a specification Issue closes
@@ -8623,20 +8648,25 @@ fn run_issue_comment<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let body = crate::session_launch::stamp_github_body(body, env.github_writer().as_ref());
     let comment = env.client().create_comment(IssueNumber(number), &body)?;
+    out.push_str(&format!(
+        "created comment {} on #{}\n",
+        comment.id.0, number
+    ));
+    after_issue_comment(env, number, comment.id.0);
+    Ok(0)
+}
+
+/// Record a written comment and bring the cache up to date.
+fn after_issue_comment<E: CliEnv>(env: &mut E, number: u64, comment: u64) {
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         "issue.comment",
         super::intake_outcome::IntakeOutcomeKind::IssueUpdated,
         number,
     );
-    out.push_str(&format!(
-        "created comment {} on #{}\n",
-        comment.id.0, number
-    ));
     if let Err(error) = refresh_issue_cache(env, IssueNumber(number)) {
         let message = format!(
-            "comment {} on #{} was created; postprocessing cache refresh failed: {error}",
-            comment.id.0, number
+            "comment {comment} on #{number} was created; postprocessing cache refresh failed: {error}"
         );
         super::operation_warnings::push("issue_comment_postprocessing_failed", &message);
         gwt_core::error_ledger::record_fail_open(
@@ -8649,7 +8679,6 @@ fn run_issue_comment<E: CliEnv>(
             },
         );
     }
-    Ok(0)
 }
 
 pub(super) fn refresh_issue_cache<E: CliEnv>(
@@ -12296,11 +12325,18 @@ mod tests {
         let (_, closed) = settle(&mut env, &all[1..]);
         assert_eq!(closed["status"], "closed", "{closed}");
         assert_eq!(fetched(&env, 7).state, IssueState::Closed);
-        assert!(fetched(&env, 7).comments[1].body.contains("PR #9 / CI"));
+        let certified = fetched(&env, 7).comments;
+        assert_eq!(certified.len(), 1, "one comment for both: {certified:?}");
+        for part in ["PR #9 / CI", "AC-1", "AC-2"] {
+            assert!(certified[0].body.contains(part), "{}", certified[0].body);
+        }
 
         let (_, reopened) = settle(&mut env, &[("AC-2", false)]);
         assert_eq!(reopened["status"], "open", "{reopened}");
-        assert_eq!(fetched(&env, 7).state, IssueState::Open);
+        let withdrawn = fetched(&env, 7);
+        assert_eq!(withdrawn.state, IssueState::Open);
+        assert_eq!(withdrawn.comments.len(), 2);
+        assert_eq!(withdrawn.comments[0], certified[0], "what closed it stays");
     }
 
     /// FR-030: an Issue closed by hand can still be certified, and nothing
@@ -12334,11 +12370,13 @@ mod tests {
             (true, Some(true))
         );
         assert_eq!(fetched(&env, 7).state, IssueState::Closed);
-        assert_eq!(env.client.comments(IssueNumber(7)).len(), 2);
+        let comments = env.client.comments(IssueNumber(7));
+        assert_eq!(comments.len(), 1, "one comment for both: {comments:?}");
+        assert!(comments[0].body.contains("AC-1") && comments[0].body.contains("AC-2"));
 
         settle_as_pm(&mut env, &[("AC-2", None)]);
         assert_eq!(saved(&env), certification, "a repeat changes nothing");
-        assert_eq!(env.client.comments(IssueNumber(7)).len(), 2);
+        assert_eq!(env.client.comments(IssueNumber(7)), comments);
     }
 
     /// SPEC #4249 FR-001: the close reason reaches the client, and an explaining

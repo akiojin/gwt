@@ -655,7 +655,7 @@ fn record_named_comment<C: gwt_github::IssueClient + ?Sized>(
     let told = snapshot
         .comments
         .iter()
-        .filter_map(|comment| named_record_from_body(&comment.body))
+        .flat_map(|comment| named_records_in(&comment.body))
         .rfind(|existing| existing.phase == record.phase && existing.pr_number == record.pr_number)
         .is_some_and(|last| {
             last.session_id == record.session_id
@@ -666,14 +666,26 @@ fn record_named_comment<C: gwt_github::IssueClient + ?Sized>(
         return Ok(false);
     }
     let metadata = serde_json::to_string(&record).expect("named Issue metadata serializes");
-    client.create_comment(
-        IssueNumber(number),
-        &format!("{NAMED_ACTIVITY_PREFIX}{metadata} -->\n\n{narrative}\n"),
-    )?;
+    let body = format!("{NAMED_ACTIVITY_PREFIX}{metadata} -->\n\n{narrative}\n");
+    if record.phase == COMPLETED {
+        // The merge and the certification go on in the same comment.
+        use crate::scheduler_settlement::finish_comment::{tell, FinishStep};
+        use gwt_github::client::OwnerMutationError::{PreSubmit, RemoteOutcomeUnknown};
+        tell(
+            client,
+            &session.worktree_path,
+            &snapshot,
+            FinishStep::Worked(body),
+        )
+        .map_err(|(PreSubmit(error) | RemoteOutcomeUnknown(error))| error)?;
+    } else {
+        client.create_comment(IssueNumber(number), &body)?;
+    }
     Ok(true)
 }
 
 const ASSIGNMENT: &str = "assignment";
+const COMPLETED: &str = "completed";
 
 /// Append a durable note that a session works on the Issue. `previous_tool`
 /// is the tool of the session it took the work over from.
@@ -717,7 +729,7 @@ pub fn record_named_issue_activity<C: gwt_github::IssueClient + ?Sized>(
 ) -> Result<bool, gwt_github::ApiError> {
     let (phase, pr_number) = match activity {
         NamedIssueActivity::PrCreated { number } => ("pr_created", Some(number)),
-        NamedIssueActivity::Completed => ("completed", None),
+        NamedIssueActivity::Completed => (COMPLETED, None),
     };
     let Some(record) = named_record(session, phase, pr_number) else {
         return Ok(false);
