@@ -1286,7 +1286,8 @@ async fn the_pc_shows_which_phone_is_connected_and_when_it_last_was() {
         .unwrap();
     let view = stage.pc.panel(json!({"action": "status"})).unwrap();
     assert!(of(&view, &first).is_null());
-    AHEAD.store(120, Ordering::Release);
+    // Well within the time an offer counts, however late the PC reads it.
+    AHEAD.store(90, Ordering::Release);
     let mut line = stage.dial(&second).await.unwrap();
     line.authenticate(&second).await;
     let view = stage
