@@ -1406,21 +1406,12 @@ mod tests {
             !release_command.contains("gh issue comment"),
             "unexpected direct gh issue comment guidance"
         );
-        assert!(
-            release_command.contains("\"operation\":\"workflow.bypass\"")
-                && release_command.contains("\"mode\":\"release\"")
-                && release_command.contains("\"mode\":\"off\""),
-            "expected release command to arm and disarm the workflow.bypass owner-guard exemption (Issue #3267)"
-        );
+        // The exception was read by no gate, so there is nothing to put in.
+        assert!(!release_command.contains("workflow.bypass"));
         let codex_release_skill =
             read_asset_contract(workspace_root.join(".codex/skills/release/SKILL.md"))
                 .expect("read repository-local release skill");
-        assert!(
-            codex_release_skill.contains("workflow.bypass")
-                && codex_release_skill.contains("\"mode\":\"release\"")
-                && codex_release_skill.contains("\"mode\":\"off\""),
-            "expected codex release skill to mirror the workflow.bypass arm/disarm steps (Issue #3267)"
-        );
+        assert!(!codex_release_skill.contains("workflow.bypass"));
 
         let pr_command = include_str!("../../../.claude/commands/gwt-manage-pr.md");
         assert!(

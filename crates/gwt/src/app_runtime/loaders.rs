@@ -330,6 +330,40 @@ impl AppRuntime {
         }
     }
 
+    /// What gwt's own commands printed. They serve every project, so the list
+    /// belongs to this computer. The lines are cleaned off the event loop.
+    pub(crate) fn load_command_output_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        after: u64,
+    ) -> Vec<OutboundEvent> {
+        let failed = |message: String| {
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::LogError {
+                    id: id.to_string(),
+                    message,
+                },
+            )]
+        };
+        if let Err(message) = self.log_list(id, gwt::LogScopeSelection::Global, None) {
+            return failed(message);
+        }
+        let (client, window, proxy) = (client_id.to_string(), id.to_string(), self.proxy.clone());
+        let hub = gwt_core::process_console::global();
+        let read = self.blocking_tasks.try_spawn(move || {
+            let event = gwt::command_output::news(&hub, window, after);
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                &client, event,
+            )]));
+        });
+        match read {
+            Ok(()) => Vec::new(),
+            Err(error) => failed(format!("The output could not be read: {error}.")),
+        }
+    }
+
     /// The records are read and cleaned off the event loop. The page saves the
     /// text that comes back; nothing is written or sent from here.
     pub(crate) fn export_logs_events(

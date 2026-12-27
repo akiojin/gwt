@@ -143,6 +143,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadBoardHistory` | 一部対応 | `board.show` | Board 履歴を読める。GUI は表示済みエントリーを起点としたページングを行う。 前の画面のもので、今の画面は送らない。 |
 | `LoadProfile` | 一部対応 | `settings.environment_set.list` | GUI が選択しているプロファイルの設定と環境変数ビューを取得する。operation は組の名前だけを返し、変数は返さない。 |
 | `LoadLogs` | 一部対応 | `errors.list` | エラー台帳を読める。GUI のログ画面は、開いているほかのプロジェクトの選択と、他のログ種別も扱う。 |
+| `LoadCommandOutput` | 読み取り | — | ログの画面の「Commands」に出す、gwt 自身が動かしたコマンドの出力のうち、まだ受け取っていない行を読む。鍵や個人の値は取り除いて返す。 |
 | `ExportLogs` | 読み取り | — | ログの画面が出している記録を、鍵や個人の値を取り除いた 1 つの文にして返す。保存は、ブラウザで利用者が押した時だけ行う。 |
 | `CheckKnowledgeRevision` | 読み取り | — | Knowledge の一覧を再読込すべきか判定する revision を読む。 |
 | `LoadKnowledgeBridge` | 一部対応 | `issue.view`, `issue.spec.read` | Issue または SPEC の本文を取得できる。GUI は選択状態と一覧の再取得を管理する。 |

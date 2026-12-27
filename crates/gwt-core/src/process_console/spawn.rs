@@ -29,7 +29,7 @@ use tokio::process::Command as TokioCommand;
 
 use super::hub::ProcessConsoleHub;
 use super::kind::ProcessKind;
-use super::line::{ProcessLine, ProcessStream};
+use super::line::{ProcessLine, ProcessLinePart, ProcessStream};
 use super::redact;
 
 const SUMMARY_TARGET: &str = "gwt.process.summary";
@@ -1110,12 +1110,10 @@ fn push_command_banner_to_hub(
         Some(dir) => format!("$ {label} (cwd={})", dir.display()),
         None => format!("$ {label}"),
     };
-    hub.push(ProcessLine::new(
-        kind,
-        spawn_id,
-        ProcessStream::Stdout,
-        banner,
-    ));
+    hub.push(
+        ProcessLine::new(kind, spawn_id, ProcessStream::Stdout, banner)
+            .with_part(ProcessLinePart::Command),
+    );
 }
 
 fn push_command_summary_to_hub(
@@ -1130,12 +1128,18 @@ fn push_command_summary_to_hub(
         crate::process::notify_git_command_finished(label, duration_ms);
     }
     let exit = exit_code.map_or_else(|| "?".to_string(), |code| code.to_string());
-    hub.push(ProcessLine::new(
-        kind,
-        spawn_id,
-        ProcessStream::Stdout,
-        format!("→ exit={exit} ({duration_ms}ms)"),
-    ));
+    hub.push(
+        ProcessLine::new(
+            kind,
+            spawn_id,
+            ProcessStream::Stdout,
+            format!("→ exit={exit} ({duration_ms}ms)"),
+        )
+        .with_part(ProcessLinePart::End {
+            exit_code,
+            duration_ms,
+        }),
+    );
 }
 
 fn finish_failed_launch(
