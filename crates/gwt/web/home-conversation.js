@@ -212,8 +212,13 @@ function withOverallMessages(previous, all, olderPage) {
     return { ...previous, before: all.before ?? null, paged: true,
       messages: [...messages.filter(message => !known.has(message.id)), ...previous.messages] };
   }
+  // A waiting decision comes with the latest page however old it is, so it says
+  // nothing about where that page starts.
+  const placed = ({ decision }) => !decision || Boolean(decision.decision.answer || decision.decision.withdrawal);
   const latest = new Set(messages.map(message => message.id));
-  const kept = previous.messages.slice(0, Math.max(0, previous.messages.findIndex(message => latest.has(message.id))));
+  const page = new Set(messages.filter(placed).map(message => message.id));
+  const start = previous.messages.findIndex(message => placed(message) && page.has(message.id));
+  const kept = previous.messages.slice(0, Math.max(0, start)).filter(message => !latest.has(message.id));
   if (!kept.length || (!previous.paged && kept.length + messages.length > HOME_HISTORY_LIMIT)) return { ...all, messages, paged: false };
   return { ...all, messages: [...kept, ...messages], before: previous.before, paged: previous.paged };
 }
@@ -263,8 +268,9 @@ function projectNotes(projects) {
 
 function withProjects(state, projects) {
   const live = new Map(projects.flatMap(project => project.decisions.map(item => [topicId(project.key, item.id), item.earlier?.length ?? 0])));
+  const takenBack = new Set(projects.flatMap(project => project.withdrawn.map(item => topicId(project.key, item.id))));
   // An answer that was taken back, here or on another screen, settles nothing.
-  const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier));
+  const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier) && !takenBack.has(entry.id));
   const { replyTo } = state;
   // A question that ended keeps the reply: without it, the words meant for the
   // question would go to the PM.
@@ -398,6 +404,24 @@ function answeredTopic(state, { id, projectKey, project, question, issue = null,
     status: pending ? COPY.reopening : "", error: state.failure?.topicId === id ? state.failure.message : "" };
 }
 
+// A question the PM took back, with why. It is told where it ended, so that it
+// does not leave the conversation without a word.
+function withdrawnTopic(state, { id, projectKey, project, item }) {
+  const { gone, reason, withdrawn_at: at } = item.withdrawal;
+  const pending = state.pending?.reopen && state.pending.topicId === id;
+  return { id, kind: "withdrawn", projectKey, project, issue: item.issue ?? null, question: item.question, lines: [item.question], reason, withdrawnAt: at, createdAt: at,
+    // Only a question of a project that is open here can wait here again.
+    decisionId: item.id, canReopen: gone !== "replaced" && item.confirms == null && state.projects.some(({ key }) => key === projectKey),
+    status: pending ? COPY.reopening : "", error: state.failure?.topicId === id ? state.failure.message : "" };
+}
+
+// Home reads every open project, and tells only the last day of them.
+function takenBackHere(state, project, shown, inProject) {
+  const from = !inProject ? isoTime(Date.now() - 24 * 60 * 60 * 1000) : project.hasOlder ? project.history[0]?.timestamp : null;
+  return project.withdrawn.filter(({ id, withdrawal }) => withdrawal && !shown.has(topicId(project.key, id)) && (!from || withdrawal.withdrawn_at >= from))
+    .map(item => withdrawnTopic(state, { id: topicId(project.key, item.id), projectKey: project.key, project: project.title, item }));
+}
+
 // The answers a project's own page reads with its queue. One from before the
 // loaded messages waits for its page; an answer the PM gave is in Needs you.
 function earlierAnswers(state, project, shown) {
@@ -491,7 +515,7 @@ function homeConversationView(state, route) {
   const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),
     canReopen: state.projects.find(project => project.key === entry.projectKey)?.answered.find(({ id }) => topicId(entry.projectKey, id) === entry.id)?.can_take_back ?? entry.canReopen }));
   const shown = new Set([...waiting, ...answered].map(({ id }) => id));
-  const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => earlierAnswers(state, project, shown)), ...messages, ...kept];
+  const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => [...earlierAnswers(state, project, shown), ...takenBackHere(state, project, shown, Boolean(route.inProject))]), ...messages, ...kept];
   for (const project of state.projects) {
     let sentAt;
     for (const message of project.history) {
@@ -634,7 +658,8 @@ function overallView(state) {
       shown.add(decisionId);
       const item = decisionItemFromQueue(decision);
       const about = { id: decisionId, project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: decision.issue ?? null };
-      entries.push({ at: message.at, topic: open.get(decisionId) ?? settled.get(decisionId)
+      entries.push({ at: message.at, topic: open.get(decisionId)
+        ?? (decision.withdrawal ? withdrawnTopic(state, { ...about, item: decision }) : null) ?? settled.get(decisionId)
         ?? (decision.answer ? answeredTopic(state, { ...about, question: item.question, answer: decision.answer.text, answeredAt: decision.answer.answered_at, canReopen: canTakeBack(decision) })
           : { ...about, kind: "pm-message", lines: decisionMessageLines(item), status: OVERALL_COPY.closed }) });
     } else if (message.author === "owner") {

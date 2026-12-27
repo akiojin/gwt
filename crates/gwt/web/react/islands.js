@@ -6978,6 +6978,9 @@ const COPY = {
   answerNow: "Answer now",
   askPm: "Ask the PM about this",
   answered: "Answered:",
+  withdrawn: "Taken back:",
+  decide: "Decide this myself",
+  decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
@@ -7353,21 +7356,34 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
     }
   );
 }
-function Answered({ topic, busy, highlighted, place, actions }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: `gwt-home__line${highlighted ? " is-highlighted" : ""}`, "data-home-answered": topic.id, tabIndex: -1, ref: place, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "done" }),
+function Ended({ topic, named, busy, highlighted, place, actions }) {
+  const answered = topic.kind === "answered";
+  const marker = { [answered ? "data-home-answered" : "data-home-withdrawn"]: topic.id };
+  const button = answered ? { marker: { "data-home-take-back": true }, text: COPY.takeBack, hint: COPY.takeBackHint } : { marker: { "data-home-decide": true }, text: COPY.decide, hint: COPY.decideHint };
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: `gwt-home__line${highlighted ? " is-highlighted" : ""}`, ...marker, tabIndex: -1, ref: place, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: answered ? "done" : "stopped" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
         topic.question,
         " ",
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskLink, { topic, actions })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskLink, { topic, actions }),
+        named && topic.project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("small", { children: [
+          " ",
+          topic.project
+        ] }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      answered ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
         COPY.answered,
         " ",
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: topic.answer }),
         " ",
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.answeredAt })
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        COPY.withdrawn,
+        " ",
+        topic.reason,
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.withdrawnAt })
       ] }),
       topic.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status", role: "status", children: topic.status }) : null,
       topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null
@@ -7377,12 +7393,12 @@ function Answered({ topic, busy, highlighted, place, actions }) {
       {
         type: "button",
         className: "text-button",
-        "data-home-take-back": true,
+        ...button.marker,
         disabled: busy,
-        title: COPY.takeBackHint,
-        "aria-label": `${COPY.takeBack}: ${topic.question}`,
+        title: button.hint,
+        "aria-label": `${button.text}: ${topic.question}`,
         onClick: () => actions.reopen(topic.projectKey, topic.decisionId),
-        children: COPY.takeBack
+        children: button.text
       }
     ) : null
   ] });
@@ -7586,7 +7602,7 @@ function HomeConversation({ store, actions, drafts }) {
           ] })
         },
         topic.id
-      ) : topic.kind === "decision" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { topic, view, highlighted: highlight === topic.id, place: place(topic.id), actions, onReply: reply }, topic.id) : topic.kind === "answered" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { topic, busy: view.busy, highlighted: highlight === topic.id, place: place(topic.id), actions }, topic.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      ) : topic.kind === "decision" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { topic, view, highlighted: highlight === topic.id, place: place(topic.id), actions, onReply: reply }, topic.id) : topic.kind === "answered" || topic.kind === "withdrawn" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Ended, { topic, named: !view.inProject, busy: view.busy, highlighted: highlight === topic.id, place: place(topic.id), actions }, topic.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         Said,
         {
           topic,
