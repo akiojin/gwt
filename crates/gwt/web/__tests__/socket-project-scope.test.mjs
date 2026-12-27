@@ -97,7 +97,7 @@ function fixture({ routeProjectKey = null } = {}) {
       dispose() { context.overlayDisposed = true; },
     },
     clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} },
-    advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
+    advisoryResyncs: [], phoneGrids: { reconnect() {} }, resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
     dispatcherOptions: [],
     disposedDispatchers: 0,

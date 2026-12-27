@@ -1765,6 +1765,7 @@ mod tests {
                 MobileProjectRequest::View { reply, .. } => {
                     reply.try_send(view.clone()).unwrap();
                 }
+                MobileProjectRequest::Resize { .. } => unreachable!("no size was sent"),
             }
         };
         assert_eq!((request.id, request.client_id.as_str()), (7, "phone"));

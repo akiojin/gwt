@@ -3368,6 +3368,84 @@ mod owner_checkpoint_contract_tests {
     }
 }
 
+/// launch-wizard AC-129: such a project has no `origin`, so each of its
+/// worktrees has a project hash of its own.
+#[tokio::test(flavor = "current_thread")]
+async fn a_project_only_on_this_computer_opens_terminals_on_new_and_kept_branches() {
+    use crate::project_runtime::{events::OwnerCommand, test_support::ProjectOwnerHarness};
+    let temp = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let output = gwt_core::process::hidden_command("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "fixture",
+        "--allow-empty",
+    ]);
+    let owner = ProjectOwnerHarness::start(&root).await.unwrap();
+    let client = owner.client();
+    let (exe, args): (&str, &[&str]) = if cfg!(windows) {
+        ("cmd", &["/d", "/s", "/c", "set /p input="])
+    } else {
+        ("/bin/cat", &[])
+    };
+    let terminal = |raw: &str, base: Option<&str>, working_dir: Option<std::path::PathBuf>| {
+        OwnerCommand::LaunchConfiguredShell {
+            id: owner.pane_id(raw),
+            operation_id: raw.into(),
+            terminal_window_only: true,
+            config: Box::new(crate::launch_wizard::ShellLaunchConfig {
+                working_dir,
+                branch: Some("work/20270101-0900".into()),
+                base_branch: base.map(Into::into),
+                display_name: "Shell".into(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                docker_service: None,
+                docker_lifecycle_intent: Default::default(),
+                windows_shell: None,
+                env_vars: Default::default(),
+                remove_env: Vec::new(),
+                command_override: Some(exe.into()),
+                command_args_override: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+            }),
+            cols: 80,
+            rows: 24,
+        }
+    };
+
+    client
+        .command(terminal("new-branch", Some("origin/develop"), None))
+        .await
+        .expect("a new branch starts from what the repository stands on");
+    assert_eq!(
+        git(&["rev-parse", "work/20270101-0900"]),
+        git(&["rev-parse", "main"])
+    );
+    let worktree = gwt_git::worktree::sibling_worktree_path(&root, "work/20270101-0900");
+    assert!(worktree.is_dir());
+    client
+        .command(terminal("kept-branch", None, Some(worktree)))
+        .await
+        .expect("its worktree belongs to the same project");
+
+    owner.shutdown().await;
+}
+
 #[test]
 fn owner_shell_prepares_only_the_resolved_git_target_before_process_setup() {
     use crate::project_runtime::installation::prepare_owner_shell_launch;

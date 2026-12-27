@@ -133,6 +133,13 @@ pub enum MobileProjectRequest {
         reply: mpsc::Sender<MobileProjectView>,
     },
     Ask(Box<MobileAskRequest>),
+    /// The size a phone gave a terminal, already held to what is allowed.
+    Resize {
+        project: ProjectKey,
+        window: String,
+        cols: u16,
+        rows: u16,
+    },
 }
 
 impl std::fmt::Debug for MobileProjectRequest {

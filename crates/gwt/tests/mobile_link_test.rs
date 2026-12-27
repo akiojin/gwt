@@ -405,6 +405,23 @@ impl Line {
         String::from_utf8(bytes).unwrap()
     }
 
+    fn size(&self, cols: u16, rows: u16) {
+        self.send(&json!({"type": "terminal_size", "window": PANE, "cols": cols, "rows": rows}));
+    }
+
+    /// The next size of the terminal, with what it showed until then.
+    async fn sized(&mut self) -> (u64, u64, String) {
+        let mut text = String::new();
+        loop {
+            let frame = self.frame().await.expect("the PC closed the session");
+            if frame["type"] == "pane_grid" {
+                let number = |name: &str| frame[name].as_u64().unwrap();
+                return (number("cols"), number("rows"), text);
+            }
+            text.push_str(&Self::shown(&frame));
+        }
+    }
+
     fn type_in(&self, data: &str, sequence: u64) {
         self.send(&json!({
             "type": "terminal_input", "window": PANE, "data": data,
@@ -561,6 +578,49 @@ async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
     line.type_in("again\r", 0);
     line.shows("again").await;
     assert_eq!(stage.github.lock().mailboxes.len(), 1, "no new mailbox");
+}
+
+// mobile-remote-access FR-030, AC-041
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_has_the_size_of_the_screen_that_used_it_last() {
+    let stage = stage(unix_now).await;
+    stage.pc.turn_on().await;
+    let (_phone, mut line) = stage.paired().await;
+    let (cols, rows, _) = line.sized().await;
+    assert_eq!((cols, rows), (100, 30));
+
+    line.size(45, 28);
+    // Again, as after a tap: the program is not made to draw a second time.
+    line.size(45, 28);
+    line.size(46, 28);
+    let (cols, rows, before) = line.sized().await;
+    assert_eq!((cols, rows), (45, 28));
+    assert!(
+        !before.contains("drawn at"),
+        "the size comes before the text made for it"
+    );
+    let (cols, rows, text) = line.sized().await;
+    assert_eq!((cols, rows), (46, 28));
+    assert_eq!(text.matches("drawn at 45x28").count(), 1, "{text}");
+    line.shows("drawn at 46x28").await;
+
+    // A browser that only shows it is told the phone's size and changes nothing.
+    let hub = &stage.pc.hub;
+    assert_eq!(
+        hub.record_pane_grid("browser", PANE, 100, 30),
+        Err((46, 28))
+    );
+    // It is used there again.
+    assert!(hub.release_phone_grid("browser", PANE));
+    assert_eq!(hub.record_pane_grid("browser", PANE, 100, 30), Ok(()));
+    assert!(!hub.release_phone_grid("browser", PANE), "no phone has it");
+    let (cols, rows, text) = line.sized().await;
+    assert_eq!((cols, rows, text.as_str()), (100, 30, ""));
+
+    // A size no terminal can have is held to one it can.
+    line.size(1, 60_000);
+    let (cols, rows, _) = line.sized().await;
+    assert_eq!((cols, rows), (20, 200));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1226,7 +1286,8 @@ async fn the_pc_shows_which_phone_is_connected_and_when_it_last_was() {
         .unwrap();
     let view = stage.pc.panel(json!({"action": "status"})).unwrap();
     assert!(of(&view, &first).is_null());
-    AHEAD.store(120, Ordering::Release);
+    // Well within the time an offer counts, however late the PC reads it.
+    AHEAD.store(90, Ordering::Release);
     let mut line = stage.dial(&second).await.unwrap();
     line.authenticate(&second).await;
     let view = stage
