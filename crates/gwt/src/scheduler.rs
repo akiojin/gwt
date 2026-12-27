@@ -101,6 +101,8 @@ use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
 mod delivery_limits;
 pub mod queue_places;
+mod start_recheck;
+pub use start_recheck::tool_sign_in_is_missing;
 mod start_wait;
 mod stuck;
 mod tiers;
@@ -6303,6 +6305,9 @@ pub struct SchedulerState {
     bundle_declarers: BTreeSet<u64>,
     #[serde(skip)]
     dependency_completions: BTreeMap<u64, SchedulerDependencyObservation>,
+    /// FR-102: refused starts that the last look found still waiting.
+    #[serde(skip)]
+    refused_starts_waiting: BTreeSet<u64>,
     /// Issues whose current facts are exactly what this scan's bulk observation
     /// read from its candidate list; any later single observation removes them.
     #[serde(skip)]
@@ -10186,6 +10191,7 @@ impl SchedulerState {
             dependency_facts: BTreeMap::new(),
             bundle_declarers: BTreeSet::new(),
             dependency_completions: BTreeMap::new(),
+            refused_starts_waiting: BTreeSet::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
             unread_dependencies: BTreeSet::new(),
             dependency_sources: SchedulerDependencySources::default(),
@@ -17922,8 +17928,7 @@ impl SchedulerState {
         if matches!(
             reason,
             Reason::Disabled | Reason::Incident | Reason::Unknown
-        )
-            || (reason == Reason::MaxActiveSaturated && max_active > 0)
+        ) || (reason == Reason::MaxActiveSaturated && max_active > 0)
         {
             return None;
         }
@@ -24254,6 +24259,7 @@ impl SchedulerState {
             }
             if !confirmed.contains(&number)
                 || !self.retry_ready_for_saved_profile(number, now)
+                || self.refused_start_waits(number)
                 || self.inbox_item(number).is_none()
                 || self
                     .permission_readiness_block_for_launch(number, now)
@@ -24390,6 +24396,7 @@ impl SchedulerState {
         if available == 0 {
             return Ok(0);
         }
+        self.recheck_refused_starts(now);
 
         // SPEC #3590 AC-3: a claim the Project policy withholds takes no slot.
         // It is still journaled so the row names the hold (#7665 AC-5), but
@@ -24404,7 +24411,9 @@ impl SchedulerState {
             if confirmed.is_some_and(|confirmed| !confirmed.contains(&issue_number)) {
                 continue;
             }
-            if !self.retry_ready_for_saved_profile(issue_number, now) {
+            if !self.retry_ready_for_saved_profile(issue_number, now)
+                || self.refused_start_waits(issue_number)
+            {
                 continue;
             }
             let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
