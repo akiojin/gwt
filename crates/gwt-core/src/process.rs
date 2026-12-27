@@ -400,11 +400,18 @@ fn forward_bytes_to_hub(
     if bytes.is_empty() {
         return;
     }
-    let text = String::from_utf8_lossy(bytes);
-    for piece in text.split(['\n', '\r']) {
-        if piece.is_empty() {
-            continue;
-        }
+    // The Console keeps the newest lines only, so of an output that is longer
+    // than that (the patches of a whole history) the start is not even cleaned
+    // up: it would be gone before anyone looks (Issue #8631).
+    let is_end = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let mut newest = bytes
+        .rsplit(is_end)
+        .filter(|piece| !piece.is_empty())
+        .take(hub.capacity())
+        .collect::<Vec<_>>();
+    newest.reverse();
+    for piece in newest {
+        let piece = &String::from_utf8_lossy(piece);
         // Match the redact + ANSI strip discipline of the async
         // `spawn_logged` path so the hub never sees raw secrets or
         // ANSI sequences.
@@ -709,6 +716,18 @@ mod tests {
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
             "isolated Git fixture failed: {output:?}"
         );
+    }
+
+    #[test]
+    fn a_long_output_leaves_its_newest_lines_in_the_console() {
+        use crate::process_console::{ProcessConsoleHub, ProcessKind, ProcessStream};
+        let hub = ProcessConsoleHub::with_capacity(3);
+        let mut lines = hub.subscribe();
+        forward_bytes_to_hub(&hub, 7, ProcessStream::Stdout, b"1\n2\r\n\n3\n\x1b[31m4\x1b[0m\n5");
+        let kept = hub.snapshot_kind(ProcessKind::Git);
+        let kept = kept.iter().map(|line| line.message.as_str());
+        assert_eq!(kept.collect::<Vec<_>>(), ["3", "4", "5"]);
+        assert_eq!(lines.try_recv().unwrap().message, "3");
     }
 
     /// Git prints while it still reads, so neither side may wait for the other

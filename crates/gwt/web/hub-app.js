@@ -536,7 +536,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     } else if (/not a git repository/i.test(result.message)) {
       showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
     } else {
-      showError("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+      showError("Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.");
     }
   });
 

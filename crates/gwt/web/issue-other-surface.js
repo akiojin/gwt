@@ -834,7 +834,7 @@ function executionView(diagnosis) {
       ["Generation", diagnosis.generation_id],
       ["Capability generation", diagnosis.capability_generation],
       ["Continuation", label(diagnosis.continuation?.outcome || diagnosis.continuation?.status)],
-      ["Workspace update", either(diagnosis.workspace_update_applicable, "Applicable", "Not applicable")],
+      ["Work update", either(diagnosis.workspace_update_applicable, "Applicable", "Not applicable")],
       ["Applicability reason", label(diagnosis.workspace_update_applicability_reason)],
       ["Obligation revival", label(diagnosis.obligation_revival?.outcome)],
       ["Binding repair outcome", label(diagnosis.binding_repair?.status)],

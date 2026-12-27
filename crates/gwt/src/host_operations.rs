@@ -410,7 +410,7 @@ pub const TABLE: &[HostOperation] = &[
         ],
         replies: MACHINE_SETTINGS,
         snapshot: Some("settings.machine.read"),
-        effect: "Changes the shell of new terminals, where new projects are put, what gwt shows when it is opened, whether gwt measures itself and how long it keeps the results, or how many tasks run at once and how fast. More tasks at once or a faster speed use the plan's limits sooner, and a faster speed costs extra where you allowed that.",
+        effect: "Changes these settings for every project on this computer. More tasks at once or a faster speed use the plan's limits sooner.",
     },
     read(
         "settings.notifications.read",
@@ -857,16 +857,30 @@ fn clone_source(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What serde expected, without the value it got: a refusal is printed where
+/// the caller's own words must not be.
+fn expected(error: &serde_json::Error) -> String {
+    let error = error.to_string();
+    if error.starts_with("missing field `") {
+        return error;
+    }
+    match error.rsplit_once(", expected ") {
+        Some((_, expected)) => format!("a value has another form; expected {expected}"),
+        None => "a value has another form".into(),
+    }
+}
+
 /// Check the caller's parameters without touching any state, so a bad call is
-/// refused before a card is raised for it.
+/// refused before a card is raised for it. What it answers never repeats the
+/// caller's values.
 pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String> {
     let params = params.as_object().ok_or("params must be an object")?;
-    if let Some(unknown) = params
+    if params
         .keys()
-        .find(|key| !operation.params.contains(&key.as_str()))
+        .any(|key| !operation.params.contains(&key.as_str()))
     {
         return Err(format!(
-            "unknown parameter {unknown}; {} accepts {:?}",
+            "unknown parameter; {} accepts {:?}",
             operation.name, operation.params
         ));
     }
@@ -884,7 +898,7 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
             serde_json::from_value::<crate::machine_settings::MachineSettingsChange>(
                 Value::Object(params.clone()),
             )
-            .map_err(|error| error.to_string())?
+            .map_err(|error| expected(&error))?
             .check_numbers()
             .map_err(|error| error.to_string())?;
         }
@@ -904,7 +918,7 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         }
         "settings.board_provider.set" => {
             crate::system_settings::validate_board_provider(text(params, "board_provider")?)
-                .map_err(|error| error.to_string())?;
+                .map_err(|_| "board_provider accepts only local")?;
         }
         "project.environment_set.set" if !params.contains_key("name") => {
             return Err("name is required; null clears the project's assignment".into())
@@ -1153,8 +1167,13 @@ fn build_event(
         _ => {}
     }
     event.insert("kind".into(), event_kind(operation.event).into());
-    serde_json::from_value(Value::Object(event))
-        .map_err(|error| format!("invalid parameters for {}: {error}", operation.name))
+    serde_json::from_value(Value::Object(event)).map_err(|error| {
+        format!(
+            "invalid parameters for {}: {}",
+            operation.name,
+            expected(&error)
+        )
+    })
 }
 
 fn reply_failure(reply: &Value) -> Option<String> {
@@ -1336,6 +1355,17 @@ fn about(operation: &HostOperation, params: &Map<String, Value>, before: &Value)
             "Name",
             entry("backends", "id", "id").and_then(|backend| backend.get("display_name")),
         ),
+        "UpdateMachineSettings"
+            if before["paid_speed_allowed"] == true
+                && params.get("speed").is_some_and(|speed| speed != "normal") =>
+        {
+            Some(ChangeRow {
+                label: "Costs extra".into(),
+                before: None,
+                after: "Yes, where the tool charges for it. You allowed that in gwt's settings"
+                    .into(),
+            })
+        }
         "SetProjectMark" if before["image"] == true => Some(ChangeRow {
             label: "The image you chose".into(),
             before: None,
@@ -1632,7 +1662,7 @@ mod tests {
             extra["confirmed"] = true.into();
             assert!(validate(operation, &extra)
                 .unwrap_err()
-                .contains("unknown parameter confirmed"));
+                .contains("unknown parameter;"));
         }
         // The mandatory language is repeated, never reset.
         let set = find("settings.board_provider.set").unwrap();
@@ -1661,6 +1691,58 @@ mod tests {
             if let Some(snapshot) = operation.snapshot {
                 assert_eq!(find(snapshot).unwrap().access, Access::Read);
             }
+        }
+    }
+
+    /// The PM reads why a call was refused, also where gwt hides what a caller
+    /// sent, so the reason never repeats it.
+    #[test]
+    fn a_refusal_says_what_fits_and_repeats_no_value() {
+        for (name, params, says) in [
+            (
+                "settings.machine.set",
+                json!({"worker_count":40}),
+                "from 1 to 32",
+            ),
+            (
+                "settings.machine.set",
+                json!({"speed":"private, expected value"}),
+                "`fastest`",
+            ),
+            (
+                "settings.machine.set",
+                json!({"worker_count":"private"}),
+                "expected usize",
+            ),
+            (
+                "settings.machine.set",
+                json!({"private":true}),
+                "worker_count",
+            ),
+            (
+                "settings.board_provider.set",
+                json!({"board_provider":"private"}),
+                "local",
+            ),
+            (
+                "settings.system.set",
+                json!({"language":{"private":1}}),
+                "expected a string",
+            ),
+            (
+                "agent.tool.maintain",
+                json!({"agent_id":"codex","action":"private"}),
+                "`update`",
+            ),
+            (
+                "project.clone",
+                json!({"url":"https://private@example.com/r","parent_path":"/tmp"}),
+                "https://",
+            ),
+        ] {
+            let refused = validate(find(name).unwrap(), &params).unwrap_err();
+            assert!(refused.contains(says), "{refused}");
+            assert!(!refused.contains("private"), "{refused}");
         }
     }
 
@@ -1995,8 +2077,23 @@ mod tests {
                 )
                 .unwrap()
         };
-        let first = approve(call(false));
-        let second = approve(call(true));
+        let effect = |id: &str| {
+            let queue = queue::snapshot(&fixture.repo).unwrap();
+            let item = queue.items.into_iter().find(|item| item.id == id).unwrap();
+            item.changed.unwrap().effect.unwrap()
+        };
+        let first = call(false);
+        let id = first.decision_id.clone().unwrap();
+        assert!(!effect(&id).contains("approved"), "{}", effect(&id));
+        let first = approve(first);
+        let second = call(true);
+        let id = second.decision_id.clone().unwrap();
+        assert!(
+            effect(&id).contains("You approved this before"),
+            "{}",
+            effect(&id)
+        );
+        let second = approve(second);
         assert_ne!(first, second, "the card shows what is set now");
         assert_eq!(call(true).status, HostOperationStatus::Done);
         assert_eq!(
@@ -2111,6 +2208,7 @@ mod tests {
         assert_eq!(asked.status, HostOperationStatus::ConfirmationRequired);
         let card = queue::snapshot(&fixture.repo).unwrap().items.remove(0);
         let shown = card.changed.unwrap().summary();
+        assert!(!shown.contains("Costs extra"), "{shown}");
         assert!(shown.contains("Speed: Standard → Fast"), "{shown}");
         assert!(shown.contains("Tasks at once: 3 → 5"), "{shown}");
         queue::answer(
@@ -2127,6 +2225,28 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_faster_speed_shows_its_extra_cost_only_where_it_was_allowed() {
+        let set = find("settings.machine.set").unwrap();
+        for (speed, allowed, shown) in [
+            (json!("fast"), true, true),
+            (json!("normal"), true, false),
+            (json!("fast"), false, false),
+            (Value::Null, true, false),
+        ] {
+            let mut params = Map::new();
+            if !speed.is_null() {
+                params.insert("speed".into(), speed.clone());
+            }
+            let rows = about(set, &params, &json!({"paid_speed_allowed":allowed}));
+            assert_eq!(
+                rows.iter().any(|row| row.label == "Costs extra"),
+                shown,
+                "{speed} {allowed}"
+            );
+        }
     }
 
     #[test]

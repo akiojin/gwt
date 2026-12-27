@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { focusElement, focusWithoutScroll, revealBlock } from "../hosts/focus.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberPlans } from "./MemberPlans.jsx";
-import { knownToolName } from "../../../web/agent-avatar.js";
+import { knownToolName, reasoningName } from "../../../web/agent-avatar.js";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
 // agent history and planned assignments. History lists every member's
@@ -63,7 +63,7 @@ export function historyRows(members = []) {
     environment: item.environment
       || (item.provider ? `${knownToolName(item.provider) || item.provider} (not one of this project's tools)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
-    reasoning: item.reasoning || TOOL_DEFAULT,
+    reasoning: reasoningName(item.reasoning) || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
     startedAt: item.started_at,
   }))).sort((left, right) => (Date.parse(right.startedAt) || 0) - (Date.parse(left.startedAt) || 0));
