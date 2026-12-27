@@ -429,7 +429,6 @@ pub const OPERATIONS: &[Operation] = &[
     op("verify.plan", &[], Change, Project, &["commands|derive"]),
     op("verify.run", &[], Change, Project, &[]),
     op("verify.status", &[], Read, Project, &[]),
-    op("workflow.bypass", &[], Change, Project, &["mode"]),
     op("workspace.candidates", &[], Read, Project, &[]),
     op("workspace.create", &[], Change, Project, &["purpose"]),
     op("workspace.ensure", &[], Change, Project, &["purpose"]),

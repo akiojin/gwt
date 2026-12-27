@@ -116,7 +116,7 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
     const root = page.locator('.workspace-window[data-preset="logs"]').filter({ visible: true }).last();
     const scopes = root.locator("[data-log-scope]");
     const chosen = root.locator('[data-log-scope][aria-pressed="true"]');
-    await expect(scopes).toHaveText(["Project logs", "gwt logs"]);
+    await expect(scopes).toHaveText(["Project logs", "gwt logs", "Commands"]);
     // A preceding theme run can reuse the singleton with Global selected.
     await scopes.first().click();
     await root.getByRole("button", { name: "Refresh logs", exact: true }).click();

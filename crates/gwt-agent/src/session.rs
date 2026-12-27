@@ -22,7 +22,7 @@ use crate::{
     launch::{normalize_launch_args, CodexSpeed, LaunchConfig, ManualLaunchRuntimeProof},
     types::{
         AgentId, AgentStatus, DockerLifecycleIntent, LaunchRoute, LaunchRuntimeTarget, SessionMode,
-        WindowsShellKind, WorkflowBypass,
+        WindowsShellKind,
     },
 };
 
@@ -509,12 +509,6 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_source_session_id: Option<String>,
     #[serde(default)]
-    pub workflow_bypass: Option<WorkflowBypass>,
-    /// When the bypass was armed. Consumers treat a bypass without a fresh
-    /// timestamp as expired so a forgotten disarm cannot outlive its release.
-    #[serde(default)]
-    pub workflow_bypass_armed_at: Option<UtcTimestamp>,
-    #[serde(default)]
     pub launch_command: String,
     #[serde(default)]
     pub launch_args: Vec<String>,
@@ -778,8 +772,6 @@ impl Session {
             launch_route: LaunchRoute::Manual,
             launch_origin: SessionLaunchOrigin::Launch,
             restore_source_session_id: None,
-            workflow_bypass: None,
-            workflow_bypass_armed_at: None,
             launch_command: String::new(),
             launch_args: Vec::new(),
             codex_auth_root: None,
@@ -3620,7 +3612,6 @@ mod tests {
             session.docker_lifecycle_intent,
             DockerLifecycleIntent::Connect
         );
-        assert!(session.workflow_bypass.is_none());
         assert!(!session.restore_window_on_startup);
         // SPEC-1921 FR-102: new sessions default to no backend override.
         assert!(session.backend_id.is_none());
@@ -5304,7 +5295,6 @@ display_name = "Claude Code"
         session.runtime_target = LaunchRuntimeTarget::Docker;
         session.docker_service = Some("web".into());
         session.docker_lifecycle_intent = DockerLifecycleIntent::Restart;
-        session.workflow_bypass = Some(WorkflowBypass::Release);
         session.launch_command = "codex".into();
         session.launch_args = vec![
             "--no-alt-screen".into(),
@@ -5345,7 +5335,6 @@ display_name = "Claude Code"
                 "--last".to_string()
             ]
         );
-        assert_eq!(loaded.workflow_bypass, Some(WorkflowBypass::Release));
         assert_eq!(loaded.display_name, "OpenCode");
     }
 
@@ -5454,6 +5443,11 @@ display_name = "Claude Code"
         legacy.insert("reasoning_level".into(), toml::Value::String("high".into()));
         legacy.insert("skip_permissions".into(), toml::Value::Boolean(true));
         legacy.insert("codex_fast_mode".into(), toml::Value::Boolean(false));
+        // Written by versions that had a release exception.
+        legacy.insert(
+            "workflow_bypass".into(),
+            toml::Value::String("Release".into()),
+        );
         legacy.insert(
             "created_at".into(),
             toml::Value::try_from(session.created_at).unwrap(),
@@ -5482,7 +5476,6 @@ display_name = "Claude Code"
         );
         assert!(loaded.launch_command.is_empty());
         assert!(loaded.launch_args.is_empty());
-        assert!(loaded.workflow_bypass.is_none());
     }
 
     #[test]

@@ -23,6 +23,22 @@ impl ProcessStream {
     }
 }
 
+/// What a line is to the command that it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProcessLinePart {
+    /// The command line, before anything it printed.
+    Command,
+    #[default]
+    Output,
+    /// How it ended. No exit code means that gwt did not learn one.
+    End {
+        exit_code: Option<i32>,
+        duration_ms: u64,
+    },
+    /// What gwt says about its own work. It belongs to no command.
+    Note,
+}
+
 /// One redacted stdout / stderr line plus enough metadata to filter and
 /// render it in the Logs window's Process facet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +59,12 @@ pub struct ProcessLine {
     /// The operation the line was produced for, see [`ProcessConsoleScope`].
     #[serde(skip)]
     pub scope: Option<ProcessConsoleScope>,
+    #[serde(skip)]
+    pub part: ProcessLinePart,
+    /// The place in the order of the whole hub, counted from 1. The hub sets
+    /// it, so a reader can ask for what came after the last line it has.
+    #[serde(skip)]
+    pub seq: u64,
 }
 
 /// Names one operation whose processes someone wants to follow on the shared
@@ -101,7 +123,14 @@ impl ProcessLine {
             message: message.into(),
             timestamp: UtcTimestamp::now(),
             scope: ProcessConsoleScope::current(),
+            part: ProcessLinePart::Output,
+            seq: 0,
         }
+    }
+
+    pub fn with_part(mut self, part: ProcessLinePart) -> Self {
+        self.part = part;
+        self
     }
 }
 

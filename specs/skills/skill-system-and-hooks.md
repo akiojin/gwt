@@ -3,7 +3,7 @@ id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
 version: 20
-revision: 2
+revision: 3
 status: current
 depends_on:
   - issue-completion-settlement
@@ -581,7 +581,7 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 ### LC — 完了済みWorkを保つbuild技能の終了（有限修復）
 
 - **AS-LC-01**: exact current Blocked/Done/active skill/非空reasonなら技能だけinactiveへ。Work/ECR/旧FAIL/上限は不変。
-- **AC-920**: 実際に入れた gwt で、実装エージェント本人のセッションが「Blocked・Work は完了・技能は動作中」に自然になったとき、本人の `build.abort` で AS-LC-01 が成り立つ。条件を人工的に作らない。別のセッションに代行させない。この測定だけのために課題を起動しない。（検証方法：自然に起きたときの記録）（FR-LC-001。Issue #1935 の T-LC-908 から移した）
+- **AC-927**: 実際に入れた gwt で、実装エージェント本人のセッションが「Blocked・Work は完了・技能は動作中」に自然になったとき、本人の `build.abort` で AS-LC-01 が成り立つ。条件を人工的に作らない。別のセッションに代行させない。この測定だけのために課題を起動しない。（検証方法：自然に起きたときの記録）（FR-LC-001。Issue #1935 の T-LC-908 から移した。v20 r2 までは AC-920 と書いていたが、#8840 の AC-920 と同じ番号だったので、後から入ったこちらの番号を変えた）
 - **AS-LC-02**: Blocked+Active/Discarded Workやinactive replayは既挙動を維持。
 - **AS-LC-03**: Active ECR/Completed、foreign/曖昧/欠測は新例外へ入らず、正当な既経路を保護。
 - **AS-LC-04**: snapshot後の世代/Session/技能変更・保存I/O失敗は後継状態を壊さず成功としない。
@@ -664,3 +664,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v17 r1（2026-12-25、#7007、#8149、オーナー決定）：意味変更。フックの画面を無くした。gwt が入れた設定は gwt が自分で直し、直せない時だけツールの行に理由を出す（FR-HUX2-003、AC-060）。利用者のスクリプトの登録は、設定の「This project」に移した（FR-216、AC-108）。
 - v18 r1（2026-12-27、#3616）：意味変更。使用上限で終わったターンの合図を読むことを FR-237・AC-926 として加えた。上限の知らせが画面に出てから、gwt が上限と決めるまでに 2 分かかっていたため。
 - v19 r1（2026-12-27、#3616）：意味変更。`StopFailure` を設定ファイルに書くと、2.1.77 以前の Claude Code で gwt のフックが全部効かなくなるため、版を確かめた起動にだけ渡す（FR-237、AC-926）。番号は、並行して作っている変更の FR-236・AC-925 と重なっていたので、付け直した。
+- v20 r3（2026-12-27、#8149）：意味を変えない整理。AC-920 が 2 つあったので、後から入った T-LC-908 の方を AC-927 にした。

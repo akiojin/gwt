@@ -22,19 +22,50 @@ struct Aftermath {
     script_ran: bool,
 }
 
+/// The process that gwt recorded as the session's child.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Child {
+    /// The first program of the chain.
+    First,
+    /// A living process that the hook does not run below.
+    Beside,
+    /// A process that this machine does not show, as from inside a container.
+    OutOfSight,
+}
+
 fn hook_below(chain: &[&str], conversation: &str, event: &str, tool: Option<&str>) -> String {
-    aftermath(chain, conversation, event, tool, false).stdout
+    aftermath(chain, conversation, event, tool, false, Child::First).stdout
 }
 
 /// Run `gwtd hook event <event>` below the given chain of programs, with the
-/// first program as the recorded child of the session. With `ready_to_end`
-/// nothing holds the session's own Stop.
+/// first program as the recorded child of the session unless `recorded_child`
+/// says otherwise. With `ready_to_end` nothing holds the session's own Stop.
 fn aftermath(
     chain: &[&str],
     conversation: &str,
     event: &str,
     tool: Option<&str>,
     ready_to_end: bool,
+    recorded_child: Child,
+) -> Aftermath {
+    let hook = ["event", event];
+    run(
+        chain,
+        conversation,
+        &hook,
+        tool,
+        ready_to_end,
+        recorded_child,
+    )
+}
+
+fn run(
+    chain: &[&str],
+    conversation: &str,
+    hook: &[&str],
+    tool: Option<&str>,
+    ready_to_end: bool,
+    recorded_child: Child,
 ) -> Aftermath {
     let dir = tempfile::tempdir().unwrap();
     let home = dunce::canonicalize(dir.path()).unwrap();
@@ -110,6 +141,9 @@ fn aftermath(
     let session_before = fs::read_to_string(&session_path).unwrap();
 
     let mut input = serde_json::json!({ "session_id": conversation, "cwd": repo });
+    if conversation.is_empty() {
+        input.as_object_mut().unwrap().remove("session_id");
+    }
     if let Some(command) = tool {
         input["tool_name"] = "Bash".into();
         input["tool_input"] = serde_json::json!({ "command": command });
@@ -119,7 +153,8 @@ fn aftermath(
     let child = hidden_command(&programs[0])
         .args(&programs[1..])
         .arg(env!("CARGO_BIN_EXE_gwtd"))
-        .args(["hook", "event", event])
+        .arg("hook")
+        .args(hook)
         .current_dir(&repo)
         .stdin(fs::File::open(&input_path).unwrap())
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
@@ -138,11 +173,26 @@ fn aftermath(
     let mut running = SessionRuntimeState::new(AgentStatus::Running);
     running.runtime_incarnation = Some(1);
     running.host_started_at = gwt::process::host_process_start_time(std::process::id());
-    running.child_pid = Some(child.id());
-    running.child_started_at = gwt::process::host_process_start_time(child.id());
+    let mut beside = (recorded_child == Child::Beside).then(|| {
+        hidden_command("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    });
+    let session_child = match recorded_child {
+        Child::OutOfSight => u32::MAX,
+        _ => beside.as_ref().unwrap_or(&child).id(),
+    };
+    running.child_pid = Some(session_child);
+    running.child_started_at = gwt::process::host_process_start_time(session_child).or(Some(1));
     running.save(&runtime).unwrap();
     fs::write(recorded, "").unwrap();
     let output = child.wait_with_output().unwrap();
+    if let Some(beside) = &mut beside {
+        beside.kill().unwrap();
+        beside.wait().unwrap();
+    }
     // A refusal ends with 2.
     assert!(matches!(output.status.code(), Some(0 | 2)), "{output:?}");
 
@@ -151,7 +201,7 @@ fn aftermath(
     // test-hygiene: allow-wall-clock-deadline it only bounds a script that never runs; the file it writes decides.
     let deadline = Instant::now() + Duration::from_secs(10);
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let expects_script = event == "Stop" && !stdout.contains("block");
+    let expects_script = hook == ["event", "Stop"] && !stdout.contains("block");
     // test-hygiene: allow-wall-clock-deadline reads the bound declared above.
     while expects_script && !ran.exists() && Instant::now() < deadline {
         // test-hygiene: allow-short-duration polling interval; the bound is the deadline, not this sleep.
@@ -202,7 +252,7 @@ fn the_refusals_apply_to_every_cli_in_the_session() {
 /// event is kept as nobody's own, and the user's script still runs.
 #[test]
 fn the_end_of_an_inner_cli_does_not_end_the_session() {
-    let own = aftermath(&["claude"], "talk-1", "Stop", None, true);
+    let own = aftermath(&["claude"], "talk-1", "Stop", None, true, Child::First);
     assert!(!own.stdout.contains("block"), "{}", own.stdout);
     assert_ne!(
         own.runtime_status, "Running",
@@ -211,15 +261,29 @@ fn the_end_of_an_inner_cli_does_not_end_the_session() {
     assert_eq!(own.unattributed, 0);
     assert!(own.script_ran);
 
-    for chain in [
-        &["claude", "tool", "codex"][..],
+    for (chain, conversation) in [
+        (&["claude", "tool", "codex"][..], "talk-2"),
         // The same tool, one inside the other.
-        &["claude", "tool", "claude"][..],
+        (&["claude", "tool", "claude"][..], "talk-2"),
+        // AC-013: naming the session's conversation does not make it the session.
+        (&["claude", "tool", "claude"][..], "talk-1"),
     ] {
-        let inner = aftermath(chain, "talk-2", "Stop", None, true);
+        let inner = aftermath(chain, conversation, "Stop", None, true, Child::First);
         assert_eq!(inner.runtime_status, "Running", "{chain:?}");
         assert!(!inner.session_changed, "{chain:?}");
         assert_eq!(inner.unattributed, 1, "{chain:?}");
         assert!(inner.script_ran, "{chain:?}");
+    }
+}
+
+/// hook-registration-ownership AC-012: a turn end that no process of the
+/// session sent leaves the session as it is, whatever conversation it names.
+#[test]
+fn an_end_from_outside_the_session_does_not_end_it() {
+    for child in [Child::Beside, Child::OutOfSight] {
+        for conversation in ["talk-1", "talk-2", ""] {
+            let end = aftermath(&["claude"], conversation, "Stop", None, true, child);
+            assert_eq!(end.runtime_status, "Running", "{child:?} {conversation:?}");
+        }
     }
 }

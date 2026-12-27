@@ -3,7 +3,7 @@
  * invented records, and keeps every message the page sends. */
 import type { Page } from "@playwright/test";
 
-export type BoardLogsFixture = { surface: "board" | "logs"; entries: any[]; hasMoreBefore?: boolean; config?: any; logs?: any[]; otherLogs?: any[]; works?: any[] };
+export type BoardLogsFixture = { surface: "board" | "logs"; entries: any[]; hasMoreBefore?: boolean; config?: any; logs?: any[]; output?: any; otherLogs?: any[]; works?: any[] };
 
 export const text = (value: string) => ({ type: "text", text: value });
 const paragraph = (...children: any[]) => ({ type: "paragraph", children });
@@ -57,6 +57,28 @@ export const logEntries = [
   log(8, 50, "info", "gwt::update", "gwt is up to date", { project_scope: undefined }),
 ];
 
+const printed = (minute: number, kind: string, command: number, part: string, text: string, extra: Record<string, unknown> = {}) => ({ kind, command, part, text, at: at(minute), ...extra });
+
+// What gwt's own commands printed. The start of the first one is gone.
+export const commandOutput = {
+  last: 5200, cut: ["git"],
+  lines: [
+    printed(3, "git", 40, "output", " 41 files changed, 902 insertions(+), 377 deletions(-)"),
+    printed(3, "git", 40, "end", "", { exit_code: 0, duration_ms: 3120 }),
+    printed(9, "agent", 7, "note", "[worktree] The work folder of task #212 is ready"),
+    printed(14, "gh", 11, "start", "$ gh issue view 212 --json title,body,labels (cwd=/work/sample-app)"),
+    printed(14, "gh", 11, "output", "{\"title\":\"Rename the export settings\",\"labels\":[]}"),
+    printed(14, "gh", 11, "end", "", { exit_code: 0, duration_ms: 640 }),
+    printed(20, "git", 41, "start", "$ git push origin work/rename-settings (cwd=/work/sample-app)"),
+    printed(20, "git", 41, "output", "To https://example.com/sample-app.git"),
+    printed(20, "git", 41, "output", " ! [rejected]        work/rename-settings -> work/rename-settings (fetch first)"),
+    printed(20, "git", 41, "output", "error: failed to push some refs to 'https://example.com/sample-app.git'"),
+    printed(20, "git", 41, "end", "", { exit_code: 1, duration_ms: 1480 }),
+    printed(26, "docker", 3, "start", "$ docker compose up --detach (cwd=/work/sample-app)"),
+    printed(26, "docker", 3, "output", " Container sample-app-db-1  Starting"),
+  ],
+};
+
 export async function installBoardLogsBackend(page: Pick<Page, "addInitScript">, fixture: BoardLogsFixture) {
   await page.addInitScript(boardLogsBackend, fixture);
 }
@@ -108,6 +130,8 @@ export function boardLogsBackend(fixture: BoardLogsFixture) {
       if (message.kind === "load_logs") this.emit({ kind: "log_entries", id: message.id, entries: message.project_key
         ? (fixture.otherLogs ?? []).map(entry => ({ ...entry, project_scope: message.project_key }))
         : (fixture.logs ?? []).filter(entry => Boolean(entry.project_scope) === (message.scope === "project")) });
+      if (message.kind === "load_command_output" && fixture.output) this.emit({ kind: "command_output", id: message.id, after: message.after, last: fixture.output.last,
+        cut: message.after ? [] : fixture.output.cut, lines: message.after ? [] : fixture.output.lines });
       if (message.kind === "export_logs") this.emit({ kind: "logs_export", id: message.id, request_id: message.request_id, file_name: "gwt-diagnostics-2026-12-25T02-00-00Z.jsonl",
         text: `${JSON.stringify({ gwt_diagnostics: 1, records: 1 })}\n${JSON.stringify({ level: "Info", message: "Project opened" })}\n`, records: 1 });
       if (message.kind === "get_project_board_config" && fixture.config) this.emit({ kind: "project_board_config", project_root: message.project_root, ...fixture.config });
