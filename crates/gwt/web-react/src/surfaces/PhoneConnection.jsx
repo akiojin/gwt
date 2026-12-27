@@ -11,6 +11,9 @@ const clockTime = unix => new Date(unix * 1000).toLocaleTimeString("en-US", { ho
 /// The clock time alone for today, with the day before that.
 const moment = (unix, now) => day(unix) === day(now) ? clockTime(unix) : `${day(unix)}, ${clockTime(unix)}`;
 
+/// A time to wait for, never named too early.
+const waitOver = (unix, now) => unix > now ? moment(Math.ceil(unix / 60) * 60, now) : "";
+
 const Outside = ({ href, children }) => <a className="phone-link" href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
 const Press = ({ primary = false, onClick, children, ...rest }) =>
   <button type="button" className={`wizard-button${primary ? " primary" : ""}`} onClick={onClick} {...rest}>{children}</button>;
@@ -38,7 +41,7 @@ function Copy({ onCopy }) {
 }
 
 /// The open pairing: one thing to do at a time.
-function Pairing({ pairing, page, qr, now, actions }) {
+function Pairing({ pairing, page, qr, held, now, actions }) {
   const cancel = <Press onClick={actions.cancelPairing}>Cancel</Press>;
   switch (pairing.stage) {
     case "preparing":
@@ -48,7 +51,8 @@ function Pairing({ pairing, page, qr, now, actions }) {
         <h4>Create a private repository?</h4>
         <Help>gwt creates one empty repository, {pairing.name}, in your GitHub account. Only you can see it. Your phone and this computer use it to find each other.</Help>
         <Help>No code, conversation or terminal text is ever stored there. Those go directly between the two, encrypted.</Help>
-        <div className="phone-actions">{cancel}<Press primary onClick={() => actions.pair(true)}>Create and continue</Press></div>
+        {held && <Help>GitHub asked gwt to wait. You can continue at {held}.</Help>}
+        <div className="phone-actions">{cancel}{!held && <Press primary onClick={() => actions.pair(true)}>Create and continue</Press>}</div>
       </>;
     case "approve_at_github":
       return <>
@@ -71,7 +75,7 @@ function Pairing({ pairing, page, qr, now, actions }) {
           <li>Scan this code, then allow the phone here.</li>
         </ol>
         <Help>The code works once, for one phone. It lets a phone ask for access, so do not share it.</Help>
-        <div className="phone-actions"><Copy onCopy={actions.copyCode} /><Press onClick={() => actions.pair()}>New code</Press>{cancel}</div>
+        <div className="phone-actions"><Copy onCopy={actions.copyCode} />{!held && <Press onClick={() => actions.pair()}>New code</Press>}{cancel}</div>
       </>;
     case "waiting":
       return <>
@@ -87,7 +91,8 @@ function Pairing({ pairing, page, qr, now, actions }) {
         {pairing.problem && <p className="phone-problem" role="alert">{pairing.problem}</p>}
       </>;
     case "failed":
-      return <><h4>The phone was not added</h4><Help>{pairing.reason}</Help><Press primary onClick={() => actions.pair()}>Try again</Press></>;
+      return <><h4>The phone was not added</h4><Help>{pairing.reason}</Help>
+        {held ? <Help>You can try again at {held}.</Help> : <Press primary onClick={() => actions.pair()}>Try again</Press>}</>;
     default:
       return null;
   }
@@ -120,7 +125,21 @@ function presenceOf(presence, now) {
   return presence.connected ? `Connected since ${moment(presence.last, now)}. ` : `Last connected ${moment(presence.last, now)}. `;
 }
 
-function Phones({ devices, presence, link, now, actions }) {
+/// What GitHub still has of phones whose access ended here.
+function Withdrawals({ link, enabled, now }) {
+  if (!link.revocations_left) return null;
+  const until = waitOver(link.withdrawal_wait_until, now);
+  const left = link.keys_left > 0
+    ? "gwt is still withdrawing its key at GitHub"
+    : "Its key is withdrawn. gwt still has to tidy up at GitHub";
+  // Turned off, gwt asks GitHub only while somebody looks at this.
+  const next = enabled
+    ? until ? `, and goes on at ${until}, when GitHub lets it.` : " and tries again by itself."
+    : until ? `. Open this again after ${until}, when GitHub lets gwt go on.` : " and tries again each time you open this.";
+  return <Help>Access that ended here lets nobody in. {left}{next}</Help>;
+}
+
+function Phones({ devices, presence, link, enabled = false, now, actions }) {
   const allowed = devices.filter(device => !device.revoked);
   return <>
     <h4>Allowed phones ({allowed.length})</h4>
@@ -128,7 +147,7 @@ function Phones({ devices, presence, link, now, actions }) {
       question="End this phone’s access? It is cut off at once and needs a new code to connect again."
       label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
     {allowed.length === 0 && <Help>None yet.</Help>}
-    {link.revocations_left > 0 && <Help>A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself, also each time you open this.</Help>}
+    <Withdrawals link={link} enabled={enabled} now={now} />
   </>;
 }
 
@@ -150,9 +169,9 @@ function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, action
 /// GitHub carries only the first word of a new connection. The person can have
 /// it asked again at once, but not before the time GitHub itself set.
 function GithubProblem({ link, now, actions }) {
-  const until = link.github_wait_until > now ? link.github_wait_until : null;
+  const until = waitOver(link.github_wait_until, now);
   return <div className="phone-problem phone-again" role="status">
-    <p>{link.github_problem}.{until && ` gwt asks again at ${moment(until, now)}.`} New connections wait until this is solved; phones already connected keep working.</p>
+    <p>{link.github_problem}.{until && ` gwt asks again at ${until}.`} New connections wait until this is solved; phones already connected keep working.</p>
     {!until && <span className="settings-row-control"><Press onClick={actions.lookAgain} aria-disabled={link.looking_again || undefined}>{link.looking_again ? "Trying…" : "Try again now"}</Press></span>}
   </div>;
 }
@@ -160,15 +179,17 @@ function GithubProblem({ link, now, actions }) {
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const idle = pairing.stage === "none" || pairing.stage === "paired";
+  const held = waitOver(link.pairing_wait_until, now);
   return <>
     {link.github_problem && <GithubProblem link={link} now={now} actions={actions} />}
-    <Row title="Add a phone" help="Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.">
-      {idle && <Press primary onClick={() => actions.pair()}>Show QR code</Press>}
+    <Row title="Add a phone" help={idle && held ? `GitHub asked gwt to wait. You can show a code at ${held}.`
+      : "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone."}>
+      {idle && !held && <Press primary onClick={() => actions.pair()}>Show QR code</Press>}
     </Row>
     {!idle && <div className="phone-pairing" role="group" aria-label="Add a phone">
-      <Pairing pairing={pairing} page={view.page} qr={qr} now={now} actions={actions} />
+      <Pairing pairing={pairing} page={view.page} qr={qr} held={held} now={now} actions={actions} />
     </div>}
-    <Phones devices={view.devices} presence={view.presence} link={link} now={now} actions={actions} />
+    <Phones devices={view.devices} presence={view.presence} link={link} enabled now={now} actions={actions} />
     {link.last_failure && <Help>Last connection that did not work: {link.last_failure}.</Help>}
     <FixedPort link={link} actions={actions} />
     {link.repository && <Row title="GitHub repository" help={`${link.repository}, private. Your phone and this computer use it to find each other.`}>

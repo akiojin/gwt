@@ -473,6 +473,7 @@ pub fn change_theme(
             unfinished(client, cache, number, why, &now.to_rfc3339())?;
         }
     }
+    client.accept_fewer_themes();
     Ok(themes_view(client.list_themes()?, cache, now))
 }
 
