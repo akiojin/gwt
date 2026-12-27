@@ -34,9 +34,11 @@ pub mod strip_ansi;
 pub use gh_guard::{
     forbid_unsandboxed_gh_spawns_for_tests, unsandboxed_gh_denial, REAL_GH_BLOCKED_ERROR_CODE,
 };
-pub use hub::{global, set_global, ProcessConsoleHub, DEFAULT_RING_CAPACITY};
+pub use hub::{global, set_global, ProcessConsoleHub, ProcessConsoleNews, DEFAULT_RING_CAPACITY};
 pub use kind::{ParseProcessKindError, ProcessKind};
-pub use line::{ProcessConsoleScope, ProcessConsoleScopeGuard, ProcessLine, ProcessStream};
+pub use line::{
+    ProcessConsoleScope, ProcessConsoleScopeGuard, ProcessLine, ProcessLinePart, ProcessStream,
+};
 pub use redact::{redact_line, REDACTED};
 pub use runner_probe_guard::{
     forbid_real_package_runner_probes_for_tests, real_package_runner_probe_denial,

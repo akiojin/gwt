@@ -89,6 +89,7 @@ const ROOT_MODULES = new Set([
   "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
   "logs-surface.js",
+  "command-output.js",
   "message-storage.js",
   "branch-cleanup-modal.js",
   // SPEC-2009 Phase 7 (FR-064..FR-067): Branches detail-check reconnect

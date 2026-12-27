@@ -31740,6 +31740,17 @@ impl SchedulerState {
         to: &str,
         idle_kind: SchedulerIdleKind,
     ) {
+        // The window after a restart shows the launch that was confirmed in the
+        // one before. Its confirmation names the new window, or the next
+        // restart takes the agent for one that does not hold its task.
+        let claim = self.launched_claims.get(&issue_number).cloned();
+        if let Some(ack) = self
+            .launch_confirmations
+            .get_mut(&issue_number)
+            .filter(|ack| scheduler_window_ids_match(&ack.window_id, from) && ack.claim_id == claim)
+        {
+            ack.window_id = to.to_string();
+        }
         self.launched_windows.insert(issue_number, to.to_string());
         self.launch_bindings
             .retain(|bound, _| !scheduler_window_ids_match(bound, from));
@@ -49210,6 +49221,88 @@ mod tests {
             assert_eq!(reloaded.active_issue_numbers(), vec![42, 43]);
             assert_eq!(reloaded.occupied_slot_count(), 2);
         }
+    }
+
+    /// agent-interruption-lifecycle AC-013: two restarts in one piece of work. The confirmation of
+    /// the launch goes to the restored window with it, so the second restart
+    /// finds a launch that still holds its task.
+    #[test]
+    fn a_launch_keeps_its_confirmation_across_two_restarts() {
+        let restart = |monitor: &SchedulerState, pid: u32, window: &str, now: &str| {
+            let prefs =
+                serde_json::from_str(&serde_json::to_string(&monitor.prefs()).unwrap()).unwrap();
+            let mut monitor = test_monitor_with_prefs(monitor.config.clone(), prefs);
+            monitor.record_candidate(issue(42));
+            let mut pane = idle_observation(window, Some(42), WindowState::Running, false);
+            pane.monitor_owned = true;
+            pane.session_id = Some("session-42".into());
+            monitor.record_window_snapshot_from_host(
+                idle_snapshot(now, vec![pane]),
+                pid,
+                1,
+                BTreeSet::new(),
+            );
+            let owners = BTreeMap::from([(window.to_string(), 42)]);
+            monitor.record_verified_live_launch_owners(&owners, now);
+            let mut observed = settlements(&[(42, SchedulerExecutionSettlement::Active)]);
+            let execution = observed.get_mut(&42).unwrap();
+            execution.process_held = true;
+            execution.held_holder_session_id = Some("session-42".into());
+            let rebound = monitor.reconcile_idle_windows(&observed, now).rebound;
+            (monitor, rebound)
+        };
+        let launched = |claim: Option<&str>| {
+            let mut monitor = launched_monitor(42, "previous-tab::first");
+            monitor.launched_claims.insert(42, "claim-42".into());
+            let ack = monitor.launch_confirmations.get_mut(&42).unwrap();
+            ack.claim_id = claim.map(str::to_string);
+            ack.confirmed_at = "2026-09-07T01:00:00Z".into();
+            monitor
+        };
+
+        let mut monitor = launched(Some("claim-42"));
+        let ack = monitor.launch_confirmations[&42].clone();
+        let before = monitor.prefs();
+        for (pid, window, now) in [
+            (101, "tab-1::second", "2026-09-07T02:00:00Z"),
+            (102, "tab-1::third", "2026-09-07T03:00:00Z"),
+        ] {
+            let (restarted, rebound) = restart(&monitor, pid, window, now);
+            assert_eq!(rebound, vec![(42, window.to_string())]);
+            monitor = restarted;
+            assert_eq!(monitor.launched_window_id(42).as_deref(), Some(window));
+            assert_eq!(
+                monitor.launch_confirmations[&42],
+                SchedulerLaunchConfirmation {
+                    window_id: window.into(),
+                    ..ack.clone()
+                },
+                "the same launch, in its new window"
+            );
+        }
+        // A process that still knows the first window does not bring it back.
+        monitor.rebase_daemon_driver_prefs(&before);
+        assert_eq!(monitor.launch_confirmations[&42].window_id, "tab-1::third");
+
+        // The record of another claim stays with the window it was made for.
+        for other in [None, Some("claim-41")] {
+            let earlier = launched(other);
+            let (restarted, rebound) =
+                restart(&earlier, 101, "tab-1::second", "2026-09-07T02:00:00Z");
+            assert_eq!(rebound.len(), 1);
+            assert_eq!(
+                restarted.launch_confirmations[&42],
+                earlier.launch_confirmations[&42]
+            );
+        }
+
+        // An agent whose launch is over has nothing that could move.
+        let mut finished = launched(Some("claim-42"));
+        finished.clear_active_tracking(42);
+        let record = finished.launch_confirmations.get(&42).cloned();
+        let (restarted, rebound) = restart(&finished, 101, "tab-1::second", "2026-09-07T02:00:00Z");
+        assert!(rebound.is_empty());
+        assert_eq!(restarted.launch_confirmations.get(&42).cloned(), record);
     }
 
     #[test]

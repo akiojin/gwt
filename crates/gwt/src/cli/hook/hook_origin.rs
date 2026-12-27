@@ -10,39 +10,17 @@ use std::path::PathBuf;
 
 use gwt_agent::SessionRuntimeState;
 
-use super::identity::RawHookEvent;
-
 /// The CLI started inside the session that sent this event, or `None` when the
-/// event is the session's own, or when nothing shows otherwise.
-pub(super) fn nested_agent(input: &str) -> Option<&'static str> {
-    let session_id = super::identity::GwtSessionId::from_env()?;
+/// event is the session's own, or when nothing shows otherwise. The
+/// conversation that the event names is no answer to that (FR-021).
+pub(super) fn nested_agent() -> Option<&'static str> {
+    super::identity::GwtSessionId::from_env()?;
     let runtime_path = PathBuf::from(gwt_core::env::var_os(
         gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
     )?);
     let child = SessionRuntimeState::load(&runtime_path).ok()?.child_pid?;
     let chain = crate::process::command_lines_below(std::process::id(), child)?;
-    let agent = nested_agent_in(&chain)?;
-    // Only the session's own CLI carries the conversation gwt recorded for it.
-    if gwt_agent::validate_session_id_path_component(session_id.as_str()).is_ok() {
-        let recorded = gwt_agent::sessions_dir_from_runtime_path(&runtime_path)
-            .map(|sessions| sessions.join(format!("{}.toml", session_id.as_str())))
-            .and_then(|path| gwt_agent::Session::load(&path).ok());
-        let sent = RawHookEvent::read_from_str(input)
-            .ok()
-            .flatten()
-            .and_then(|event| event.session_id());
-        if let (Some(recorded), Some(sent)) = (
-            recorded
-                .as_ref()
-                .and_then(gwt_agent::Session::exact_resume_session_id),
-            sent.as_ref(),
-        ) {
-            if recorded == sent.as_str() {
-                return None;
-            }
-        }
-    }
-    Some(agent)
+    nested_agent_in(&chain)
 }
 
 /// `chain` holds the command line of every process from the session's child

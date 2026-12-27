@@ -17,6 +17,7 @@
 //! grab a handle without coordination.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::broadcast;
@@ -50,8 +51,27 @@ pub struct ProcessConsoleHub {
 
 struct HubInner {
     capacity: usize,
-    rings: [Mutex<VecDeque<ProcessLine>>; ProcessKind::ALL.len()],
+    rings: [Mutex<Ring>; ProcessKind::ALL.len()],
+    last_seq: AtomicU64,
     sender: broadcast::Sender<ProcessLine>,
+}
+
+#[derive(Default)]
+struct Ring {
+    lines: VecDeque<ProcessLine>,
+    /// The newest line that had to go.
+    dropped: u64,
+}
+
+/// What a reader that knows the hub up to one line has not seen yet.
+#[derive(Debug, Clone, Default)]
+pub struct ProcessConsoleNews {
+    /// In the order they were pushed.
+    pub lines: Vec<ProcessLine>,
+    /// Ask for what comes after this one next.
+    pub last_seq: u64,
+    /// Kinds of which some of these lines are gone or were left out.
+    pub cut: Vec<ProcessKind>,
 }
 
 impl ProcessConsoleHub {
@@ -63,11 +83,12 @@ impl ProcessConsoleHub {
     /// Build a hub with a custom ring buffer capacity (test-only knob).
     pub fn with_capacity(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
-        let rings = std::array::from_fn(|_| Mutex::new(VecDeque::with_capacity(capacity)));
+        let rings = std::array::from_fn(|_| Mutex::new(Ring::default()));
         Self {
             inner: Arc::new(HubInner {
                 capacity,
                 rings,
+                last_seq: AtomicU64::new(0),
                 sender,
             }),
         }
@@ -78,13 +99,18 @@ impl ProcessConsoleHub {
     /// The broadcast is best-effort; if there are no live subscribers the
     /// send returns an error which we silently drop. The ring buffer is
     /// always updated so the next subscriber can replay history.
-    pub fn push(&self, line: ProcessLine) {
+    pub fn push(&self, mut line: ProcessLine) {
         let idx = kind_index(line.kind);
         if let Ok(mut ring) = self.inner.rings[idx].lock() {
-            if ring.len() == self.inner.capacity {
-                ring.pop_front();
+            // Under the lock: a reader that knows of this number waits here
+            // for the line itself.
+            line.seq = self.inner.last_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            if ring.lines.len() == self.inner.capacity {
+                if let Some(old) = ring.lines.pop_front() {
+                    ring.dropped = old.seq;
+                }
             }
-            ring.push_back(line.clone());
+            ring.lines.push_back(line.clone());
         }
         let _ = self.inner.sender.send(line);
     }
@@ -94,7 +120,7 @@ impl ProcessConsoleHub {
         let idx = kind_index(kind);
         self.inner.rings[idx]
             .lock()
-            .map(|ring| ring.iter().cloned().collect())
+            .map(|ring| ring.lines.iter().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -106,6 +132,49 @@ impl ProcessConsoleHub {
             .collect();
         out.sort_by_key(|line| line.timestamp);
         out
+    }
+
+    /// The lines after `seq`, the newest first to be kept when they hold more
+    /// than `max_bytes` of text. A `seq` from before gwt started again counts
+    /// as 0, which asks for everything.
+    pub fn news_after(&self, seq: u64, max_bytes: usize) -> ProcessConsoleNews {
+        let last_seq = self.inner.last_seq.load(Ordering::SeqCst);
+        let seq = if seq > last_seq { 0 } else { seq };
+        let mut cut = Vec::new();
+        let mut lines = Vec::new();
+        for (ring, kind) in self.inner.rings.iter().zip(ProcessKind::ALL) {
+            let Ok(ring) = ring.lock() else { continue };
+            if ring.dropped > seq {
+                cut.push(*kind);
+            }
+            let newer = ring.lines.iter().rev();
+            lines.extend(
+                newer
+                    .skip_while(|line| line.seq > last_seq)
+                    .take_while(|line| line.seq > seq)
+                    .cloned(),
+            );
+        }
+        lines.sort_unstable_by_key(|line| std::cmp::Reverse(line.seq));
+        let mut bytes = 0;
+        let kept = lines
+            .iter()
+            .take_while(|line| {
+                bytes += line.message.len();
+                bytes <= max_bytes
+            })
+            .count();
+        for line in lines.drain(kept..) {
+            if !cut.contains(&line.kind) {
+                cut.push(line.kind);
+            }
+        }
+        lines.reverse();
+        ProcessConsoleNews {
+            lines,
+            last_seq,
+            cut,
+        }
     }
 
     /// Subscribe to the live broadcast stream.
@@ -225,6 +294,46 @@ mod tests {
         let received = rx.recv().await.unwrap();
         assert_eq!(received.message, "live one");
         assert_eq!(received.kind, ProcessKind::Gh);
+    }
+
+    #[test]
+    fn a_reader_gets_only_what_is_new_and_hears_what_it_missed() {
+        let hub = ProcessConsoleHub::with_capacity(3);
+        let texts = |news: &ProcessConsoleNews| {
+            let texts = news.lines.iter().map(|line| line.message.clone());
+            texts.collect::<Vec<_>>()
+        };
+        hub.push(line(ProcessKind::Gh, "gh 1"));
+        hub.push(line(ProcessKind::Git, "git 1"));
+        let first = hub.news_after(0, usize::MAX);
+        assert_eq!(texts(&first), ["gh 1", "git 1"]);
+        assert_eq!((first.last_seq, first.cut.len()), (2, 0));
+
+        // Nothing new, then five lines of Git where three are kept.
+        let none = hub.news_after(first.last_seq, usize::MAX);
+        assert_eq!((texts(&none).len(), none.last_seq), (0, 2));
+        for number in 2..=6 {
+            hub.push(line(ProcessKind::Git, &format!("git {number}")));
+        }
+        let news = hub.news_after(first.last_seq, usize::MAX);
+        assert_eq!(texts(&news), ["git 4", "git 5", "git 6"]);
+        assert_eq!((news.last_seq, news.cut), (7, vec![ProcessKind::Git]));
+        // The lines this reader has seen may go without a word.
+        assert!(hub.news_after(news.last_seq, usize::MAX).cut.is_empty());
+    }
+
+    #[test]
+    fn too_much_text_leaves_the_newest_lines_and_says_so() {
+        let hub = ProcessConsoleHub::new();
+        hub.push(line(ProcessKind::Gh, "12345"));
+        hub.push(line(ProcessKind::Git, "1234"));
+        hub.push(line(ProcessKind::Git, "56"));
+        let news = hub.news_after(0, 6);
+        assert_eq!(news.lines.len(), 2);
+        assert_eq!(news.lines[0].message, "1234");
+        assert_eq!(news.cut, [ProcessKind::Gh]);
+        // A number from before gwt started again asks for everything.
+        assert_eq!(hub.news_after(900, usize::MAX).lines.len(), 3);
     }
 
     #[test]

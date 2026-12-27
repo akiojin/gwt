@@ -288,6 +288,7 @@ root_js_modules! {
     // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface (board/log
     // state, chat + logs rendering, window mounts) extracted from app.js.
     "logs-surface.js" => "createLogsSurface",
+    "command-output.js" => "createCommandOutput",
     "message-storage.js" => "createMessageStorage",
     // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window surface
     // (knowledge state, Kanban rendering + drawer, window mount) extracted

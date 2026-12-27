@@ -1128,6 +1128,8 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::ReportKnowledgeError { .. }
         | FrontendEvent::ProjectViewReady { .. }
         | FrontendEvent::GetProjectExecutionStatus { .. }
+        // Asked for every second while the list is open.
+        | FrontendEvent::LoadCommandOutput { .. }
         | FrontendEvent::CheckKnowledgeRevision { .. } => return None,
     };
     Some(log)
