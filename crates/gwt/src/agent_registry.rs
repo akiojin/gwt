@@ -8255,8 +8255,30 @@ mod tests {
         assert!(old_core_json.get("skip_permissions").is_none());
         let mirror_bytes = fs::read(&mirror).unwrap();
         let floor_bytes = fs::read(mirror.with_extension("committed.json")).unwrap();
+        // agent-tool-configuration AC-003: the member works in a pane meanwhile.
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let mut session = gwt_agent::Session::new(&root, "work", gwt_agent::AgentId::Codex);
+        session.status = gwt_agent::AgentStatus::Running;
+        session.save(&sessions).unwrap();
+        let sidecar = gwt_agent::session::runtime_state_path_for_pid(
+            &sessions,
+            std::process::id(),
+            &session.id,
+        );
+        gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running)
+            .save(&sidecar)
+            .unwrap();
+        let running = || {
+            let session = fs::read(sessions.join(format!("{}.toml", session.id))).unwrap();
+            (session, fs::read(&sidecar).unwrap())
+        };
+        let running_before = running();
         let outcome = set_member_tuning(&request);
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(
+            running() == running_before,
+            "new values are for the next start"
+        );
         let snapshot = outcome.snapshot.unwrap();
         let prefs = snapshot
             .project_snapshot(&gwt_core::paths::project_scope_hash(&root))
@@ -8288,6 +8310,10 @@ mod tests {
         assert_eq!(core["version"], serde_json::Value::Null);
         assert_eq!(core["fast_mode"], false);
         assert_eq!(edited.project_assignments, after.project_assignments);
+        assert!(
+            running() == running_before,
+            "another tool is for the next start"
+        );
         assert_eq!(
             edited.profiles.get(&other.agent_member_id),
             after.profiles.get(&other.agent_member_id)

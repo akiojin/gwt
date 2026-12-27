@@ -474,13 +474,18 @@ pub fn landed_restore_refusal(
     // Every restored session asks this at startup, so a repository with
     // `develop` answers with one Git process.
     let landed = || {
+        let on = |base: String| (landed_on(&base) == Some(true)).then_some(base);
         if let Some(chosen) = gwt_git::chosen_base_branch(project_root) {
-            return landed_on(&format!("origin/{chosen}")) == Some(true);
+            return on(format!("origin/{chosen}"));
         }
-        landed_on("origin/develop").unwrap_or_else(|| {
-            let base = gwt_git::integration_base_ref(project_root);
-            base != "origin/develop" && landed_on(&base) == Some(true)
-        })
+        let develop = "origin/develop".to_string();
+        match landed_on(&develop) {
+            Some(landed) => landed.then_some(develop),
+            None => {
+                let base = gwt_git::integration_base_ref(project_root);
+                (base != develop).then(|| on(base)).flatten()
+            }
+        }
     };
     // Work that was never committed is not on the base, whatever HEAD says
     // (AC-049). gwt's own records are not such work. Without Git's answer the
@@ -499,21 +504,69 @@ pub fn landed_restore_refusal(
         )
         .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
     };
-    if !crate::pm_registry::registered_pm_worktree_authority(
+    if crate::pm_registry::registered_pm_worktree_authority(
         project_root,
         &session.id,
         &session.worktree_path,
-    ) && landed()
-        && clean()
-    {
-        Some(if placeholder_known_empty {
-            "empty_landed_worktree"
-        } else {
-            "landed_worktree"
-        })
-    } else {
-        None
+    ) {
+        return None;
     }
+    let base = landed()?;
+    if !clean() || task_without_a_commit_yet(session, &base) {
+        return None;
+    }
+    Some(if placeholder_known_empty {
+        "empty_landed_worktree"
+    } else {
+        "landed_worktree"
+    })
+}
+
+/// An agent that reads, or that asked before its first change, stands on the
+/// base too, and nothing of it has landed (AC-070). Both must hold: the Session
+/// still owns the open work of its task, and HEAD is a commit of the base
+/// itself, not of a branch that was merged into it.
+fn task_without_a_commit_yet(session: &gwt_agent::Session, base: &str) -> bool {
+    use crate::cli::execution_state as execution;
+    let Some(binding) = session.execution_binding.as_ref() else {
+        return false;
+    };
+    let kind = match binding.owner_kind.as_str() {
+        "issue" => execution::ExecutionOwnerKind::Issue,
+        "spec" => execution::ExecutionOwnerKind::Spec,
+        _ => return false,
+    };
+    let owner = execution::ExecutionOwnerKey {
+        kind,
+        number: binding.owner_number,
+    };
+    let works = execution::current_active_execution_binding_matches(
+        &session.worktree_path,
+        owner,
+        &session.id,
+        &binding.identity,
+    );
+    // Without an answer nothing proves that it has landed.
+    if !works.unwrap_or(true) {
+        return false;
+    }
+    let git = |args: &[&str]| {
+        gwt_core::process::run_git_logged(args, Some(&session.worktree_path))
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let since = format!("HEAD..refs/remotes/{base}");
+    let (Some(head), Some(line)) = (
+        git(&["rev-parse", "HEAD"]),
+        git(&["rev-list", "--first-parent", "--parents", &since]),
+    ) else {
+        return false;
+    };
+    // The oldest newer commit of the base follows HEAD directly.
+    line.lines()
+        .last()
+        .is_none_or(|oldest| oldest.split(' ').nth(1) == Some(head.as_str()))
 }
 
 fn restore_row_is_empty(row: &crate::PersistedWindowState, source: &str) -> bool {
@@ -958,6 +1011,9 @@ pub(crate) fn prepare_owner_saved_session_restore(
         config.launch_route = gwt_agent::LaunchRoute::Manual;
     }
     config.predecessor_session_id = Some(restore.source.id.clone());
+    if let Some(words) = super::go_on::words_after_the_end_of_gwt(root, restore, config) {
+        super::launch::append_first_message(config, words, false);
+    }
     let mut agent_name = restore.source.agent_name.clone().or_else(|| {
         restore
             .placeholders

@@ -97,7 +97,8 @@ autonomously after user approval, arm a runtime goal from the bundle
    the agent even though the approval arrives in a later turn.
 3. In the next turn, if the user approves the Action Bundle and asks the
    follow-up work to continue autonomously, start the goal per runtime:
-   - **Codex** (goals enabled; gwt launches Codex with `--enable goals`):
+   - **Codex** (gwt passes no flag for goals; never add `--enable goals`,
+     which some versions refuse to start with):
      call `create_goal` with the condition as the objective — the goals tool
      contract allows the model to start a Goal itself.
    - **Claude Code** (v2.1.139 or later): the built-in `/goal` command cannot

@@ -8,6 +8,7 @@ pub(crate) mod agent_switch;
 pub mod client;
 pub mod continuation;
 pub mod events;
+mod go_on;
 pub mod installation;
 pub mod launch;
 pub mod launch_authority;

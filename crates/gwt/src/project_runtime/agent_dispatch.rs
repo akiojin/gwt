@@ -3734,7 +3734,7 @@ pub(crate) fn publish_owned_process_window(
     let mut state = registry.persisted().clone();
     state.windows.retain(|row| row.id != raw);
     state.windows.push(window);
-    *registry = crate::WindowRegistry::from_persisted(state);
+    registry.replace_rows(state);
     crate::persistence::save_workspace_state_durable(
         &crate::persistence::workspace_state_path(root),
         &registry.persistable_state(),

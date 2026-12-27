@@ -87,6 +87,15 @@ impl StablePortFixture {
     }
 
     fn spawn(&mut self, extra_args: &[String], forced_secondary: bool) -> RunningGwt {
+        self.spawn_with(&["--no-tray", "--no-open"], extra_args, forced_secondary)
+    }
+
+    fn spawn_with(
+        &mut self,
+        surfaces: &[&str],
+        extra_args: &[String],
+        forced_secondary: bool,
+    ) -> RunningGwt {
         self.run_sequence += 1;
         let url_path = self
             ._temp
@@ -106,7 +115,7 @@ impl StablePortFixture {
         let mut command = hidden_command(env!("CARGO_BIN_EXE_gwt"));
         scrub_git_env(&mut command);
         command
-            .args(["--no-tray", "--no-open"])
+            .args(surfaces)
             .args(extra_args)
             .current_dir(&self.workspace)
             .env("HOME", &self.home)
@@ -436,4 +445,49 @@ fn forced_secondary_is_transient_and_preserves_primary_config() {
     assert_eq!(fixture.config_bytes(), primary_config);
     secondary.stop();
     primary.stop();
+}
+
+/// tray-only-browser-front-door AC-007, AC-020: a desktop that shows no tray
+/// icons, like the bare X server of this step, still gets the server and its
+/// address.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "tao requires DISPLAY/WAYLAND; run with xvfb-run -a"]
+fn a_desktop_without_a_tray_still_serves_and_says_where() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut fixture = StablePortFixture::new(&base_config(""));
+    let running = fixture.spawn_with(&["--no-open"], &[], false);
+    let stderr = running.stderr();
+    let printed = format!("gwt browser URL: {}", running.url);
+    assert!(stderr.lines().any(|line| line == printed), "{stderr}");
+    running.stop();
+}
+
+/// release-flow AC-021: an installed gwt and one built from a checkout, each
+/// with its own home, run side by side. The end of one leaves the other its
+/// connection, its port and its saved files.
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "tao requires DISPLAY/WAYLAND; run with xvfb-run -a"
+)]
+fn two_homes_run_side_by_side_and_one_end_leaves_the_other() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut installed_home = StablePortFixture::new(&base_config(""));
+    let mut checkout_home = StablePortFixture::new(&base_config(""));
+    let installed = installed_home.spawn(&[], false);
+    let saved = installed_home.config_bytes();
+
+    let checkout = checkout_home.spawn(&[], false);
+    assert_ne!(checkout.port(), installed.port());
+    checkout.stop();
+
+    assert_eq!(installed_home.config_bytes(), saved);
+    let answer = reqwest::blocking::get(format!("{}healthz", installed.url)).expect("still served");
+    assert!(answer.status().is_success());
+    installed.stop();
 }
