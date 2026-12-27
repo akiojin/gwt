@@ -215,8 +215,8 @@ mod tests {
         use crate::execution_environments;
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let codex = temp.path().join("codex");
-        std::fs::create_dir(&codex).unwrap();
+        let codex = temp.path().join("home/.codex");
+        std::fs::create_dir_all(&codex).unwrap();
         let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
         std::fs::write(codex.join("auth.json"), by_key).unwrap();
         let _codex = ScopedEnvOverride::set("CODEX_HOME", &codex);
@@ -232,8 +232,11 @@ mod tests {
         let refusal = format!("{}.", execution_environments::paid_use_reason("codex"));
         let (mut monitor, due) = refused(temp.path(), &refusal);
         assert_waits(&mut monitor, &due, IssueStartWaitCode::RetryLater);
-        // Signed in with a plan instead, it waits for nobody.
-        std::fs::write(codex.join("auth.json"), "{}").unwrap();
+        execution_environments::mutate(|store| {
+            store.set_account_used("codex", true, &[]).unwrap();
+            Ok(())
+        })
+        .unwrap();
         assert_starts(&mut monitor, &due);
     }
 
