@@ -207,7 +207,7 @@ function Body({ view, form, problem, actions }) {
       {data.evidence?.length ? <section className="project-themes__group"><h2>{COPY.shown}</h2><Texts items={data.evidence} total={data.evidence_total} /></section> : null}
       <section className="project-themes__group">
         <h2>{COPY.actions}</h2>
-        {data.review_required ? <p>{COPY.checkAgain}</p> : null}
+        {data.review_required && view.status !== "cancelled" ? <p>{COPY.checkAgain}</p> : null}
         {Object.keys(CHANGES).filter(change => possible[change]).map(change => (
           <Action key={change} title={CHANGES[change].title} lead={changeCopy(change, view.status).lead}>
             <button type="button" className={CHANGES[change].danger ? "project-themes__danger" : undefined} data-request-change={change}

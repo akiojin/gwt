@@ -13868,7 +13868,7 @@ function Body({ view, form, problem, actions }) {
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-themes__group", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.actions }),
-      data.review_required ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.checkAgain }) : null,
+      data.review_required && view.status !== "cancelled" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.checkAgain }) : null,
       Object.keys(CHANGES).filter((change) => possible[change]).map((change) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectThemes.Action, { title: CHANGES[change].title, lead: changeCopy(change, view.status).lead, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
         {

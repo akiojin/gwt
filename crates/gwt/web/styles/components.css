@@ -2731,7 +2731,7 @@ button.op-status-strip__cell {
    measured itself: the navigation and the version stand beside it. */
 @container status-strip (max-width: 1300px) {
   .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden]), #op-strip-decision-waits) + .op-status-strip__cell--runtime-health .op-status-strip__usage { display: none; }
-  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) .op-status-strip__label { display: none; }
+  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])):not([data-state="disabled"]) .op-status-strip__label { display: none; }
 }
 
 /* "Off" alone says nothing, and is short: it keeps its label. */
@@ -2759,12 +2759,13 @@ button.op-status-strip__cell {
   .op-status-strip__cell--runtime-health .op-status-strip__value { min-width: 0; }
 }
 
-/* What needs a person, and how loaded the computer is, come before the state. */
+/* What needs a person, and how loaded the computer is, come before the state,
+   but not before a state that is wrong itself. */
 @container status-strip (min-width: 500px) and (max-width: 700px) {
-  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) { min-width: 10.5em; }
-  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) .op-status-strip__value { display: none; }
-  #op-strip-needs-human:not([hidden]) { display: inline; margin-left: 0; }
-  .op-status-strip__cell--runtime-health { min-width: 6.8em; }
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert):has(#op-strip-needs-human:not([hidden])) { min-width: 10.5em; }
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert):has(#op-strip-needs-human:not([hidden])) .op-status-strip__value { display: none; }
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert) > #op-strip-needs-human:not([hidden]) { display: inline; margin-left: 0; }
+  .op-status-strip__cell--runtime-health { flex-shrink: 0; min-width: max-content; }
 }
 
 /* The label and the numbers stay readable: a connection that works says nothing. */

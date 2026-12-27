@@ -70,6 +70,7 @@ const COPY = {
   deferRefused: "The decision was not deferred. The queue order may be out of date. Check the decision in the project.",
   soughtLooking: "Looking for that message in the conversation…",
   soughtMissing: "That message can no longer be opened. Its conversation is gone, or its tool keeps no copy that gwt can read.",
+  soughtNotHere: "That message is not in the present conversation with this PM. It was probably written in an earlier one.",
   soughtEarlier: "This part is from an earlier conversation with the PM",
   soughtEarlierWhy: "What was said after it, up to the present conversation, is not shown.",
   newConversation: project => `The PM${project ? ` of ${project}` : ""} started a new conversation`,
@@ -563,7 +564,7 @@ function homeConversationView(state, route) {
   const count = complete ? queues.reduce((sum, project) => sum + project.waitingCount, 0) : null;
   const notices = queues.filter(project => project.error)
     .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
-  if (state.sought?.is === "missing") notices.push(COPY.soughtMissing);
+  if (state.sought?.is === "missing") notices.push(state.sought.bySource ? COPY.soughtNotHere : COPY.soughtMissing);
   // A refreshed queue can remove the card that would otherwise carry this error.
   if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
     notices.push(state.failure.message);
@@ -1065,7 +1066,7 @@ export function createHomeConversation({
   const endSeek = sought => {
     if (seeking?.timer) win.clearTimeout(seeking.timer);
     seeking = null;
-    state.update(current => ({ ...current, sought }));
+    state.update(current => ({ ...current, sought: sought && { ...sought, bySource: route.bySource } }));
   };
   function seek() {
     const { message, session } = route, { loaded, projects: [project], sought } = state.read();
@@ -1187,6 +1188,7 @@ export function createHomeConversation({
     Object.assign(route, what);
     if ("message" in what) {
       route.session = what.session ?? null;
+      route.bySource = Boolean(what.bySource);
       seek();
     }
     model.update(() => shownView(state.read()));

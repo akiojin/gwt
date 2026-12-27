@@ -73,7 +73,7 @@ const COPY = {
     home: { title: "Home", about: "Your talk with the Project Manager" },
     projects: { title: "Projects", about: "The projects on this computer" },
     open: { title: "Open a project", about: "From GitHub, a folder on this computer or a URL" },
-    environments: { title: "Tools and accounts" },
+    environments: { title: "Tools and accounts", about: "What the agents run on, and how much of it is left" },
     notifications: { title: "Notifications", about: "What the PM and the agents reported in every open project" },
     settings: { title: "gwt settings", about: "These apply to every project on this computer" },
     updates: { title: "gwt updates", about: "The version of gwt on this machine, its updates and what changed" },

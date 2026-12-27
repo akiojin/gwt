@@ -289,9 +289,13 @@ test("a message further back than what was read is looked for page by page", asy
   assert.doesNotMatch(chatHost.textContent, /Looking for that message/);
 
   // A request to the PM knows its message by its source alone (#9173).
-  chat.openMessage("source-of-40");
+  chat.openSource("source-of-40");
   await settle();
   assert.match(chatHost.querySelector(".gwt-home__msg.is-highlighted").textContent, /Said 40(?!\d)/);
+
+  chat.openSource("source-of-nothing");
+  await settle();
+  assert.match(chatHost.querySelector("[role=alert]").textContent, /not in the present conversation/);
 
   // A message that is nowhere says so, once everything was read.
   chat.openMessage("gone");

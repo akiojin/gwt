@@ -159,8 +159,10 @@ function telemetryCountsView(counts, branches) {
 function schedulerView({ status = {}, projectStatus, attention = "", counts = { queue: 0, active: 0, maxActive: 1 } } = {}) {
   const view = schedulerStatusStripView(status, counts, projectStatus);
   const detail = projectStatus?.detail;
-  const needsHuman = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
-  const waiting = attention || needsHuman;
+  const read = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
+  const waiting = attention || read;
+  // That nobody waits is in the title: it takes no room in the bar.
+  const needsHuman = view.needsHuman ? read : "";
   const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind);
   return {
     state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,

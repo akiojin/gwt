@@ -199,7 +199,8 @@ test("a request carried over from an earlier conversation says so, and offers no
 test("a cancelled request can be opened again, and is not asked what is missing", async () => {
   const page = fixture({ requests: [request("one", { status: "cancelled" })] });
   await page.open("one");
-  await page.show(detail({ status: "cancelled" }));
+  await page.show(detail({ status: "cancelled", review_required: true }));
+  assert.doesNotMatch(page.text(), /checks this again/);
   assert.equal(page.$('[data-request-change="cancel"]'), null);
   assert.equal(page.$("[data-request-correct]"), null, "its words can be corrected once it is open again");
   await page.click('[data-request-change="reopen"]');

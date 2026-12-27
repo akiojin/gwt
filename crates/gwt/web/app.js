@@ -5727,7 +5727,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onChange: () => renderAllKnowledgeBridgeWindows(),
         onClose: () => openSurface("issues"),
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onOpenMessage: projectChat && (sourceKey => projectChat.openMessage(sourceKey)),
+        onOpenMessage: projectChat && (sourceKey => projectChat.openSource(sourceKey)),
       });
       const setRequestHost = hostedScreen(projectRequests.element, projectRequests.setShown);
       // Progress is GitHub's, read each time the screen opens.
