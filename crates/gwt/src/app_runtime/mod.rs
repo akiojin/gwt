@@ -12466,6 +12466,7 @@ impl AppRuntime {
             // These operations target the authenticated project connection.
             FrontendEvent::CreateWindow { .. }
             | FrontendEvent::RetryWorkspaceStateLoad
+            | FrontendEvent::RestoreWorkspaceStateCopy { .. }
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
@@ -13378,6 +13379,15 @@ impl AppRuntime {
                         level: level.into(), message, issue_number: None,
                     })]));
                 });
+                Vec::new()
+            }
+            FrontendEvent::RestoreWorkspaceStateCopy { copy_from } => {
+                crate::spawn_workspace_projection_restore(
+                    &self.blocking_tasks,
+                    self.proxy.clone(),
+                    context.clone(),
+                    copy_from,
+                );
                 Vec::new()
             }
             FrontendEvent::RetryWorkspaceStateLoad => {
@@ -14598,9 +14608,16 @@ impl AppRuntime {
             FrontendEvent::LoadFinishedWork { request_id } => {
                 self.finished_work_events(client_id, context, request_id)
             }
-            FrontendEvent::LoadThemes { request_id } => {
-                self.theme_events(client_id, context, request_id, themes::ThemeRequest::Read)
-            }
+            FrontendEvent::LoadThemes {
+                request_id,
+                further,
+            } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                further,
+                themes::ThemeRequest::Read,
+            ),
             FrontendEvent::Repository {
                 request_id,
                 request,
@@ -14637,20 +14654,27 @@ impl AppRuntime {
             FrontendEvent::SetProjectEnvironmentSet { name } => {
                 self.project_environment_set_events(&client_id, &context.project_root, Some(name))
             }
-            FrontendEvent::DeleteTheme { number, request_id } => self.theme_events(
+            FrontendEvent::DeleteTheme {
+                number,
+                request_id,
+                further,
+            } => self.theme_events(
                 client_id,
                 context,
                 request_id,
+                further,
                 themes::ThemeRequest::Delete(number),
             ),
             FrontendEvent::ChangeTheme {
                 number,
                 request_id,
+                further,
                 change,
             } => self.theme_events(
                 client_id,
                 context,
                 request_id,
+                further,
                 themes::ThemeRequest::Change(number, change),
             ),
             FrontendEvent::ListAgentBackends { agent } => vec![OutboundEvent::reply(

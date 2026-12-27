@@ -21,6 +21,7 @@ fn theme(number: u64, sub_issues: &[(u64, IssueState)]) -> ThemeIssue {
                 title: format!("Issue {number}"),
                 state: *state,
                 cancelled: false,
+                closed_at: None,
                 url: format!("https://github.com/example/repo/issues/{number}"),
                 in_repository: true,
             })
