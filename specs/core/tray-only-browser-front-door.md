@@ -3,7 +3,7 @@ id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
 version: 9
-revision: 2
+revision: 3
 status: current
 depends_on:
   - gwt-cli
@@ -109,7 +109,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **FR-006**: `crates/gwt/src/cli/open.rs` を新設し、`gwt open` サブコマンドを実装しなければならない。既存 tray-resident process の lock file から URL を読み、既定ブラウザを起動する。tray が無い場合は stderr に `no running gwt instance found` を出力して exit code 1 で終了する。
 - **FR-007**: `crates/gwt/web/` の Settings > System に `Launch gwt at login` toggle を追加しなければならない。toggle は autostart の install / uninstall を呼び、OS ログイン時は tray-resident process だけを起動して browser は自動では開かない。旧 browser status strip の Copy URL surface は retired のままとし、URL copy は FR-016 の tray menu `Copy URL` が正本になる。
 - **FR-008**: macOS .app bundle (`.github/workflows/release.yml` の `build-dmg` job) の `Info.plist` に `<key>LSUIElement</key><true/>` を追加し、tray-only menubar app として動作させなければならない。Dock 表示 / Cmd-Tab 表示は無効化する。
-- **FR-009**: Linux 配布物として `~/.local/share/applications/gwt.desktop` 互換の `.desktop` shortcut を `dist/` に同梱し、application menu からの起動と XDG autostart の両方で再利用可能にしなければならない。
+- **FR-009**: Linux 配布物として `~/.local/share/applications/gwt.desktop` 互換の `.desktop` shortcut を `dist/` に同梱し、application menu からの起動と XDG autostart の両方で再利用可能にしなければならない。（2026-12-27 補足：Linux の配布の `tar.gz` に、`gwt`・`gwtd` と一緒に `gwt.desktop` と絵の `gwt.png` を入れる。置く場所と手順は README の Linux の節に書く。gwt が自分で置くことはしない）
 - **FR-010**: Windows 配布物 (`wix/main.wxs`) は tray icon リソースを含み、autostart 用の `HKCU` レジストリ操作は `auto-launch` crate がランタイムで行う。MSI 自体は `HKLM` を触らず、user-scope のみで完結しなければならない。
 - **FR-011**: single-instance lock のキーを `(gwt_home, lock_kind='tray', user_id)` に変更しなければならない。`startup_dir` をキーから外し、ユーザー単位で唯一の tray-resident process を保証する。既存 `gui_single_instance::LockKind` の `Gui` / `Headless` は削除し、`Tray` のみを残す。
 - **FR-012**: 手動起動 (Finder / Dock / Start Menu / terminal) でも、autostart 経由でも browser auto-open はしてはならない。Browser は tray menu Open のクリックまたは `gwt open` CLI 経由でのみ起動する。
@@ -224,3 +224,4 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v8 r1（2026-12-27、#7007、できた画面の通し歩き）：意味変更。自動で起動する設定の名前を「Launch gwt at login」にした（製品の名前の書き方をそろえた）。
 - v9 r1（2026-12-27、#7007）：意味変更。メニューバーの件数に、端末で返事を待つ担当を入れた（FR-017）。
 - v9 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、置き換えの印を付けた（AC-012、AC-015）。元の文面は変えていない。
+- v9 r3（2026-12-27、#2920）：意味を変えない補足。FR-009 の `gwt.desktop` が、リポジトリの `dist/` にあるだけで配布物に入っていなかったので、配布の `tar.gz` に入れることを明記した。
