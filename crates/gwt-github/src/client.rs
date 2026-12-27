@@ -451,6 +451,10 @@ pub trait IssueClient: Send + Sync {
         Err(ApiError::Unexpected("list themes unsupported".into()))
     }
 
+    /// Have the theme reads of this client go `times` further than one listing
+    /// usually does, because the person asked for the rest.
+    fn read_themes_further(&self, _times: usize) {}
+
     /// Read where one Issue sits between a theme and the issues under it.
     fn fetch_issue_placement(&self, _number: IssueNumber) -> Result<IssuePlacement, ApiError> {
         Err(ApiError::Unexpected(

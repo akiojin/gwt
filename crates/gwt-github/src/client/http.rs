@@ -848,6 +848,8 @@ pub struct HttpIssueClient<T: HttpTransport = ReqwestTransport> {
         gwt_core::github_budget::BudgetLedger,
         &'static gwt_core::github_quota::QuotaGate,
     )>,
+    /// Listings' worth of pages that a theme read covers beyond the first.
+    further_theme_reads: std::sync::atomic::AtomicUsize,
 }
 
 /// How GitHub starts the token of an App's installation.
@@ -966,6 +968,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             rest_base: "https://api.github.com".to_string(),
             graphql_url: "https://api.github.com/graphql".to_string(),
             budget: None,
+            further_theme_reads: Default::default(),
         }
     }
 
@@ -4133,11 +4136,19 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         parse_rest_issue(&value)
     }
 
+    fn read_themes_further(&self, times: usize) {
+        self.further_theme_reads
+            .store(times, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn list_themes(&self) -> Result<ThemeListing, ApiError> {
+        let further = self
+            .further_theme_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
         let repository = format!("{}/{}", self.owner, self.repo);
         let mut listing = ThemeListing::default();
         let mut after = Value::Null;
-        for _ in 0..THEME_LISTING_MAX_PAGES {
+        for _ in 0..THEME_LISTING_MAX_PAGES * (1 + further) {
             let value = self.graphql(
                 LIST_THEMES_QUERY,
                 json!({

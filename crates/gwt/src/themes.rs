@@ -67,6 +67,9 @@ pub struct ThemeView {
     pub url: String,
     pub issues_total: u64,
     pub issues_completed: u64,
+    /// Those of them that were completed today, by the count of
+    /// [`ThemesView::completed_today`].
+    pub issues_completed_today: u64,
     pub issues: Vec<ThemeIssueView>,
     /// The PM conversation turn the theme was recorded from, when the PM
     /// recorded it (Issue #7644).
@@ -176,7 +179,7 @@ pub fn delete_theme(
 }
 
 fn themes_view(listing: ThemeListing, cache: &Cache, now: UtcTimestamp) -> ThemesView {
-    let completed_today = completed_today(&cache.close_intake_records(), now, |number| {
+    let today = closed_today(&cache.close_intake_records(), now, |number| {
         cache
             .load_entry(IssueNumber(number))
             .is_none_or(|entry| entry.snapshot.state == IssueState::Closed)
@@ -185,20 +188,20 @@ fn themes_view(listing: ThemeListing, cache: &Cache, now: UtcTimestamp) -> Theme
         themes: listing
             .themes
             .into_iter()
-            .map(|theme| theme_view(theme, false))
+            .map(|theme| theme_view(theme, false, &today))
             .collect(),
         ended: listing
             .ended
             .into_iter()
-            .map(|theme| theme_view(theme, true))
+            .map(|theme| theme_view(theme, true, &today))
             .filter(|theme| theme.state.is_some())
             .collect(),
-        completed_today,
+        completed_today: today.len() as u64,
         truncated: listing.truncated,
     }
 }
 
-fn theme_view(theme: ThemeIssue, closed: bool) -> ThemeView {
+fn theme_view(theme: ThemeIssue, closed: bool, closed_today: &BTreeSet<u64>) -> ThemeView {
     let words = theme_words(&theme.body);
     ThemeView {
         purpose: words.purpose,
@@ -211,6 +214,12 @@ fn theme_view(theme: ThemeIssue, closed: bool) -> ThemeView {
         url: theme.url,
         issues_total: theme.sub_issues_total,
         issues_completed: theme.sub_issues_completed,
+        issues_completed_today: theme
+            .sub_issues
+            .iter()
+            .filter(|issue| issue.in_repository && issue.state == IssueState::Closed)
+            .filter(|issue| closed_today.contains(&issue.number.0))
+            .count() as u64,
         issues: theme
             .sub_issues
             .into_iter()
@@ -312,14 +321,14 @@ pub fn parse_theme_source(body: &str) -> Option<ThemeSource> {
     serde_json::from_str(json.trim()).ok()
 }
 
-/// Count the Issues whose close was taken in on the local day of `now`. An
-/// Issue closed twice today counts once, and one reopened since does not
-/// count: `still_closed` answers for the Issue as the cache has it now.
-pub fn completed_today(
+/// The Issues whose close was taken in on the local day of `now`. An
+/// Issue closed twice today is there once, and one reopened since is not:
+/// `still_closed` answers for the Issue as the cache has it now.
+pub fn closed_today(
     records: &[CloseIntakeRecord],
     now: UtcTimestamp,
     still_closed: impl Fn(u64) -> bool,
-) -> u64 {
+) -> BTreeSet<u64> {
     let today = now.local_datetime().date();
     records
         .iter()
@@ -331,7 +340,7 @@ pub fn completed_today(
         .collect::<BTreeSet<u64>>()
         .into_iter()
         .filter(|number| still_closed(*number))
-        .count() as u64
+        .collect()
 }
 
 /// The first paragraph of an Issue body that says something: comments,
@@ -398,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_today_counts_each_issue_closed_today_once() {
+    fn closed_today_holds_each_issue_closed_today_once() {
         let now = UtcTimestamp::now();
         let long_ago = now.checked_add(Duration::days(-3)).unwrap();
         let records = [
@@ -412,13 +421,16 @@ mod tests {
             },
         ];
 
-        assert_eq!(completed_today(&records, now, |_| true), 2);
         assert_eq!(
-            completed_today(&records, now, |number| number != 2),
-            1,
+            closed_today(&records, now, |_| true),
+            BTreeSet::from([1, 2])
+        );
+        assert_eq!(
+            closed_today(&records, now, |number| number != 2),
+            BTreeSet::from([1]),
             "an Issue reopened since is not completed"
         );
-        assert_eq!(completed_today(&[], now, |_| true), 0);
+        assert!(closed_today(&[], now, |_| true).is_empty());
     }
 
     #[test]
@@ -458,7 +470,11 @@ mod tests {
         let client = FakeIssueClient::new();
         client.seed_themes(vec![theme(
             7,
-            &[(8, IssueState::Open), (9, IssueState::Closed)],
+            &[
+                (8, IssueState::Open),
+                (9, IssueState::Closed),
+                (11, IssueState::Closed),
+            ],
         )]);
 
         let view = load_themes_view(&client, &cache, UtcTimestamp::now()).unwrap();
@@ -468,7 +484,11 @@ mod tests {
         let theme = &view.themes[0];
         assert_eq!(theme.number, 7);
         assert_eq!(theme.summary, "Rebuild every screen. In one pass.");
-        assert_eq!((theme.issues_total, theme.issues_completed), (2, 1));
+        assert_eq!((theme.issues_total, theme.issues_completed), (3, 2));
+        assert_eq!(
+            theme.issues_completed_today, 1,
+            "#11 was closed on another day"
+        );
         assert_eq!(theme.issues[0].state, "open");
         assert_eq!(theme.issues[1].state, "closed");
         assert!(theme.issues[1].in_repository);

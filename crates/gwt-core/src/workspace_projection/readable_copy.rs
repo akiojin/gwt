@@ -122,7 +122,10 @@ mod tests {
     }
 
     fn title(path: &Path) -> String {
-        load_workspace_projection_from_path(path).unwrap().unwrap().title
+        load_workspace_projection_from_path(path)
+            .unwrap()
+            .unwrap()
+            .title
     }
 
     #[test]

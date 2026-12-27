@@ -384,3 +384,38 @@ test("every stopped theme and the newest finished ones are listed", async () => 
     [[7, "in_progress"], [10, "finished"], [20, "finished"], [30, "finished"], [50, "stopped"]]);
   page.themes.dispose();
 });
+
+test("the rest of a list that was cut off is read at a press, and stays read", async () => {
+  const page = fixture();
+  page.themes.reload();
+  await page.reply({ kind: "themes", request_id: 1, view: { ...view([theme(7)]), truncated: true } });
+  page.themes.view().readRest();
+  assert.deepEqual(page.sent.at(-1), { kind: "load_themes", further: 1, request_id: 2 });
+  assert.equal(page.themes.view().reading, true);
+  assert.deepEqual(page.themes.view().themes.map(({ number }) => number), [7], "what was read stays");
+  page.themes.view().readRest();
+  assert.equal(page.sent.length, 2, "one read at a time");
+  // Refused, the next press asks for the same again.
+  await page.reply({ kind: "theme_error", request_id: 2, message: "GitHub could not be reached." });
+  assert.equal(page.themes.view().error, "GitHub could not be reached.");
+  page.themes.view().readRest();
+  assert.equal(page.sent.at(-1).further, 1);
+  await page.reply({ kind: "themes", request_id: 3, view: view([theme(7), theme(20)]) });
+  assert.equal(page.themes.view().readRest, null, "nothing is left to read");
+  page.themes.reload();
+  assert.equal(page.sent.at(-1).further, 1, "a later read covers as much");
+  page.themes.dispose();
+});
+
+test("a theme says how many of its tasks were completed today", async () => {
+  const page = fixture();
+  page.themes.reload();
+  await page.reply({ kind: "themes", request_id: 1, view: view([{ ...theme(7, 5, 3), issues_completed_today: 2 }, theme(20)]) });
+  page.themes.openTheme(7);
+  await settle();
+  assert.match(page.text(), /5 tasks under it · 3 completed, 2 of them today · 2 left/);
+  page.themes.openTheme(20);
+  await settle();
+  assert.match(page.text(), /2 tasks under it · 1 completed · 1 left/);
+  page.themes.dispose();
+});

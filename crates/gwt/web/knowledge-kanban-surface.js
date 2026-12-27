@@ -854,9 +854,11 @@ export function createKnowledgeKanbanSurface({
   taskReplies,
   // The page's own project, whose questions are answered here.
   projectKey = "",
-  // The model that an agent's window was measured to run on, and its account.
+  // The model that an agent's window was measured to run on, its account, and
+  // why gwt started it on that one.
   agentModel = () => null,
   agentAccount = () => null,
+  agentAccountChoice = () => null,
   toolName = id => id,
   openSpec = () => {},
   // (iso) => { text, title }: a time as the other screens write it.
@@ -3071,7 +3073,7 @@ export function createKnowledgeKanbanSurface({
             facts: issuePullRequestFacts(work, issueAutonomousRecord(number)) } : null,
           together: open ? sharedAgentOf(number, schedulerModel.read().inboxByIssue) : [],
           run: howItRuns(detail.work, { open, toolName, formatTime,
-            agents: agents.map(target => ({ id: target.id, name: windowDisplayTitle?.(target) || target.title || "Agent", account: agentAccount(target.id) })) }),
+            agents: agents.map(target => ({ id: target.id, name: windowDisplayTitle?.(target) || target.title || "Agent", account: agentAccount(target.id), choice: agentAccountChoice(target.id) })) }),
           operations: issueDetailOperations(context, detail, agents.length > 0),
           loading: Boolean(state.detailLoading),
           theme: theme ? { number: theme.number, title: theme.title, url: theme.url,
@@ -3202,6 +3204,7 @@ export function createKnowledgeKanbanSurface({
           askForHelp: request => askProjectManager({ number: number(), title: drawing.context.entry.title, ...(request ? { request } : {}) }),
           helpWith: help => helpWithWait(windowId, state(), number(), help),
           askForChange: () => askProjectManager({ number: number(), title: drawing.context.entry.title, request: "Please change how this task runs: " }),
+          openAccounts: () => openAccounts(),
           showResults: () => { closeIssuePreview(windowId, state()); showTasksView("results"); },
           openTheme: theme => openTheme(theme),
           openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
@@ -3639,7 +3642,7 @@ export function createKnowledgeKanbanSurface({
           failure: state.error ? "The tasks could not be read · Details" : "",
           // Nothing was read yet, so there is nothing to count and nothing is "empty".
           progress: !unread ? "" : state.loadSlow ? "Reading the tasks is taking longer than usual." : "Reading the tasks…",
-          themeNote: themes.truncated && !list.list && list.sections.length ? "This repository has more open issues than one read covers, so some themes may be missing." : "",
+          themeNote: themes.truncated && !list.list && list.sections.length ? { reading: Boolean(themes.reading), error: themes.error || "", more: Boolean(themes.readRest) } : null,
           reloaded: state.refreshedAt ? `Last read ${formatRefreshedTime(state.refreshedAt)}` : "",
           reloading: !state.refreshEnabled || (state.loading && !knowledgeEntriesAreEmpty(state)),
           reportNote: statusObserved && status.autonomous_mode && list.sections.length && state.issueListFilter === "open" ? AUTOMATIC_REPORTS_NOTE : "",
@@ -3652,6 +3655,7 @@ export function createKnowledgeKanbanSurface({
         return {
           open: number => openTask(number, { title: filteredIssueEntries(state).find(entry => entry.number === number)?.title })
             || requestKnowledgeDetail(windowId, state.kind, number),
+          readRestOfThemes: () => issueThemes().readRest?.(),
           openTheme, openShell, openReports, openWindow, openLoneAgent,
           closeWindow: id => send({ kind: "close_window", id }),
           resume: change(session => resumeKnowledgeRelatedSession({ session_id: session })),

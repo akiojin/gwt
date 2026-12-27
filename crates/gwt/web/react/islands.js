@@ -8546,7 +8546,7 @@ const HowItRuns = ({ rows, number, actions }) => /* @__PURE__ */ (0, import_jsx_
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-title", children: row.title }),
       row.note && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-status", children: row.note })
     ] }),
-    row.value && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-value", children: row.value })
+    row.value && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-value", children: row.opens === "accounts" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "open-accounts", onClick: actions.openAccounts, children: row.value }) : row.value })
   ] }, row.id)) }),
   /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "issue-detail-run-note", children: [
     "To change this, ",
@@ -14262,7 +14262,7 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed · ${Math.max(0, total - completed)} left`,
+  progress: ({ total, completed, completedToday }) => `${plural(total, "task")} under it · ${completed} completed${completedToday ? `, ${completedToday} of them today` : ""} · ${Math.max(0, total - completed)} left`,
   back: "Tasks",
   kind: (total) => `Theme · ${plural(total, "task")} under it`,
   github: (number) => `This theme is a GitHub Issue: #${number}`,
@@ -14332,7 +14332,7 @@ function Progress({ theme }) {
     {
       className: "project-themes__bar",
       role: "progressbar",
-      "aria-label": COPY.progress(theme.total, theme.completed),
+      "aria-label": COPY.progress(theme),
       "aria-valuemin": 0,
       "aria-valuemax": theme.total,
       "aria-valuenow": theme.completed,
@@ -14434,7 +14434,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-themes__progress", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-themes__row-text", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__row-title", children: COPY.progressTitle }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: COPY.progress(theme.total, theme.completed) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: COPY.progress(theme) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { theme })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { status: theme.status })
@@ -18814,6 +18814,9 @@ const COPY = {
   waiting: (rest) => `${rest} more waiting`,
   fewer: "Show fewer",
   notSorted: (count) => `${count} ${count === 1 ? "message is" : "messages are"} not sorted into requests yet.`,
+  someThemes: "This repository has more open issues than one read covers, so some themes may be missing.",
+  readRest: "Read the rest",
+  readingRest: "Reading the rest…",
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: (rest) => `Show more (${rest} left)`
@@ -19217,7 +19220,7 @@ function List({ view, selected, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section task-unread", "aria-hidden": "true", children: [70, 52, 63, 45].map((width) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { width: `${width}%` } }, width)) })
     ] }) : null,
     view.searchNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note issue-search-gap", role: "status", children: view.searchNote }) : null,
-    view.themeNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: view.themeNote }) : null,
+    view.themeNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThemeNote, { note: view.themeNote, onReadRest: actions.readRestOfThemes }) : null,
     view.notResumed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NotResumed, { view: view.notResumed, actions }) : null,
     view.empty ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-empty issue-list-empty", "data-kind": view.empty.kind, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: view.empty.title }),
@@ -19266,6 +19269,12 @@ function List({ view, selected, actions }) {
     ] }) : null
   ] });
 }
+const ThemeNote = ({ note, onReadRest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", role: "status", "data-some-themes": "", children: [
+  COPY.someThemes,
+  " ",
+  note.more ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "read-rest", "aria-disabled": note.reading || void 0, onClick: onReadRest, children: note.reading ? COPY.readingRest : COPY.readRest }) : null,
+  note.error ? ` ${note.error}` : null
+] });
 function TasksScreen({ view, selected, actions }) {
   if (!view.split && !view.results) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { view, selected, actions });
   const head = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-subhead", children: [

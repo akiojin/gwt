@@ -21,7 +21,7 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed · ${Math.max(0, total - completed)} left`,
+  progress: ({ total, completed, completedToday }) => `${plural(total, "task")} under it · ${completed} completed${completedToday ? `, ${completedToday} of them today` : ""} · ${Math.max(0, total - completed)} left`,
   back: "Tasks",
   kind: total => `Theme · ${plural(total, "task")} under it`,
   github: number => `This theme is a GitHub Issue: #${number}`,
@@ -94,7 +94,7 @@ function Progress({ theme }) {
     <div
       className="project-themes__bar"
       role="progressbar"
-      aria-label={COPY.progress(theme.total, theme.completed)}
+      aria-label={COPY.progress(theme)}
       aria-valuemin={0}
       aria-valuemax={theme.total}
       aria-valuenow={theme.completed}
@@ -213,7 +213,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
         <div className="project-themes__progress">
           <div className="project-themes__row-text">
             <span className="project-themes__row-title">{COPY.progressTitle}</span>
-            <span className="project-themes__meta">{COPY.progress(theme.total, theme.completed)}</span>
+            <span className="project-themes__meta">{COPY.progress(theme)}</span>
             <Progress theme={theme} />
           </div>
           <Badge status={theme.status} />

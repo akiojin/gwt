@@ -83,6 +83,19 @@ function checkOf(check) {
 // Why gwt did not bring an agent back when it was opened again.
 export const notResumed = view => text(view?.message) && `It did not go on when gwt was opened again. ${text(view.message)}`;
 
+// Why gwt started it on its account. Only what the launch recorded is said.
+const ACCOUNT_CHOICES = {
+  asked: "It was named when the agent was started.",
+  conversation: "The conversation belongs to this account.",
+  after_limit: "The account before it reached its limit.",
+  only: "It is the only account of this tool that this project uses.",
+  first: "It comes first in the order of the accounts.",
+  room: "The accounts before it had little left.",
+  most_left: "Every account had little left, and this one had the most.",
+  next_usable: "The accounts before it could not be used.",
+};
+export const accountChoice = choice => ACCOUNT_CHOICES[choice] ?? "";
+
 function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, check }) {
   const tokens = [["in", measured.input_tokens], ["cached", measured.cache_tokens], ["out", measured.output_tokens]].filter(([, value]) => Number.isFinite(value))
     .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
@@ -91,6 +104,7 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, 
   const model = measured.substituted_for ? `${measured.model || "Tool default"} (instead of ${measured.substituted_for})` : measured.model ?? record?.model ?? member?.model;
   return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", reasoningName(measured.reasoning ?? record?.reasoning)],
     ["Model", model], ["Tool and account", measured.environment ?? record?.environment],
+    ["Why this account", accountChoice(measured.account_choice ?? record?.account_choice)],
     ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
     ["Branch", at], ["Verification", check || measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
     ["Tokens", tokens], ["Last action", lastActionOf(measured.last_action)], ["Started", clockTime(measured.started_at ?? startedAt)],
@@ -112,7 +126,7 @@ export function howItRuns(work, { open = false, agents = [], toolName, formatTim
       note: work.level_decided ? decided : "The first level of this kind of task. The PM raises it when the work is returned." },
     { id: "reasoning", title: "Reasoning", value: reasoningName(work.reasoning),
       note: work.reasoning_decided ? decided : "Decided by the kind of task." },
-    ...(running.length ? running.map(agent => ({ id: `account:${agent.id}`, title: running.length > 1 ? `Account (${agent.name})` : "Account", value: agent.account, note: "" }))
+    ...(running.length ? running.map(agent => ({ id: `account:${agent.id}`, title: running.length > 1 ? `Account (${agent.name})` : "Account", value: agent.account, note: accountChoice(agent.choice), opens: "accounts" }))
       : open ? [{ id: "account", title: "Account", value: "", note: tool ? `The PM picked ${tool}. At its limit, gwt uses another one.`
         : "gwt picks the one with room when the task starts." }] : []),
   ];

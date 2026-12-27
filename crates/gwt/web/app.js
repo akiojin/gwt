@@ -3709,6 +3709,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
+        agentAccountChoice: id => worksTelemetryModel.read().by_window?.[id]?.account_choice,
         toolName: knownToolName,
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false, title } = {}) => {

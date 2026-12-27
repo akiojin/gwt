@@ -171,6 +171,27 @@ test("Issue #5321: only a current failure is offered; waiting and stopped histor
 
 // --- T-033 / AC-24 ---------------------------------------------------------
 
+test("the Tasks screen offers the rest of the themes that one read did not cover", async (t) => {
+  let asked = 0;
+  const themes = { themes: [{ number: 70, title: "Refresh", status: "in_progress", issues: [] }], truncated: true, completedToday: null, reading: false, error: null, readRest: () => asked++ };
+  const { body, surface, state } = await makeFixture({ surface: { issueThemes: () => themes } });
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  state.entries = [entry(10, null)];
+  state.baseEntries = state.entries.slice();
+  const note = change => {
+    Object.assign(themes, change);
+    surface.renderKnowledgeBridge("win-1");
+    return body.querySelector("[data-some-themes]")?.textContent;
+  };
+  assert.match(note({}), /some themes may be missing\. Read the rest$/);
+  body.querySelector('[data-action="read-rest"]').click();
+  assert.equal(asked, 1);
+  assert.match(note({ reading: true }), /Reading the rest…$/);
+  assert.match(note({ reading: false, error: "GitHub could not be reached." }), /Read the rest GitHub could not be reached\.$/);
+  assert.match(note({ error: null, readRest: null }), /some themes may be missing\. ?$/);
+  assert.equal(note({ truncated: false }), undefined);
+});
+
 test("AC-24: + Task adds a task with its words, its theme and its place in the queue", async (t) => {
   const taskAddedModel = createUiStateStore({ reply: {} });
   const answer = reply => taskAddedModel.update(() => ({ reply }));
@@ -549,11 +570,13 @@ function selectDetail(state, number, extra = {}) {
 
 test("a task says how it runs, and only the PM changes it", async (t) => {
   const asked = [];
+  let choice = null, opened = 0;
   const agent = { id: "agent-11", preset: "agent", status: "running", session_id: "session-11", linked_issue_number: 11 };
   const agentActivityModel = createUiStateStore({ byIssue: { 11: [{ window_id: agent.id, session_id: agent.session_id }] } });
   const { body, surface, state } = await makeFixture({
     windows: [agent],
     surface: { agentActivityModel, askProjectManager: ask => asked.push(ask), agentAccount: id => id === "agent-11" ? "me@example.com" : null,
+      agentAccountChoice: () => choice, openAccounts: () => opened++,
       toolName: id => ({ codex: "Codex" })[id], formatTime: value => ({ text: `at ${value}`, title: value }) },
   });
   t.after(() => { surface.clearKnowledgeBridgeState("win-1"); agentActivityModel.dispose(); });
@@ -578,6 +601,12 @@ test("a task says how it runs, and only the PM changes it", async (t) => {
     ["Account", "The PM picked Codex. At its limit, gwt uses another one."],
   ]);
   assert.deepEqual(show(11, { work: decided }).at(-1), ["Account", "me@example.com"], "the account it runs on now");
+  choice = "room";
+  assert.deepEqual(show(11, { work: decided }).at(-1), ["Account", "The accounts before it had little left.", "me@example.com"]);
+  body.querySelector('[data-action="open-accounts"]').click();
+  assert.equal(opened, 1);
+  choice = "a reason of a newer gwt";
+  assert.deepEqual(show(11, { work: decided }).at(-1), ["Account", "me@example.com"]);
   body.querySelector('[data-action="ask-for-change"]').click();
   assert.equal(asked[0].number, 11);
   assert.match(asked[0].request, /change how this task runs/);
