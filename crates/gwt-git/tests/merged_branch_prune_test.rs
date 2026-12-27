@@ -348,3 +348,55 @@ fn issue_6394_prune_git_stops_at_maintenance_deadline_without_spending_launch_re
         vec!["work/issue-1"]
     );
 }
+
+/// gui-gwtd-operation-parity FR-025: a branch goes only with the commit that
+/// was checked. What somebody pushed since then stays.
+#[test]
+fn a_branch_that_moved_since_the_fetch_is_kept() {
+    use gwt_git::merged_branch_prune::{push_delete_batch, refresh_remote_refs};
+
+    let repo = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let output = gwt_core::process::hidden_command("git")
+            .current_dir(root)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let url = remote.path().to_str().unwrap();
+    git(remote.path(), &["init", "-q", "--bare"]);
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["remote", "add", "origin", url]);
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let branches = ["work/issue-1", "work/issue-2", "work/issue-3"].map(String::from);
+    for branch in &branches {
+        let target = format!("HEAD:refs/heads/{branch}");
+        git(repo.path(), &["push", "-q", "origin", &target]);
+    }
+    refresh_remote_refs(repo.path()).unwrap();
+    // By somebody else: this repository does not see either.
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git(
+        repo.path(),
+        &["push", "-q", url, "HEAD:refs/heads/work/issue-2"],
+    );
+    git(
+        remote.path(),
+        &["update-ref", "-d", "refs/heads/work/issue-3"],
+    );
+
+    let done = execute_prune_with(&branches, PRUNE_BATCH_SIZE, |batch| {
+        push_delete_batch(repo.path(), batch)
+    });
+    assert_eq!(done.deleted, ["work/issue-1"]);
+    assert_eq!(done.absent, ["work/issue-3"]);
+    assert_eq!(done.failed.len(), 1);
+    assert_eq!(done.failed[0].branch, "work/issue-2");
+    assert!(done.failed[0].reason.contains("new commits"), "{done:?}");
+    let left = git(remote.path(), &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(left.trim(), "refs/heads/work/issue-2");
+}

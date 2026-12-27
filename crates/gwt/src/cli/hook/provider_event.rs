@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::{event_dispatcher, HookError, HookOutput, IntentBoundaryEvent};
+use super::{
+    event_dispatcher, hook_origin::HookOrigin, HookError, HookOutput, IntentBoundaryEvent,
+};
 
 /// How the plugin for Hermes Agent begins a turn that gwt asked for.
 const HERMES_CONTINUATION: &str = "[gwt] ";
@@ -59,7 +61,7 @@ pub(crate) fn dispatch_observed(
     if is_no_news(native_event, &normalized.payload) {
         return (Ok(HookOutput::Silent), None);
     }
-    if super::hook_origin::nested_agent().is_none() {
+    if !matches!(super::hook_origin::hook_origin(), HookOrigin::Inner(_)) {
         keep_turn(&normalized, current_session);
     }
     let (output, completion) = event_dispatcher::dispatch_observed(

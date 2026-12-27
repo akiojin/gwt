@@ -455,7 +455,32 @@ pub fn delete_refspecs(branches: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// `git push origin :refs/heads/<a> :refs/heads/<b> ...` for one batch.
+/// The commit each branch of `origin` had at the last fetch.
+pub fn remote_branch_heads(
+    repo_path: &Path,
+    branches: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    const ORIGIN: &str = "refs/remotes/origin/";
+    let refs: Vec<String> = branches.iter().map(|b| format!("{ORIGIN}{b}")).collect();
+    let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+    args.extend(refs.iter().map(String::as_str));
+    let output = run_git_observing_operation_deadline(&args, repo_path)
+        .map_err(|error| error.to_string())?;
+    if !output.success {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (head, name) = line.split_once(' ')?;
+            Some((name.strip_prefix(ORIGIN)?.to_string(), head.to_string()))
+        })
+        .collect())
+}
+
+/// `git push origin :refs/heads/<a> :refs/heads/<b> ...` for one batch. Each
+/// goes only while it still has the commit that was judged: what somebody
+/// pushed since the fetch stays.
 pub fn push_delete_batch(repo_path: &Path, branches: &[String]) -> Result<(), String> {
     if branches.is_empty() {
         return Ok(());
@@ -465,15 +490,40 @@ pub fn push_delete_batch(repo_path: &Path, branches: &[String]) -> Result<(), St
             return Err(format!("refusing to delete protected branch: {branch}"));
         }
     }
+    let heads = remote_branch_heads(repo_path, branches)?;
+    let mut leases = Vec::new();
+    for branch in branches {
+        let head = heads
+            .get(branch)
+            .ok_or_else(|| format!("the fetched commit of {branch} is not known"))?;
+        leases.push(format!("--force-with-lease=refs/heads/{branch}:{head}"));
+    }
     let refspecs = delete_refspecs(branches);
-    let mut args = vec!["push", "origin"];
+    // One refused branch leaves the whole batch, so that each can be tried and
+    // reported on its own.
+    let mut args = vec!["push", "--atomic"];
+    args.extend(leases.iter().map(String::as_str));
+    args.push("origin");
     args.extend(refspecs.iter().map(String::as_str));
     let output = run_git_observing_operation_deadline(&args, repo_path)
         .map_err(|error| error.to_string())?;
     if output.success {
         return Ok(());
     }
-    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    // Git answers the same for a branch that moved and one that is gone.
+    if let ([branch], true) = (branches, error.contains("stale info")) {
+        let name = format!("refs/heads/{branch}");
+        let left = run_git_observing_operation_deadline(&["ls-remote", "origin", &name], repo_path)
+            .map_err(|error| error.to_string())?;
+        if left.success && left.stdout.is_empty() {
+            return Err(format!("{branch}: remote ref does not exist"));
+        }
+        return Err(format!(
+            "{branch} has new commits on GitHub since it was checked; it was kept"
+        ));
+    }
+    Err(error)
 }
 
 /// Enumerate `work/issue-*` branches that exist on the remote.

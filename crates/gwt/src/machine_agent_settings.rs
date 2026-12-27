@@ -33,6 +33,30 @@ impl Policy {
     pub fn lowers_when_busy(&self) -> bool {
         self.mode == SchedulerMaxActiveMode::Auto
     }
+
+    /// gui-gwtd-operation-parity FR-021: without the person's approval this computer may only
+    /// do less at once. `None` asks for "do less while this computer is busy",
+    /// which keeps the number.
+    fn check_does_no_more(&self, count: Option<usize>) -> io::Result<()> {
+        let refuse = |reason: String| Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        let Some(now) = self.manual_limit.or(self.worker_count) else {
+            return refuse(
+                "gwt has not read yet how many tasks run at once; open every project once, then ask again"
+                    .into(),
+            );
+        };
+        match count {
+            Some(count) if count > now => refuse(format!(
+                "more tasks at once need the person's approval: this computer runs {now}, and \
+                 scheduler.config.set only lowers it. Ask with settings.machine.set {{worker_count: {count}}}"
+            )),
+            None if self.worker_count.is_none() => refuse(
+                "the automatic limit may be more than the number now; ask with settings.machine.set {lower_when_busy: true}"
+                    .into(),
+            ),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -171,7 +195,21 @@ pub fn set_with_control_id(
         applied_controls: BTreeMap::new(),
         shared_counted_once: true,
     });
-    apply_unlocked(stored, &change, control_id)
+    apply_unlocked(stored, &change, control_id, true)
+}
+
+/// Whether a control that nobody approved may change how much runs at once. One
+/// that was applied before is only repeated.
+pub(crate) fn check_unapproved(count: Option<usize>, control_id: Option<&str>) -> io::Result<()> {
+    let policy = ensure_migrated()?;
+    let repeated = control_id
+        .map(|id| load_stored().map(|stored| (id, stored)))
+        .transpose()?
+        .and_then(|(id, stored)| Some(stored?.applied_controls.contains_key(id)));
+    if repeated == Some(true) {
+        return Ok(());
+    }
+    policy.check_does_no_more(count)
 }
 
 /// Check the observed project and machine configuration at the machine write
@@ -222,8 +260,13 @@ pub(crate) fn checked_update(
     };
     crate::scheduler::apply_machine_policy_to_prefs(&mut observed, comparison_policy);
     crate::scheduler::check_expected_scheduler_config_token(&observed, expected_token)?;
+    if let Some(change) = change.filter(|_| !stored.applied_controls.contains_key(control_id)) {
+        stored
+            .policy
+            .check_does_no_more(change.max_active_agents_override)?;
+    }
     match change {
-        Some(change) => apply_unlocked(stored, change, control_id),
+        Some(change) => apply_unlocked(stored, change, control_id, false),
         None => Ok(stored.policy),
     }
 }
@@ -252,6 +295,7 @@ fn apply_unlocked(
     mut stored: StoredPolicy,
     change: &SchedulerMaxActiveChange,
     control_id: &str,
+    pressed_by_a_person: bool,
 ) -> io::Result<Policy> {
     if let Some(applied) = stored.applied_controls.get(control_id) {
         validate_replay(applied, change)?;
@@ -267,14 +311,22 @@ fn apply_unlocked(
             previous_policy: stored.policy.clone(),
         },
     );
+    // A number that no person pressed leaves "do less while busy" on: turning
+    // it off lets more run.
+    let fixed = change
+        .max_active_agents_override
+        .filter(|_| pressed_by_a_person || !stored.policy.lowers_when_busy());
     stored.policy = Policy {
-        mode: if change.max_active_agents_override.is_some() {
+        mode: if fixed.is_some() {
             SchedulerMaxActiveMode::Manual
         } else {
             SchedulerMaxActiveMode::Auto
         },
-        manual_limit: change.max_active_agents_override,
-        last_change: Some(change.clone()),
+        manual_limit: fixed,
+        last_change: Some(SchedulerMaxActiveChange {
+            max_active_agents_override: fixed,
+            ..change.clone()
+        }),
         // Going back to Auto keeps the number.
         worker_count: change
             .max_active_agents_override
@@ -1236,7 +1288,7 @@ mod tests {
         let change = SchedulerMaxActiveChange {
             changed_at: "requested".to_string(),
             source: SchedulerMaxActiveChangeSource::JsonOperation,
-            max_active_agents_override: Some(7),
+            max_active_agents_override: Some(2),
         };
         assert_eq!(
             checked_update(&prefs, Some(&stale_token), Some(&change), "request")
@@ -1262,8 +1314,23 @@ mod tests {
         assert_eq!(fs::read(path()).unwrap(), bytes);
         let updated =
             checked_update(&prefs, Some(&latest_token), Some(&change), "request").unwrap();
-        assert_eq!(updated.manual_limit, Some(7));
-        assert_eq!(updated.last_change, Some(change));
+        assert_eq!(updated.manual_limit, Some(2));
+        assert_eq!(updated.last_change, Some(change.clone()));
+
+        // Without an approval a request only does less.
+        for more in [3, 7] {
+            let more = SchedulerMaxActiveChange {
+                max_active_agents_override: Some(more),
+                ..change.clone()
+            };
+            assert_eq!(
+                checked_update(&prefs, None, Some(&more), "more")
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        assert_eq!(load().unwrap(), Some(updated));
     }
 
     #[test]
@@ -1275,7 +1342,8 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let prefs = SchedulerPrefs::default();
         let mut observed = prefs.clone();
-        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &ensure_migrated().unwrap());
+        let chosen = set(Some(9), SchedulerMaxActiveChangeSource::Gui, "chosen").unwrap();
+        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &chosen);
         let original_token = observed.config_token();
         let change = SchedulerMaxActiveChange {
             changed_at: "first".to_string(),

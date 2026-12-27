@@ -2139,7 +2139,7 @@ fn scheduler_write_reports_an_isolated_path_fallback_landing() {
             "operation": "issue.monitor.config.set",
             "params": {
                 "project_root": unresolvable.path().to_str().expect("project path utf8"),
-                "max_active": 7,
+                "auto_close_merged_issues": true,
             },
         }),
     );
