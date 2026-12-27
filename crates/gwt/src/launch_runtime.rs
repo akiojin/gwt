@@ -505,7 +505,7 @@ fn resolve_launch_worktree_request_locked(
     } else if !has_remote_branch {
         // Issue #7670: creating the remote branch first cost 106 seconds of a
         // 120-second launch deadline. The worktree needs only the fetched base;
-        // the remote branch is published after the launch, outside its deadline.
+        // a task's branch is published after the launch, outside its deadline.
         manager
             .create_from_base_tracking_unpublished_remote(
                 &remote_base_ref,
@@ -513,7 +513,11 @@ fn resolve_launch_worktree_request_locked(
                 &worktree_path,
             )
             .map_err(|err| err.to_string())?;
-        manager.publish_remote_branch_in_background(&remote_base_ref, branch_name);
+        // launch-wizard FR-195: work started by hand may never come to a
+        // commit, so GitHub gets its branch with the first push.
+        if branch_name.starts_with("work/issue-") {
+            manager.publish_remote_branch_in_background(&remote_base_ref, branch_name);
+        }
     } else {
         manager
             .create_from_remote(&remote_branch_ref, branch_name, &worktree_path)
@@ -2108,6 +2112,49 @@ mod tests {
             ),
             "origin/work/issue-7670"
         );
+    }
+
+    /// launch-wizard AC-131: work started by hand puts nothing on GitHub until
+    /// there is something to push, and that push needs no extra words.
+    #[test]
+    fn work_started_by_hand_gets_its_github_branch_with_its_first_push() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = init_launch_test_repo(temp.path());
+        let on_github = |branch: &str| {
+            let name = format!("refs/heads/{branch}");
+            gwt_core::process::hidden_command("git")
+                .args(["show-ref", "--verify", "--quiet", &name])
+                .current_dir(temp.path().join("origin.git"))
+                .status()
+                .unwrap()
+                .success()
+        };
+        let main_repo = gwt_git::worktree::main_worktree_root(&repo).unwrap();
+        for branch in ["work/20261227-1127", "feature/by-hand"] {
+            let mut base_branch = Some("origin/develop".to_string());
+            let mut working_dir = None;
+            resolve_launch_worktree_request(
+                &repo,
+                Some(branch),
+                &mut base_branch,
+                &mut working_dir,
+                &mut HashMap::new(),
+            )
+            .unwrap();
+            gwt_git::WorktreeManager::new(&main_repo)
+                .wait_for_remote_branch_publication(branch)
+                .unwrap();
+            assert!(!on_github(branch), "{branch}");
+
+            let worktree = working_dir.unwrap();
+            run_git(
+                &worktree,
+                &["commit", "--allow-empty", "-m", "first of its own"],
+            );
+            run_git(&worktree, &["push"]);
+            assert!(on_github(branch), "{branch}");
+        }
     }
 
     #[test]
