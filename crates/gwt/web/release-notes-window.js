@@ -17,6 +17,7 @@ import { formatObservedTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 let releaseNotesRequestSequence = 0;
+const IMPACT_INTERVAL_MS = 30_000;
 
 const NO_UPDATE_STATE = createUiStateStore({ phase: "idle" });
 
@@ -63,6 +64,7 @@ export function createReleaseNotesWindow({
     requestQueued: false,
   };
   let focusSequence = 0;
+  let impactTimer = null;
 
   const actions = {
     ...overviewActions,
@@ -99,6 +101,7 @@ export function createReleaseNotesWindow({
   });
   overviewModel.subscribeFrame((snapshot) => snapshot, () => {
     paint();
+    watchImpact();
     readNewRelease();
   });
 
@@ -121,12 +124,26 @@ export function createReleaseNotesWindow({
   function setVisible(visible) {
     if (state.visible === visible) return;
     state.visible = visible;
+    watchImpact();
     if (!visible) return;
     const { current, latest } = getVersions();
     if (!state.requestPending && !model.read().entries.length) request(latest || current);
     overviewActions.refresh?.();
     paint();
     readNewRelease();
+  }
+
+  // What an update would stop changes while the screen is read (FR-040). It is
+  // asked for only while an update is offered on the open screen.
+  function watchImpact() {
+    const wanted = state.visible && ["available", "ready"].includes(overviewModel.read().phase);
+    if (wanted === (impactTimer !== null)) return;
+    clearInterval(impactTimer);
+    impactTimer = null;
+    if (!wanted) return;
+    impactTimer = setInterval(() => overviewActions.readImpact?.(), IMPACT_INTERVAL_MS);
+    impactTimer.unref?.();
+    overviewActions.readImpact?.();
   }
 
   // The backend staged, put off or discarded a release.
@@ -159,6 +176,7 @@ export function createReleaseNotesWindow({
   }
 
   function reconnect(replayedRequestId = null) {
+    if (impactTimer !== null) overviewActions.readImpact?.({ again: true });
     if (!state.requestPending) return;
     if (state.requestQueued) {
       // Only the actual replay can promote a queued read to a sent owner.

@@ -1591,6 +1591,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
           hubConnectionLost();
+          updateCtaController.connectionLost();
             projectChat?.connectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
@@ -1925,6 +1926,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         hubCatalog = hub;
         appChrome.setDevice(hub.device_name);
         renderAppState({ ...appState, app_version: hub.app_version });
+        updateCtaController.gwtAnswered(hub.app_version);
       }
 
       function renderAppState(nextState, incomingRuntimeStatus = false) {
