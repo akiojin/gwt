@@ -514,6 +514,8 @@ fn label(operation: &str, key: &str) -> String {
         (_, "terminal_shell") => "Shell of new terminals",
         (_, "measurement_enabled") => "Measure gwt",
         (_, "measurement_retention_days") => "Keep the measurements for",
+        (_, "worker_count") => "Tasks at once",
+        (_, "lower_when_busy") => "Do less while this computer is busy",
         (_, "decision") => "Notices that wait for your answer",
         (_, "report") => "Notices about finished work",
         (_, "info") => "All other notices",
@@ -586,6 +588,9 @@ fn value_words(key: &str, value: &Value, exact: bool) -> String {
             ("priority", "normal") => "Normal (same as gwt)".into(),
             ("priority", "below-normal") => "Below normal".into(),
             ("priority", "idle") => "Idle".into(),
+            ("speed", "normal") => "Standard".into(),
+            ("speed", "fast") => "Fast".into(),
+            ("speed", "fastest") => "Ultra Fast".into(),
             ("open_screen", "home") => "Home".into(),
             ("open_screen", "last") => "What was open last".into(),
             ("board_provider" | "provider", "local") => "gwt itself".into(),
@@ -666,6 +671,11 @@ fn current<'a>(operation: &str, params: &Value, before: &'a Value, key: &str) ->
             | "settings.notifications.set"
             | "settings.autostart.set"
             | "project.base_branch.set"
+            | "project.mark.set"
+            | "pm.loop_interval.set"
+            | "update.hours.set"
+            | "usage.claude_account.set"
+            | "agent.tool.auto_update.set"
             | "repository.settings.set"
             | "repository.branch_protection.update"
             | "release.metadata.set",

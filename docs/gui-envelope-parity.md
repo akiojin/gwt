@@ -10,7 +10,9 @@
 - **GUI 内部**はブラウザやネイティブ UI の表示、接続、確認フローの都合で必要です。
 - **人だけ**は PM にさせない変更です。サインインと鍵の入力、PM の指名、稼働中のエージェントをすぐ止める操作などが入ります。
   利用者が行う手順は [`host_operations.rs`](../crates/gwt/src/host_operations.rs) の `OWNER_ONLY` にあり、`pm.capabilities` から読めます。
-- **後回し**は対応する operation がまだ無い変更です。画面の作り直しなどが済んだら operation を足します。増やしません。
+- 変更の行は、**対応**か**一部対応**か**人だけ**のどれかにします。どれでもない変更は足せません。
+- 1 つのイベントが複数の設定を運ぶときは、PM が頼めない値を `host_operations.rs` の `OWNER_ONLY_VALUES` に書きます。
+  `pm.capabilities` に、その値の名前と、利用者が行う手順が出ます。
 - **読み取り**は状態変更を要求しない操作です。
 - 「今の画面は送らない」とある行は、送っていた画面を外した後に、イベントと処理だけが残っているものです。
   新しい画面からは使わず、処理を消した時に行も消します（2026-12-26 に、画面のコードと照らして付けました）。
@@ -36,7 +38,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 
 | FrontendEvent | 区分 | canonical operation | 対応範囲・理由 |
 | --- | --- | --- | --- |
-| `RestartWedgedOwner` | 後回し | — | 復旧画面の確認と復旧 ID に紐づけて、停止した project owner を再起動する。 |
+| `RestartWedgedOwner` | 人だけ | — | 応答しなくなった project owner を、診断を残してから起動し直す。その下で動くエージェントを、ほかのプロジェクトの分も含めてすぐ止めるので、確かめてから人が行う。 |
 | `RefreshOrphanDaemons` | 一部対応 | `fleet.orphans` | orphan 情報を取得できる。GUI は Daemon の復旧画面向けに観測を更新する。 |
 | `ReapOrphanDaemon` | 一部対応 | `fleet.orphan.terminate` | orphan の停止に対応する。GUI の観測トークンと envelope のプロセス識別情報は別の契約を持つ。 |
 | `FrontendReady` | GUI 内部 | — | ブラウザ接続ごとに初期スナップショットの配信を開始する。 |
@@ -47,7 +49,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ProjectAggregateAck` | GUI 内部 | — | 集約スナップショットの受領を接続ごとに伝える。 |
 | `SetClaudeAccountUsageEnabled` | 対応 | `usage.claude_account.set` | Claude の使用量収集のオン・オフ。利用者の確認が要る。 |
 | `RefreshUsage` | 対応 | `usage.refresh` | 認証済みアカウントの使用量を再取得する。 |
-| `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーの追加、休止、改名、選出、設定変更は GUI の roster 編集契約に従う。 |
+| `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーを変える操作は前の画面のもので、今の画面は読むだけである。 |
 | `AgentSchedule` | 対応 | `scheduler.schedule.read`, `scheduler.schedule.assign`, `scheduler.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
 | `AgentSwitch` | 対応 | `scheduler.switch.read`, `scheduler.switch.request`, `scheduler.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
 | `StandingInstructions` | 人だけ | — | ずっと続ける指示を人が設定で足す・取り下げる操作。PMは、人の発言を Q&A の報告の `instruction` で記録する |
@@ -91,7 +93,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RecoverRestoredWindow` | 対応 | `pane.recover` | 復元された対象を特定し、agent transport 上で復旧操作を行う。 |
 | `StopWindow` | 人だけ | — | GUI にウィンドウと出力を残したまま実行だけ停止する。保存していない作業を失うことがあるので人が行う。PM は、保存を待つ停止を `scheduler.stop` で頼める。 |
 | `AddFollowUpTask` | 一部対応 | `issue.create` | 終わったタスクに書いた文から、同じテーマの下に続きの Issue を作り、順番の最後に入れる。`issue.create` は題名と本文を別に渡し、テーマは `theme_check` で決める。順番に入れるのは `scheduler.queue.push` である。 |
-| `StopTask` | 一部対応 | `scheduler.stop` | タスクの担当を、保存を待って、または今すぐ止める。`scheduler.stop` は `wait_for_save` と理由で同じ停止を頼める。順番の先頭へ戻すこと、手で始めた担当を止めること、保存を待つ停止の取り消しは GUI の経路だけである。 |
+| `StopTask` | 一部対応 | `scheduler.stop` | タスクの担当を、保存を待って、または今すぐ止める。`scheduler.stop` は `wait_for_save` と理由で同じ停止を頼める。保存を待つ停止は `scheduler.switch.cancel` で取り消せる。順番の先頭へ戻すことと、手で始めた担当を止めることは GUI の経路だけである。 |
 | `RestartWindow` | 対応 | `pane.restart` | 現在のウィンドウと出力履歴を保って保存済みペインを再開する。止まったか失敗したエージェントだけを、利用者の承認の後に開く。対象は `pane.restart.candidates` で読む。 |
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
@@ -296,7 +298,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `Team` | 人だけ | — | プロジェクトの設定の「Team」。ほかの人の作業、受け渡し、相談を読み、進み具合を見せるかと、PM どうしの相談を止めるかを変える。読むのは `pm.team_work` と `pm.team_question` でもできる（specs/core/team-work-on-github.md）。 |
 | `OwnMachines` | 人だけ | — | 設定の「System」の「My computers」。自分のマシンどうしの共有の置き場を決め、止め、今すぐ共有する。ほかのマシンの中身は `pm.request_tasks.read` でも読める（specs/core/request-task-sharing.md）。 |
 | `DeveloperMode` | 人だけ | — | 詳しい診断の記録（Developer Mode）の入り切り、時間を限った採取、次の起動の採取の予約、採取した中身の表示。コマンドの操作は持たない（specs/core/developer-mode.md）。 |
-| `UpdateMachineSettings` | 対応 | `settings.machine.set` | 端末で使うシェルと、gwt を開いた時の画面、常時計測の入り切り、保持期間を変更する。利用者の確認が要る。 |
+| `UpdateMachineSettings` | 一部対応 | `settings.machine.set` | 端末で使うシェル、新しいプロジェクトの置き場所、gwt を開いた時の画面、常時計測の入り切り、保持期間、同時に動かす数、混んでいる時に減らすか、速さを変更する。利用者の確認が要る。追加の支払いになる速さの許可、終わったタスクのフォルダーの扱い、1 日のトークンの知らせは、人だけが変える。 |
 | `GetAutostartStatus` | 対応 | `settings.autostart.read` | OS のユーザー別自動起動登録の状態を取得する。 |
 | `UpdateAutostart` | 対応 | `settings.autostart.set` | OS のユーザー別自動起動登録を追加・削除する。利用者の確認が要る。 |
 | `SaveUiTrace` | GUI 内部 | — | ブラウザで採取した UI トレースをプロジェクトの診断ファイルに保存する。 |
