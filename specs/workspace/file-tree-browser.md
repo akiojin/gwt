@@ -3,7 +3,7 @@ id: file-tree-browser
 title: ファイルツリーブラウザ — リポジトリファイルツリードメイン
 area: workspace
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -147,7 +147,7 @@ supersedes_issues:
 - **AC-001**: File Tree GUI が本 domain のみで root load / expand / error 表示を実装できる（原典 SC-001）。
 - **AC-002**: repo 外 path 参照が防がれ、frontend に path validation を重複実装しなくて済む（原典 SC-002）。
 - **AC-003**: `.gitignore` と既定除外により source tree の可読性が維持される（原典 SC-003）。
-- **AC-004**: File Tree window GUI が本 domain のみで text 表示 / binary 判定 / hex chunk 読取り / size error / deny error を実装できる（原典 SC-004）。
+- **AC-004**: File Tree window GUI が本 domain のみで text 表示 / binary 判定 / hex chunk 読取り / size error / deny error を実装できる（原典 SC-004）。（一部置き換え、2026-12-27 に明記：File Tree の窓は無く、文字でないファイルを 16 進で表示することもしない。ファイルは、ブランチの画面の「Files」で読む。文字の表示、文字でないファイルの判定、大きすぎる時と読めない時の扱いは有効。specs/gui/file-tree-console-surface-removal.md、specs/gui/repository-browser-window.md FR-087）
 - **AC-005**: 日本語プロジェクトの Shift-JIS / EUC-JP ファイルが binary 扱いされず text として表示できる（原典 SC-005）。
 - **AC-006**: GB 級のファイルを開いても GUI が凍らず、`too_large` で明示的に止まる（原典 SC-006）。
 - **AC-007**: text 編集 → save → 再 open でファイル内容が完全に保持される (encoding / newline / BOM)（原典 SC-007）。（廃止済み、2026-12-25 に明記：ファイルの書き込みは製品から撤去した（#4174）。ファイルは読むだけとする。gui/repository-browser-window FR-075。削除せず明記して残す）
@@ -177,3 +177,4 @@ supersedes_issues:
 - v1 r2（2026-12-08、#8149）：原典（Issue #2006 のコメント 4475891612）と箇条単位で照合した。機能要件・受け入れ基準・非機能要件の差し替え 0 件、追加 0 件。対象外に、2026-05-16 Amendment の Phase 2 backlog のうち落ちていた 2 項目（syntax highlighting、in-file 検索）を追記した。
 - v2 r1（2026-12-25、#8149）：意味変更。ファイルの書き込みの撤去（#4174）に合わせ、US-7・US-8、FR-017〜FR-022、AC-007〜AC-010 に「廃止済み」と明記し、FR-008・FR-015 の書き込みの例外を外した。
 - v3 r1（2026-12-25、#7007）：意味変更。ブランチの画面で使う範囲を FR-023〜FR-026 として加えた。`.env` を隠す規則は起草時に加えた。AC-005（Shift-JIS・EUC-JP の表示）は、文字コードの部品を加えていないので未達のまま残る。
+- v3 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、置き換えの印を付けた（AC-004）。元の文面は変えていない。

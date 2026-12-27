@@ -1162,6 +1162,8 @@ mod tests {
 
     /// launch-resolver FR-024: with every account of the tool at its limit,
     /// the work goes to another tool that is free, and waits only without one.
+    /// The pane of the borrowed fixture runs `/bin/sh`.
+    #[cfg(unix)]
     #[test]
     fn a_limit_on_every_account_goes_to_the_scheduler_when_another_tool_is_free() {
         use super::super::tests::{active_fixture, unbound_fixture};

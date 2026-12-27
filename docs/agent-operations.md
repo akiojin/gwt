@@ -50,7 +50,7 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 
 ### 旧 Issue 方式の SPEC（移行済みまでの既存分の更新用）
 
-- SPEC section の読み書きは `gwtd` JSON operations `issue.spec.section` と `issue.spec.edit` を正本経路にする。同一 SPEC Issue の section 更新は逐次実行し、更新後に対象 section を読み直して parse 可能であることを確認する。
+- SPEC section の読み書きは `gwtd` JSON operations `issue.spec.section` と `issue.spec.edit` を正本経路にする。空でない section を書き換える時は、`issue.spec.section` の `data.sha256` を `expected_sha256` で渡し、断られたら読み直してやり直す。同一 SPEC Issue の section 更新は逐次実行し、更新後に対象 section を読み直して parse 可能であることを確認する。
 - design-required 登録で `spec` section に含める 8 セクション: 背景 / ユビキタス言語、ユーザーシナリオと受け入れシナリオ、機能要件（FR-\*）、成功基準（検証コマンドと期待結果）、受け入れ基準（`- [ ] AC-N:` 形式。`auto-merge` ラベル付きで欠けていると登録が拒否される）、Out of Scope / Related Artifacts、ほか validation が要求するもの。
 - SPEC 登録は `gwt-register-issue` の design-required 登録モードで行う。legacy create-body transport を直接使うと section マーカー漏れで空 SPEC が作成される（SPEC #2780）。
 - `gwt-plan-spec` で `plan` / `tasks` section も策定してから実装に入る。新規 SPEC を作成した場合でも、エージェントは自分で新規ブランチや Worktree を作成しない。承認済み SPEC と `gwt-plan-spec` の成果物に基づき、現在起動されている branch/worktree で作業する。
