@@ -1401,6 +1401,32 @@ function reasoningSliderModel(options, selectedValue) {
 }
 });
 
+define("src/components/update-impact.js", (module, require) => {
+var update_impact_exports = {};
+__export(update_impact_exports, {
+  interruption: () => interruption,
+  runningNow: () => runningNow
+});
+module.exports = __toCommonJS(update_impact_exports);
+const countOf = (impact, kind) => impact?.blocking.filter((item) => item.kind === kind).length ?? 0;
+const KINDS = [
+  ["active_pane", "agent"],
+  ["pending_acquire_claim", "task about to start", "tasks about to start"],
+  ["held_verification_lease", "check of finished work", "checks of finished work"],
+  ["active_execution", "change being made", "changes being made"]
+];
+function runningNow(impact) {
+  return KINDS.map(([kind, one, many = `${one}s`]) => [countOf(impact, kind), one, many]).filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
+}
+function interruption(impact) {
+  const agents = countOf(impact, "active_pane");
+  const continuing = Math.min(impact?.continuing_agents ?? 0, agents);
+  const others = countOf(impact, "pending_acquire_claim") + countOf(impact, "held_verification_lease");
+  const harmless = agents > 0 && continuing === agents && others === 0;
+  return { agents, continuing, others, stopsWork: Boolean(impact?.blocking.length) && !harmless };
+}
+});
+
 define("src/hosts/MarkdownTree.jsx", (module, require) => {
 var MarkdownTree_exports = {};
 __export(MarkdownTree_exports, {
@@ -14870,6 +14896,7 @@ var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
+var import_update_impact = require("src/components/update-impact.js");
 const CHANGELOG_URL = "https://github.com/akiojin/gwt/blob/main/CHANGELOG.md";
 const COPY = {
   title: "gwt updates",
@@ -14909,6 +14936,12 @@ const COPY = {
   noAssetWhy: "This release has no download for this machine.",
   releasePage: "Open the release page",
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
+  nothingStops: "Nothing is running now, so updating stops no work.",
+  running: (list) => `Running now: ${list}.`,
+  allContinue: "The agents keep working while gwt restarts.",
+  stops: "If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.",
+  someStop: (stopping, agents) => `If you update now, ${stopping} of ${agents} agents stop and the others keep working. Before gwt restarts, it asks you and can wait until all of them finish.`,
+  onlyOthersStop: "If you update now, the agents keep working. Tasks about to start and checks are interrupted, and begin again.",
   failedAt: (stage, reason) => stage ? `${stage}: ${reason}` : reason,
   stillRuns: (version) => `${version ? `gwt ${version}` : "The version in use"} is still running, and no agent was stopped.`,
   openLog: "Open log",
@@ -15005,6 +15038,14 @@ function WaitingFor({ rows, open }) {
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-updates__waiting-row", children: line }) }, key);
   }) });
 }
+function restartNotice(impact) {
+  if (!impact) return COPY.restart;
+  const running = (0, import_update_impact.runningNow)(impact);
+  if (!running.length) return COPY.nothingStops;
+  const { agents, continuing, stopsWork } = (0, import_update_impact.interruption)(impact);
+  const effect = !stopsWork ? COPY.allContinue : !continuing ? COPY.stops : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
+  return `${COPY.running(running.join(", "))} ${effect}`;
+}
 function Notices({ overview, currentVersion, actions }) {
   const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
   if (awaitingOsRestart) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-os-restart": true, children: COPY.osRestart(awaitingOsRestart) }) });
@@ -15036,7 +15077,7 @@ function Notices({ overview, currentVersion, actions }) {
       failure.canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-updates__button", "data-updates-retry": true, disabled: checking, onClick: actions.update, children: COPY.retry }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: failure.installUrl, target: "_blank", rel: "noreferrer noopener", children: COPY.install })
     ] }) : null,
-    !error && ["available", "ready", "draining"].includes(phase) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.restart }) }) : null
+    !error && ["available", "ready", "draining"].includes(phase) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-impact": true, children: restartNotice(phase === "draining" ? null : overview.impact) }) }) : null
   ] });
 }
 function VersionCard({ overview, currentVersion, checkedAt, actions }) {
@@ -19745,6 +19786,7 @@ var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
+var import_update_impact = require("src/components/update-impact.js");
 function Action({ name, primary, children, ...props }) {
   const marker = { [`data-update-modal-${name}`]: "true" };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -19782,16 +19824,23 @@ function DownloadProgress({ progress }) {
     ] })
   ] });
 }
-const countOf = (impact, kind) => impact?.blocking.filter((item) => item.kind === kind).length ?? 0;
-function interruption(impact) {
-  const agents = countOf(impact, "active_pane");
-  const continuing = Math.min(impact?.continuing_agents ?? 0, agents);
-  const others = countOf(impact, "pending_acquire_claim") + countOf(impact, "held_verification_lease");
-  const harmless = agents > 0 && continuing === agents && others === 0;
-  return { agents, continuing, others, stopsWork: Boolean(impact?.blocking.length) && !harmless };
+const STEPS = ["Download", "Check", "Restart"];
+function UpdateSteps({ current }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "update-modal__steps", "aria-label": "Steps of the update", children: STEPS.map((step, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    "li",
+    {
+      "data-state": index < current ? "done" : index === current ? "current" : "next",
+      "aria-current": index === current ? "step" : void 0,
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "update-modal__step-mark", "aria-hidden": "true", children: index < current ? "✓" : index + 1 }),
+        step
+      ]
+    },
+    step
+  )) });
 }
 function restartEffect(impact) {
-  const { agents, continuing, others } = interruption(impact);
+  const { agents, continuing, others } = (0, import_update_impact.interruption)(impact);
   if (!impact.blocking.length) {
     return "Restart now installs the update and restarts gwt.";
   }
@@ -19802,12 +19851,7 @@ function restartEffect(impact) {
 }
 function RestartImpact({ impact }) {
   if (!impact) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", role: "status", children: "Checking which agents and tasks would be interrupted…" });
-  const interrupted = [
-    ["active_pane", "agent"],
-    ["pending_acquire_claim", "task about to start", "tasks about to start"],
-    ["held_verification_lease", "check of finished work", "checks of finished work"],
-    ["active_execution", "change being made", "changes being made"]
-  ].map(([kind, one, many = `${one}s`]) => [countOf(impact, kind), one, many]).filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
+  const interrupted = (0, import_update_impact.runningNow)(impact);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: interrupted.length ? `Now: ${interrupted.join(", ")}.` : "Nothing is running." }),
     impact.issue_numbers.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "update-modal__hint", children: [
@@ -19819,24 +19863,25 @@ function RestartImpact({ impact }) {
   ] });
 }
 function UpdateModal(props) {
-  const { state, version, anyway, impact, submitted, onCancelRestart } = props;
+  const { state, version, anyway, impact, onCancelRestart } = props;
   const dialog = (0, import_react.useRef)(null);
-  const busy = interruption(impact).stopsWork;
+  const busy = (0, import_update_impact.interruption)(impact).stopsWork;
   const confirming = state === "restart-preview" || state === "restart-confirm";
+  const closable = confirming || state === "restarting";
   (0, import_react.useLayoutEffect)(() => {
     const panel = dialog.current;
     const release = (0, import_createFocusTrap.createFocusTrap)(panel, { document: panel.ownerDocument });
-    (0, import_focus.focusWithoutScroll)(panel.querySelector(busy ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])"));
+    (0, import_focus.focusWithoutScroll)(panel.querySelector(busy && confirming ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])"));
     return release;
   }, [state, version, anyway, busy]);
   let title, body, actions;
   if (state === "downloading") {
+    const { downloaded, total } = props.progress ?? {};
+    const checking = Boolean(total) && downloaded >= total;
     title = "Updating gwt";
     body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "update-modal__version", "data-update-modal-version": "true", children: [
-        "Downloading v",
-        version
-      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateSteps, { current: checking ? 1 : 0 }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__version", "data-update-modal-version": "true", role: "status", children: checking ? `Checking v${version} before it is used` : `Downloading v${version}` }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DownloadProgress, { progress: props.progress })
     ] });
     actions = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "cancel", onClick: props.onCancel, children: "Cancel" });
@@ -19879,6 +19924,14 @@ function UpdateModal(props) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "retry", onClick: props.onRetry, children: "Retry" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "close", onClick: props.onClose, children: "Close" })
     ] });
+  } else if (state === "restarting") {
+    title = "Updating gwt";
+    body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateSteps, { current: 2 }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__version", role: "status", children: props.lost ? `gwt v${version} is starting. This page connects again by itself.` : `Restarting gwt to use v${version}. This page connects again by itself.` }),
+      props.lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: "If it does not come back in a few minutes, open gwt again on the computer it runs on." }) : null
+    ] });
+    actions = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "close", onClick: onCancelRestart, children: "Close" });
   } else if (confirming) {
     title = busy ? "Restart gwt and stop active work?" : "Restart gwt?";
     body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -19890,9 +19943,9 @@ function UpdateModal(props) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RestartImpact, { impact })
     ] });
     actions = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "cancel-restart", disabled: submitted, onClick: onCancelRestart, children: "Cancel" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "wait-for-idle", primary: busy, disabled: !impact || submitted, onClick: props.onWait, children: "Apply after all agents finish" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "confirm-restart", primary: !busy, disabled: !impact || submitted, onClick: props.onConfirm, children: "Restart now" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "cancel-restart", onClick: onCancelRestart, children: "Cancel" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "wait-for-idle", primary: busy, disabled: !impact, onClick: props.onWait, children: "Apply after all agents finish" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "confirm-restart", primary: !busy, disabled: !impact, onClick: props.onConfirm, children: "Restart now" })
     ] });
   }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -19904,7 +19957,7 @@ function UpdateModal(props) {
       "data-version": version,
       "data-variant": state === "ready" ? anyway ? "anyway" : "ready" : void 0,
       onClick: (event) => {
-        if (confirming && event.target === event.currentTarget) onCancelRestart();
+        if (closable && event.target === event.currentTarget) onCancelRestart();
       },
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "div",
@@ -19917,7 +19970,7 @@ function UpdateModal(props) {
           tabIndex: -1,
           ref: dialog,
           onKeyDown: (event) => {
-            if (confirming && event.key === "Escape") {
+            if (closable && event.key === "Escape") {
               event.preventDefault();
               onCancelRestart();
             }
@@ -19925,7 +19978,7 @@ function UpdateModal(props) {
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-header", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "update-modal-title", children: title }),
-              confirming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { disabled: submitted, onClose: onCancelRestart }) : null
+              confirming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: onCancelRestart }) : null
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-body", children: body }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "update-modal__actions modal-footer", children: actions })

@@ -176,6 +176,9 @@ export function createUpdateCtaController({
   errorModel.subscribe(value => value, error => {
     if (!error) return;
     nextStartVersion = null;
+    restarting = null;
+    // What was complete and failed its check is not checked again on the next try.
+    progressModel.update(progress => progress && progress.downloaded >= progress.total ? null : progress);
     lastError = {
       stage: error.stage || "", reason: updateFailureDetail(error), logPath: error.log_path || "",
     };
@@ -192,6 +195,13 @@ export function createUpdateCtaController({
   let cancelScheduled = null;
   let restartPreview = null;
   let restartRequestSequence = 0;
+  // What a restart would stop now, for the updates screen (FR-040 of
+  // release-notes-window), and the question that is not answered yet.
+  let impact = null;
+  let impactRequest = null;
+  // The restart that was confirmed on this page, until the new gwt answers. It
+  // outlives its dialog, which can be closed.
+  let restarting = null;
   let modalReturnFocus = null;
   const checkHost = document.getElementById("update-check");
   const detail = document.getElementById("update-check-detail");
@@ -223,6 +233,7 @@ export function createUpdateCtaController({
       awaitingOsRestart: settings?.awaiting_os_restart || null,
       nightOnly: settings?.update_hours === "night",
       history: settings?.history || [],
+      impact,
       waiting: phase === "draining" ? waitingForText() : "",
       waitingFor: phase === "draining" ? drainBlockers.map(waitingRow).filter(Boolean) : [],
       remainingSeconds: null,
@@ -871,7 +882,20 @@ export function createUpdateCtaController({
     send({ kind: "get_update_restart_impact", request_id: restartPreview.requestId });
   }
 
+  // One question at a time. `again` asks anew after the connection was lost.
+  function readImpact({ again = false } = {}) {
+    if (impactRequest && !again) return;
+    impactRequest = `update-impact-${++restartRequestSequence}`;
+    if (send({ kind: "get_update_restart_impact", request_id: impactRequest }) === "unavailable") impactRequest = null;
+  }
+
   function handleUpdateRestartImpact(event) {
+    if (event?.request_id && event.request_id === impactRequest) {
+      impactRequest = null;
+      impact = !event.error && Array.isArray(event.blocking) ? event : null;
+      publishOverview();
+      return;
+    }
     if (!restartPreview || event?.request_id !== restartPreview.requestId) return;
     if (modalView?.state !== "restart-preview") return;
     if (event.error) {
@@ -893,8 +917,8 @@ export function createUpdateCtaController({
   function renderRestartConfirmation() {
     const { version, impact, submitted } = restartPreview;
     paintModal({
-      state: impact ? "restart-confirm" : "restart-preview",
-      version, impact, submitted, onCancelRestart,
+      state: submitted ? "restarting" : impact ? "restart-confirm" : "restart-preview",
+      version, impact, lost: Boolean(restarting?.lost), onCancelRestart,
       onWait: () => submitRestart("apply_update_when_idle"),
       onConfirm: () => submitRestart("apply_update_restart_now"),
     });
@@ -902,14 +926,53 @@ export function createUpdateCtaController({
 
   function submitRestart(kind) {
     if (!restartPreview?.impact || restartPreview.submitted) return;
+    const { version } = restartPreview;
     restartPreview.submitted = true;
-    renderRestartConfirmation();
-    send({ kind });
     if (kind === "apply_update_when_idle") {
-      const version = restartPreview.version;
+      send({ kind });
       closeModal();
       showReadyPending(version);
+      return;
     }
+    restarting = { version, lost: false, answered: false };
+    renderRestartConfirmation();
+    send({ kind });
+  }
+
+  // gwt closes to restart, and this page waits for the new one. An answer that
+  // was on its way is lost with the connection.
+  function connectionLost() {
+    impactRequest = null;
+    impact = null;
+    publishOverview();
+    if (!restarting) return;
+    restarting.lost = true;
+    availabilityModel.update(() => null);
+    if (restartPreview?.submitted) renderRestartConfirmation();
+  }
+
+  // The first word of the gwt that runs now ends the wait. After a confirmed
+  // restart nothing is staged any more, so what this page knew is dropped:
+  // gwt's own settings say whether it failed, waits for Windows or is still
+  // staged, and gwt offers the update again where it can be tried again.
+  function gwtAnswered(running) {
+    if (!running || !restarting?.lost) return;
+    restarting.lost = false;
+    if (running === restarting.version) restarting = null;
+    // The old gwt also answers when only the connection was short of a moment.
+    else if (restarting.answered) return;
+    else restarting.answered = true;
+    closeModal();
+    latestVersion = null;
+    pendingVersion = null;
+    pendingReadyReason = null;
+    status = "idle";
+    removeShell();
+    setVersionState(running, null);
+    announceUpdateDismissed();
+    const offered = availabilityModel.read();
+    if (offered?.state === "available" && offered.latest !== running) renderUpdateState(offered);
+    readUpdateSettings();
   }
 
   // Issue #4376 AC-5 / AC-6: stop waiting for the agents. The backend
@@ -967,7 +1030,10 @@ export function createUpdateCtaController({
       openLog: () => openUpdateLog(lastError?.logPath),
       setAutoUpdate,
       refresh: readUpdateSettings,
+      readImpact,
     },
+    connectionLost,
+    gwtAnswered,
     handleUpdateSettings,
     handleUpdateCheckResult,
     handleUpdateState,
