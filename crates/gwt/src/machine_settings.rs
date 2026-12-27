@@ -820,7 +820,7 @@ mod tests {
                 }
             };
             if in_use {
-                let project = home.path().join("projects/a/project-state");
+                let project = gwt_core::paths::gwt_projects_dir().join("a/project-state");
                 std::fs::create_dir_all(&project).unwrap();
                 std::fs::write(project.join("issue-monitor.json"), "{}").unwrap();
             }
