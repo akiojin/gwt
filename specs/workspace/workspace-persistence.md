@@ -2,7 +2,7 @@
 id: workspace-persistence
 title: ワークスペース永続化 — スキーマ・復元・マイグレーション・pause ルール
 area: workspace
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -80,6 +80,10 @@ supersedes_issues:
 - **FR-007**: schema 拡張で追加したフィールドは `serde(default)` または同等の default 関数で後方互換を維持する。
 - **FR-008**: 旧 PoC `workspace.json` の migration は #2013 の session migration と連動し、project-scoped `workspace.json` を生成する。
 - **FR-009**: 起動時と project を開く時、`workspace.json` または `session.json` の中身が読めない場合は、そのファイルを同じ場所の `<名前>.unreadable-<一意の値>` へ移し、記録に残して、空の状態で続ける。読めない 1 件のために gwt 全体の起動や他の project の復元を止めない。移せない場合は、次の保存で唯一の控えを上書きしないように、エラーで止める。中身ではなく、開くことや読むことに失敗した場合は、すぐに直ることがあるので、移す前に 1 秒ほど読み直す。`agent-names.jsonl` の読めない行は、その行だけを飛ばし、ファイルはそのまま残す。端末共通の担当数の設定（`machine-state/agent-settings.json`）が読めない場合は、保存のたびに残す控えの値で続ける。控えも読めない場合は、上限が分からないので自動起動を止めたままにし、画面からの明示の設定で直せるようにする。
+- **FR-010**: プロジェクトの作業の記録（`project-state/current.json`）を読めた時、gwt は 10 分に 1 回までの間隔で、その控えを同じ場所に取る。記録が JSON として読めなくなった時は、控えがいつの物かを示して「Go back to a copy…」を出す。
+  - gwt は自分では戻さない。人が押し、控えより後に書いた分が無くなることを確かめた時だけ戻す。
+  - 戻す前に、読めない記録を別の名前で同じ場所に残し、残ったことを読み直して確かめる。残せない時は何も変えない。
+  - 新しい版の gwt が書いた形や、読むこと自体の失敗には、戻す入り口を出さない。`works.json` は出来事の記録から作り直せるため、控えを取らない。
 
 ## 受け入れ基準
 
@@ -91,6 +95,7 @@ supersedes_issues:
 - **AC-006**: 異なる状態を保存した 2 プロジェクトを開いたまま gwt を終了し、再起動すると、各プロジェクトの状態が混在せずに復元される。復元ロード直後の Shell・Agent は `Exited` で、ロード自体はプロセスを起動しない。（検証方法：再起動前の保存内容と再起動後の各プロジェクトの状態を照合し、#1921 の再開判定とは分けて起動の有無を確認する）
 - **AC-007**: 2 つの project のうち 1 つの `workspace.json` が壊れていても、もう 1 つの project はウィンドウつきで復元され、壊れたファイルの中身は別名で残る（FR-009）。
 - **AC-008**: 保存ファイルを読むことに一時的に失敗しても、読み直しで元の状態が戻り、ファイルは移されない（FR-009）。
+- **AC-009**: 途中で切れた記録を、控えに戻せる。読めない記録の中身は別名でそのまま残る。控えが無い時、別の版の形の時は、記録を変えない。画面では、確かめる前に何も送られず、戻せなかった時は理由が出る。（検証方法：Rust の単体テスト、frontend unit）（FR-010）
 
 ## 非機能要件
 
@@ -134,3 +139,4 @@ PersistedWorkspaceState
 
 - v1（2026-12-04、#8148）：Issue #2020 から転記。本文版（project-scoped 分割後の現行形）を正とし、PoC 期の旧版仕様（2026-04-15 コメント、単一ファイル `PersistedAppState` 形式）は本文版に置き換え済みとして記録する。2026-05-10 の completion reconciliation で project-scoped path・missing-file default・schema 互換・legacy PoC migration split・上書き guard・legacy Memo drop・restore pause・process 自動起動境界が検証済み（persistence::tests 18/18、restored_process_window 2/2）。
 - v4 r1（2026-12-25）：意味変更。FR-009 に、読むことの一時的な失敗では保存ファイルを移さないことを足し、AC-008 を追加した。
+- v5 r1（2026-12-27、#7007）：意味変更。読めなくなった作業の記録を、人が押した時だけ控えに戻せるようにした（FR-010・AC-009）。
