@@ -508,7 +508,7 @@ function shrinkProblems(base, head) {
     }
   }
   for (let index = 0; index < errors.length; index += 1) {
-    errors[index] += " (an invariant shrink needs the spec approver's approval; no approval route exists yet, see #8568)";
+    errors[index] += " (an invariant shrink needs the spec approver's approval; no approval route exists yet, see #9518)";
   }
   return { errors, warnings };
 }

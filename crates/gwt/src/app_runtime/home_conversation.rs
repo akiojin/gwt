@@ -461,9 +461,12 @@ impl AppRuntime {
         let Some(session_id) = session_id else {
             return home_send_refusal(&client_id, request_id, NO_PM);
         };
-        if self
-            .live_pm_window_id(&session_id)
-            .is_some_and(|window| self.pm_waits_to_resume(&window))
+        // What waits already goes first, so that it all comes in its order.
+        if self.keeps_words_for(key.as_str())
+            || self.live_pm_window_id(&session_id).is_some_and(|window| {
+                self.window_status(&window) == Some(WindowProcessStatus::Starting)
+                    || self.pm_waits_to_resume(&window)
+            })
         {
             let root = self.tabs.iter().find_map(|tab| {
                 (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)

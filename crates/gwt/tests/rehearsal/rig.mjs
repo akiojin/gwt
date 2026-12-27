@@ -13,7 +13,7 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms));
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, projects = ["rehearsal"], config = "", updates = false } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", updates = false } = {}) {
   const at = name => join(home, name), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
@@ -52,12 +52,13 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   writeFileSync(at(".gitconfig"), `[user]\n  name = Rehearsal\n  email = rehearsal@example.invalid\n[init]\n  defaultBranch = ${base}\n`);
   // Another gwt of this machine may hold the usual port.
   if (!existsSync(at(".gwt/config.toml"))) writeFileSync(at(".gwt/config.toml"), `[board]\noauth_redirect_port = 0\n${config}`);
-  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace, projects }));
+  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace, boot, projects }));
   // Git keeps saying "github.com", and only what travels goes to the local copy.
   // A setting would also change the address gwt reads from the project.
   const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   writeFileSync(at("bin/git"), `#!/bin/sh\nfor word in "$@"; do case "$word" in fetch|push|pull|clone|ls-remote|update) exec '${real}' ${projects.map(name => `-c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}.git' -c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}'`).join(" ")} "$@";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  writeFileSync(at(".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
+  const signIn = () => writeFileSync(at(".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
+  signIn();
   writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" } }));
   for (const name of projects.filter(name => !existsSync(origin(name)))) {
     const from = `seed-${name}`;
@@ -90,6 +91,8 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     home, project, env, at, until, lines: name => lines(at(name)),
     github: (change, name = projects[0]) => fetch(`${github}/__state/${name}`, change ? { method: "POST", body: JSON.stringify(change) } : {}).then(r => r.json()),
     weather: now => writeFileSync(at("weather.json"), JSON.stringify(now)),
+    // As `/login` does: the maker takes it again, and the sign-in is written anew.
+    signIn: () => { rig.weather({}); signIn(); },
     messages: [], socket: null, gwt: null, pages: {},
     async operation(operation, params = {}, { cwd = project, raw = false } = {}) {
       const child = spawn(join(bin, "gwtd"), [], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
