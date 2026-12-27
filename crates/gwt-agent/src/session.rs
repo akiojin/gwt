@@ -915,6 +915,16 @@ impl Session {
             && self.last_exit_code == Some(0)
     }
 
+    /// Whether the end of the process left a turn unfinished: the last sign is
+    /// from inside a turn, and nobody closed the agent.
+    pub fn cut_off_at_work(&self) -> bool {
+        let in_turn = self.last_hook_event.as_deref().and_then(hook_event_status)
+            == Some(AgentStatus::Running);
+        self.restore_window_on_startup
+            && in_turn
+            && self.last_hook_event_at > self.last_completed_stop_at
+    }
+
     /// Apply hook status without reviving an explicitly stopped or closed Session.
     /// Explicit launch enables restore before the new child's hooks run.
     pub fn record_hook_status(&mut self, status: AgentStatus) {

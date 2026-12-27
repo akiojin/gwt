@@ -11,6 +11,9 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct WindowRegistry {
     persisted: PersistedWindowRegistry,
+    /// Sessions that worked when gwt ended, until their conversation is opened
+    /// again. The rows themselves say `Stopped` from the start on.
+    worked_at_end: std::collections::HashSet<String>,
 }
 
 impl WindowRegistry {
@@ -70,7 +73,23 @@ impl WindowRegistry {
     }
 
     pub fn from_persisted(persisted: PersistedWindowRegistry) -> Self {
-        Self { persisted }
+        Self {
+            persisted,
+            worked_at_end: Default::default(),
+        }
+    }
+
+    pub(crate) fn replace_rows(&mut self, persisted: PersistedWindowRegistry) {
+        self.persisted = persisted;
+    }
+
+    pub(crate) fn set_worked_at_end(&mut self, sessions: std::collections::HashSet<String>) {
+        self.worked_at_end = sessions;
+    }
+
+    /// True once for each Session that worked when gwt ended.
+    pub(crate) fn take_worked_at_end(&mut self, session_id: &str) -> bool {
+        self.worked_at_end.remove(session_id)
     }
 
     pub fn persisted(&self) -> &PersistedWindowRegistry {

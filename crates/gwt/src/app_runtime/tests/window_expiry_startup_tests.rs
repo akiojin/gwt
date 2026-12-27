@@ -2208,6 +2208,68 @@ fn landed_restore_refusal_spares_a_worktree_with_uncommitted_work() {
     assert_eq!(refusal(), None, "an edited file is uncommitted work");
 }
 
+// agent-interruption-lifecycle AC-070: an agent that has not changed anything
+// yet stands on the base too.
+#[test]
+fn landed_restore_refusal_spares_a_task_without_a_commit_yet() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let git = |args: &[&str]| run_git(&repo, args);
+    git(&["config", "user.name", "Codex"]);
+    git(&["config", "user.email", "codex@example.com"]);
+    git(&["checkout", "-q", "-b", "work/issue-7"]);
+    let owner = gwt::cli::execution_state::ExecutionOwnerKey {
+        kind: gwt::cli::execution_state::ExecutionOwnerKind::Issue,
+        number: 7,
+    };
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    seed_defunct_active_owner(
+        &sessions,
+        &repo,
+        &repo,
+        "work/issue-7",
+        owner,
+        "asks-first",
+        gwt_agent::AgentStatus::Stopped,
+    );
+    let session = gwt_agent::Session::load(&sessions.join("asks-first.toml")).unwrap();
+    let refusal = |session: &gwt_agent::Session| {
+        gwt::project_runtime::installation::landed_restore_refusal(session, &repo, false)
+    };
+    assert_eq!(refusal(&session), None, "nothing of it has landed");
+
+    // The base goes on while the agent waits.
+    let merge_into_base = |branch: &str| {
+        git(&["checkout", "-q", "-B", "base", "origin/develop"]);
+        git(&["merge", "-q", "--no-ff", "-m", "merge", branch]);
+        git(&["update-ref", "refs/remotes/origin/develop", "base"]);
+        git(&["checkout", "-q", "work/issue-7"]);
+    };
+    let commit = |file: &str| {
+        fs::write(repo.join(file), "new\n").unwrap();
+        git(&["add", file]);
+        git(&["commit", "-qm", file]);
+    };
+    git(&["checkout", "-q", "-b", "other"]);
+    commit("other.md");
+    merge_into_base("other");
+    assert_eq!(refusal(&session), None, "the work of others is not its own");
+
+    let mut another = session.clone();
+    another.execution_binding = None;
+    assert_eq!(
+        refusal(&another),
+        Some("landed_worktree"),
+        "without the open work of a task, the old rule holds"
+    );
+
+    commit("own.md");
+    merge_into_base("work/issue-7");
+    assert_eq!(refusal(&session), Some("landed_worktree"), "it has landed");
+}
+
 #[test]
 fn startup_restore_removes_empty_unlinked_landed_windows_but_keeps_diagnostics() {
     let temp = tempdir().expect("tempdir");
