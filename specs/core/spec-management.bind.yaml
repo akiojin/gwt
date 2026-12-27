@@ -236,3 +236,6 @@ criteria:
   AC-037:
     verify:
       - crates/gwt/src/cli/spec_code.rs
+  AC-038:
+    verify:
+      - crates/gwt-spec-links/tests/change_test.rs

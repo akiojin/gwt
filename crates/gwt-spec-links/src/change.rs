@@ -77,6 +77,9 @@ pub struct Report {
     pub unknown: Vec<String>,
     /// Nearest first.
     pub candidates: Vec<Candidate>,
+    /// Criteria that the pull request names in a sentence instead of in the
+    /// line of FR-044, of a specification that the changed code names too.
+    pub named: BTreeMap<String, BTreeSet<String>>,
     pub restated: Vec<Restated>,
     pub dangling: Vec<Dangling>,
     /// New specifications, with the similar ones they do not name.
@@ -89,6 +92,7 @@ impl Report {
     pub fn is_untied(&self) -> bool {
         !self.product.is_empty()
             && self.specs.is_empty()
+            && self.named.is_empty()
             && (self.statement.is_empty()
                 || (self.statement.unchanged.is_none()
                     && self.unknown.len() == self.statement.specs.len()))
@@ -102,10 +106,12 @@ impl Report {
     }
 }
 
-/// Judges a change. `links` and `corpus` are those of the changed state.
+/// Judges a change. `named` are the criteria its text names in sentences.
+/// `links` and `corpus` are those of the changed state.
 pub fn judge(
     files: &[ChangedFile],
     statement: Statement,
+    named: Vec<(String, String)>,
     specs: &Specs,
     links: &Links,
     corpus: &Corpus,
@@ -138,6 +144,14 @@ pub fn judge(
         if file.alters_product() {
             report.product.push(file.path.clone());
             find_candidates(file, specs, &mut candidates);
+        }
+    }
+    // A text may name a specification in passing. It answers only where the
+    // changed code is under that specification as well.
+    for (spec, criterion) in named {
+        let exists = |spec: &Spec| spec.current && spec.criteria.contains_key(&criterion);
+        if candidates.contains_key(&spec) && specs.by_id.get(&spec).is_some_and(exists) {
+            report.named.entry(spec).or_default().insert(criterion);
         }
     }
     report.candidates = candidates.into_values().collect();

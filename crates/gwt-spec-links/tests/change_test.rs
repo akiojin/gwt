@@ -2,7 +2,7 @@
 
 use gwt_spec_links::{
     change::{judge, ChangedFile, Report},
-    is_reason, parse, Corpus, Links, Specs, Statement,
+    is_reason, named_in_prose, parse, Corpus, Links, Specs, Statement,
 };
 
 const RESOLVER: &str = "---\nid: launch-resolver\ntitle: 起動解決\nversion: 1\nstatus: current\nissues: []\n---\n\n## 目的と対象範囲\n\n担当の起動で、実行環境とモデルを決める。割当の持ち主を1つにする。\n\n## 機能要件\n\n- **FR-001**: 実行環境の並びは使う人が決める。\n- **FR-002**: 並びの順に見て、始められる所で始める。\n";
@@ -49,7 +49,15 @@ fn told(files: &[ChangedFile], text: &str) -> Report {
         .and_then(|file| file.after.as_deref())
         .unwrap_or(LAUNCH);
     links.read_file(&specs, "src/launch.rs", launch);
-    judge(files, Statement::parse(text), &specs, &links, &corpus)
+    let named = named_in_prose(text, &specs.ids());
+    judge(
+        files,
+        Statement::parse(text),
+        named,
+        &specs,
+        &links,
+        &corpus,
+    )
 }
 
 /// AC-028: the product changes, and neither a specification nor a statement
@@ -77,6 +85,32 @@ fn a_product_change_has_to_say_what_it_means_for_the_specifications() {
         changed_spec("launch-resolver", Some(RESOLVER), &restated),
     ];
     assert!(!told(&both, "").is_untied());
+}
+
+/// AC-038: a sentence answers when it names a criterion there is, of a
+/// specification the changed code is under. Anything less does not.
+#[test]
+fn a_sentence_that_names_the_criterion_answers_too() {
+    let after = LAUNCH.replace("first", "second");
+    let change = [product(LAUNCH, &after, &[3])];
+    let said = "仕様（launch-resolver FR-001・FR-002）は元からこの動きを求めていて、変えていない。";
+    let report = told(&change, said);
+    assert!(!report.is_untied());
+    assert_eq!(report.named["launch-resolver"].len(), 2);
+
+    for open in [
+        "launch-resolver の仕様は変えていない",
+        "仕様（launch-resolver FR-009）に合わせる",
+        "仕様（FR-001）に合わせる",
+        "launch-resolver の話。\nFR-001 に合わせる",
+        "```\nlaunch-resolver FR-001\n```",
+    ] {
+        assert!(told(&change, open).is_untied(), "{open}");
+    }
+    // The code that changes is under no specification the text names.
+    let bare = "fn order() {\n    first();\n}\n";
+    let elsewhere = [product(bare, &bare.replace("first", "second"), &[2])];
+    assert!(told(&elsewhere, said).is_untied());
 }
 
 /// AC-028: a blank that was filled in is no reason, and neither is a

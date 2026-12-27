@@ -116,6 +116,25 @@ pub fn references(path: &str, text: &str, known: &BTreeSet<&str>) -> Vec<Referen
     found
 }
 
+/// The criteria of `known` specifications that the sentences of a text name,
+/// each with its specification right before it on the same line:
+/// `logs-window FR-015・AC-011`.
+pub fn named_in_prose(text: &str, known: &BTreeSet<&str>) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for line in crate::spec::prose(text) {
+        read_comment(line, 0, known, &mut None, &mut found);
+    }
+    found
+        .into_iter()
+        .filter_map(
+            |reference: Reference| match (reference.subject, reference.criterion) {
+                (Subject::Spec(spec), Some(criterion)) => Some((spec, criterion)),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '#')
 }

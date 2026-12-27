@@ -13,7 +13,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use gwt_spec_links::{
     change::{judge, Report},
-    id_of_path, Role, Statement,
+    id_of_path, named_in_prose, Role, Statement,
 };
 
 mod repository;
@@ -57,6 +57,7 @@ fn run(arguments: &[String]) -> Result<String, String> {
             let report = judge(
                 &files,
                 statement,
+                named_in_prose(&text, &snapshot.specs.ids()),
                 &snapshot.specs,
                 &snapshot.links,
                 &snapshot.corpus,
@@ -191,6 +192,18 @@ fn tell(report: &Report, snapshot: &Snapshot, annotate: bool) -> String {
         warnings.push(lines);
     }
     let mut notes = Vec::new();
+    if report.specs.is_empty() && report.statement.is_empty() {
+        for (id, criteria) in &report.named {
+            let criteria: Vec<&str> = criteria.iter().map(String::as_str).collect();
+            notes.push(format!(
+                "The pull request names {} {} in a sentence, and the changed code is under it. Taken as the answer. The line is `Spec: {} {}`.",
+                path(id),
+                criteria.join(", "),
+                path(id),
+                criteria.join(", ")
+            ));
+        }
+    }
     for restated in &report.restated {
         let places: Vec<String> = restated
             .places
