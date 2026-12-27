@@ -286,6 +286,17 @@ pub fn revoke_saved_observation(
     }
 }
 
+/// When the Project was last opened, whichever gwt it was that showed it. It
+/// says what a person did, and never lets anything start by itself.
+pub fn last_open_receipt(repo: &Path) -> Option<ActualViewReceipt> {
+    let _lock = lock_observation(repo).ok()?;
+    let bytes = std::fs::read(observation_path(repo)).ok()?;
+    let saved: RuntimeObservation = serde_json::from_slice(&bytes).ok()?;
+    (saved.schema_version == 1 && saved.project_key == store::project_key(repo))
+        .then_some(saved.last_open_receipt)
+        .flatten()
+}
+
 pub fn actual_open(repo: &Path) -> Result<bool, String> {
     let policy = store::load(repo).map_err(|error| error.to_string())?;
     let Some(observed) = observation(repo)? else {

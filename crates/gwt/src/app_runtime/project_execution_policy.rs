@@ -12,7 +12,10 @@ pub(crate) struct ProjectViewState {
     observation_unavailable: bool,
     pending_invalidation: Option<ObservationInvalidation>,
     invalidation_inflight: bool,
-    views: HashMap<String, (String, ActualViewReceipt)>,
+    pub(super) views: HashMap<String, (String, ActualViewReceipt)>,
+    /// The project goes on from Home, with no page of its own open. It counts
+    /// as open, but is no page that a person could close.
+    pub(super) home: Option<ActualViewReceipt>,
     pub(super) revision: u64,
     last_open_receipt: Option<ActualViewReceipt>,
     close_intents: BTreeMap<String, AcceptedCloseIntent>,
@@ -51,6 +54,10 @@ pub(crate) struct ProjectObservationInvalidationCompleted {
 impl ProjectViewState {
     pub(super) fn view_count(&self) -> usize {
         self.views.len()
+    }
+    /// Whether work may start: a page of the project is open, or Home goes on.
+    pub(super) fn is_open(&self) -> bool {
+        !self.views.is_empty() || self.home.is_some()
     }
     pub(super) fn revision(&self) -> u64 {
         self.revision
@@ -178,6 +185,11 @@ impl AppRuntime {
             .expect("current project")
             .project_views
             .observation_unavailable = false;
+        self.project_opened_events(context)
+    }
+
+    /// The project may start its work from now on.
+    pub(super) fn project_opened_events(&mut self, context: &ProjectContext) -> Vec<OutboundEvent> {
         if self.waits_for_running_seats(context) {
             // An owner may only start now that the project has a view.
             self.ask_for_running_seats(context);
@@ -269,6 +281,16 @@ impl AppRuntime {
             }
             return Err("Host process birth is unavailable".into());
         };
+        let home = state.project_views.home.as_ref();
+        let mut views = state
+            .project_views
+            .views
+            .iter()
+            .map(|(client, (_, receipt))| (client.clone(), receipt.clone()))
+            .collect::<BTreeMap<_, _>>();
+        if views.is_empty() {
+            views.extend(home.map(|receipt| ("home".to_string(), receipt.clone())));
+        }
         let observation = RuntimeObservation {
             schema_version: 1,
             project_key: context.project_key.to_string(),
@@ -277,13 +299,15 @@ impl AppRuntime {
             host_pid,
             host_started_at,
             view_set_revision: state.project_views.revision,
-            views: state
+            views,
+            last_open_receipt: state
                 .project_views
-                .views
-                .iter()
-                .map(|(client, (_, receipt))| (client.clone(), receipt.clone()))
-                .collect::<BTreeMap<_, _>>(),
-            last_open_receipt: state.project_views.last_open_receipt.clone(),
+                .last_open_receipt
+                .clone()
+                .or_else(|| home.cloned())
+                .or_else(|| {
+                    gwt::project_execution_policy::last_open_receipt(&context.project_root)
+                }),
             close_intents: state.project_views.close_intents.clone(),
             observed_at: gwt_core::timestamp::UtcTimestamp::now(),
         };
@@ -376,7 +400,7 @@ impl AppRuntime {
         &mut self,
         clients: &gwt::project_transport::ClientHub,
     ) -> Vec<OutboundEvent> {
-        let mut events = Vec::new();
+        let mut events = self.follow_home(clients.has_browser_clients(), Instant::now());
         for context in self.project_contexts() {
             let active = clients.project_browser_client_ids(&context.project_key);
             let Some(state) = self.project_state_mut(&context) else {
@@ -414,7 +438,7 @@ impl AppRuntime {
         lineage: &[String],
     ) -> Result<(), String> {
         let unavailable = self.project_state(context).is_none_or(|state| {
-            state.project_views.observation_unavailable || state.project_views.views.is_empty()
+            state.project_views.observation_unavailable || !state.project_views.is_open()
         });
         if unavailable {
             gwt::project_execution_policy::admission_without_actual_view(
@@ -592,9 +616,12 @@ impl AppRuntime {
                 state.close_project_nonces.remove(client),
             )
         });
+        // The person chose what happens to the project, so Home starts nothing.
+        let home = completed_operation.and_then(|_| state.project_views.home.take());
         state.project_views.revision += 1;
         if let Err(error) = self.persist_actual_project_views(context) {
             let state = self.project_state_mut(context).expect("current project");
+            state.project_views.home = state.project_views.home.take().or(home);
             state.project_views.views.extend(removed_views);
             if let Some((operation, intent, preview, nonce)) = completed {
                 if let Some(intent) = intent {
@@ -613,6 +640,9 @@ impl AppRuntime {
                 "ObservationSaveFailed",
                 &error,
             );
+        }
+        if completed_operation.is_some() {
+            self.forget_restored_project(&context.tab_id);
         }
         let mut events = vec![self.hub_state_broadcast()];
         for client in closing {

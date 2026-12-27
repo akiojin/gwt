@@ -1276,6 +1276,7 @@ mod team;
 use first_run_setup::{PutUnderGit, SetupSave};
 mod gui_slice;
 mod home_conversation;
+mod home_start;
 mod launch_errors;
 mod loaders;
 mod merged_checks;
@@ -2644,6 +2645,7 @@ pub struct AppRuntime {
     /// it evaluates their Project admission off the GUI thread.
     pub(crate) startup_admission_session_ids: HashSet<String>,
     pub(crate) startup_auto_resume_ready_pending: bool,
+    pub(crate) home_start: home_start::HomeStart,
     /// The startup restore drain phase, closed by the drain's tail.
     pub(crate) startup_restore_drain_phase: Option<gwt::perf::startup::PhaseTimer>,
     pub(crate) active_agent_sessions: HashMap<String, ActiveAgentSession>,
@@ -5816,6 +5818,7 @@ impl AppRuntime {
             pending_startup_auto_resume_sessions: Vec::new(),
             startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
+            home_start: Default::default(),
             startup_restore_drain_phase: None,
             active_agent_sessions: HashMap::new(),
             pool_account_logins: HashMap::new(),
@@ -13119,6 +13122,7 @@ impl AppRuntime {
                     return Vec::new();
                 }
             }
+            self.look_again_at_restored_project(&context.tab_id);
             if !matches!(event, FrontendEvent::GetSchedulerProfiles) {
                 self.invalidate_scheduler_list(&context.project_root);
             }

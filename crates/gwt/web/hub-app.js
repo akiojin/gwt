@@ -1,7 +1,7 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
 import { createChatNotices, noticeMark } from "./chat-notices.js";
 import { projectAutonomyOperation } from "./project-autonomy.js";
-import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
+import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, projectAutonomyState, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
@@ -192,6 +192,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onOpenTasks: () => showView("tasks"),
     onNoticeAction: id => {
       if (id === "pm-accounts") openSettings();
+      else if (id === "open-projects") showView("projects");
       else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
     },
   });
@@ -515,6 +516,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (catalog.projects.some(project => project?.project_key)) said.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
     allNotices.refresh();
+    notices.setAutomaticOff(catalog.projects.filter(project => !["running", "unknown"].includes(projectAutonomyState(project.autonomy).state)).map(projectDisplayName), catalog.projects.length);
     home.receiveCatalog({ open: catalog.projects.length, recent: catalog.recent_projects.length });
   }
 

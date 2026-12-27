@@ -2173,6 +2173,7 @@ fn sample_runtime_with_events(
         pending_startup_auto_resume_sessions: Vec::new(),
         startup_admission_session_ids: Default::default(),
         startup_auto_resume_ready_pending: false,
+        home_start: Default::default(),
         startup_restore_drain_phase: None,
         update_resume_tab_ids: HashSet::new(),
         update_drain_released_projects: Vec::new(),
@@ -13199,6 +13200,8 @@ mod frontend_launch_tests;
 mod gui_slice_tests;
 #[cfg(test)]
 mod home_conversation_tests;
+#[cfg(test)]
+mod home_start_tests;
 #[cfg(test)]
 mod hydration_lock_tests;
 #[cfg(test)]
