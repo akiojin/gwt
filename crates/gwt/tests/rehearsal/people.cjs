@@ -165,6 +165,11 @@ async function agent(api, text) {
   await api.gwtd("execution.status");
   await api.gwtd("issue.view", { number });
   if (!at.asked) {
+    // Stopped right after it asked, by a limit for example, it does not ask twice.
+    at.asked = (await decisions(api, number))[0]?.id;
+    if (at.asked) keep(api, { asked: at.asked });
+  }
+  if (!at.asked) {
     const asked = await api.gwtd("decision.register", {
       issue: number, kind: "product", target: "goodbye wording", question: "Which word should it say goodbye with?", materials: "The task says goodbye; the greeting is the informal hello.",
       options: ["goodbye", "bye"], option_effects: ["It prints goodbye, as the task says", "It prints the shorter bye"], recommendation: "goodbye", reason: "The task uses that word", against: "bye is closer to hello", unknowns: "Looked and found nothing.",
@@ -174,8 +179,7 @@ async function agent(api, text) {
     return;
   }
   if (!at.answer) {
-    const listed = await api.gwtd("decision.list", { issue: number });
-    const mine = [...listed.decisions, ...(listed.not_recorded ?? [])].find(row => row.id === at.asked);
+    const mine = (await decisions(api, number)).find(row => row.id === at.asked);
     if (!mine?.answer) { api.say("Still waiting for the answer."); return; }
     keep(api, { answer: mine.answer.text });
     await api.gwtd("decision.record", { id: mine.id, unneeded: "The task already names the word." });
@@ -216,6 +220,10 @@ async function agent(api, text) {
     keep(api, { done: true });
   }
   api.say("The change is merged, and my part is done.");
+}
+async function decisions(api, number) {
+  const listed = await api.gwtd("decision.list", { issue: number });
+  return [...listed.decisions, ...(listed.not_recorded ?? [])];
 }
 async function version(api, number) {
   const seen = await api.gwtd("issue.view", { number });
