@@ -3930,3 +3930,42 @@ fn app_runtime_scheduled_monitor_waits_for_canvas() {
         "canvas readiness must resume the normal scheduled worker"
     );
 }
+
+/// The Project Manager's own notice says that it starts a new conversation and
+/// why. The same refusal is not told a second time as a failed restore.
+#[test]
+fn a_refused_conversation_of_the_project_manager_is_told_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let refused = "Cannot resume Claude Code without the original conversation account.";
+    let told = |worktree: &Path, error: &str| {
+        let session = gwt_agent::Session::new(worktree, "", gwt_agent::AgentId::ClaudeCode);
+        runtime
+            .restore_launch_failure_notification_events(
+                "tab-1",
+                &session,
+                super::super::startup::RestoreOrigin::Automatic,
+                true,
+                error.into(),
+            )
+            .len()
+    };
+    let pm = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(&pm).unwrap();
+    assert_eq!(told(&pm, refused), 0);
+    assert_eq!(told(&pm, "The runner is not installed."), 1);
+    assert_eq!(told(&repo, refused), 1, "nobody else tells it for a task");
+}

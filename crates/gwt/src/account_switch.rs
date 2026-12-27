@@ -15,18 +15,30 @@ use crate::{
 };
 
 const CLAUDE_RESUME_OWNER_UNCONFIRMED: &str = "Cannot resume this Claude Code conversation because the signed-in account could not be confirmed as its owner.";
+const CLAUDE_RESUME_OWNER_UNRECORDED: &str = "Cannot resume this Claude Code conversation because gwt has no record of the account that started it, as with one from an earlier version of gwt.";
 const CLAUDE_RESUME_ACCOUNT_MISSING: &str =
     "Cannot resume Claude Code without the original conversation account.";
 
 /// Whether `detail` refuses a conversation for its account. Asking again for
 /// the same conversation gets the same answer; only a new one can start.
-pub(crate) fn refuses_conversation_account(detail: &str) -> bool {
+pub fn refuses_conversation_account(detail: &str) -> bool {
     [
         CLAUDE_RESUME_OWNER_UNCONFIRMED,
+        CLAUDE_RESUME_OWNER_UNRECORDED,
         CLAUDE_RESUME_ACCOUNT_MISSING,
     ]
     .iter()
     .any(|refusal| detail.contains(refusal))
+}
+
+/// Why a conversation whose owner is not confirmed cannot resume. Nobody signed
+/// in to another account when the owner was never recorded.
+fn owner_refusal(account: &ExecutionAccount) -> &'static str {
+    if account.owner_identity.is_some() {
+        CLAUDE_RESUME_OWNER_UNCONFIRMED
+    } else {
+        CLAUDE_RESUME_OWNER_UNRECORDED
+    }
 }
 
 /// The account a saved Claude Code conversation was started with. A Claude
@@ -53,7 +65,7 @@ pub(crate) fn claude_conversation_resumable(session: &Session) -> Result<(), &'s
         .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)?;
     let account = claude_conversation_account(session, env_key)?;
     if !account_homes::claude_conversation_owner_confirmed(account) {
-        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED);
+        return Err(owner_refusal(account));
     }
     Ok(())
 }
@@ -195,7 +207,7 @@ fn account_for_launch(
             return Err("Cannot resume a Claude Code conversation under another account.".into());
         }
         if !account_homes::claude_conversation_owner_confirmed(account) {
-            return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
+            return Err(owner_refusal(account).into());
         }
         Some(account)
     } else {
@@ -418,10 +430,10 @@ fn execution_account_for_launch(
     owner_identity: Option<String>,
     resume_account: Option<&ExecutionAccount>,
 ) -> Result<ExecutionAccount, String> {
-    if resume_account.is_some_and(|saved| {
+    if let Some(saved) = resume_account.filter(|saved| {
         !account_homes::claude_conversation_owner_matches(saved, owner_identity.as_deref())
     }) {
-        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
+        return Err(owner_refusal(saved).into());
     }
     Ok(ExecutionAccount {
         account_id: account.id.clone(),
@@ -1051,6 +1063,7 @@ mod tests {
         // AC-1: account B signing in to the same home must not resume A's work.
         sign_in("fixture-account-b", "fixture-token-b1");
         let error = resume(&previous).unwrap_err();
+        assert_eq!(error, CLAUDE_RESUME_OWNER_UNCONFIRMED);
         for secret in ["fixture-account", "fixture-token", owner.as_str()] {
             assert!(!error.contains(secret), "{secret} must not be shown");
         }
@@ -1061,8 +1074,13 @@ mod tests {
 
         // AC-3: a conversation without a confirmed owner is never resumed.
         sign_in("fixture-account-a", "fixture-token-a3");
+        // One from before owners were recorded says so, and blames no sign-in.
         previous.execution_account.as_mut().unwrap().owner_identity = None;
-        assert!(resume(&previous).is_err());
+        assert_eq!(
+            resume(&previous).unwrap_err(),
+            CLAUDE_RESUME_OWNER_UNRECORDED
+        );
+        assert!(refuses_conversation_account(CLAUDE_RESUME_OWNER_UNRECORDED));
         assert_eq!(
             provider_conversation_availability(&previous),
             ProviderConversationAvailability::Foreign
