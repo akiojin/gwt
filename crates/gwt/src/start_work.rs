@@ -298,14 +298,28 @@ pub fn reserve_start_work_branch_name_for_project(
 ) -> Result<String, StartWorkError> {
     let git_root = gwt_git::worktree::main_worktree_root(repo_path)
         .unwrap_or_else(|_| repo_path.to_path_buf());
-    let reservations_dir = gwt_core::paths::gwt_project_dir_for_repo_path(repo_path)
-        .join("workspace")
-        .join("start-work-reservations");
+    let reservations_dir = start_work_reservations_dir(repo_path);
     reserve_start_work_branch_name_with_reservations(
         now,
         |candidate| local_or_remote_branch_exists(&git_root, candidate),
         &reservations_dir,
     )
+}
+
+fn start_work_reservations_dir(repo_path: &Path) -> PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path)
+        .join("workspace")
+        .join("start-work-reservations")
+}
+
+/// Whether gwt itself made up this branch name for a start by hand. The record
+/// is written before the branch and stays.
+pub fn is_start_work_branch_of_gwt(repo_path: &Path, branch_name: &str) -> bool {
+    fs::read_to_string(reservation_path(
+        &start_work_reservations_dir(repo_path),
+        branch_name,
+    ))
+    .is_ok_and(|recorded| recorded == branch_name)
 }
 
 pub fn reserve_start_work_branch_name_with_reservations(
@@ -405,6 +419,21 @@ mod tests {
         fs::write(repo.join("README.md"), "fixture\n").expect("write fixture");
         run_git(repo, &["add", "README.md"]);
         run_git(repo, &["commit", "-qm", "fixture"]);
+    }
+
+    #[test]
+    fn only_a_name_that_gwt_reserved_is_one_of_gwt() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let branch = "work/20261227-1127";
+        assert!(!super::is_start_work_branch_of_gwt(&project, branch));
+        super::create_reservation(&super::start_work_reservations_dir(&project), branch).unwrap();
+        assert!(super::is_start_work_branch_of_gwt(&project, branch));
+        for other in ["work/20261227-1128", "work/issue-42", "main"] {
+            assert!(!super::is_start_work_branch_of_gwt(&project, other));
+        }
     }
 
     #[test]

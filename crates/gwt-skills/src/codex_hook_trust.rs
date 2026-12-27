@@ -782,6 +782,22 @@ pub fn register_codex_managed_project_trust(
     register_codex_managed_project_trust_with_writer(worktree, config_path, write_text_atomically)
 }
 
+/// [`register_codex_managed_project_trust`], unless a person marked one of
+/// `made_from`, or a folder above one, as `untrusted`: what gwt made from it is
+/// then theirs to judge as well.
+pub fn register_codex_project_trust_made_from(
+    worktree: &Path,
+    made_from: &[PathBuf],
+    config_path: &Path,
+) -> io::Result<CodexProjectTrustReport> {
+    register_codex_project_trust_with_writer(
+        worktree,
+        made_from,
+        config_path,
+        write_text_atomically,
+    )
+}
+
 /// Remove only the `trusted` value gwt owns for one managed worktree.
 ///
 /// This is deliberately narrower than registration: explicit `untrusted` and
@@ -993,9 +1009,54 @@ fn register_codex_managed_project_trust_with_writer(
     config_path: &Path,
     write_config: impl FnOnce(&Path, &str) -> io::Result<()>,
 ) -> io::Result<CodexProjectTrustReport> {
+    register_codex_project_trust_with_writer(worktree, &[], config_path, write_config)
+}
+
+/// Refuse when a person marked one of `folders`, or a folder above one, as
+/// `untrusted`, whatever name they gave the path.
+fn refuse_untrusted_origin(root_table: &toml::Table, folders: &[PathBuf]) -> io::Result<()> {
+    let Some(projects) = root_table.get("projects").and_then(toml::Value::as_table) else {
+        return Ok(());
+    };
+    let mut judged = folders.to_vec();
+    judged.extend(
+        folders
+            .iter()
+            .filter_map(|path| fs::canonicalize(path).ok()),
+    );
+    for (key, project) in projects {
+        if project.get("trust_level").and_then(toml::Value::as_str) != Some("untrusted") {
+            continue;
+        }
+        let real = fs::canonicalize(key).ok();
+        let covers = |folder: &Path| {
+            let folder = gwt_core::paths::normalize_windows_child_process_path(folder);
+            real.as_deref().is_some_and(|real| {
+                gwt_core::paths::normalize_windows_child_process_path(real) == folder
+            }) || folder
+                .to_str()
+                .is_some_and(|folder| codex_project_keys_equivalent(key, folder))
+        };
+        if judged.iter().any(|folder| folder.ancestors().any(covers)) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("the folder this worktree was made from is explicitly untrusted: `{key}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn register_codex_project_trust_with_writer(
+    worktree: &Path,
+    made_from: &[PathBuf],
+    config_path: &Path,
+    write_config: impl FnOnce(&Path, &str) -> io::Result<()>,
+) -> io::Result<CodexProjectTrustReport> {
     let project_path = update_codex_config_with_writer(
         config_path,
         |root_table| {
+            refuse_untrusted_origin(root_table, made_from)?;
             let canonical_worktree = fs::canonicalize(worktree)?;
             let project_path =
                 gwt_core::paths::normalize_windows_child_process_path(&canonical_worktree);
