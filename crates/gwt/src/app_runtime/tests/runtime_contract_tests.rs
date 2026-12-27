@@ -1700,7 +1700,7 @@ fn app_runtime_work_singleton_reuses_create_before_hydration() {
 
 /// Run the queued decision-queue workers and feed their completions through
 /// the production handlers, the way the event loop does.
-fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
+pub(super) fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
     let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
         panic!("queued decision fixture workers");
     };

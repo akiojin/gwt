@@ -230,6 +230,29 @@ fn issue6842_persisted_pane_without_runtime_does_not_swallow_launch() {
     );
     assert!(launched.pty.try_wait().unwrap().is_none());
     pane_control_tests::control_close(&owner, &launched);
+
+    // A repeated request that waited behind this launch comes up once the
+    // person stopped the pane. It is over, so it tells of no failure.
+    let pane = fixture.runtime.runtimes.get_mut(&window_id).unwrap();
+    pane.status = WindowProcessStatus::Stopped;
+    pane.exit_confirmed = true;
+    assert!(!fixture.runtime.window_is_live(&window_id));
+    let mut events = fixture
+        .runtime
+        .auto_launch_scheduler_delivery_events_for_project(
+            &fixture.project_root,
+            3165,
+            LinkedIssueKind::Spec,
+            fixture.delivery_id.clone(),
+            gwt::SchedulerLaunchSessionStrategy::FreshRequired,
+        );
+    events.extend(fixture.runtime.finish_queued_delivery_acks(&queued));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.event, BackendEvent::SchedulerToast { .. })),
+        "a finished launch must not be reported as failed: {events:?}"
+    );
 }
 
 #[test]

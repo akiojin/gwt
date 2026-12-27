@@ -9987,14 +9987,13 @@ function logTimeLabel(value, now = /* @__PURE__ */ new Date()) {
 }
 const severityLabel = (entry) => String(entry.severity || "info").toUpperCase();
 const isMessage = (entry) => entry.fields?.kind === "messages";
-const hasFields = (entry) => !isMessage(entry) && !entry.command && Object.keys(entry.fields || {}).length > 0;
+const hasFields = (entry) => !isMessage(entry) && Object.keys(entry.fields || {}).length > 0;
 const exitCode = (entry) => Number(entry.fields?.exit_code) || null;
-const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker.";
+const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker, and only the newest 1 MB of them reaches this list.";
 function logRecordText(entry) {
   return [
     `${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(),
     entry.message,
-    entry.command && exitCode(entry) !== null && `Exit code ${exitCode(entry)}`,
     entry.partial && PARTIAL,
     entry.detail,
     hasFields(entry) && JSON.stringify(entry.fields, null, 2)
@@ -10015,7 +10014,7 @@ function LogDetail({ entry }) {
     entry.partial && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "logs-partial", children: PARTIAL }),
     entry.command && !entry.note && !entry.partial && !entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "logs-partial", children: entry.running ? "It has printed nothing yet." : "It printed nothing." }),
     entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: `logs-detail-block${entry.command ? " logs-output" : ""}`, tabIndex: entry.command ? 0 : void 0, children: entry.detail }),
-    hasFields(entry) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: JSON.stringify(entry.fields, null, 2) })
+    hasFields(entry) && !entry.command && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: JSON.stringify(entry.fields, null, 2) })
   ] });
 }
 const LogRow = (0, import_react.memo)(function LogRow2({ entry, open, severity, copied, onSelect, onCopy, onOpenIssue }) {
@@ -17668,7 +17667,7 @@ function Form({ view, actions }) {
       choices.local.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("optgroup", { label: "On this computer", children: choices.local.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: name }, name)) }) : null,
       choices.remote.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("optgroup", { label: "On GitHub", children: choices.remote.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: name }, name)) }) : null
     ] }) }),
-    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Where it runs", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "place", "aria-label": "Where it runs", value: form.docker ? "docker" : "host", onChange: (event) => actions.setDocker(event.target.value === "docker"), children: [
+    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Where it runs", note: view.placeNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "place", "aria-label": "Where it runs", value: form.docker ? "docker" : "host", onChange: (event) => actions.setDocker(event.target.value === "docker"), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "host", children: "This computer" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "docker", disabled: !choices.docker, children: choices.docker || choices.loading ? "Docker" : "Docker (not set up in this project)" })
     ] }) }) : null,

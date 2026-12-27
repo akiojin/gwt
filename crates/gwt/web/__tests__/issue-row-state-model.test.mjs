@@ -864,7 +864,7 @@ test("a task's own page dispatches every operation on it", async (t) => {
   const press = (number, action) => openTask(fixture, number).querySelector(`[data-action="${action}"]`).click();
   const messages = kind => fixture.sent.filter(message => message.kind === kind);
   press(42, "launch-now");
-  assert.deepEqual(messages("issue_monitor_launch_now"), [{ kind: "issue_monitor_launch_now", issue_number: 42, linked_issue_kind: "spec" }]);
+  assert.deepEqual(fixture.calls.launchWizard.splice(0), [{ issue: 42, fromQueue: true }], "the one sheet of every start by hand");
   const remove = openTask(fixture, 42).querySelector('[data-action="queue-remove"]');
   assert.equal(remove.textContent, "Remove from queue");
   assert.equal(remove.getAttribute("aria-label"), "Remove from queue task #42");

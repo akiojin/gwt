@@ -218,6 +218,63 @@ test("AC-022: All sends to the overall PM and answers any project's decision in 
   assert.equal(home.messages().filter(node => /Stop releases/.test(node.textContent)).length, 1);
 });
 
+// decision-queue FR-026 (AC-016): the overall PM's own question.
+test("the overall PM's own question is answered in the chat, and no project is made of it", async () => {
+  const OWN = "00000000000000aa", projects = [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")];
+  const asked = decision("d-7", "Which project first?", { options: ["Alpha", "Beta"] });
+  const queue = (decisions = [], extra = {}) => ({ project_key: OWN, title: "Overall PM", pm_available: false, waiting_count: decisions.length, decisions, ...extra });
+  const chat = (question, own) => overall([fromPm("1", 10, "", { decision: { project_key: OWN, name: "Overall PM", decision: question } })], { own });
+  const home = fixture();
+  await home.load(projects, chat(asked, queue([asked])));
+  const card = () => home.messages()[0];
+  assert.match(card().textContent, /Overall PM.*Which project first\?/s);
+  assert.equal(card().querySelectorAll("[data-home-option]").length, 2);
+  assert.match(home.$(".gwt-home__sub").textContent, /1 decision waiting/);
+  assert.deepEqual([...home.document.querySelectorAll("[data-home-needs-project], [data-home-needs-item]")].map(node => node.getAttribute("href")),
+    ["/?view=decisions", "/?view=decisions"], "it has no project page");
+
+  await click(card().querySelector('[data-home-option="0"]'));
+  const [answer] = home.sent("home_answer_decision");
+  assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [OWN, "d-7", "1. Alpha"]);
+  home.socket.deliver({ kind: "decision_result", request_id: answer.request_id, decision_id: "d-7", ok: true, decisions: { waiting_count: 0, items: [] } });
+  await settle();
+  assert.match(card().textContent, /Answered: Alpha/);
+  assert.match(home.$(".gwt-home__sub").textContent, /No decisions waiting/);
+  assert.equal(home.$("[data-home-needs]"), null);
+
+  home.tick();
+  // One that ended elsewhere has no buttons, and says so.
+  home.read({ projects, all: chat({ ...asked, id: "d-8" }, queue()) });
+  await settle();
+  const ended = home.messages().find(node => /no longer open/.test(node.textContent));
+  assert.equal(ended.querySelectorAll("[data-home-option], [data-home-own]").length, 0);
+
+  // Taken back, it can be decided after all.
+  const gone = { ...asked, status: "withdrawn", withdrawal: { gone: "expired", subject: "Dec 24", reason: "Too late.", withdrawn_at: at(0) } };
+  home.tick();
+  home.read({ projects, all: chat({ ...gone, id: "d-9" }, queue([], { withdrawn: [{ ...gone, id: "d-9" }] })) });
+  await settle();
+  await click(home.$("[data-home-decide]"));
+  assert.deepEqual([home.sent("home_reopen_decision")[0].project_key, home.sent("home_reopen_decision")[0].decision_id], [OWN, "d-9"]);
+
+  // It is not a project to write to or to pass a message to.
+  assert.equal(home.document.querySelectorAll(".gwt-home__composer select option").length, 0);
+  assert.doesNotMatch(home.$(".gwt-home__greeting, [data-home-greeting]").textContent, /Overall PM\b/);
+
+  // The page of all decisions has it beside those of the projects.
+  const list = fixture("?view=decisions");
+  await list.load([projectView(ALPHA, "Alpha", [decision("d-1", "Ship it?")])], chat(asked, queue([asked])));
+  const cards = [...list.document.querySelectorAll("[data-need-card], .need-card")].map(node => node.textContent);
+  assert.equal(cards.filter(text => /Which project first\?/.test(text)).length, 1);
+  assert.equal(cards.length, 2);
+
+  // An unreadable queue is said, never counted as none.
+  const lost = fixture();
+  await lost.load(projects, overall([], { own: queue([], { error: "busy" }), unreadable: [{ project_key: OWN, name: "Overall PM", reason: "busy" }] }));
+  assert.match(lost.document.body.textContent, /Decisions for Overall PM could not be read/);
+  assert.match(lost.$(".gwt-home__sub").textContent, /unavailable/);
+});
+
 test("a waiting decision is in All even when no loaded message carries it", async () => {
   const home = fixture();
   await home.load([projectView(ALPHA, "Alpha", [decision("d-2", "Keep the old address?")])], overall([]));

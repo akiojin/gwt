@@ -210,6 +210,93 @@ fn an_issue_launch_offers_the_tools_and_takes_a_free_place() {
     assert_eq!(taken(&runtime), Some(place.clone()));
 }
 
+/// launch-wizard FR-193, AC-128: "Launch now" does not wait here for a free
+/// place, and leaves which one to gwt. Every other start by hand says why not.
+#[test]
+fn launch_now_starts_while_every_place_is_taken() {
+    let temp = tempfile::tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let mut runtime = sample_runtime(
+        temp.path(),
+        vec![sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo.clone(),
+            ProjectKind::Git,
+            &[],
+        )],
+        Some("tab-1"),
+    );
+    gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir.clone()).unwrap();
+    configure_owner_fixture_tools(&repo, &["codex"]);
+    gwt::try_mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), |prefs| {
+        prefs.execution_environments = vec![gwt::ProjectExecutionEnvironment {
+            environment_id: "codex".into(),
+            tool: "codex".into(),
+            ..Default::default()
+        }];
+        let project_key = prefs.agent_registry_project_key.clone();
+        for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+            member.assignment = Some(gwt::agent_names::AgentMemberAssignment {
+                role: Default::default(),
+                pm_profile_revision: None,
+                project_key: project_key.clone(),
+                reservation_id: "taken".into(),
+                session_id: None,
+                issue_number: Some(7),
+                spec_number: None,
+                delivery_id: None,
+                host_id: gwt::process::current_hostname(),
+                host_pid: std::process::id(),
+                host_started_at: None,
+                scope: None,
+                restore: None,
+                succeeded_sessions: Vec::new(),
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    for from_queue in [false, true] {
+        for tool in [None, Some("codex".to_string())] {
+            let events = runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::StartByHand {
+                    ask: gwt::start_by_hand::StartByHandAsk {
+                        target: gwt::start_by_hand::StartByHandTarget::Task,
+                        issue_number: Some(42),
+                        request: String::new(),
+                        tool,
+                        branch: None,
+                        docker: false,
+                        from_queue,
+                    },
+                },
+            );
+            if !from_queue {
+                assert!(
+                    matches!(&events[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { message, .. }, .. }]
+                        if message == gwt::agent_names::NO_FREE_PLACE),
+                    "{events:?}"
+                );
+                assert!(runtime.launch_wizard_for(&context).is_none());
+                continue;
+            }
+            let opened = runtime
+                .take_launch_wizard(&context)
+                .unwrap_or_else(|| panic!("it starts: {events:?}"));
+            assert_eq!(opened.wizard.error, None);
+            assert_eq!(opened.scheduler_launch_issue_number, Some(42));
+            assert_eq!(opened.wizard.issue_plan_place(), None, "gwt gives one");
+            assert_eq!(opened.wizard.agent_id, "codex");
+        }
+    }
+}
+
 /// Issue #4777 AC-PERM6, runtime-environment-model FR-019: what an execution
 /// environment saved reaches a launch that assigns an agent to an Issue, and
 /// not Launch Agent without an Issue. Permissions are fixed in Launch Agent, so
