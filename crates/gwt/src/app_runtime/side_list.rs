@@ -201,21 +201,21 @@ impl AppRuntime {
         change: Option<Option<String>>,
     ) -> Vec<OutboundEvent> {
         // A task that runs was told where to deliver, and is checked against it.
-        let running = change.is_some()
-            && self
-                .project_autonomy_view(context)
-                .is_none_or(|view| view.active_agents > 0);
-        let answer = |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
+        let running = self
+            .project_autonomy_view(context)
+            .map(|view| view.active_agents > 0);
+        let answer = move |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
             branch: gwt_git::known_integration_base_branch(root),
             automatic: gwt_git::automatic_base_branch(root),
             branches: gwt_git::base_branch_choices(root),
+            tasks_running: running,
             error,
         };
         let (root, client) = (context.project_root.clone(), client_id.clone());
         let proxy = self.proxy.for_project(context.clone());
         let started = self.blocking_tasks.try_spawn(move || {
             let error = match change {
-                Some(_) if running => {
+                Some(_) if running != Some(false) => {
                     Some("Tasks are running. Change the branch after they finish.".to_string())
                 }
                 Some(branch) => gwt_git::choose_base_branch(&root, branch.as_deref())
@@ -236,6 +236,7 @@ impl AppRuntime {
                     branch: None,
                     automatic: None,
                     branches: Vec::new(),
+                    tasks_running: running,
                     error: Some(error.to_string()),
                 },
             )],
