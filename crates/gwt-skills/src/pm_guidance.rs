@@ -3532,7 +3532,7 @@ pub fn generate_pm_guidance_for(
     target: ManagedAssetTarget,
     scope: &PmGuidanceScope,
 ) -> io::Result<()> {
-    write_skill_md(&worktree.join(target.skills_root()), target, scope)
+    write_skill_md(&worktree.join(target.skills_root()), target, scope, None)
 }
 
 /// gwt's own Claude Code and Codex copies together, for standalone callers and
@@ -3552,6 +3552,7 @@ fn write_skill_md(
     skills_root: &Path,
     provider: ManagedAssetTarget,
     scope: &PmGuidanceScope,
+    policy: Option<&str>,
 ) -> io::Result<()> {
     let leaf = skills_root.join(SKILL_NAME);
     let contract = contract_for(scope);
@@ -3562,12 +3563,20 @@ fn write_skill_md(
         )?;
     }
     let policy_path = leaf.join("references/project-policy.md");
-    match crate::asset_io::remove_file(&policy_path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    // The router goes last, so it never names a file that is not there yet.
+    if let Some(policy) = policy {
+        write_text_atomically(&policy_path, policy)?;
+        let content = format!(
+            "{}\n- For the explicitly opted-in project policy: [Selected project rules](references/project-policy.md).\n",
+            render_skill_md(provider)
+        );
+        return write_text_atomically(&skill_path(skills_root), &content);
     }
-    GUIDANCE.write(skills_root, provider)
+    GUIDANCE.write(skills_root, provider)?;
+    match crate::asset_io::remove_file(&policy_path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Copy an explicitly selected policy into the existing gwt-owned skill leaf.
@@ -3577,16 +3586,7 @@ pub fn generate_pm_guidance_with_policy(
     policy: &str,
     scope: &PmGuidanceScope,
 ) -> io::Result<()> {
-    write_skill_md(skills_root, provider, scope)?;
-    let policy_path = skills_root
-        .join(SKILL_NAME)
-        .join("references/project-policy.md");
-    write_text_atomically(&policy_path, policy)?;
-    let content = format!(
-        "{}\n- For the explicitly opted-in project policy: [Selected project rules](references/project-policy.md).\n",
-        render_skill_md(provider)
-    );
-    write_text_atomically(&skill_path(skills_root), &content)
+    write_skill_md(skills_root, provider, scope, Some(policy))
 }
 
 #[cfg(test)]
