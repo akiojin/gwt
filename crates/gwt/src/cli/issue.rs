@@ -3060,8 +3060,10 @@ fn run_monitor_queue_remove<E: CliEnv>(
     let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     use std::collections::BTreeSet;
-    let (prefs, results) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    let agreed = AgreedOrders::read(&root).map_err(io_as_api_error)?;
+    let (prefs, (results, person)) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
+        let person_order = PersonOrder::of(prefs);
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let mut hosts = BTreeSet::from([crate::process::current_hostname()]);
@@ -3086,10 +3088,17 @@ fn run_monitor_queue_remove<E: CliEnv>(
                 serde_json::json!({"host": host, "removed": removed, "not_queued": not_queued})
             })
             .collect::<Vec<_>>();
+        let person = person_order.changed_in(&monitor.prefs());
+        if !agreed.allow(&person) {
+            return Ok((results, person));
+        }
         *prefs = monitor.prefs();
-        Ok(results)
+        Ok((results, Vec::new()))
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&root, &person, None, out);
+    }
     let mut response = serde_json::json!(prefs.terminal_queues);
     response["results"] = results.into();
     out.push_str(&serde_json::to_string(&response).expect("queue serializes"));
@@ -4683,7 +4692,7 @@ pub fn stop_task_launch(
         // Between two runs, as while it waits for a free account, no process
         // is left to end, but the launch still has to be taken back.
         return stop_launch_into_queue(project_root, &target, false, |monitor, now| {
-            monitor.stop_to_queue_front(&target, now)
+            monitor.stop_to_queue_front(&target, Some(TaskStopActor::Person), now)
         })
         .map_err(|error| error.to_string());
     }
@@ -18834,6 +18843,26 @@ mod tests {
         let mut out = String::new();
         assert_eq!(run(&mut env, head(), &mut out).unwrap(), 0, "{out}");
         assert_eq!(order(), [2, 3, 1]);
+
+        // Taking it out and adding it again would move it behind the others.
+        let remove = |numbers: &[u64]| IssueCommand::MonitorQueueRemove {
+            project_root: Some(repo.clone()),
+            expected_queue_order: None,
+            issue_numbers: numbers.to_vec(),
+            all_terminals: false,
+        };
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, remove(&[1, 3]), &mut out).unwrap(),
+            1,
+            "{out}"
+        );
+        let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(reply["status"], "asked", "{out}");
+        assert_eq!(order(), [2, 3, 1]);
+        let mut out = String::new();
+        assert_eq!(run(&mut env, remove(&[1]), &mut out).unwrap(), 0, "{out}");
+        assert_eq!(order(), [2, 3]);
     }
 
     #[test]

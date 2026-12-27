@@ -211,6 +211,11 @@ pub fn canonical_launch_args(agent: &AgentId) -> Vec<String> {
             // including with Backend Override's isolated CODEX_HOME. Codex only
             // supports global suppression, so user-enabled feature warnings also disappear.
             "--config=suppress_unstable_features_warning=true".to_string(),
+            // agent-management FR-248: the menu "Update available" takes the
+            // keyboard before the work starts, and nobody may be there to
+            // answer it. The tools are updated under Tools and accounts. Codex
+            // before 0.175 ignores a key it does not know.
+            "--config=check_for_update_on_startup=false".to_string(),
         ],
         // Keep fullscreen coding agents out of the alternate screen so the PTY emits normal
         // scrollback instead of redraw-only fullscreen frames. Matches the
@@ -1942,6 +1947,7 @@ mod tests {
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
             ],
             "Codex canonical args must cover inline scrollback and Default-mode questions"
         );
@@ -2980,6 +2986,7 @@ mod tests {
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
             ]
         );
         assert!(!args
@@ -3017,6 +3024,7 @@ mod tests {
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
                 "resume".to_string(),
                 "sess-123".to_string(),
             ]
@@ -3045,13 +3053,14 @@ mod tests {
             "canonical normalization must be idempotent"
         );
         assert_eq!(
-            &args[..5],
+            &args[..6],
             [
                 "--yes",
                 "@openai/codex@latest",
                 "--no-alt-screen",
                 "--config=features.default_mode_request_user_input=true",
                 "--config=suppress_unstable_features_warning=true",
+                "--config=check_for_update_on_startup=false",
             ],
             "canonical defaults must follow the package runner in stable order"
         );

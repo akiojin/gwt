@@ -23915,12 +23915,16 @@ impl SchedulerState {
                     entry.queued_by = queued_by.to_string();
                 }
                 Some(_) => {}
-                None => queue.entries.push(SchedulerTerminalQueueEntry {
-                    number: *number,
-                    queued_at: now.to_string(),
-                    queued_by: queued_by.to_string(),
-                    ..Default::default()
-                }),
+                None => {
+                    // A place a person chose ended when the task left the queue.
+                    self.person_placed.remove(number);
+                    queue.entries.push(SchedulerTerminalQueueEntry {
+                        number: *number,
+                        queued_at: now.to_string(),
+                        queued_by: queued_by.to_string(),
+                        ..Default::default()
+                    });
+                }
             }
         }
         queue.last_seen_at = Some(now.to_string());
@@ -23935,6 +23939,8 @@ impl SchedulerState {
 
     pub fn terminal_queue_remove(&mut self, issue_numbers: &[u64], now: &str) {
         let host = crate::process::current_hostname();
+        self.person_placed
+            .retain(|number, _| !issue_numbers.contains(number));
         self.terminal_queue_exclusions
             .entry(host.clone())
             .or_default()
@@ -44353,7 +44359,7 @@ mod tests {
             let outcome = if for_memory {
                 other.suspend_for_memory(&target, STOPPED)
             } else {
-                other.stop_to_queue_front(&target, STOPPED)
+                other.stop_to_queue_front(&target, None, STOPPED)
             };
             assert!(
                 matches!(outcome, SchedulerStopOutcome::Stopped { .. }),
