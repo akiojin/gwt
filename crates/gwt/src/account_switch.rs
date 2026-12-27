@@ -893,6 +893,8 @@ mod tests {
             UtcTimestamp::now(),
         );
         assert_eq!(roomy, second.id);
+        let pm = crate::pm_registry::project_manager_place(home.path(), "codex", None);
+        assert_eq!(pm.account.as_deref(), Some(second.id.as_str()));
         assert_eq!(start(Some("codex")), first, "chosen by name");
 
         // Put back by a person: it counts as signed in again.
