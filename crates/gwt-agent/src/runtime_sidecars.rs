@@ -224,6 +224,8 @@ mod tests {
         fs::write(dir.join(format!("{session}.json")), "{}").unwrap();
     }
 
+    // Windows cannot set the time of a directory opened this way.
+    #[cfg(unix)]
     fn settle(sessions: &Path, namespace: &str) {
         let dir = fs::File::open(sessions.join("runtime").join(namespace)).unwrap();
         dir.set_modified(SystemTime::now() - Duration::from_secs(60))
