@@ -543,6 +543,8 @@ fn format_scheduler_help() -> String {
         "  scheduler.failover | scheduler.requeue",
         "  scheduler.questions | scheduler.question.answer",
         "  scheduler.timing | scheduler.merges",
+        "  scheduler.incident.read | scheduler.incident.open",
+        "  scheduler.incident.close",
         "  scheduler.wait | scheduler.wait.invalidate",
         "  scheduler.quota_hold.list | scheduler.quota_hold.clear",
         "  scheduler.reconcile | scheduler.release_idle",

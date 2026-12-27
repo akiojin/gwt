@@ -232,6 +232,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
         status: Box::new(SchedulerStatusView {
             task_stops: Vec::new(),
             person_stops: Default::default(),
+            incident: None,
             verification_capacity: None,
             event_history: Vec::new(),
             agent_roster_capacity: None,

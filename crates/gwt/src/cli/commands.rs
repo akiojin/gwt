@@ -294,6 +294,11 @@ pub enum IssueCommand {
         project_root: Option<std::path::PathBuf>,
         action: StartGateAction,
     },
+    /// What is broken for the project's users (pm-agent FR-221).
+    MonitorIncident {
+        project_root: Option<std::path::PathBuf>,
+        action: crate::scheduler::IncidentAction,
+    },
     /// Issue #8951: areas and shared items of the members in one worktree.
     MonitorAssignment {
         project_root: Option<std::path::PathBuf>,
