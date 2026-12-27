@@ -1020,6 +1020,18 @@ impl WorktreeManager {
         path: &Path,
         extra_disposable: F,
     ) -> Result<bool> {
+        self.ephemeral_local_work(path, extra_disposable)
+            .map(|work| work != EphemeralLocalWork::None)
+    }
+
+    /// [`Self::ephemeral_worktree_has_local_work_with`], naming a file that
+    /// tells later, without Git, that the answer still holds.
+    pub fn ephemeral_local_work<F: Fn(&str) -> bool>(
+        &self,
+        path: &Path,
+        extra_disposable: F,
+    ) -> Result<EphemeralLocalWork> {
+        let head = worktree_head(path);
         // Tracked changes, untracked files, and ignored files in one pass.
         let output = gwt_core::process::run_git_logged(
             &[
@@ -1036,6 +1048,7 @@ impl WorktreeManager {
             return Err(GwtError::Git(format!("status --ignored: {stderr}")));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut work = EphemeralLocalWork::None;
         for line in stdout.lines() {
             if line.len() < 4 {
                 continue;
@@ -1045,9 +1058,25 @@ impl WorktreeManager {
             let status = &line[..2];
             let entry = &line[3..];
             let entry = entry.rsplit(" -> ").next().unwrap_or(entry);
-            if !is_disposable_worktree_entry(status, entry) && !extra_disposable(entry) {
-                return Ok(true);
+            if is_disposable_worktree_entry(status, entry) || extra_disposable(entry) {
+                continue;
             }
+            work = EphemeralLocalWork::Unnamed;
+            // A file Git does not hold is local work for as long as it is
+            // there. What a tracked change is depends on more than the file.
+            if let (Some(head), "??" | "!!") = (&head, status) {
+                let kept = KeptLocalFile {
+                    head: head.clone(),
+                    status: status.to_string(),
+                    entry: entry.to_string(),
+                };
+                if kept.is_file_in(path) {
+                    return Ok(EphemeralLocalWork::File(kept));
+                }
+            }
+        }
+        if work != EphemeralLocalWork::None {
+            return Ok(work);
         }
 
         // Commits made on the detached HEAD that no ref reaches would dangle if
@@ -1074,14 +1103,14 @@ impl WorktreeManager {
                 .trim()
                 .is_empty()
             {
-                return Ok(true);
+                return Ok(EphemeralLocalWork::Unnamed);
             }
         } else {
             // Cannot prove the HEAD is reachable — fail closed (keep).
-            return Ok(true);
+            return Ok(EphemeralLocalWork::Unnamed);
         }
 
-        Ok(false)
+        Ok(EphemeralLocalWork::None)
     }
 
     /// Create a new worktree at `path`, creating `new_branch` from `base_branch`.
@@ -2309,6 +2338,45 @@ fn path_arg_for_git(path: &Path) -> String {
     normalize_windows_child_process_path(path)
         .to_string_lossy()
         .into_owned()
+}
+
+/// What an ephemeral worktree holds that its removal would lose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EphemeralLocalWork {
+    None,
+    /// Something only Git can look at again.
+    Unnamed,
+    File(KeptLocalFile),
+}
+
+/// An untracked or ignored file that keeps its worktree from being removed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KeptLocalFile {
+    head: String,
+    status: String,
+    entry: String,
+}
+
+impl KeptLocalFile {
+    /// Whether the file is still local work of `worktree`. `false` says only
+    /// that Git has to be asked: with another `HEAD` it can be a tracked file,
+    /// and what is disposable is decided anew each time.
+    pub fn still_keeps(&self, worktree: &Path, extra_disposable: impl Fn(&str) -> bool) -> bool {
+        self.is_file_in(worktree)
+            && worktree_head(worktree).as_ref() == Some(&self.head)
+            && !is_disposable_worktree_entry(&self.status, &self.entry)
+            && !extra_disposable(&self.entry)
+    }
+
+    fn is_file_in(&self, worktree: &Path) -> bool {
+        std::fs::symlink_metadata(worktree.join(&self.entry)).is_ok_and(|found| !found.is_dir())
+    }
+}
+
+/// What the `HEAD` file of the worktree holds: a commit when detached.
+fn worktree_head(worktree: &Path) -> Option<String> {
+    let git_dir = gwt_core::repo_hash::resolve_git_dir(worktree)?;
+    std::fs::read_to_string(git_dir.join("HEAD")).ok()
 }
 
 /// Parse `git worktree list --porcelain` output into `WorktreeInfo` entries.

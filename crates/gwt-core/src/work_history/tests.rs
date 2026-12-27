@@ -418,6 +418,18 @@ fn a_lost_ledger_or_corpus_drops_no_history() {
 }
 
 /// A corpus that cannot be read for a moment is not replaced by an empty one.
+/// A new project has no event yet, so there is no corpus file either.
+#[test]
+fn a_store_without_events_is_not_taken_for_a_broken_one() {
+    let mut store = Store::new();
+    for _ in 0..3 {
+        assert_eq!(store.pass().applied, 0);
+    }
+    store.origin("work/one", &[&event("one", WorkEventKind::Start, "w1", 1)]);
+    assert_eq!(store.pass().applied, 1);
+    assert_eq!(store.items().len(), 1);
+}
+
 #[test]
 fn a_corpus_that_cannot_be_read_now_is_kept() {
     let mut store = Store::new();
