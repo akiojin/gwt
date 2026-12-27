@@ -130,6 +130,10 @@ pub struct Decision {
     /// Sessions that have been told that a decision is missing.
     #[serde(default)]
     pub told: Vec<String>,
+    /// Where the branch left the shared one when this was written. A branch
+    /// that starts again under the same name leaves it somewhere else.
+    #[serde(default)]
+    left_at: Option<String>,
 }
 
 impl Decision {
@@ -225,12 +229,41 @@ fn record_path(root: &Path) -> Option<PathBuf> {
     )
 }
 
-/// What the branch decided; nothing when it did not or the record cannot be
+/// The commit of the shared branch that the work on this one stands on.
+/// Merging the shared branch in does not move it. It moves when the work has
+/// landed, when the branch starts again, and when it is rebased. `None` when
+/// the shared branch is not known here.
+fn left_shared_branch_at(root: &Path) -> Option<String> {
+    let shared = format!(
+        "origin/{}",
+        gwt_git::known_integration_base_branch(root)?.trim()
+    );
+    let own = git(
+        root,
+        &[
+            "log",
+            "--first-parent",
+            "--format=%P",
+            "HEAD",
+            "--not",
+            &shared,
+            "--",
+        ],
+    )?;
+    match own.lines().last() {
+        Some(parents) => parents.split_whitespace().next().map(str::to_string),
+        None => git(root, &["rev-parse", "HEAD"]).map(|head| head.trim().to_string()),
+    }
+}
+
+/// What the work on the branch decided; nothing when it did not, when the
+/// record is of earlier work under the same branch name, or when it cannot be
 /// read.
 pub fn load_decision(root: &Path) -> Decision {
     record_path(root)
         .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<Decision>(&bytes).ok())
+        .filter(|decision| decision.left_at == left_shared_branch_at(root))
         .unwrap_or_default()
 }
 
@@ -240,7 +273,11 @@ pub fn save_decision(root: &Path, decision: &Decision) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(decision)?)
+    let decision = Decision {
+        left_at: left_shared_branch_at(root),
+        ..decision.clone()
+    };
+    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(&decision)?)
 }
 
 /// Whether this session hears now, for the first time, that a decision is

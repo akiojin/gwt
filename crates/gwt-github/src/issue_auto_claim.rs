@@ -158,6 +158,14 @@ pub fn parse_claim_comment(
     parse_claim_payload(body).map(|payload| payload.into_claim(comment_id))
 }
 
+/// Whether the comment is only the record of a claim, with no words of a person.
+pub fn is_claim_record(body: &str) -> bool {
+    body.trim()
+        .strip_prefix(CLAIM_BEGIN)
+        .and_then(|rest| rest.split_once(CLAIM_END))
+        .is_some_and(|(_, after)| matches!(after.trim(), "" | "Managed by gwt Issues."))
+}
+
 fn parse_claim_payload(body: &str) -> Result<ClaimPayload, ClaimParseError> {
     let Some(start) = body.find(CLAIM_BEGIN) else {
         return Err(ClaimParseError::MissingMarker);

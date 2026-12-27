@@ -6161,7 +6161,7 @@ impl AppRuntime {
         match self.host_update_drain_launch_hold() {
             Ok(None) => {}
             Ok(Some(_)) | Err(_) => {
-                return self.defer_scheduler_review_dispatch_events(&context, &dispatch);
+                return self.defer_scheduler_review_dispatch_events(&context, &dispatch, None);
             }
         }
         let dispatch = std::sync::Arc::new(dispatch);
@@ -6211,7 +6211,7 @@ impl AppRuntime {
                 },
             )],
             Err(error) if error.contains("update_drain") => {
-                self.defer_scheduler_review_dispatch_events(&context, &dispatch)
+                self.defer_scheduler_review_dispatch_events(&context, &dispatch, None)
             }
             Err(error) => self.scheduler_launch_failed_events(
                 Some(project_root),
@@ -6225,11 +6225,13 @@ impl AppRuntime {
         &self,
         context: &super::ProjectContext,
         dispatch: &gwt::AutonomousReviewDispatch,
+        refusal: Option<&str>,
     ) -> Vec<OutboundEvent> {
         match self.publish_project_scheduler_control(
             context,
             serde_json::json!({
                 "review_dispatch_deferred": dispatch,
+                "refusal": refusal,
             }),
         ) {
             Ok(()) => Vec::new(),
@@ -6711,22 +6713,20 @@ impl AppRuntime {
             ));
         }
         events.extend(non_head_selection_toast);
-        let message = if review_prompt.is_some() {
-            gwt::notices::REVIEW_LAUNCHED.to_string()
-        } else {
-            "Issues launch requested".to_string()
-        };
-        events.push(OutboundEvent::project(
-            context.project_key.clone(),
-            BackendEvent::SchedulerToast {
-                host_notice: false,
-                notification_transition: None,
-                notification_transition_id: None,
-                level: "info".to_string(),
-                message,
-                issue_number: Some(issue_number),
-            },
-        ));
+        // A review is announced when it started, not when it was asked for.
+        if review_prompt.is_none() {
+            events.push(OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::SchedulerToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "info".to_string(),
+                    message: "Issues launch requested".to_string(),
+                    issue_number: Some(issue_number),
+                },
+            ));
+        }
         Ok(Some(events))
     }
 
@@ -9918,7 +9918,7 @@ fn scheduler_owner_launch_profile_choice(
             scheduler_no_candidate_error(
                 codex_config_error,
                 &selection.skipped,
-                "No eligible Issues launch candidate: every provider is held",
+                gwt::scheduler::EVERY_TOOL_HELD_REFUSAL,
             )
         })?;
         let profile = with_environment_runtime(

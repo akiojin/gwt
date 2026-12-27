@@ -481,7 +481,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
     setRunning,
     // How many tasks run at once is one of gwt's settings.
-    changeAtOnce: () => openSettings(),
+    changeAtOnce: () => openInProject("task-settings"),
     search(text) { page.update(state => ({ ...state, search: text })); render(); },
     openFolder: () => openFrom("folder"),
     close: key => closeController.request(key, { projectWide: true }),

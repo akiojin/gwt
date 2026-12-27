@@ -1543,6 +1543,7 @@ const SPECS_SKIPPED_LINT_STEPS: &[&str] = &[
     "Run Clippy",
     "Compile coverage build stamp tests",
     "Check coverage build stamps",
+    WINDOWS_CODE_STEP,
 ];
 
 /// FR-021 / FR-022: `Clippy & Rustfmt` always runs, but on a specs-only pull
@@ -1622,6 +1623,39 @@ fn a_specs_only_change_skips_only_the_rust_steps_of_the_lint_job() {
         SPECS_SKIPPED_LINT_STEPS.len(),
         "lint.yml: every listed Rust step must exist, found {skipped:?}"
     );
+}
+
+const WINDOWS_CODE_STEP: &str = "Check the Windows code with Clippy";
+
+/// FR-029 / AC-032: a develop pull request finds what `Clippy (Windows)` would
+/// find after the merge, inside the required lint job and with the same
+/// command.
+#[test]
+fn a_develop_pull_request_lints_the_windows_code_in_a_required_job() {
+    let doc = workflow("lint.yml");
+    let steps = job(&doc, "lint")["steps"].as_sequence().unwrap();
+    let last = steps.last().expect("lint steps");
+    assert_eq!(last["name"].as_str(), Some(WINDOWS_CODE_STEP));
+    assert_eq!(
+        last["run"].as_str(),
+        Some("bash scripts/ci-clippy-windows.sh")
+    );
+    assert!(
+        last.get("continue-on-error").is_none(),
+        "a finding must hold the merge back"
+    );
+
+    let windows = run_scripts(job(&doc, "lint-windows"));
+    let checked = windows
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("cargo clippy "))
+        .expect("`Clippy (Windows)` runs cargo clippy");
+    let script = std::fs::read_to_string(repo_root().join("scripts/ci-clippy-windows.sh")).unwrap();
+    assert!(
+        script.contains(&format!("cargo clippy --target \"$TARGET\" {checked}")),
+        "the script must check what `Clippy (Windows)` checks: {checked}"
+    );
+    assert!(script.contains("TARGET=x86_64-pc-windows-gnu"));
 }
 
 /// FR-020: one implementation decides, from the changed files, in every

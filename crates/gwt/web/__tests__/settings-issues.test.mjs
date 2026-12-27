@@ -258,7 +258,7 @@ const UPDATE = { auto_apply_updates: true, auto_apply_updates_effective: true, u
 test("the update settings show how the last update ended and what the next one waits for", () => {
   const { surface, body, show, flush, sent } = createSettings();
   show(body);
-  const shown = body.querySelector("[data-update-settings-status]"), toggle = body.querySelector('[aria-label="Auto-apply updates"]');
+  const shown = body.querySelector("[data-update-settings-status]"), toggle = body.querySelector('[aria-label="Update automatically"]');
   const answer = (status, project_root = "/projects/A") => surface.applyGlobalUpdateSettings({ status, project_root });
   assert.deepEqual([toggle.disabled, shown.textContent], [true, ""]);
   answer({ auto_apply_updates: null, auto_apply_updates_effective: false,

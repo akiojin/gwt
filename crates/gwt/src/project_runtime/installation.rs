@@ -1596,6 +1596,10 @@ pub fn install_agent_launch(
     let pane = match spawn {
         Ok(pane) => pane,
         Err(error) => {
+            // The timing line only says that this phase was cut short.
+            tracing::info!(target: "gwt.launch.timing", phase = "pty_spawn",
+                session_id = %session_id, attempted = spawn_attempted.get(), reason = %error,
+                "Issues owner launch refused");
             if handshake.child_started() {
                 if let Some(context) = input.launch_feedback_context.as_mut() {
                     context.scheduler_autonomous_submit_started =

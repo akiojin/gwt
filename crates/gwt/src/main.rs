@@ -3346,6 +3346,14 @@ enum UserEvent {
         project_root: PathBuf,
         deliveries: Vec<gwt_core::decision_queue::PendingDelivery>,
     },
+    /// The user agreed to the first order of a project, in a question that
+    /// said that the work starts with the answer (first-run-setup FR-051).
+    FirstOrderAgreed {
+        project_root: PathBuf,
+        client_id: ClientId,
+        /// Why the project does not start after all.
+        not_started: Option<String>,
+    },
     AgentBackendConnectionProbeComplete {
         client_id: ClientId,
         agent: gwt_agent::BuiltinAgentId,
@@ -13702,6 +13710,17 @@ fn main() -> std::io::Result<()> {
                 // An answer given on a page shows in the menu bar and the
                 // navigation at once.
                 app.scan_waiting_decisions();
+            }
+            Event::UserEvent(UserEvent::FirstOrderAgreed {
+                project_root,
+                client_id,
+                not_started,
+            }) => {
+                clients.dispatch(app.start_with_the_first_order(
+                    &project_root,
+                    client_id,
+                    not_started,
+                ));
             }
             Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting, tasks }) => {
                 clients.dispatch(app.waiting_decisions_counted(scan, waiting, tasks));

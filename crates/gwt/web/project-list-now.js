@@ -31,8 +31,10 @@ function hoursOf(consumption) {
   };
 }
 
-function nowView({ tokens, hours, daily, today, limit, running }) {
+function nowView({ tokens, hours, daily, today, limit, running, places }) {
   const count = Number(running);
+  // An agent that waits, or that reviews, keeps its place too.
+  const taken = Math.max(count, places);
   return {
     hours,
     today: [
@@ -41,12 +43,12 @@ function nowView({ tokens, hours, daily, today, limit, running }) {
       ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? "pull request landed" : "pull requests landed"],
     ].filter(([, value]) => value !== null).map(([kind, value, label]) => ({ kind, value, label })),
     atOnce: running === null || limit === null ? null
-      : { running: count, limit, free: Math.max(0, limit - count) },
+      : { running: count, limit, taken, free: Math.max(0, limit - taken) },
   };
 }
 
 export function createProjectListNow({ send }) {
-  let known = { tokens: null, hours: null, daily: null, today: null, limit: null, running: null };
+  let known = { tokens: null, hours: null, daily: null, today: null, limit: null, running: null, places: 0 };
   const store = createUiStateStore(nowView(known));
   let request = 0, shown = false, connected = false;
   // The tasks of the navigation, once the whole list came.
@@ -72,7 +74,8 @@ export function createProjectListNow({ send }) {
     connectionLost() { connected = false; tasks = null; },
     // The projects of the navigation, whole after every change.
     setProjects({ loaded, projects }) {
-      know({ running: loaded ? projects.reduce((sum, project) => sum + project.running, 0) : null });
+      const sum = key => projects.reduce((all, project) => all + (project[key] || 0), 0);
+      know({ running: loaded ? sum("running") : null, places: loaded ? sum("places") : 0 });
     },
     receive(event) {
       switch (event.kind) {
