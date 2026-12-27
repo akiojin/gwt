@@ -15,6 +15,7 @@ members = [
     "crates/gwt-lanes",
     "crates/gwt-records",
     "crates/gwt-skills",
+    "crates/gwt-spec-links",
     "crates/gwt-terminal",
     "crates/gwt-voice",
 ]
@@ -44,6 +45,7 @@ gwt-github = { path = "crates/gwt-github" }
 gwt-lanes = { path = "crates/gwt-lanes" }
 gwt-records = { path = "crates/gwt-records" }
 gwt-skills = { path = "crates/gwt-skills" }
+gwt-spec-links = { path = "crates/gwt-spec-links" }
 gwt-terminal = { path = "crates/gwt-terminal" }
 
 # Error handling
