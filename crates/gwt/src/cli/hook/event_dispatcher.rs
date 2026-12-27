@@ -69,6 +69,20 @@ fn handle_with_observation(
     if let Some(agent) = nested {
         return handle_nested_event(event, input, worktree_root, agent, started);
     }
+    // Claude Code ignores what this event prints, and the person's scripts have
+    // no name for it.
+    if event == crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT {
+        run_value(event, "forward", || {
+            crate::daemon_runtime::handle_turn_refused(input)
+        });
+        diagnostics::record_event_total(
+            event,
+            started.elapsed(),
+            "ok",
+            diagnostics::event_metrics(0),
+        );
+        return Ok(HookOutput::Silent);
+    }
     // Before any turn state is recorded: a dropped prompt starts no turn.
     if event == "UserPromptSubmit" {
         if let Some(reason) = pm_loop_stop_check::cancelled_delivery(worktree_root, input) {
@@ -250,7 +264,9 @@ fn handle_nested_event(
                 workflow_policy::handle_with_input(input)
             })
         }),
-        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => Ok(HookOutput::Silent),
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" => {
+            Ok(HookOutput::Silent)
+        }
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
     diagnostics::record_unattributed_event(worktree_root, event, agent);
@@ -1643,6 +1659,79 @@ mod tests {
                 PmDeliveryReceiptStatus::Verified,
             )
         );
+    }
+
+    /// Issue #3616: the report reaches the Host as it came, and neither the
+    /// runtime sidecar nor a Stop check hears of it.
+    #[test]
+    fn a_turn_refused_for_the_usage_limit_is_reported_and_changes_no_state() {
+        use std::io::{Read, Write};
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let session = Session::new(&repo, "work/usage-limit", AgentId::ClaudeCode);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let runtime_path = gwt_agent::runtime_state_path(&sessions, &session.id);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _forward_url = ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            format!(
+                "http://{}/internal/hook-live",
+                listener.local_addr().unwrap()
+            ),
+        );
+        let _forward_token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
+        let _attempt_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_runtime::HOOK_LIVE_ATTEMPT_BUDGET,
+        );
+        let host = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let event = loop {
+                let mut chunk = [0; 1024];
+                let read = stream.read(&mut chunk).unwrap();
+                assert!(read > 0, "the report arrives whole");
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some(event) = text
+                    .split_once("\r\n\r\n")
+                    .and_then(|(_, body)| serde_json::from_str(body).ok())
+                {
+                    break event;
+                }
+            };
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                .unwrap();
+            event
+        });
+
+        let input = serde_json::json!({
+            "hook_event_name": "StopFailure",
+            "session_id": "native-usage-limit",
+            "cwd": repo,
+            "error": "rate_limit",
+        })
+        .to_string();
+        let output = handle_with_input("StopFailure", &input, &repo, Some(&session.id));
+
+        assert_eq!(output.unwrap(), HookOutput::Silent);
+        let event: crate::RuntimeHookEvent = host.join().unwrap();
+        assert_eq!(event.kind, crate::RuntimeHookEventKind::Forward);
+        assert_eq!(event.source_event.as_deref(), Some("StopFailure"));
+        assert_eq!(event.gwt_session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(event.status, None);
+        assert!(!runtime_path.exists());
     }
 
     /// Issue #7270: the PM turn receipt is a durable fsync sidecar. On a slow
