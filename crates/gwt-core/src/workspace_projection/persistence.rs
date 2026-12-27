@@ -5033,9 +5033,7 @@ fn validate_watcher_work_items_from_path(
     accepted: &Mutex<Option<[u8; 32]>>,
 ) -> Result<()> {
     if works_overlay::reads_enabled() {
-        // Issue #8121: the host's shared projection was decoded from exactly
-        // these files, or is decoded now.
-        return works_overlay::logical_works(path).map(|_| ());
+        return works_overlay::ensure_readable(path);
     }
     let Some(bytes) = read_workspace_work_items_bytes(path)? else {
         return Ok(());

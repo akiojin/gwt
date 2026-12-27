@@ -127,7 +127,12 @@ impl Corpus {
     /// The corpus `stamp` describes. Lines appended after it belong to a pass
     /// that never finished; the next append replaces them.
     pub(super) fn load(path: PathBuf, stamp: &CorpusStamp) -> Option<Self> {
-        let mut bytes = fs::read(&path).ok()?;
+        let mut bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            // Nothing was taken in yet, so nothing was written either.
+            Err(error) if error.kind() == ErrorKind::NotFound && stamp.bytes == 0 => Vec::new(),
+            Err(_) => return None,
+        };
         if bytes.len() < stamp.bytes {
             return None;
         }
