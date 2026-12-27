@@ -1923,6 +1923,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gwt-spec-links"
+version = "9.186.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "gwt-terminal"
 version = "9.186.0"
 dependencies = [
