@@ -105,6 +105,7 @@ pub mod persistence;
 pub mod pm_activity;
 pub mod pm_conversation;
 pub mod pm_current;
+pub(crate) mod pm_held_messages;
 pub mod pm_hold;
 pub mod pm_limit;
 pub mod pm_planning;
@@ -193,6 +194,8 @@ pub(crate) fn env_test_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
 }
 
+#[doc(hidden)]
+pub use account_switch::refuses_conversation_account;
 #[doc(hidden)]
 pub use agent_project_state::{
     adopt_authenticated_execution, apply_authenticated_work_terminalization,

@@ -1122,7 +1122,7 @@ pub(crate) enum RemoteOwnerLaunchOutcome {
         detail: String,
     },
     CompensatedFailure(gwt::project_runtime::events::OwnerCompensatedLaunchFailure),
-    Runtime(RemoteRuntimeSnapshot, Option<gwt_agent::Session>),
+    Runtime(Box<RemoteRuntimeSnapshot>, Option<gwt_agent::Session>),
     Failed {
         failure: gwt::project_runtime::events::OwnerLaunchFailure,
         session: Option<gwt_agent::Session>,
@@ -1209,6 +1209,9 @@ pub(crate) struct RemoteRuntimeSnapshot {
     pub(crate) screen: String,
     pub(crate) screen_ansi: Vec<u8>,
     pub(crate) screen_seq: u64,
+    /// The columns and rows the screen was drawn for.
+    #[serde(default)]
+    pub(crate) grid: Option<(u16, u16)>,
     pub(crate) has_unsent_user_input: bool,
     #[serde(default)]
     pub(crate) input_observation: Option<gwt::project_runtime::events::OwnerInputObservation>,
@@ -9806,7 +9809,15 @@ impl AppRuntime {
                                 .map(|at| at.to_rfc3339_seconds()),
                             session_id: window.session_id.clone(),
                             issue_number,
-                            status: window.status,
+                            // A seat that ended in the middle of its turn does
+                            // not work any more and must not keep its place.
+                            status: if window.status == WindowProcessStatus::Interrupted
+                                && !self.window_is_live(&window_id)
+                            {
+                                WindowProcessStatus::Stopped
+                            } else {
+                                window.status
+                            },
                             window_id,
                         })
                     })
@@ -15870,6 +15881,21 @@ impl AppRuntime {
         self.window_status_with_row(window_id, |address| self.addressed_window(address))
     }
 
+    /// Whether the process behind the window still runs. `Interrupted` is also
+    /// what a live agent shows after its turn was cut short, so there the
+    /// confirmed exit decides, or, for a restored window, that nothing reports.
+    pub(crate) fn window_is_live(&self, window_id: &str) -> bool {
+        self.window_status(window_id)
+            .is_some_and(|status| match status {
+                WindowProcessStatus::Stopped | WindowProcessStatus::Error => false,
+                WindowProcessStatus::Interrupted => match self.runtimes.get(window_id) {
+                    Some(runtime) => !runtime.exit_confirmed,
+                    None => self.window_hook_states.contains_key(window_id),
+                },
+                _ => true,
+            })
+    }
+
     fn window_status_with_row<'a>(
         &self,
         window_id: &str,
@@ -17045,7 +17071,8 @@ impl AppRuntime {
         if matches!(
             status,
             WindowProcessStatus::Error | WindowProcessStatus::Stopped
-        ) {
+        ) || (status == WindowProcessStatus::Interrupted && !self.window_is_live(id))
+        {
             if let Some(context) = self.project_context(&address.tab_id) {
                 if let Some(event) =
                     self.cached_active_work_projection_broadcast_for_tab(&address.tab_id)
@@ -17409,6 +17436,7 @@ impl AppRuntime {
                         WindowProcessStatus::Error
                             | WindowProcessStatus::Waiting
                             | WindowProcessStatus::Stopped
+                            | WindowProcessStatus::Interrupted
                     ) {
                     (runtime.status, runtime.detail.clone())
                 } else {
@@ -17710,7 +17738,9 @@ fn read_owner_diagnostic_outcome(
         serde_json::from_value(receipt["status"].clone()).map_err(|error| error.to_string())?;
     if !matches!(
         status,
-        WindowProcessStatus::Error | WindowProcessStatus::Stopped
+        WindowProcessStatus::Error
+            | WindowProcessStatus::Stopped
+            | WindowProcessStatus::Interrupted
     ) {
         return Err("owner diagnostic exit has no terminal status".into());
     }
@@ -18200,7 +18230,7 @@ impl AppRuntime {
                     snapshot.session_id.as_deref() == Some(registration.session_id.as_str())
                 }).map(Box::new);
                 let session = read_owner_session(&snapshot, &sessions_dir);
-                Ok(RemoteOwnerLaunchOutcome::Runtime(snapshot, session))
+                Ok(RemoteOwnerLaunchOutcome::Runtime(Box::new(snapshot), session))
                 }.await;
                 if !launch_sent {
                     cancel_ack.lock().await.confirm_unsent_by_worker();
@@ -18613,7 +18643,7 @@ impl AppRuntime {
                     self.record_restore_window_outcome(&window_id, Ok(()));
                     self.restore_launch_windows.remove(&window_id);
                     self.install_remote_owner_projection(
-                        &context, &window_id, client, snapshot, session,
+                        &context, &window_id, client, *snapshot, session,
                     )
                 }
                 Err(error) => {

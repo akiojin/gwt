@@ -496,6 +496,9 @@ pub enum RuntimeHookEventKind {
 }
 
 pub const PM_STATUS_CHANGED_SOURCE_EVENT: &str = "PmStatusChanged";
+/// Claude Code's own word that the provider refused the turn. gwt registers it
+/// for the usage limit only.
+pub const TURN_REFUSED_SOURCE_EVENT: &str = "StopFailure";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeHookEvent {
@@ -1730,6 +1733,20 @@ pub fn handle_forward(input: &str) -> Result<(), HookError> {
 /// empty so the receiver's SessionStart readiness policy is not triggered.
 pub fn handle_forward_for_event(event: &str, input: &str) -> Result<(), HookError> {
     forward_with_diagnostic_event(Some(event), input)
+}
+
+/// Tell the Host that the usage limit ended this turn. It carries no status:
+/// what the pane shows follows from the refusal on its screen.
+pub(crate) fn handle_turn_refused(input: &str) {
+    let notice = RuntimeHookEvent::from_hook(
+        RuntimeHookEventKind::Forward,
+        Some(TURN_REFUSED_SOURCE_EVENT),
+        None,
+        None,
+        current_session_from_env(),
+        parse_hook_event_best_effort(input),
+    );
+    emit_live_event_fail_open(Some(TURN_REFUSED_SOURCE_EVENT), notice);
 }
 
 fn forward_with_diagnostic_event(event: Option<&str>, input: &str) -> Result<(), HookError> {

@@ -650,7 +650,7 @@ fn startup_auto_resume_window_was_open(session: &gwt_agent::Session) -> bool {
     }
     // Compatibility for sessions saved before the explicit GUI restore flag
     // existed, and for files already migrated once with that flag defaulted.
-    session.status != gwt_agent::AgentStatus::Stopped
+    session.status != gwt_agent::AgentStatus::Stopped && !session.ended_mid_turn()
 }
 
 /// A durable status is not process evidence. Even Waiting/Unknown holders
@@ -2267,7 +2267,9 @@ impl AppRuntime {
                             runtime.exit_confirmed
                                 && matches!(
                                     runtime.status,
-                                    WindowProcessStatus::Error | WindowProcessStatus::Stopped
+                                    WindowProcessStatus::Error
+                                        | WindowProcessStatus::Stopped
+                                        | WindowProcessStatus::Interrupted
                                 )
                         })
                 }) && active.next().is_none()
@@ -2413,6 +2415,14 @@ impl AppRuntime {
         error: String,
     ) -> Vec<OutboundEvent> {
         let mut events = Vec::new();
+        // The Project Manager starts again with a new conversation, and its
+        // own notice says why.
+        if origin == RestoreOrigin::Automatic
+            && gwt::refuses_conversation_account(&error)
+            && gwt::pm_registry::is_canonical_pm_worktree(&session.worktree_path)
+        {
+            return events;
+        }
         if let Some(context) = self.project_context(tab_id) {
             let event = if origin == RestoreOrigin::Automatic {
                 gwt::BackendEvent::SchedulerToast {

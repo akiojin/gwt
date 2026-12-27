@@ -73,6 +73,15 @@ const MANAGED_EVENT_ORDER: &[&str] = &[
 /// of its own and sends no `PostToolUse` for it. gwt takes it as the end of the
 /// call: a call that never ends keeps an idle pane marked as working.
 const CLAUDE_FAILED_TOOL_EVENT: &str = "PostToolUseFailure";
+/// Claude Code ends a turn that hit the usage limit with this event instead of
+/// `Stop`. gwt asks for that one cause only.
+///
+/// It never goes into the settings file of a worktree. Before 2.1.101 Claude
+/// Code ignores the whole file when it does not know one event in it, and every
+/// other gwt hook with it. Any version can read that file, so only a launch
+/// that knows the version registers it ([`claude_usage_limit_hooks`]).
+const CLAUDE_FAILED_TURN_EVENT: &str = "StopFailure";
+const CLAUDE_USAGE_LIMIT_CAUSE: &str = "rate_limit";
 pub const CODEX_HOOKS_PATH: &str = ".codex/hooks.json";
 pub const CLAUDE_SETTINGS_PATH: &str = ".claude/settings.local.json";
 static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
@@ -745,6 +754,15 @@ fn claude_events() -> impl Iterator<Item = &'static str> {
         .chain([CLAUDE_FAILED_TOOL_EVENT])
 }
 
+/// The hooks one launch of Claude Code gets beside its settings file, so that
+/// it reports a turn that hit the usage limit. `bin` is the binary the hooks in
+/// that file fall back to.
+pub fn claude_usage_limit_hooks(bin: &str) -> Map<String, Value> {
+    let shell = managed_hook_shell(ManagedHookTarget::Claude);
+    let hook = event_hook(CLAUDE_FAILED_TURN_EVENT, shell, bin);
+    Map::from_iter([(CLAUDE_FAILED_TURN_EVENT.to_string(), json!([hook]))])
+}
+
 fn managed_hooks(shell: HookShell, bin: &str) -> Map<String, Value> {
     let mut hooks = Map::new();
     for event in claude_events() {
@@ -757,8 +775,12 @@ fn managed_hooks(shell: HookShell, bin: &str) -> Map<String, Value> {
 }
 
 fn event_hook(event: &str, shell: HookShell, bin: &str) -> Value {
+    let matcher = match event {
+        CLAUDE_FAILED_TURN_EVENT => CLAUDE_USAGE_LIMIT_CAUSE,
+        _ => "*",
+    };
     json!({
-        "matcher": "*",
+        "matcher": matcher,
         "hooks": [
             {
                 "command": event_hook_command_with_bin(bin, dispatched_event(event), shell),
@@ -2241,6 +2263,77 @@ mod tests {
         generate_codex_hooks(dir.path()).unwrap();
         let codex = fs::read_to_string(dir.path().join(CODEX_HOOKS_PATH)).unwrap();
         assert!(!codex.contains(CLAUDE_FAILED_TOOL_EVENT));
+    }
+
+    /// The names Claude Code 2.1.77 knows. It ignores a settings file with any
+    /// other name in it, and the gwt hooks that guard the worktree with it.
+    const CLAUDE_2_1_77_EVENTS: [&str; 22] = [
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "Notification",
+        "UserPromptSubmit",
+        "SessionStart",
+        "SessionEnd",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact",
+        "PermissionRequest",
+        "Setup",
+        "TeammateIdle",
+        "TaskCompleted",
+        "Elicitation",
+        "ElicitationResult",
+        "ConfigChange",
+        "WorktreeCreate",
+        "WorktreeRemove",
+        "InstructionsLoaded",
+    ];
+
+    #[test]
+    fn an_older_claude_can_read_the_whole_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CLAUDE_SETTINGS_PATH);
+        let read =
+            || -> Value { serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap() };
+        generate_settings_local(dir.path()).unwrap();
+        let fresh = read();
+        for event in fresh["hooks"].as_object().unwrap().keys() {
+            assert!(CLAUDE_2_1_77_EVENTS.contains(&event.as_str()), "{event}");
+        }
+
+        // A gwt that wrote the name into the file is cleaned up after.
+        let mut written = fresh.clone();
+        let bin = managed_hook_bin_for_config_path(&path);
+        for (event, entries) in claude_usage_limit_hooks(&bin) {
+            written["hooks"][event] = entries;
+        }
+        fs::write(&path, written.to_string()).unwrap();
+        generate_settings_local(dir.path()).unwrap();
+        assert_eq!(read(), fresh);
+
+        // One of the user's own stays theirs.
+        let own = json!([{"matcher": "", "hooks": [{"type": "command", "command": "notify-me"}]}]);
+        written["hooks"]["StopFailure"] = own.clone();
+        fs::write(&path, written.to_string()).unwrap();
+        generate_settings_local(dir.path()).unwrap();
+        assert_eq!(read()["hooks"]["StopFailure"], own);
+    }
+
+    /// Without it gwt only has the words on the screen, and waits two minutes
+    /// before it believes them.
+    #[test]
+    fn a_launch_of_claude_can_report_a_turn_that_hit_the_usage_limit() {
+        let hooks = Value::Object(claude_usage_limit_hooks("/opt/gwt/gwtd"));
+        let entries = hooks["StopFailure"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0]["matcher"], "rate_limit");
+        let command = entries[0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.contains(" hook event StopFailure"), "{command}");
+        assert!(command.contains("/opt/gwt/gwtd"), "{command}");
+        assert!(is_generated_hook_command(command, "StopFailure"));
     }
 
     #[test]

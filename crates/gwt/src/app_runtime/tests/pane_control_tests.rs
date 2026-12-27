@@ -5548,6 +5548,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
         // Close can arrive after its exact incarnation has been retired.
         #[cfg(not(unix))]
         control_close(&owner, &source);
+        #[cfg(not(unix))]
         let removed = switch_removed_event(&mut events, &source.id);
         let closed = owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bound actual owner close completion; the matching event is the receipt.
@@ -5571,6 +5572,16 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
             .await
             .expect("the exact old owner must publish its close receipt")
         });
+        // The source ended while its turn was still open, so its window stays
+        // until the Switch reports the exit, as it does for every source.
+        #[cfg(unix)]
+        let removed = {
+            owner_fixture_block_on(
+                owner.agent_switch_source_exited(proof.clone(), source.pty.clone()),
+            )
+            .unwrap();
+            switch_removed_event(&mut events, &source.id)
+        };
         let issue = if reuse_session { 43 } else { 44 };
         let mut config = control_launch_config(&project, issue);
         #[cfg(unix)]

@@ -8902,6 +8902,8 @@ fn spawn_scheduler_scan_with_deadline(
         // Issue #5767: the same pass hands over the tasks that completed.
         #[cfg(not(test))]
         crate::worktree::maintain(&scope.project_root, &monitor);
+        // Issue #9163: what the PM left for an Issue that ended is given up.
+        crate::pm_held_messages::drop_ended(&scope.project_root);
         #[cfg(any(test, feature = "test-gh-guard"))]
         if !test_hooks.working_set_reader {
             return scan_scheduler_from_source(
@@ -8916,12 +8918,19 @@ fn spawn_scheduler_scan_with_deadline(
         if !cfg!(test) {
             crate::scheduler::queue_places::maintain(&scope.project_root, &mut monitor);
         }
-        scan_scheduler_with_runtime_reconciliation(
+        let project_root = scope.project_root.clone();
+        let scanned = scan_scheduler_with_runtime_reconciliation(
             scope,
             monitor,
             gui_connected,
             native_owner.as_ref(),
-        )
+        );
+        // Issue #9157: when each wait of the queue began outlives a restart.
+        if let Ok(monitor) = &scanned {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            crate::pm_policy::waits::note(&project_root, monitor, now);
+        }
+        scanned
     })
 }
 

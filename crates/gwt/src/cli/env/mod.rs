@@ -166,6 +166,8 @@ pub trait CliEnv {
         verified: &str,
     ) -> io::Result<Option<crate::cli::pr::head_check::HeadCheck>>;
     fn fetch_pr_head_sha(&mut self, number: u64) -> io::Result<Option<String>>;
+    /// The head comparison of `pr.view` in one request.
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead>;
     fn edit_pr(
         &mut self,
         number: u64,

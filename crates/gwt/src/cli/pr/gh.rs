@@ -23,7 +23,7 @@ use crate::cli::{
     PrCheckItem, PrChecksSummary, PrCreateCall, PrReview, PrReviewThread, PrReviewThreadComment,
 };
 
-use super::{PrQuarantineComment, PrQuarantineContext};
+use super::{PrHeadRead, PrQuarantineComment, PrQuarantineContext};
 
 pub(super) fn run_gh_in<I, S>(
     label: &str,
@@ -590,11 +590,12 @@ pub fn create_pr_via_gh(
         .map_err(|err| io::Error::other(err.to_string()))
 }
 
-pub fn fetch_pr_head_sha_via_gh(
+/// `pulls/{number}` as GitHub answers it, for the head comparison.
+fn read_pull_via_gh(
     repo_slug: &str,
     repo_path: &Path,
     number: u64,
-) -> io::Result<Option<String>> {
+) -> io::Result<serde_json::Value> {
     let endpoint = format!("repos/{repo_slug}/pulls/{number}");
     let output = run_gh_in(
         "gh pr head comparison",
@@ -607,13 +608,45 @@ pub fn fetch_pr_head_sha_via_gh(
             output.stderr.trim()
         )));
     }
-    let value: serde_json::Value =
-        serde_json::from_str(&output.stdout).map_err(io::Error::other)?;
-    Ok(value
-        .pointer("/head/sha")
+    serde_json::from_str(&output.stdout).map_err(io::Error::other)
+}
+
+fn nonempty_text(value: &serde_json::Value, pointer: &str) -> Option<String> {
+    value
+        .pointer(pointer)
         .and_then(serde_json::Value::as_str)
-        .filter(|sha| !sha.is_empty())
-        .map(str::to_string))
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+pub fn fetch_pr_head_sha_via_gh(
+    repo_slug: &str,
+    repo_path: &Path,
+    number: u64,
+) -> io::Result<Option<String>> {
+    Ok(nonempty_text(
+        &read_pull_via_gh(repo_slug, repo_path, number)?,
+        "/head/sha",
+    ))
+}
+
+pub fn fetch_pr_head_via_gh(
+    repo_slug: &str,
+    repo_path: &Path,
+    number: u64,
+) -> io::Result<PrHeadRead> {
+    read_pull_via_gh(repo_slug, repo_path, number).map(|pull| pr_head_read(&pull))
+}
+
+pub(super) fn pr_head_read(pull: &serde_json::Value) -> PrHeadRead {
+    PrHeadRead {
+        body: nonempty_text(pull, "/body").unwrap_or_default(),
+        head_sha: nonempty_text(pull, "/head/sha"),
+        base_ref_name: nonempty_text(pull, "/base/ref"),
+        open_head_repository: (pull["state"] == "open")
+            .then(|| nonempty_text(pull, "/head/repo/full_name"))
+            .flatten(),
+    }
 }
 
 /// Edit a PR's base / title / body / labels via REST rather than `gh pr edit`.

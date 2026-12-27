@@ -59,6 +59,7 @@ pub struct TestEnv {
     pub linked_pr_errors: HashMap<u64, String>,
     pub linked_pr_call_log: Vec<u64>,
     pub current_pr: Option<PrStatus>,
+    pub open_head_repositories: std::collections::HashMap<u64, String>,
     pub completion_prs: HashMap<u64, gwt_git::pr_status::PrCompletionSnapshot>,
     /// The `(PR, head SHA)` pairs that merged with every required check passed.
     pub merged_ci_passed: Vec<(u64, String)>,
@@ -143,6 +144,7 @@ impl TestEnv {
             linked_pr_errors: HashMap::new(),
             linked_pr_call_log: Vec::new(),
             current_pr: None,
+            open_head_repositories: Default::default(),
             completion_prs: HashMap::new(),
             completion_prs_after_ready: HashMap::new(),
             merged_ci_passed: Vec::new(),
@@ -458,6 +460,21 @@ impl CliEnv for TestEnv {
             .split_whitespace()
             .next()
             .map(str::to_string))
+    }
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead> {
+        Ok(crate::cli::pr::PrHeadRead {
+            body: self
+                .pr_quarantine_contexts
+                .get(&number)
+                .map(|context| context.body.clone())
+                .unwrap_or_default(),
+            head_sha: self.fetch_pr_head_sha(number)?,
+            base_ref_name: self
+                .completion_prs
+                .get(&number)
+                .map(|snapshot| snapshot.inventory.base_ref_name.clone()),
+            open_head_repository: self.open_head_repositories.get(&number).cloned(),
+        })
     }
     fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
         if self
