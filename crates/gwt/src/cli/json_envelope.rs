@@ -1498,6 +1498,72 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 },
             })
         }
+        "scheduler.incident.read" => {
+            reject_unknown_params(params, &["project_root"], envelope.operation.as_str())?;
+            CliCommand::Issue(IssueCommand::MonitorIncident {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::scheduler::IncidentAction::Read,
+            })
+        }
+        "scheduler.incident.open" => {
+            reject_unknown_params(
+                params,
+                &[
+                    "project_root",
+                    "severity",
+                    "what",
+                    "owner",
+                    "ends_when",
+                    "check_at",
+                    "fix_issues",
+                ],
+                envelope.operation.as_str(),
+            )?;
+            let severity =
+                serde_json::from_value(required_string(params, "severity")?.into()).map_err(
+                    |_| CliParseError::InvalidJson("severity: critical, major or minor".into()),
+                )?;
+            CliCommand::Issue(IssueCommand::MonitorIncident {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::scheduler::IncidentAction::Open(crate::scheduler::ProjectIncident {
+                    severity,
+                    what: required_string(params, "what")?,
+                    owner: required_string(params, "owner")?,
+                    ends_when: required_string(params, "ends_when")?,
+                    check_at: optional_string(params, "check_at")?,
+                    fix_issues: optional_u64_vec(params, "fix_issues")?,
+                    opened_at: String::new(),
+                }),
+            })
+        }
+        "scheduler.incident.close" => {
+            reject_unknown_params(
+                params,
+                &["project_root", "outcome", "follow_up_issue", "no_follow_up"],
+                envelope.operation.as_str(),
+            )?;
+            let follow_up = match (
+                optional_u64(params, "follow_up_issue")?,
+                optional_string(params, "no_follow_up")?,
+            ) {
+                (Some(number), None) => crate::scheduler::IncidentFollowUp::Issue(number),
+                (None, Some(why)) => crate::scheduler::IncidentFollowUp::NotNeeded(why),
+                _ => {
+                    return Err(CliParseError::InvalidJson(
+                        "pass `follow_up_issue`, the Issue that keeps it from happening again, \
+                         or `no_follow_up`, why none is needed"
+                            .into(),
+                    ))
+                }
+            };
+            CliCommand::Issue(IssueCommand::MonitorIncident {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::scheduler::IncidentAction::Close {
+                    outcome: required_string(params, "outcome")?,
+                    follow_up,
+                },
+            })
+        }
         "scheduler.schedule.read" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
             action: crate::scheduler::AgentScheduleAction::Read,
@@ -8458,6 +8524,51 @@ mod tests {
                 operation,
                 json!({"order": "x", "issue_number": 42, "summary": "x", "answer": "Start in this order"}),
             );
+        }
+    }
+
+    #[test]
+    fn incident_operations_need_what_ends_it_and_what_comes_after_it() {
+        let open = json!({"severity": "major", "what": "Nobody can sign in.", "owner": "PM",
+            "ends_when": "a sign-in works", "fix_issues": [7]});
+        let CliCommand::Issue(IssueCommand::MonitorIncident {
+            action: crate::scheduler::IncidentAction::Open(incident),
+            ..
+        }) = ok("scheduler.incident.open", open.clone())
+        else {
+            panic!("not an incident")
+        };
+        assert_eq!(incident.fix_issues, [7]);
+        let _ = ok("scheduler.incident.read", json!({}));
+        for (key, value) in [
+            ("severity", json!("sev1")),
+            ("ends_when", Value::Null),
+            ("opened_at", json!("2026-12-27T00:00:00Z")),
+        ] {
+            let mut refused = open.clone();
+            refused[key] = value;
+            let _ = err("scheduler.incident.open", refused);
+        }
+        let close = |follow_up: Value| {
+            let mut params = json!({"outcome": "The old key was put back."});
+            for (key, value) in follow_up.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            params
+        };
+        let _ = ok(
+            "scheduler.incident.close",
+            close(json!({"follow_up_issue": 9})),
+        );
+        let _ = ok(
+            "scheduler.incident.close",
+            close(json!({"no_follow_up": "A one-off."})),
+        );
+        for neither_or_both in [
+            json!({}),
+            json!({"follow_up_issue": 9, "no_follow_up": "A one-off."}),
+        ] {
+            let _ = err("scheduler.incident.close", close(neither_or_both));
         }
     }
 

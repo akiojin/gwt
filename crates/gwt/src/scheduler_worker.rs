@@ -4011,6 +4011,7 @@ pub fn reconcile_scheduler_merges(
                 crate::MergedIssueDelivery {
                     pr_number: delivery.number,
                     merge_sha: delivery.merge_sha,
+                    head_sha: delivery.head_sha,
                     merged_at: delivery.merged_at,
                 },
             )
@@ -5179,7 +5180,10 @@ fn advance_one_autonomous_issue(
                         gwt_git::pr_status::try_fetch_pr_merge_readback(repo_path, pr)
                     });
                 let expired = monitor.merge_watch_expired(issue_number, now);
-                if let Some(exit) = crate::DeliveringExit::decide(readback.as_ref().ok(), expired) {
+                let hand_over_due = monitor.merge_hand_over_due(issue_number, now);
+                if let Some(exit) =
+                    crate::DeliveringExit::decide(readback.as_ref().ok(), expired, hand_over_due)
+                {
                     tracing::warn!(
                         issue = issue_number,
                         pr,
@@ -10252,6 +10256,99 @@ pub(crate) mod tests {
             "2026-09-10T00:00:00Z",
         );
         assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        assert!(gwt_core::error_ledger::list_since(None).unwrap().is_empty());
+    }
+
+    /// Issue #9044: more rows left at once than one scan asks about. The rest
+    /// are unconfirmed, not faults, and the next scan asks about them.
+    #[test]
+    fn inbox_population_shrink_beyond_one_scans_questions_waits_for_the_next_scan() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gh_lock = crate::cli::fake_gh_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let fake_gh = write_fake_gh_listing(temp.path(), &[7, 8]);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
+        let asked = SCHEDULER_TARGETED_REFRESH_LIMIT as u64;
+        let last = 100 + asked + 1;
+        let mut states: Vec<_> = (100..last).map(|number| (number, "CLOSED")).collect();
+        states.push((last, "OPEN"));
+        let repo = shrink_probe_repo(temp.path(), &states);
+        let mut monitor = test_monitor(SchedulerConfig::default());
+        monitor.record_candidate(issue(7));
+        for (number, _) in &states {
+            monitor.record_candidate(issue(*number));
+        }
+        let mut scan = |source, now| {
+            let summary = crate::scheduler::scan_scheduler_candidates_with_provenance(
+                &mut monitor,
+                &[issue(7)],
+                source,
+                &repo,
+                now,
+            );
+            (
+                summary.errors,
+                monitor.agent_status().unconfirmed_departures,
+            )
+        };
+
+        let waiting = vec![last - 1, last];
+        let first = scan(SchedulerCandidateSource::Live, "2026-09-10T00:00:00Z");
+        assert_eq!(first, (Vec::new(), waiting.clone()));
+        let cached = scan(SchedulerCandidateSource::Cache, "2026-09-10T00:00:10Z");
+        assert_eq!(cached, (Vec::new(), waiting), "only a complete list asks");
+        assert!(gwt_core::error_ledger::list_since(None).unwrap().is_empty());
+
+        let (errors, waiting) = scan(SchedulerCandidateSource::Live, "2026-09-10T00:00:20Z");
+        assert_eq!(waiting, [0_u64; 0]);
+        assert_eq!(errors.len(), 1, "Open for no known reason stays a fault");
+        assert!(
+            errors[0].contains(&format!("removed issues: [{last}]")),
+            "{errors:?}"
+        );
+        assert_eq!(gwt_core::error_ledger::list_since(None).unwrap().len(), 1);
+    }
+
+    /// Issue #9044: a queue label that went and a number that is a pull
+    /// request explain why a row left.
+    #[test]
+    fn inbox_population_shrink_from_a_removed_label_or_a_pull_request_is_not_a_fault() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gh_lock = crate::cli::fake_gh_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let fake_gh = write_fake_gh_listing(temp.path(), &[7, 8]);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
+        let repo = shrink_probe_repo(temp.path(), &[(8, "OPEN"), (9, "OPEN")]);
+        let pull = temp.path().join("gh-view-9.json");
+        let mut row: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pull).unwrap()).unwrap();
+        row["url"] = "https://github.com/owner/repo/pull/9".into();
+        std::fs::write(&pull, row.to_string()).unwrap();
+        let mut monitor = test_monitor(SchedulerConfig::default());
+        let mut labelled = issue(8);
+        labelled.labels.push("gwt-queued".into());
+        for candidate in [issue(7), labelled, issue(9)] {
+            monitor.record_candidate(candidate);
+        }
+        let summary = crate::scheduler::scan_scheduler_candidates_with_provenance(
+            &mut monitor,
+            &[issue(7)],
+            SchedulerCandidateSource::Live,
+            &repo,
+            "2026-09-10T00:00:00Z",
+        );
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        assert!(monitor.agent_status().unconfirmed_departures.is_empty());
         assert!(gwt_core::error_ledger::list_since(None).unwrap().is_empty());
     }
 

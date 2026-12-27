@@ -1369,6 +1369,9 @@ You own the backlog for its whole life, not just at creation.
   reviewed_sha, evidence_revision}`, then settle again. If that review
   fails, assign a member to fix it. Tag a criterion that no source review
   can judge `(measurement)`.
+  A row of `autonomous_issues` with `awaiting_review` merged a correction that
+  nobody reviewed after an earlier commit failed: ask for that review with its
+  `pr_number` and `head_sha`.
   A specification Issue closes at the hand-over: give each criterion
   `handed_to:<number>` of the one Issue that carries it, whose body names
   the specification `#number` and the criterion id.
@@ -3136,6 +3139,17 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   is individually fine and nothing can start. Report it immediately and
   say what you observed; do not resolve it by requeueing the held rows
   one by one, because a fleet that cannot launch will fail them again.
+- When the product itself is broken for the people who use it, call
+  `scheduler.incident.open` first: `severity` (`critical`: it cannot be used,
+  or data, keys or access may be at risk; `major`: an important part does not
+  work; `minor`: written down only), `what`, `owner`, `ends_when`, and when
+  known `check_at` and `fix_issues`. During `critical` and `major` no new task
+  starts except the Issues in `fix_issues`; running tasks and reviews go on.
+  gwt does not stop merges or releases, so hold those yourself. To add a repair
+  Issue, send the whole incident again. At `check_at` look again; nothing
+  closes by itself. When `ends_when` is true, call `scheduler.incident.close`
+  with `outcome` and `follow_up_issue`, the Issue that keeps it from happening
+  again, or `no_follow_up` with why none is needed. It turns no setting on.
 - In autonomous mode `needs_human` has exactly two kinds, read from
   `needs_human_kind` on the autonomous row: `destructive_change_approval`
   (the reason line names the change to approve or refuse) and
@@ -4223,6 +4237,9 @@ mod tests {
             "A row carrying `steering`",
             "`scheduler.questions`",
             "`scheduler.question.answer`",
+            // FR-221: new starts wait while the product is broken.
+            "`scheduler.incident.open`",
+            "`scheduler.incident.close`",
             // FR-058: how long tasks take, from recorded times.
             "`scheduler.timing`",
             // FR-015: the PM must be able to account for its own ordering.

@@ -353,6 +353,9 @@ pub const OPERATIONS: &[Operation] = &[
     op("scheduler.config.set", &["scheduler.config-set"], Change, Project, &["allowed_labels|enabled|autonomous_mode|max_active|auto_close_merged_issues|launch_agent|update_drain"]),
     op("scheduler.failover", &[], Change, Project, &["number", "reason"]),
     op("scheduler.first_order.propose", &[], Change, Project, &["order"]),
+    op("scheduler.incident.close", &[], Change, Project, &["follow_up_issue|no_follow_up", "outcome"]),
+    op("scheduler.incident.open", &[], Change, Project, &["ends_when", "owner", "severity", "what"]),
+    op("scheduler.incident.read", &[], Read, Project, &[]),
     op("scheduler.launch_now", &["scheduler.launch-now"], Change, Project, &["number"]),
     op("scheduler.outside_issue.ask", &[], Change, Project, &["issue_number", "summary"]),
     op("scheduler.priority.move", &["scheduler.priority-move"], Change, Project, &["number"]),
@@ -1013,12 +1016,7 @@ mod tests {
         /// the runtime that replaces them. This list only shrinks: give a new
         /// screen action an operation in `host_operations::TABLE`, or an
         /// owner step in `OWNER_ONLY` when the PM must not have it.
-        const NO_OPERATION_YET: &[&str] = &[
-            "HomePmSend",
-            "OpenPmAgent",
-            "RestartWedgedOwner",
-            "ResumeNextPoolAccount",
-        ];
+        const NO_OPERATION_YET: &[&str] = &["RestartWedgedOwner"];
         use crate::host_operations::{OWNER_ONLY, TABLE};
 
         let ledger = include_str!("../../../../docs/gui-envelope-parity.md");
