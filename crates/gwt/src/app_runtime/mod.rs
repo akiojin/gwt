@@ -2159,6 +2159,21 @@ pub(crate) struct ProjectRuntimeState {
 const NO_ACCOUNT_FOR_TASKS: &str =
     "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on.";
 
+/// Tell the client that asked. Where nobody pressed just now, as for a start
+/// that waited, everyone in the project hears of it.
+fn tell_client_or_project(
+    context: &ProjectContext,
+    client_id: &str,
+    event: BackendEvent,
+) -> OutboundEvent {
+    if client_id.is_empty() {
+        OutboundEvent::project(context.project_key.clone(), event)
+            .with_error_project_root(&context.project_root)
+    } else {
+        OutboundEvent::reply(client_id, event)
+    }
+}
+
 pub(crate) fn initial_project_states(
     incarnations: &HashMap<String, ProjectIncarnation>,
 ) -> HashMap<gwt_core::repo_hash::ProjectKey, ProjectRuntimeState> {
@@ -8965,13 +8980,16 @@ impl AppRuntime {
         operation: &'static str,
         apply_fallback: impl FnOnce(&mut gwt::SchedulerState) -> Result<(), String>,
     ) -> Vec<OutboundEvent> {
+        // Without a client it was no press: the start after the first order
+        // (first-run-setup FR-051). Then the whole project hears of it.
+        let client = Some(client_id).filter(|client| !client.is_empty());
         let error = match publication {
             Ok(()) => return Vec::new(),
             Err(error) if error.allows_local_fallback() => {
                 match self.commit_local_scheduler_authorizing_control(context, apply_fallback) {
                     Ok((monitor, ())) => {
                         return self.scheduler_snapshot_events_for(
-                            Some(client_id),
+                            client,
                             Some(&context.project_root),
                             monitor,
                         )
@@ -8983,7 +9001,7 @@ impl AppRuntime {
         };
         let mut events = self.scheduler_control_error_events(
             Some(&context.project_root),
-            Some(client_id),
+            client,
             error,
             operation,
             None,
@@ -15465,15 +15483,18 @@ impl AppRuntime {
         self.apply_scheduler_launch_profile_status(&mut status, Some(project_root));
         self.fill_update_drain_blocking(&mut status, &monitor);
         self.remember_scheduler_status(Some(project_root), &status);
+        let needs_account = message == NO_ACCOUNT_FOR_TASKS;
         vec![
-            OutboundEvent::reply(
+            tell_client_or_project(
+                context,
                 client_id,
                 BackendEvent::ProjectStartRefused {
-                    needs_account: message == NO_ACCOUNT_FOR_TASKS,
+                    needs_account,
                     message,
                 },
             ),
-            OutboundEvent::reply(
+            tell_client_or_project(
+                context,
                 client_id,
                 BackendEvent::SchedulerStatus {
                     status: Box::new(status),

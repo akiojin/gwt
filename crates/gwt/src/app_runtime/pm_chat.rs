@@ -6,8 +6,8 @@ use gwt_core::pm_request_tasks::{Action, Actor, ActorKind, Request, TaskError, T
 use sha2::{Digest, Sha256};
 
 use super::{
-    combined_window_id, AppRuntime, BackendEvent, ClientId, OutboundEvent, ProjectContext,
-    UserEvent,
+    combined_window_id, AppRuntime, BackendEvent, ClientId, DispatchTarget, OutboundEvent,
+    ProjectContext, UserEvent,
 };
 
 pub(super) enum PmRequestTaskOperation {
@@ -476,6 +476,20 @@ fn first_order_start_key(project_root: &std::path::Path) -> String {
     format!("first order\n{}", project_root.display())
 }
 
+/// Everyone who has the project open hears why its first start did not come.
+fn project_hears_why(
+    context: &ProjectContext,
+    message: String,
+    needs_account: bool,
+) -> OutboundEvent {
+    let event = BackendEvent::ProjectStartRefused {
+        message,
+        needs_account,
+    };
+    OutboundEvent::project(context.project_key.clone(), event)
+        .with_error_project_root(&context.project_root)
+}
+
 impl AppRuntime {
     /// Start the project like its Start button does. What a person did since
     /// they answered wins. Once in the life of this process: a start that was
@@ -490,20 +504,27 @@ impl AppRuntime {
             return Vec::new();
         };
         if let Some(message) = not_started {
-            return vec![OutboundEvent::project(
-                context.project_key.clone(),
-                BackendEvent::SchedulerToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "warn".into(),
-                    message,
-                    issue_number: None,
-                },
-            )
-            .with_error_project_root(&context.project_root)];
+            // Home answers for every project, so it says which one.
+            let tab = self.tab(&context.tab_id);
+            let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+            let mut events = Vec::new();
+            if !client_id.is_empty() {
+                let event = BackendEvent::ProjectStartRefused {
+                    message: format!("{name}: {message}"),
+                    needs_account: false,
+                };
+                events.push(OutboundEvent::reply(&client_id, event));
+            }
+            events.push(project_hears_why(&context, message, false));
+            return events;
         }
-        if !gwt::agreed_first_order_waits_for_the_start(project_root)
+        // A start kept until the save ends would come back as a press of Start,
+        // and a Stop does not wait for the save. The next scan asks again.
+        let saving = self
+            .scheduler_profile_saves
+            .contains_key(&context.project_key);
+        if saving
+            || !gwt::agreed_first_order_waits_for_the_start(project_root)
             || !self
                 .decision_answers_sent
                 .insert(first_order_start_key(project_root))
@@ -515,6 +536,22 @@ impl AppRuntime {
             client_id,
             gwt::FrontendEvent::SetSchedulerEnabled { enabled: true },
         );
+        // The answer can come from Home or a phone. The project says it too.
+        let why = events
+            .iter()
+            .find_map(|event| match (&event.target, &event.event) {
+                (
+                    DispatchTarget::Client(_),
+                    BackendEvent::ProjectStartRefused {
+                        message,
+                        needs_account,
+                    },
+                ) => Some((message.clone(), *needs_account)),
+                _ => None,
+            });
+        if let Some((message, needs_account)) = why {
+            events.push(project_hears_why(&context, message, needs_account));
+        }
         events.push(self.hub_state_broadcast());
         events
     }
@@ -751,6 +788,9 @@ impl AppRuntime {
                 .contains(&first_order_start_key(&root));
             let _ = self.blocking_tasks.try_spawn(move || {
                 if start_waits {
+                    if let Err(error) = gwt::take_start_answers(&root) {
+                        tracing::warn!(%error, "an answer that lets work start is taken over later");
+                    }
                     start_after_first_order(&proxy, &root, &ClientId::default());
                 }
                 match gwt_core::decision_queue::pending_deliveries(&root) {
