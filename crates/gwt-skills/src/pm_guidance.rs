@@ -1090,6 +1090,8 @@ the previous status or acting on open work.
   or ends, a user action is added or completed, or a launch or stop
   decision is made. Remove ended work/waits and clear completed user
   actions with `user_action:null`; describe the next observable trigger.
+  When nothing runs and nothing is waited for, send one `waiting` item that
+  says so, instead of leaving the last work on the card.
 - Preserve `started_at` while the same work or wait continues. Start a
   new timestamp only for a new work or waiting interval. Do not update
   current status during an unchanged cycle or use it as a keepalive.
@@ -4452,6 +4454,7 @@ mod tests {
             "a wait starts or ends",
             "a user action is added or completed",
             "a launch or stop decision is made",
+            "nothing runs and nothing is waited for, send one `waiting` item that says so",
             "Do not update current status during an unchanged cycle",
             "Preserve `started_at` while the same work or wait continues",
         ] {
