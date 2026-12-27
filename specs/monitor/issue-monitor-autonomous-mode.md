@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 34
+version: 35
 revision: 1
 status: current
 depends_on: []
@@ -185,7 +185,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
   - **廃止済み（上記の現行要件に置換）** (Deliver 経由の auto-merge): verification result が FR-017 により `skipped(autonomous-mode)` に設定された PR の merge は、gwt-manage-pr の Deliver mode（Issue #3197）を MUST 経由して駆動しなければならない。monitor は Deliver を介して `gh pr merge --auto` 有効化・CI 失敗時の Fix loop・reviewer comment 対応・`merged_at` 監視を MUST 利用し、独自の merge 経路を別に実装してはならない。
   - （2026-12-27 オーナー決定、#8041 の①）次の 3 つの時だけは、gwt が自動の取り込みを切る。人が GitHub で差し戻した時（specs/git/pr-management.md FR-005）、競合や base の遅れで取り込めない時（FR-019 の (b)）、取り込みの待ち時間を超えた時（FR-019 の (c)）。直しの途中の commit や、確認していない commit が、そのまま取り込まれないようにするため。この決定は 2026-11-28 の決めごと（自動の取り込みを切って止めることはせず、止める手段は Draft だけ）より新しい。人が自動の実行やタスクを止めた時と、gwt が確認した後に head が動いた時の扱いは変えない。
 - FR-019: (merge-watch timeout): Deliver 受け渡し後、monitor は MUST bounded な merge-watch timeout（`IssueMonitorPrefs` の設定値、既定あり）を適用しなければならない。timeout 内に `merged_at` が確定しない場合（branch protection が人間の approving review を要求、base との conflict、必須 check 不実行 等）は、MUST 理由付きで `needs-human` を surface し、active slot を解放しなければならない。〔原典「E. auto-merge 駆動」節、FR-019 定義の直下の箇条 4 件を引用〕**FR-019 の具体化（Issue #4726）:** 強いゲート（FR-009）は PR の mergeability（`mergeable` / `mergeStateStatus`）を MUST 入力に含める。CONFLICTING / DIRTY / BEHIND の PR に対してゲートは auto-merge を arm せず、bounded な remediation（attempt を 1 消費する再 launch）へ回す。GitHub が計算中の UNKNOWN は拒否理由にしない（Delivering 中に毎 scan 再読する）。 `Delivering` 中の未 merge PR は scan ごとに state と mergeability を再読し、次のいずれかで MUST Delivering を抜け、active slot を解放する: (a) closed-unmerged ⇒ `needs-human`（`user_choice_required`。人が止めた作業を無言で再開しない）、(b) CONFLICTING / BEHIND ⇒ auto-merge を disarm して remediation requeue、(c) `merge_watch_timeout_secs` 超過（Delivering を最初に観測した scan を起点に計測）⇒ auto-merge を disarm して remediation requeue し、PM への steering request と notice を出す。 Issue #3944 との整合: timeout と mergeability 起因の停滞は機械的・再試行可能な原因なので `needs-human` へ park せず、attempt ladder（上限到達時は steering）で扱う。上記 FR-019 本文の「needs-human を surface」は closed-unmerged にのみ適用する。 autonomous mode ON 中の auto-merge disarm 成功は remediation の補償であり、kill switch（FR-002）としての `needs-human` 遷移を MUST 起こさない。
-  - （2026-12-26 追加）取り込みを待つ PR に GitHub の自動の取り込みが付いておらず、取り込める状態のまま 10 分たったら、人の対応待ちにする。理由に PR の番号と、人が取り込むか自動の取り込みを付けることを書く。担当のやり直しはせず、試行の回数も使わない。gwt は自動の取り込みを付けない（FR-018）。後で PR が取り込まれたら、対応待ちは終わる。自動の取り込みが付いている PR の待ち時間は変えない。
+  - （2026-12-26 追加）取り込みを待つ PR に GitHub の自動の取り込みが付いておらず、取り込める状態のまま 10 分たったら、人の対応待ちにする。理由に PR の番号と、人が取り込むか自動の取り込みを付けることを書く。担当のやり直しはせず、試行の回数も使わない。gwt は自動の取り込みを付けない（FR-018）。対応待ちになった後も、レビューに合格したコミットのままなら、人のほかに PM も取り込んでよい（2026-12-27 オーナー決定。specs/pm/pm-self-completion-operations.md FR-017）。後で PR が取り込まれたら、対応待ちは終わる。自動の取り込みが付いている PR の待ち時間は変えない。
   - （2026-12-27 追加）自動の取り込みが付いていて、GitHub で人の承認だけを待っている PR は、時間切れにしない。担当のやり直しはせず、試行の回数も使わず、自動の取り込みも切らない。何を待っているかをタスクと課題の詳細に出し（specs/git/pr-management.md FR-006）、1 回だけ知らせる。待ちが取り込みの待ち時間を超えたら、起動の枠を返す。承認されたら、その時から取り込みの待ち時間を数え直す。承認を待つ間に閉じられた、差し戻された、競合した、base に遅れた PR は、今までどおりに扱う。gwt は承認の無い PR を取り込まない。
 
 ### F. 失敗分類とリトライ
@@ -716,6 +716,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 ## 変更履歴
 
+- v35 r1（2026-12-27、#8149）意味変更。取り込む者がいないために人の対応待ちになった PR を、合格したコミットのままなら PM も取り込んでよいことにした（FR-019）。
 - v34 r1（2026-12-27、#7007）意味変更。枠を返して承認や取り込みを待つ PR の課題が、次の走査で待ち行列へ戻らないことを AC-192 に足した。
 - v31 r1（2026-12-27、#7007）意味変更。サインイン切れのタスクを gwt が戻した時も担当に続きを促すことと、端末に残った前の文でもう一度止めないこと（FR-180、AC-191）を足した。
 - v32 r1（2026-12-27、#7007）意味変更。GitHub の承認だけを待つ PR を時間切れにせず、待たせるようにした（FR-019、AC-192）。差し戻し、取り込めない、時間切れの時に自動の取り込みを切ることを、オーナー決定として FR-018 に書いた。動きは変えていない。

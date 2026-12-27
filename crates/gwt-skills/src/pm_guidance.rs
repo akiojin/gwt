@@ -1237,6 +1237,10 @@ You own the backlog for its whole life, not just at creation.
   the deciding one: a search that returns nothing does not establish that
   no owner exists, because the result turns on the words you happened to
   choose. Only `issue.spec.list` settles the owner.
+- In a project that keeps spec files (`specs/<area>/<id>.md`), run
+  `spec.similar` with the title and purpose before you ask for a new one. When
+  a file there owns the behavior, the Issue changes that file; two specs of one
+  behavior drift apart. `spec.links` shows the code and tests of a criterion.
 - Read the candidate owner's body and `spec` / `plan` / `tasks` sections,
   then all addenda, corrections, and comments. Do not decide from the
   original body or a search snippet alone.
@@ -1635,8 +1639,12 @@ body cannot hold `plan` / `tasks` sections.
   give the conversation up with `scheduler.assignment.release`.
 - `scheduler.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
-  them OFF; enabling either requires the GUI. `max_active` changes are allowed
-  for everyone. What a person turned off on the screen is listed in
+  them OFF; enabling either requires the GUI. `max_active` (1 to 32) is how
+  many tasks run at once on this computer. Only the registered PM may set it
+  here, and only to the same or a smaller number, which needs no approval and
+  stops no running work. `max_active_mode: "auto"` also turns on doing less
+  while the computer is busy. For more tasks at once, or to turn that off, ask
+  with `settings.machine.set` when the user wants it. What a person turned off on the screen is listed in
   `person_stops` of `scheduler.status`: `project` for the project, `automatic`
   for automatic work. Only a person turns those on again; ON is refused with
   `person_stopped`.
@@ -2769,7 +2777,10 @@ quota:
     `ready_to_promote_blocker` is gone. When the row names
     `pr.auto_merge.enable`, the independent review of its head passed
     and nothing else will merge it: call it with the row's `number` and its
-    `head_sha` as `reviewed_head_sha`. The task cannot end before the merge
+    `head_sha` as `reviewed_head_sha`. The task cannot end before the merge.
+    Do so also when the wait already went to a person (`needs_human` says the
+    PR passed its review and auto-merge is not on): the row still names it, and
+    the merge ends that wait.
   - `AUTO-MERGE-STALLED`: mergeable, green and `CLEAN` with auto-merge
     armed, yet still open after more than one cycle. The native flag only
     records the intent; the `Auto Merge PR` workflow performs the merge,

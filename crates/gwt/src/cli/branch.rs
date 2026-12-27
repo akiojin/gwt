@@ -7,8 +7,8 @@
 //! sweep can never delete something the delivery hook would have kept.
 
 use gwt_git::merged_branch_prune::{
-    list_remote_work_branches, prune_merged_branches, refresh_remote_refs, GitPruneEnvironment,
-    PruneEnvironment, PruneReport, PruneSkipReason, PruneSkipped,
+    list_remote_work_branches, prune_merged_branches, refresh_remote_refs, remote_branch_heads,
+    GitPruneEnvironment, PruneEnvironment, PruneReport, PruneSkipReason, PruneSkipped,
 };
 use gwt_github::SpecOpsError;
 
@@ -119,6 +119,14 @@ fn prune(
     branches.sort();
     branches.dedup();
     let plan = sweep(&branches, true);
+    let planned: Vec<String> = plan
+        .plan
+        .prune
+        .iter()
+        .map(|one| one.branch.clone())
+        .collect();
+    // Other commits under the same name are not what the user approved.
+    let heads = remote_branch_heads(repo_path, &planned).unwrap_or_default();
     let doomed: Vec<Doomed> = plan
         .plan
         .prune
@@ -126,7 +134,7 @@ fn prune(
         .map(|target| Doomed {
             folder: None,
             branch: target.branch.clone(),
-            head: None,
+            head: heads.get(&target.branch).cloned(),
         })
         .collect();
     if doomed.is_empty() {
@@ -275,6 +283,21 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-q"]);
+        let fetched = |message: &str| {
+            git(&["commit", "-q", "--allow-empty", "-m", message]);
+            git(&["update-ref", "refs/remotes/origin/work/issue-1", "HEAD"]);
+        };
+        fetched("first");
         pm_registry::save_pm_prefs(
             &pm_registry::pm_prefs_path_for_repo_path(&repo),
             &PmPrefs {
@@ -334,6 +357,22 @@ mod tests {
         assert_ne!(report["approval"]["decision_id"], card.id.as_str());
         assert_eq!(remote.deleted.len(), 2);
         std::fs::remove_file(&settings).expect("settings");
+
+        // A branch has other commits than when the user approved.
+        call(&mut remote);
+        let asked = || {
+            let cards = queue::list(&repo, None, true).expect("queue");
+            let mut open = cards.iter().filter(|card| card.answer.is_none());
+            open.next().expect("card").id.clone()
+        };
+        let approved = asked();
+        queue::answer(&repo, &approved, queue::APPROVE_OPERATION, AnsweredBy::User)
+            .expect("answer");
+        fetched("second");
+        let report = call(&mut remote);
+        assert_eq!(report["approval"]["status"], "confirmation_required");
+        assert_ne!(asked(), approved);
+        assert_eq!(remote.deleted.len(), 2);
 
         drop(session);
         let _person = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);

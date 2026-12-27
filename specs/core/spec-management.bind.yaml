@@ -87,6 +87,21 @@ criteria:
     impl:
       - crates/gwt-spec-links/src/main.rs
       - .github/workflows/lint.yml
+  FR-048:
+    impl:
+      - crates/gwt/src/spec_code.rs
+      - crates/gwt/src/cli/spec_code.rs
+      - crates/gwt/src/cli/pr/mod.rs
+  FR-049:
+    impl:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  FR-050:
+    impl:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  FR-051:
+    impl:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+      - specs/rules.json
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -206,3 +221,15 @@ criteria:
   AC-032:
     verify:
       - crates/gwt-spec-links/tests/check_test.rs
+  AC-033:
+    verify:
+      - crates/gwt/src/cli/spec_code.rs
+  AC-034:
+    verify:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  AC-035:
+    verify:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  AC-036:
+    verify:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs

@@ -5286,10 +5286,8 @@ fn try_apply_scheduler_control(
         } => {
             // The decoder already verified the resident PM's authority to
             // enable monitoring. Rejecting ON again here closes the whole lane.
-            if max_active_agents == Some(0)
-                || max_active_agents.is_some_and(|size| {
-                    crate::agent_names::validate_requested_roster_size(size).is_err()
-                })
+            if max_active_agents
+                .is_some_and(|count| !crate::machine_settings::valid_worker_count(count))
                 || (enabled.is_none()
                     && autonomous_mode.is_none()
                     && max_active_agents.is_none()
@@ -6552,7 +6550,23 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
                 rejected = Some(SchedulerControlCommit::WaitNotLaunched);
                 return Ok(());
             }
-            if applied == Some(None)
+            let runs_more = match &accepted.control {
+                SchedulerControl::ConfigSet {
+                    max_active_agents,
+                    max_active_auto,
+                    ..
+                } if (max_active_agents.is_some() || *max_active_auto)
+                    && crate::scheduler::machine_managed_monitor_prefs(prefs_path) =>
+                {
+                    crate::machine_agent_settings::check_unapproved(
+                        *max_active_agents,
+                        Some(&accepted.control_id),
+                    )
+                    .is_err()
+                }
+                _ => false,
+            };
+            if (applied == Some(None) || runs_more)
                 && authority_epoch_before < SCHEDULER_AUTHORITY_EPOCH_TERMINAL_FLOOR
             {
                 // Only an exhausted authority epoch leaves effect authority
@@ -7176,6 +7190,12 @@ mod max_active_mode_contract_tests {
             ..Default::default()
         };
         crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        crate::machine_agent_settings::set(
+            Some(2),
+            crate::scheduler::SchedulerMaxActiveChangeSource::Gui,
+            "2026-11-04T00:00:00Z",
+        )
+        .unwrap();
         let mut monitor = test_monitor_with_prefs(crate::SchedulerConfig::default(), prefs);
         for config in [
             serde_json::json!({"max_active_agents": 1}),
@@ -7206,22 +7226,31 @@ mod max_active_mode_contract_tests {
         assert_eq!(monitor.max_active_agents_policy().0, None);
 
         let before = fs::read(&path).unwrap();
-        let invalid = decode_scheduler_control(crate::runtime_daemon_events::scheduler_payload(
-            "control",
-            serde_json::json!({"config_set": {"launch_agent": "missing-profile"}}),
-            u32::MAX,
-        ))
-        .unwrap();
-        assert!(matches!(
-            try_apply_accepted_scheduler_control_with_disk_migration(
-                &path,
-                &mut monitor,
-                &mut AcceptedSchedulerControl::new(invalid),
-            ),
-            SchedulerControlCommit::Rejected
-        ));
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert!(monitor.status_view().last_error.is_none());
+        for refused in [
+            serde_json::json!({"launch_agent": "missing-profile"}),
+            // gui-gwtd-operation-parity FR-021: one works at once now.
+            serde_json::json!({"max_active_agents": 2}),
+        ] {
+            let refused =
+                decode_scheduler_control(crate::runtime_daemon_events::scheduler_payload(
+                    "control",
+                    serde_json::json!({"config_set": refused}),
+                    u32::MAX,
+                ))
+                .unwrap();
+            assert!(matches!(
+                try_apply_accepted_scheduler_control_with_disk_migration(
+                    &path,
+                    &mut monitor,
+                    &mut AcceptedSchedulerControl::new(refused),
+                ),
+                SchedulerControlCommit::Rejected
+            ));
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(monitor.status_view().last_error.is_none());
+        }
+        let unchanged = crate::machine_agent_settings::load().unwrap().unwrap();
+        assert_eq!(unchanged.worker_count, Some(1));
     }
 }
 
@@ -8561,10 +8590,8 @@ fn decode_scheduler_control_in_repo(
                     repo_path,
                 );
                 if (!resident_pm && (enabled == Some(true) || autonomous_mode == Some(true)))
-                    || max_active_agents == Some(0)
-                    || max_active_agents.is_some_and(|size| {
-                        crate::agent_names::validate_requested_roster_size(size).is_err()
-                    })
+                    || max_active_agents
+                        .is_some_and(|count| !crate::machine_settings::valid_worker_count(count))
                     || (enabled.is_none()
                         && autonomous_mode.is_none()
                         && max_active_agents.is_none()
@@ -18018,7 +18045,7 @@ exit 0
         );
         crate::save_scheduler_prefs(&a, &roster_prefs).unwrap();
         crate::machine_agent_settings::set(
-            Some(4),
+            Some(12),
             crate::scheduler::SchedulerMaxActiveChangeSource::Gui,
             "2026-10-22T00:00:00Z",
         )
@@ -27417,7 +27444,7 @@ exit 1
                             .to_string(),
                         payload: crate::runtime_daemon_events::scheduler_payload(
                             "control",
-                            serde_json::json!({"config_set": {"max_active_agents": 2}}),
+                            serde_json::json!({"config_set": {"auto_close_merged_issues": true}}),
                             std::process::id().wrapping_add(1),
                         ),
                     })

@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 36
+version: 37
 revision: 1
 status: current
 depends_on:
@@ -218,7 +218,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-005**: PM は open Issue 群を読み、意味的優先順位を決定し、#3357 の priority 操作（priority.set / priority.move）で Monitor のキュー順に反映する。
 - **FR-006**: PM の起動指示は新設 launch_now 操作で行う。launch_now は対象 Issue の priority 先頭化と即時スキャントリガーのみを行い、実装エージェントの materialization・claim・スロット会計・resume は既存 Monitor 機構を経由する。PM 独自の実装エージェント起動経路を持たない。（Clarification、原典「Issue #3852 — truthful launch admission and recovery verification (2026-10-22)」の文面: FR-006/FR-039 clarification within the existing owner scope: scan acknowledgement is not proof that a target can launch. launch_now preserves its durable queue/priority update and Monitor-owned materialization, but returns a non-success result with existing diagnostics when current authoritative configuration or a known runtime/host/GitHub admission blocker prevents the target launch. Evaluate profiles through canonical Auto/pool/legacy semantics. An outdated queue membership/inbox snapshot is observation-only and must not reject an otherwise admissible request. Existing active/pending ownership of the requested Issue is not spare-capacity failure caused by that Issue itself. No authority bypass, launch path, configuration layer or global policy is introduced.）
 - **FR-007**: PM は調査・設計・計画策定用の補助エージェントを直接起動できる。補助エージェントは production working tree への実装変更を行わない。
-- **FR-008**: PM は全権限を持つ: enabled / autonomous_mode の ON・OFF、auto-merge / hold ラベルの付与・除去、priority 操作、max_active 変更、launch_now。無人ループからの ON 方向操作も許可する。（2026-12-26 補足：人が画面で止めた物は、PM は ON にできない。FR-216）
+- **FR-008**: PM は全権限を持つ: enabled / autonomous_mode の ON・OFF、auto-merge / hold ラベルの付与・除去、priority 操作、max_active を減らすこと、launch_now。無人ループからの ON 方向操作も許可する。（2026-12-26 補足：人が画面で止めた物は、PM は ON にできない。FR-216）（2026-12-27 補足：max_active を増やす時は、人の承認が要る。[[gui-gwtd-operation-parity]] FR-021）
 - **FR-009**: PM セッションを特権主体として識別する仕組みを提供し、#3357 の非対称境界（ON 方向は GUI のみ）は PM 特権セッションに限り適用除外、他のすべてのエージェントセッションには引き続き適用する。
 - **FR-010**: #3200 の強マージゲートは本 SPEC 導入後も不変とする。PM はゲート判定・`skipped(autonomous-mode)` 特権値・AC snapshot を改変できない。
 - **FR-011**: Monitor が NeedsHuman へ escalate した Issue は PM の会話へルーティングし、PM がユーザーへ提示し回答を状態へ反映する。
@@ -1314,6 +1314,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v37 r1（2026-12-27、#8149）：意味変更。PM が確認なしでできるのは、同時に動かす数を減らすことだけにした（FR-008）。
 - v36 r1（2026-12-27、#9163、#9164）：意味変更。預かった伝言を、手伝いの道具と、長くて後ろが切れる始まりの文では渡さないこと（FR-217・AC-141）、確かめられないツールの担当が動いている課題あてを預からないこと（AC-144）を足した。
 - v35 r3（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 12 件に、置き換えの印を付けた（AC-007、AC-008、AC-054、AC-061、AC-064、AS-PM-WORKTREE-FOLLOW-001、AS-PM-CONTROL-TARGET-001、AS-PM-SETTINGS-SURFACE-001、AS-PM-REPORT-IDENTITY-001、AS-PM-WAIT-REPEAT-001、AC-6235-1、AC-100）。元の文面は変えていない。
 - v35 r2（2026-12-27、#7007）：意味変更なし。依頼の記録を見て直す所が「タスク」の画面に移ったことを、FR-164 に書いた。

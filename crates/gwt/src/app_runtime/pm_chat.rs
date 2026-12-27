@@ -709,6 +709,9 @@ impl AppRuntime {
         // An unacknowledged attempt is retried instead of blocking the answer.
         self.decision_answers_in_flight
             .retain(|_, attempt| attempt.started.elapsed() < DECISION_ANSWER_ACK_WINDOW);
+        // Nobody asks again for an answer whose agent never came back.
+        self.decision_answers_held
+            .retain(|_, (_, since)| since.elapsed() < super::overall_pm::OWNER_WAIT * 5);
         let mut events = Vec::new();
         for delivery in deliveries {
             let key = format!(
@@ -759,6 +762,22 @@ impl AppRuntime {
             let Some(runtime) = self.runtimes.get(&window_id) else {
                 continue;
             };
+            // An agent that is still starting loses what is typed. A tool that
+            // never says that it has started takes the answer in the end.
+            if self.window_status(&window_id) == Some(gwt::WindowProcessStatus::Starting) {
+                let starting = (window_id.clone(), runtime.incarnation);
+                let held = self.decision_answers_held.entry(key.clone());
+                let (held_for, since) =
+                    held.or_insert_with(|| (starting.clone(), std::time::Instant::now()));
+                // Another start of the same agent gets its own time.
+                if *held_for != starting {
+                    (*held_for, *since) = (starting, std::time::Instant::now());
+                }
+                if since.elapsed() < super::overall_pm::OWNER_WAIT {
+                    continue;
+                }
+            }
+            self.decision_answers_held.remove(&key);
             let command = gwt::project_runtime::events::OwnerCommand::SendInput {
                 id: runtime.owner_pane_id.clone(),
                 incarnation: runtime.incarnation,
