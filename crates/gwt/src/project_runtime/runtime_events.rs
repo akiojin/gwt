@@ -437,6 +437,9 @@ pub struct RuntimePolicyState {
     pub quota_hold: Option<crate::SchedulerFailure>,
     pub released_quota_notice: Option<gwt_core::usage::ProviderLimitNotice>,
     pub api_error: Option<gwt_core::usage::ProviderApiError>,
+    /// The agent went on after this error, whose words may stay on the screen.
+    /// It counts again once the CLI reports that a turn failed.
+    pub released_api_error: Option<gwt_core::usage::ProviderApiError>,
     pub recoverable_error: bool,
     pub last_heartbeat: Option<gwt_core::timestamp::UtcTimestamp>,
 }
@@ -857,22 +860,12 @@ pub fn observe_screen_policy(
             }
         }
     }
-    let auth_agent = input
+    let mut auth_agent = input
         .screen
         .and_then(gwt_core::usage::limit_notice::detect_provider_auth_notice)
         .filter(|provider| Some(*provider) == quota_provider(input.agent_id))
         .map(gwt_core::usage::UsageProvider::agent_command);
-    if let Some(agent_id) = auth_agent {
-        state.quota_hold = None;
-        state.quota_candidate_since = None;
-        outcome.failure = Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
-            provider: agent_id.into(),
-        });
-    } else if state.quota_hold.is_some() {
-        state.api_error = None;
-        return outcome;
-    }
-    let detected = auth_agent
+    let mut detected = auth_agent
         .map(|agent_id| gwt_core::usage::ProviderApiError {
             http_status: None,
             summary: crate::scheduler::provider_reauthentication_required_message(agent_id),
@@ -883,6 +876,24 @@ pub fn observe_screen_policy(
                 .screen
                 .and_then(gwt_core::usage::detect_provider_api_error)
         });
+    if state.released_api_error.is_some() {
+        if detected == state.released_api_error {
+            detected = None;
+            auth_agent = None;
+        } else if detected.is_some() {
+            state.released_api_error = None;
+        }
+    }
+    if let Some(agent_id) = auth_agent {
+        state.quota_hold = None;
+        state.quota_candidate_since = None;
+        outcome.failure = Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
+            provider: agent_id.into(),
+        });
+    } else if state.quota_hold.is_some() {
+        state.api_error = None;
+        return outcome;
+    }
     match detected {
         Some(error) if state.api_error.as_ref() != Some(&error) => {
             state.api_error = Some(error);
