@@ -2328,6 +2328,9 @@ pub(crate) const CAPACITY_READ_REFUSAL: &str = "Monitor capacity read failed: ";
 /// The tool is signed out.
 pub const TOOL_SIGN_IN_REFUSAL: &str = "provider_unauthenticated: ";
 
+/// Why gwt put a task back whose sign-in is there again.
+const SIGNED_IN_AGAIN: &str = "signed in again";
+
 /// How long at most a start waits before it looks at the sign-in again.
 const TOOL_SIGN_IN_RETRY_SECS: u64 = 5 * 60;
 
@@ -2475,7 +2478,12 @@ pub enum SchedulerFailure {
     /// human handoff; standalone and stale panes are rejected by the driver.
     CodexDirectoryTrustPrompt,
     /// Issue #4224: the running CLI requires a person to sign in again.
-    ProviderAuthenticationRequired { provider: String },
+    ProviderAuthenticationRequired {
+        provider: String,
+        /// The sign-in it is about, when it is one of this computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<crate::sign_in_losses::LostSignIn>,
+    },
     /// Issue #3616: the provider backing the agent ran out of quota.
     ///
     /// Distinct from every other agent exit because the cause is stated by the
@@ -5920,7 +5928,7 @@ pub fn provider_auth_state_from_env(agent_id: &str) -> ProviderAuthState {
     let claude_home = gwt_core::usage::claude::claude_home();
     let openai_api_key = gwt_core::env::var("OPENAI_API_KEY").ok();
     let anthropic_api_key = gwt_core::env::var("ANTHROPIC_API_KEY").ok();
-    provider_auth_state(
+    provider_auth_state_now(
         agent_id,
         &ProviderAuthProbe {
             codex_home: codex_home.as_deref(),
@@ -5929,6 +5937,26 @@ pub fn provider_auth_state_from_env(agent_id: &str) -> ProviderAuthState {
             anthropic_api_key: anthropic_api_key.as_deref(),
         },
     )
+}
+
+/// [`provider_auth_state`], and what the maker last said about that sign-in: an
+/// expired one looks good until an agent asks for an answer.
+pub(crate) fn provider_auth_state_now(
+    agent_id: &str,
+    probe: &ProviderAuthProbe,
+) -> ProviderAuthState {
+    let state = provider_auth_state(agent_id, probe);
+    let (key, home) = match gwt_agent::resolve_agent_id(agent_id) {
+        Some(gwt_agent::AgentId::Codex) => (probe.openai_api_key, probe.codex_home),
+        Some(gwt_agent::AgentId::ClaudeCode) => (probe.anthropic_api_key, probe.claude_home),
+        _ => return state,
+    };
+    // An API key signs in without the refused one.
+    let has_key = key.is_some_and(|key| !key.trim().is_empty());
+    if !has_key && home.is_some_and(|home| crate::sign_in_losses::is_lost(agent_id, Some(home))) {
+        return ProviderAuthState::Unauthenticated;
+    }
+    state
 }
 
 /// A live provider request that waiting cannot repair (Issue #4224).
@@ -7138,6 +7166,9 @@ pub struct AutonomousIssueRecord {
     /// Issue #3944 AC-1: why the row is parked, when `phase` is `NeedsHuman`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_human_kind: Option<NeedsHumanKind>,
+    /// FR-104: the sign-in a park for `ProviderAuthenticationRequired` waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_sign_in: Option<crate::sign_in_losses::LostSignIn>,
     /// Issue #3944 AC-2: the open steering request for this launch, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<AutonomousSteeringRequest>,
@@ -8137,6 +8168,7 @@ impl AutonomousIssueRecord {
             wait: None,
             wait_control: None,
             needs_human_kind: None,
+            lost_sign_in: None,
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
@@ -12641,13 +12673,32 @@ impl SchedulerState {
         true
     }
 
-    /// Park only the current pane or the evidenced quota-waiting predecessor
-    /// when no successor has acquired its slot (Issue #4224).
-    pub fn try_escalate_provider_auth_notice(
+    #[cfg(test)]
+    fn try_escalate_provider_auth_notice(
         &mut self,
         issue_number: u64,
         source_window_id: &str,
         provider: &str,
+    ) -> bool {
+        self.try_escalate_lost_sign_in(
+            issue_number,
+            source_window_id,
+            provider,
+            None,
+            "2026-08-23T00:00:00Z",
+        )
+    }
+
+    /// Park only the current pane or the evidenced quota-waiting predecessor
+    /// when no successor has acquired its slot (Issue #4224). A review whose
+    /// tool is signed out waits instead, and spends none of its tries (FR-105).
+    pub fn try_escalate_lost_sign_in(
+        &mut self,
+        issue_number: u64,
+        source_window_id: &str,
+        provider: &str,
+        lost: Option<&crate::sign_in_losses::LostSignIn>,
+        now: &str,
     ) -> bool {
         let Some(provider) = normalize_scheduler_provider(provider)
             .filter(|provider| usage_provider_for_agent(provider).is_some())
@@ -12690,7 +12741,12 @@ impl SchedulerState {
                         .is_some_and(|window| scheduler_window_ids_match(window, source_window_id))
                 });
         if !live && !held {
-            return false;
+            return self.review_window_issue(source_window_id) == Some(issue_number)
+                && self.record_review_start_wait(
+                    issue_number,
+                    provider_unauthenticated_message(&provider),
+                    now,
+                );
         }
         let reason = provider_reauthentication_required_message(&provider);
         self.escalate_to_needs_human(
@@ -12699,6 +12755,7 @@ impl SchedulerState {
             &reason,
         );
         let record = self.autonomous_record_mut(issue_number);
+        record.lost_sign_in = lost.cloned();
         record.retry_not_before = None;
         record.retry_hold_reason = Some(reason);
         // This is no longer a quota retry: a quota release must not clear
@@ -21635,6 +21692,14 @@ impl SchedulerState {
             // An unparseable clock fails open, like `retry_ready`.
             _ => false,
         };
+        if is_monitor_spawn_hold_refusal(&attempts.last_error) {
+            return pending.then(|| {
+                format!(
+                    "independent review for PR #{pr_number} waits to start, next try at {not_before}: {}",
+                    attempts.last_error
+                )
+            });
+        }
         pending.then(|| {
             format!(
                 "independent review for PR #{pr_number} at {} is backing off until {not_before} (attempt {}/{max} failed: {})",
@@ -21669,6 +21734,29 @@ impl SchedulerState {
         message: impl Into<String>,
         now: &str,
     ) -> Option<AutonomousReviewFailureOutcome> {
+        self.end_review_without_verdict(issue_number, message, now, true)
+    }
+
+    /// FR-105: a review that only waits for something outside the work, such
+    /// as a tool that is signed out, is tried again without a limit, spends no
+    /// try and says what it waits for. Returns whether a review waits now.
+    fn record_review_start_wait(
+        &mut self,
+        issue_number: u64,
+        message: impl Into<String>,
+        now: &str,
+    ) -> bool {
+        self.end_review_without_verdict(issue_number, message, now, false)
+            .is_some()
+    }
+
+    fn end_review_without_verdict(
+        &mut self,
+        issue_number: u64,
+        message: impl Into<String>,
+        now: &str,
+        failed: bool,
+    ) -> Option<AutonomousReviewFailureOutcome> {
         let record = self.autonomous_records.get(&issue_number)?;
         if record.phase != AutonomousPhase::Reviewing || record.review_passed.is_some() {
             return None;
@@ -21690,13 +21778,22 @@ impl SchedulerState {
         let cap = self.autonomous_tuning.retry_backoff_cap_secs;
         let record = self.autonomous_record_mut(issue_number);
         // AC-2: a new head SHA resets the count.
-        let count = record
+        let previous = record
             .review_attempts
             .as_ref()
-            .filter(|attempts| attempts.reviewed_sha == reviewed_sha)
+            .filter(|attempts| attempts.reviewed_sha == reviewed_sha);
+        let count = previous
             .map_or(0, |attempts| attempts.count)
-            .saturating_add(1);
-        let not_before = rfc3339_plus_secs(now, autonomous_retry_backoff_secs(count, base, cap));
+            .saturating_add(u32::from(failed));
+        let is_news = failed || previous.is_none_or(|attempts| attempts.last_error != message);
+        let backoff = if failed {
+            autonomous_retry_backoff_secs(count, base, cap)
+        } else if message.starts_with(TOOL_SIGN_IN_REFUSAL) {
+            TOOL_SIGN_IN_RETRY_SECS
+        } else {
+            base
+        };
+        let not_before = rfc3339_plus_secs(now, backoff);
         record.review_attempts = Some(AutonomousReviewAttempts {
             reviewed_sha: reviewed_sha.clone(),
             count,
@@ -21721,9 +21818,13 @@ impl SchedulerState {
         record.last_heartbeat = Some(now.to_string());
         // Issue #4117 AC-7: a failed review's pane is closed, not left running.
         self.close_review_window(issue_number, SchedulerIdleKind::BindingDead);
-        let row_message = format!(
-            "independent review for PR #{pr_number} at {reviewed_sha} failed (attempt {count}/{max}): {message}"
-        );
+        let row_message = if failed {
+            format!(
+                "independent review for PR #{pr_number} at {reviewed_sha} failed (attempt {count}/{max}): {message}"
+            )
+        } else {
+            format!("independent review for PR #{pr_number} waits to start: {message}")
+        };
         if let Some(item) = self
             .inbox
             .iter_mut()
@@ -21731,7 +21832,9 @@ impl SchedulerState {
         {
             item.error_message = Some(row_message.clone());
         }
-        self.push_autonomous_notice("warn", issue_number, row_message);
+        if is_news {
+            self.push_autonomous_notice("warn", issue_number, row_message);
+        }
         let hold_reason = self
             .review_retry_hold_reason(issue_number, pr_number, Some(&reviewed_sha), now)
             .unwrap_or_else(|| {
@@ -21752,7 +21855,7 @@ impl SchedulerState {
                 since,
             },
         );
-        if count >= max {
+        if failed && count >= max {
             self.request_autonomous_steering(
                 issue_number,
                 format!(
@@ -26948,13 +27051,13 @@ impl SchedulerState {
     /// nothing was launched, an older window was found again — so the recovery
     /// restores the binding and the queue position and touches nothing else.
     fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
-        // A person put the task back while its agent was still open, as after a
-        // new sign-in. No fresh claim comes to end the release, and while it
+        // A person, or gwt after a new sign-in, put the task back while its agent
+        // was still open. No fresh claim comes to end the release, and while it
         // stands every load forgets this launch: its PR was never reviewed.
         if self
             .released_failures
             .get(&issue_number)
-            .is_some_and(|release| release.operator_requested)
+            .is_some_and(|release| release.operator_requested || release.reason == SIGNED_IN_AGAIN)
         {
             self.released_failures.remove(&issue_number);
             if self.autonomous_mode
@@ -27032,20 +27135,13 @@ impl SchedulerState {
             })
     }
 
-    /// Handle review termination without spending the implementation's attempt
-    /// budget. A duplicate/late review notification is still handled here.
-    pub(crate) fn record_review_window_failed_at(
-        &mut self,
-        window_id: &str,
-        message: &str,
-        now: &str,
-    ) -> bool {
+    /// The Issue whose independent review runs in `window_id`.
+    pub fn review_window_issue(&self, window_id: &str) -> Option<u64> {
         // Keep the implementation-only lookup used by launch source fencing.
         if self.launched_window_issue(window_id).is_some() {
-            return false;
+            return None;
         }
-        let issue_number = self
-            .review_windows
+        self.review_windows
             .iter()
             .find_map(|(issue, window)| {
                 window.window_id.as_deref().and_then(|bound| {
@@ -27059,8 +27155,18 @@ impl SchedulerState {
                             && scheduler_window_ids_match(&window.window_id, window_id)
                     })
                     .and_then(|window| window.issue_number)
-            });
-        let Some(issue_number) = issue_number else {
+            })
+    }
+
+    /// Handle review termination without spending the implementation's attempt
+    /// budget. A duplicate/late review notification is still handled here.
+    pub(crate) fn record_review_window_failed_at(
+        &mut self,
+        window_id: &str,
+        message: &str,
+        now: &str,
+    ) -> bool {
+        let Some(issue_number) = self.review_window_issue(window_id) else {
             return false;
         };
         if !self
@@ -28688,6 +28794,16 @@ impl SchedulerState {
         reason: &str,
         now: &str,
     ) -> SchedulerRequeueOutcome {
+        self.requeue_held_issue(issue_number, reason, now, true)
+    }
+
+    fn requeue_held_issue(
+        &mut self,
+        issue_number: u64,
+        reason: &str,
+        now: &str,
+        by_person: bool,
+    ) -> SchedulerRequeueOutcome {
         // Fail closed on anything a launch still owns. `record_failed_issue_at`
         // clears active tracking, so a genuinely failed row never trips this;
         // a row that does trip it is live, and killing a running agent is the
@@ -28747,6 +28863,15 @@ impl SchedulerState {
 
         let decided_by = schedule::start_decider("operator");
         self.enter_terminal_queue(&[issue_number], "operator", decided_by, now);
+        // FR-104: every task that waits for the same sign-in goes on with it.
+        if let Some(lost) = self
+            .autonomous_records
+            .get_mut(&issue_number)
+            .and_then(|record| record.lost_sign_in.take())
+            .filter(|_| by_person)
+        {
+            crate::sign_in_losses::give_back(&lost, now);
+        }
         let outcome = self.release_held_failure(issue_number, reason, now, true);
         // A person resumed it, so the PM's own count starts over.
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
@@ -28789,7 +28914,7 @@ impl SchedulerState {
                 && record.attempts >= self.autonomous_tuning.max_attempts;
             record.pm_resumes.saturating_add(u32::from(spent))
         });
-        let outcome = self.requeue_failed_issue(issue_number, reason, now);
+        let outcome = self.requeue_held_issue(issue_number, reason, now, false);
         if let (SchedulerRequeueOutcome::Requeued { .. }, Some(resumes)) = (&outcome, resumes) {
             self.autonomous_record_mut(issue_number).pm_resumes = resumes;
         }
@@ -29119,6 +29244,53 @@ impl SchedulerState {
         }
         self.generation_reclaim = Some(summary.clone());
         summary
+    }
+
+    /// FR-104: return every task that waited for a sign-in to the queue once
+    /// `is_back` says that the person signed in again. Nothing about the work
+    /// failed, so its tries stay as they were. One that someone stopped or took
+    /// out of the queue meanwhile stays where it is, and without unattended
+    /// work only the person puts it back.
+    pub fn release_tasks_after_sign_in(
+        &mut self,
+        now: &str,
+        is_back: impl Fn(&crate::sign_in_losses::LostSignIn) -> bool,
+    ) -> Vec<u64> {
+        if !self.autonomous_mode {
+            return Vec::new();
+        }
+        let back: Vec<u64> = self
+            .autonomous_records
+            .values()
+            .filter(|record| {
+                record.phase == AutonomousPhase::NeedsHuman
+                    && record.needs_human_kind
+                        == Some(NeedsHumanKind::ProviderAuthenticationRequired)
+                    && record.person_pause.is_none()
+                    && record.lost_sign_in.as_ref().is_some_and(&is_back)
+            })
+            .map(|record| record.issue_number)
+            .filter(|number| {
+                !self.issue_is_closed(*number)
+                    && !self.active_launches.contains(number)
+                    && !self.launched_windows.contains_key(number)
+                    && self.review_dispatch_exclusion_reason(*number).is_none()
+            })
+            .collect();
+        for number in &back {
+            let record = self.autonomous_record_mut(*number);
+            record.lost_sign_in = None;
+            record.retry_hold_reason = None;
+            record.last_failure_message = None;
+            self.requeue_issue_for_relaunch(*number, QueuePosition::Tail);
+            self.fence_relaunch_preserving_attempts(*number, SIGNED_IN_AGAIN, now, false);
+            self.push_autonomous_notice(
+                "info",
+                *number,
+                format!("Issue #{number} goes on: its tool is signed in again"),
+            );
+        }
+        back
     }
 
     /// Issue #4200 AC-4: whether this row is parked by the stranded-generation
@@ -31962,13 +32134,17 @@ impl SchedulerState {
             self.record_launch_window_timeout(issue_number, message, now);
             return;
         }
+        // FR-105: what only makes a start wait is no failed review either.
+        let waits_to_start =
+            state == MonitorInboxState::LaunchFailed && is_monitor_spawn_hold_refusal(&message);
+        let of_review = waits_to_start && self.review_failure_applies(issue_number, state, now);
+        if of_review && self.autonomous_mode && !bound_window_failure {
+            self.record_review_start_wait(issue_number, message, now);
+            return;
+        }
         // Implementation capacity admission and fetch races are not failed attempts.
         // Keep them queued behind the existing transient infrastructure backoff.
-        if gwt_agent::is_transient_launch_failure(&message)
-            || (state == MonitorInboxState::LaunchFailed
-                && is_monitor_spawn_hold_refusal(&message)
-                && !self.review_failure_applies(issue_number, state, now))
-        {
+        if gwt_agent::is_transient_launch_failure(&message) || (waits_to_start && !of_review) {
             self.record_transient_launch_retry(issue_number, message, now);
             return;
         }
@@ -36401,6 +36577,7 @@ mod tests {
             wait: None,
             wait_control: None,
             needs_human_kind: None,
+            lost_sign_in: None,
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
@@ -36542,6 +36719,7 @@ mod tests {
             wait: None,
             wait_control: None,
             needs_human_kind: None,
+            lost_sign_in: None,
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
@@ -36629,6 +36807,7 @@ mod tests {
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -36716,6 +36895,7 @@ mod tests {
             wait: None,
             wait_control: None,
             needs_human_kind: None,
+            lost_sign_in: None,
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
@@ -36792,6 +36972,7 @@ mod tests {
             wait: None,
             wait_control: None,
             needs_human_kind: None,
+            lost_sign_in: None,
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
@@ -41419,6 +41600,126 @@ mod tests {
             restored.autonomous_record(42).map(|record| record.phase),
             Some(AutonomousPhase::Implementing)
         );
+    }
+
+    /// FR-104, AC-068: the tasks that wait for one sign-in go on together once
+    /// it is there again, with the tries they had. One that a person stopped,
+    /// and everything without unattended work, stays where it is.
+    #[test]
+    fn tasks_go_on_by_themselves_after_the_sign_in() {
+        let windows = [
+            (42, "project-a::agent-42"),
+            (43, "project-a::agent-43"),
+            (44, "project-a::agent-44"),
+            (45, "project-a::agent-45"),
+        ];
+        let mut monitor = autonomous_launched_cohort(&windows);
+        let lost = |tool: &str| crate::sign_in_losses::LostSignIn {
+            tool: tool.into(),
+            home: "/home/a/.claude".into(),
+            since: "2026-12-26T14:29:00Z".into(),
+        };
+        for (number, window) in windows {
+            monitor.autonomous_record_mut(number).attempts = 2;
+            let sign_in = (number != 45).then(|| lost("claude"));
+            assert!(monitor.try_escalate_lost_sign_in(
+                number,
+                window,
+                "claude",
+                sign_in.as_ref(),
+                "2026-12-26T14:29:00Z"
+            ));
+        }
+        monitor.terminal_queue_remove(&[44], "2026-12-26T14:29:10Z");
+        let now = "2026-12-26T14:30:00Z";
+        assert!(monitor
+            .release_tasks_after_sign_in(now, |_| false)
+            .is_empty());
+        monitor.set_autonomous_mode(false);
+        assert!(monitor
+            .release_tasks_after_sign_in(now, |_| true)
+            .is_empty());
+        monitor.set_autonomous_mode(true);
+        assert_eq!(
+            monitor.release_tasks_after_sign_in(now, |sign_in| *sign_in == lost("claude")),
+            vec![42, 43]
+        );
+        assert!(monitor
+            .release_tasks_after_sign_in(now, |_| true)
+            .is_empty());
+        for number in [44, 45] {
+            assert_eq!(
+                monitor.inbox_item(number).unwrap().state,
+                MonitorInboxState::NeedsHuman
+            );
+        }
+        for number in [42, 43] {
+            assert_eq!(monitor.attempt_count(number), 2);
+            assert!(monitor.queued_issue_numbers().contains(&number));
+        }
+
+        // Their agents are still open, so no new ones start.
+        let live = BTreeMap::from([
+            ("project-a::agent-42".to_string(), 42),
+            ("project-a::agent-43".to_string(), 43),
+        ]);
+        let restored = |monitor: &SchedulerState| {
+            test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs())
+        };
+        let mut monitor = restored(&monitor);
+        scan_queued_candidates(&mut monitor, &[issue(42), issue(43)], now);
+        monitor.set_gui_connected(true);
+        monitor.record_window_snapshot(idle_snapshot(
+            IDLE_NOW,
+            live.iter()
+                .map(|(window, number)| {
+                    idle_observation(window, Some(*number), WindowState::Waiting, false)
+                })
+                .collect(),
+        ));
+        assert_eq!(
+            monitor.readopt_live_launch_bindings(&live, IDLE_NOW),
+            vec![42, 43]
+        );
+        let restored = restored(&monitor);
+        assert_eq!(
+            restored.launched_window_id(42).as_deref(),
+            Some("project-a::agent-42")
+        );
+        assert_eq!(restored.attempt_count(42), 2);
+    }
+
+    /// FR-104: putting one task back says that the sign-in is there again.
+    #[test]
+    fn a_person_who_puts_one_task_back_gives_the_sign_in_back_to_all() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let windows = [(42, "project-a::agent-42"), (43, "project-a::agent-43")];
+        for by_person in [false, true] {
+            let mut monitor = autonomous_launched_cohort(&windows);
+            let lost = crate::sign_in_losses::LostSignIn {
+                tool: "codex".into(),
+                home: temp.path().join(format!("codex-{by_person}")),
+                since: "2026-12-26T14:29:00Z".into(),
+            };
+            for (number, window) in windows {
+                assert!(monitor.try_escalate_lost_sign_in(
+                    number,
+                    window,
+                    "codex",
+                    Some(&lost),
+                    "2026-12-26T14:29:00Z"
+                ));
+            }
+            let now = "2026-12-26T14:30:00Z";
+            if by_person {
+                monitor.requeue_failed_issue(42, "back", now);
+            } else {
+                monitor.requeue_failed_issue_by_pm(42, "back", now);
+            }
+            let released = monitor.release_tasks_after_sign_in(now, crate::sign_in_losses::is_back);
+            assert_eq!(released, if by_person { vec![43] } else { vec![] });
+        }
     }
 
     #[test]
@@ -59655,7 +59956,7 @@ mod tests {
         );
         assert!(monitor.is_autonomous_in_flight(7));
 
-        let failure = "Issues max_active reached (8/8) before launching Issue #7";
+        let failure = "spawn failed: os error 206 (command line too long)";
         monitor.record_launch_failed(7, failure);
 
         // Issue #4815 AC-1: the review's failure is the review ladder's, not
@@ -67596,6 +67897,114 @@ mod tests {
                 .and_then(|record| record.reviewed_sha.clone()),
             Some("sha-410-v2".to_string())
         );
+    }
+
+    /// FR-105, AC-069: a review whose tool is signed out never uses up the
+    /// tries of its SHA, says what it waits for, and starts once it can.
+    #[test]
+    fn a_review_that_waits_for_a_sign_in_spends_no_try() {
+        let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+        monitor.set_max_active_agents(3);
+        let start = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-09-07T04:00:00Z")
+            .expect("start");
+        let at = |secs: i64| (start + time::Duration::seconds(secs)).to_rfc3339_seconds();
+        let mut clock = 0;
+        let mut fail = |monitor: &mut SchedulerState, end: &dyn Fn(&mut SchedulerState, &str)| {
+            monitor
+                .dispatch_review(review_dispatch_for(41, 410), &at(clock))
+                .expect("dispatch admitted");
+            monitor.take_pending_review_dispatches();
+            end(monitor, &at(clock + 5));
+            clock += 400;
+            at(clock)
+        };
+        fail(&mut monitor, &|monitor, now| {
+            monitor.record_launch_failed_at(41, "spawn failed: os error 206", now);
+        });
+        monitor.take_autonomous_notices();
+        for _ in 0..5 {
+            fail(&mut monitor, &|monitor, now| {
+                monitor.record_launch_failed_at(41, provider_unauthenticated_message("codex"), now);
+            });
+        }
+        let attempts = review_attempts_of(&monitor, 41).unwrap();
+        assert_eq!(attempts.count, 1, "only the real failure counts");
+        assert_eq!(
+            monitor.take_autonomous_notices().len(),
+            1,
+            "the same wait is told once"
+        );
+        let reason = monitor.inbox_item(41).unwrap().error_message.clone();
+        assert!(reason
+            .is_some_and(|reason| reason.contains("waits to start: provider_unauthenticated")));
+        // Its hold names the wait and no used-up try.
+        let hold = monitor
+            .review_dispatch_hold(41, 410, Some("sha-410"), &attempts.last_failed_at)
+            .unwrap();
+        assert!(hold.reason.contains("waits to start"), "{}", hold.reason);
+        assert_eq!(monitor.active_issue_numbers(), vec![41]);
+
+        // An agent that finds out after its start ends the same way.
+        monitor
+            .dispatch_review(review_dispatch_for(41, 410), &at(4_000))
+            .unwrap();
+        monitor.take_pending_review_dispatches();
+        monitor.record_window_snapshot(idle_snapshot(
+            &at(4_010),
+            vec![
+                idle_observation("tab-1::impl-41", Some(41), WindowState::Running, false),
+                idle_observation("tab-1::review-41", Some(41), WindowState::Waiting, true),
+            ],
+        ));
+        assert!(!monitor.try_escalate_lost_sign_in(
+            41,
+            "tab-1::another",
+            "codex",
+            None,
+            &at(4_020)
+        ));
+        assert!(monitor.try_escalate_lost_sign_in(
+            41,
+            "tab-1::review-41",
+            "codex",
+            None,
+            &at(4_020)
+        ));
+        assert_eq!(review_attempts_of(&monitor, 41).unwrap().count, 1);
+        assert_eq!(
+            monitor.autonomous_record(41).unwrap().phase,
+            AutonomousPhase::Implementing,
+            "the implementation is not parked"
+        );
+        assert!(monitor
+            .take_pending_idle_pane_closes()
+            .iter()
+            .any(|close| close.window_id == "tab-1::review-41"));
+        monitor.record_window_snapshot(idle_snapshot(
+            &at(4_030),
+            vec![idle_observation(
+                "tab-1::impl-41",
+                Some(41),
+                WindowState::Running,
+                false,
+            )],
+        ));
+
+        // Two more real failures reach the limit of three.
+        for _ in 0..2 {
+            clock = clock.max(5_000);
+            monitor
+                .dispatch_review(review_dispatch_for(41, 410), &at(clock))
+                .unwrap();
+            monitor.take_pending_review_dispatches();
+            monitor.record_launch_failed_at(41, "spawn failed: os error 206", &at(clock));
+            clock += 400;
+        }
+        assert!(monitor
+            .review_dispatch_hold(41, 410, Some("sha-410"), &at(clock + 86_400))
+            .unwrap()
+            .reason
+            .contains("failed 3/3 times"));
     }
 
     #[test]

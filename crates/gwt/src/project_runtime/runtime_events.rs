@@ -140,6 +140,30 @@ pub fn record_account_limit(
     }
 }
 
+/// Name the sign-in that an agent's request to sign in again is about, and keep
+/// a new one for every project of this computer.
+pub fn note_lost_sign_in(
+    session: &gwt_agent::Session,
+    failure: &mut crate::SchedulerFailure,
+    notice: Option<SignInNotice>,
+    is_new: bool,
+) {
+    let crate::SchedulerFailure::ProviderAuthenticationRequired { lost, .. } = failure else {
+        return;
+    };
+    *lost = notice
+        .zip(crate::sign_in_losses::home_of(session))
+        .map(|(notice, (tool, home))| crate::sign_in_losses::LostSignIn {
+            tool: tool.into(),
+            home,
+            since: notice.since.to_rfc3339_millis(),
+        });
+    if let (true, Some(lost)) = (is_new, lost.clone()) {
+        let started_at = session.created_at;
+        super::owner::spawn_owner_worker(move || crate::sign_in_losses::record(&lost, started_at));
+    }
+}
+
 /// The agent id to report as the exhausted account, falling back to the
 /// notice's hint and finally to `unknown` — never to a guess.
 pub fn provider_label(
@@ -437,8 +461,41 @@ pub struct RuntimePolicyState {
     pub quota_hold: Option<crate::SchedulerFailure>,
     pub released_quota_notice: Option<gwt_core::usage::ProviderLimitNotice>,
     pub api_error: Option<gwt_core::usage::ProviderApiError>,
+    /// The request to sign in again that stands on the screen.
+    pub sign_in_notice: Option<SignInNotice>,
     pub recoverable_error: bool,
     pub last_heartbeat: Option<gwt_core::timestamp::UtcTimestamp>,
+}
+
+/// How long an answered request to sign in again may stay on the screen until
+/// it counts as asked again.
+const SIGN_IN_ANSWER_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+pub struct SignInNotice {
+    pub since: gwt_core::timestamp::UtcTimestamp,
+    /// Something was sent to the agent after it, and so many such requests
+    /// were on the screen then.
+    pub answered: Option<(std::time::Instant, usize)>,
+}
+
+impl SignInNotice {
+    pub fn answer(&mut self, now: std::time::Instant, screen: &str) {
+        let shown = gwt_core::usage::limit_notice::count_provider_auth_notices(screen);
+        self.answered = Some((now, shown));
+    }
+
+    /// When an answered request that still stands counts as asked again.
+    pub fn due(&self) -> Option<std::time::Instant> {
+        self.answered.map(|(at, _)| at + SIGN_IN_ANSWER_GRACE)
+    }
+
+    fn is_answered(&self, now: std::time::Instant, screen: &str) -> bool {
+        self.answered.is_some_and(|(at, shown)| {
+            now < at + SIGN_IN_ANSWER_GRACE
+                && gwt_core::usage::limit_notice::count_provider_auth_notices(screen) <= shown
+        })
+    }
 }
 
 impl RuntimePolicyState {
@@ -848,11 +905,28 @@ pub fn observe_screen_policy(
         .and_then(gwt_core::usage::limit_notice::detect_provider_auth_notice)
         .filter(|provider| Some(*provider) == quota_provider(input.agent_id))
         .map(gwt_core::usage::UsageProvider::agent_command);
+    // The agent was told to go on. The old request stays on the screen until it
+    // answers, and says nothing about the sign-in it uses now.
+    let answered = auth_agent.is_some()
+        && state.sign_in_notice.is_some_and(|notice| {
+            notice.is_answered(input.monotonic_now, input.screen.unwrap_or_default())
+        });
+    let auth_agent = auth_agent.filter(|_| !answered);
+    if !answered {
+        state.sign_in_notice = auth_agent.map(|_| match state.sign_in_notice {
+            Some(notice) if notice.answered.is_none() => notice,
+            _ => SignInNotice {
+                since: input.now,
+                answered: None,
+            },
+        });
+    }
     if let Some(agent_id) = auth_agent {
         state.quota_hold = None;
         state.quota_candidate_since = None;
         outcome.failure = Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
             provider: agent_id.into(),
+            lost: None,
         });
     } else if state.quota_hold.is_some() {
         state.api_error = None;
@@ -867,6 +941,7 @@ pub fn observe_screen_policy(
         .or_else(|| {
             input
                 .screen
+                .filter(|_| !answered)
                 .and_then(gwt_core::usage::detect_provider_api_error)
         });
     match detected {
@@ -1044,6 +1119,70 @@ mod tests {
             observe("claude", &format!("{choice}\n❯ ")),
             (false, None, true)
         );
+    }
+
+    /// issue-monitor-autonomous-mode FR-180: the old request to sign in again
+    /// stays on the screen after the agent was told to go on, and stops nothing
+    /// then. A new one does, and so does the old one when nothing follows.
+    #[test]
+    fn an_answered_request_to_sign_in_again_does_not_stop_the_agent_again() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let notice = "⏺ Please run /login · API Error: 401 OAuth token has expired.";
+        let told = format!("{notice}\n\n❯ go on");
+        let asked_again = format!("{told}\n\n{notice}");
+        let start = std::time::Instant::now();
+        let seconds = std::time::Duration::from_secs;
+        let mut state = RuntimePolicyState::default();
+        let observe = |state: &mut RuntimePolicyState, at, screen: &str| {
+            let outcome = observe_screen_policy(
+                state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    screen: Some(screen),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: start + seconds(at),
+                },
+            );
+            assert_eq!(
+                outcome.failure.is_some(),
+                state.api_error.is_some(),
+                "{screen}"
+            );
+            outcome.failure.is_some()
+        };
+        assert!(observe(&mut state, 0, notice));
+        let since = state.sign_in_notice.unwrap().since;
+        assert!(observe(&mut state, 1, notice));
+        assert_eq!(state.sign_in_notice.unwrap().since, since);
+
+        state
+            .sign_in_notice
+            .as_mut()
+            .unwrap()
+            .answer(start + seconds(2), notice);
+        assert!(!observe(&mut state, 3, &told), "it was told to go on");
+        assert!(observe(&mut state, 4, &asked_again), "it was refused again");
+        assert!(state.sign_in_notice.unwrap().since > since);
+
+        state
+            .sign_in_notice
+            .as_mut()
+            .unwrap()
+            .answer(start + seconds(5), &asked_again);
+        assert!(!observe(&mut state, 64, &asked_again));
+        assert!(
+            observe(&mut state, 65, &asked_again),
+            "nothing came of the answer"
+        );
+        assert!(!observe(
+            &mut state,
+            66,
+            &format!("{asked_again}\n\n❯ go on\n\n⏺ Reading it.")
+        ));
+        assert!(state.sign_in_notice.is_none());
     }
 
     // Issue #7841 T-301: a limit a session hit belongs to the pool account

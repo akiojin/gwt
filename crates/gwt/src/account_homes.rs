@@ -197,6 +197,13 @@ pub fn pool_sign_in(account: &crate::execution_environments::Account) -> Option<
         // The key is read when a session starts, not each time a screen asks.
         return home.map(|_| SignIn { identity: None });
     }
+    let used = home
+        .map(Path::to_path_buf)
+        .or_else(|| usual_home(&account.tool));
+    if used.is_some_and(|home| crate::sign_in_losses::is_lost(&account.tool, Some(&home))) {
+        // It is still here, but its maker no longer takes it.
+        return None;
+    }
     if resolve_agent_id(&account.tool) == Some(AgentId::Copilot) {
         let identity = account.sign_in_identity.as_deref()?;
         if home.is_none() {
@@ -240,6 +247,11 @@ pub fn home_env_key(tool: &str) -> Option<&'static str> {
 /// `None` for the default account leaves the CLI's environment intact.
 pub fn account_launch_env(tool: &str, home: Option<&Path>) -> Option<(&'static str, String)> {
     Some((home_env_key(tool)?, home?.to_str()?.to_owned()))
+}
+
+/// The home of the tool's own sign-in, the default account.
+pub(crate) fn usual_home(tool: &str) -> Option<PathBuf> {
+    Some(gwt_config::home::user_home()?.join(local_home_name(&resolve_agent_id(tool)?)?))
 }
 
 fn local_home_name(agent: &AgentId) -> Option<&'static str> {

@@ -134,6 +134,14 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.goesOn("the agent works after the sign-in");
       assert.ok(!rig.notices().some(row => row.title === "Sign in again" && row.issue_number === NUMBER));
     });
+    await step("signed in again, it goes on by itself", async () => {
+      rig.weather({ signedOut: true });
+      await rig.until("the notice on the sign-in", () => rig.notices().some(row => row.title === "Sign in again" && row.issue_number === NUMBER));
+      await sleep(1000);
+      rig.signIn();
+      await rig.goesOn("the agent works without anyone putting its task back");
+      await rig.until("no notice on the sign-in is left", () => !rig.notices().some(row => row.title === "Sign in again"));
+    });
     await step("gwt is killed, starts again, and the agent is still there", async () => {
       const starts = rig.lines("claude-starts.jsonl").length;
       await rig.kill(); await sleep(1000);

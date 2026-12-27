@@ -437,15 +437,15 @@ impl WaitReason {
     fn message(self, name: Option<&str>, task: bool) -> String {
         let name = name.unwrap_or("The task");
         let next = if task {
-            "open the task and put it back in the queue"
+            "and it goes on. If it does not, open the task and put it back in the queue"
         } else {
-            "tell it to go on"
+            "then tell it to go on"
         };
         match self {
             Self::Limit => format!("{name} waits until the usage limit ends."),
-            Self::SignIn => format!(
-                "{name} stopped because its tool is signed out. Sign in again, then {next}."
-            ),
+            Self::SignIn => {
+                format!("{name} stopped because its tool is signed out. Sign in again, {next}.")
+            }
         }
     }
 }

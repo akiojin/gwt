@@ -12,7 +12,7 @@ use super::{
 
 pub(super) const REMOTE_COMMAND_RECOVERY_GRACE: Duration = Duration::from_secs(10);
 const REMOTE_COMMAND_RECOVERY_INTERVAL: Duration = Duration::from_secs(1);
-const GO_ON_AFTER_SIGN_IN: &str = "[gwt] The person signed in again and put this task back in the queue. Go on where it stopped, and do not repeat what is done.";
+const GO_ON_AFTER_SIGN_IN: &str = "[gwt] The tool is signed in again and this task is back in the queue. Go on where it stopped, and do not repeat what is done.";
 
 fn settle_window_lifecycle_generation(
     generations: &Arc<Mutex<std::collections::HashMap<String, u64>>>,
@@ -991,6 +991,45 @@ impl AppRuntime {
             )];
         };
         self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
+    }
+
+    /// Tell the open agents of the tasks that no longer wait for a sign-in to go
+    /// on, whoever put them back: the person, the Project Manager, or gwt when
+    /// it saw the new sign-in (FR-180).
+    pub(crate) fn sign_in_waits_over_events(
+        &mut self,
+        project_root: &std::path::Path,
+        inbox: &[gwt::SchedulerInboxItem],
+    ) -> Vec<OutboundEvent> {
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        let Some(state) = self.project_state_mut(&context) else {
+            return Vec::new();
+        };
+        let waiting = inbox
+            .iter()
+            .filter(|item| {
+                item.state == gwt::MonitorInboxState::NeedsHuman
+                    && item
+                        .error_message
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains(" reauthentication required"))
+            })
+            .map(|item| item.issue.number)
+            .collect();
+        let waited = std::mem::replace(&mut state.signed_out_tasks, waiting);
+        let mut events = Vec::new();
+        for item in inbox {
+            let goes_on = matches!(
+                item.state,
+                gwt::MonitorInboxState::Queued | gwt::MonitorInboxState::Launched
+            );
+            if goes_on && waited.contains(&item.issue.number) {
+                events.extend(self.go_on_after_sign_in_events(&context, item.issue.number));
+            }
+        }
+        events
     }
 
     /// An agent whose tool was signed out stays open at its prompt, so putting
