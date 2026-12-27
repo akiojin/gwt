@@ -200,11 +200,10 @@ impl SchedulerState {
         })
     }
 
-    /// Every confirmed launch starts the activity clock of its task, and only
-    /// the end of the task or a new beginning clears it.
+    /// A launch was confirmed since the task last began anew.
     fn had_started(&self, issue_number: u64) -> bool {
         self.autonomous_record(issue_number)
-            .is_some_and(|record| record.last_heartbeat.is_some())
+            .is_some_and(|record| record.had_started)
     }
 
     pub(super) fn incident_exclusion(&self, issue_number: u64) -> Option<String> {
@@ -428,6 +427,42 @@ mod tests {
         assert_eq!(monitor.incident_exclusion(41), None);
         assert!(monitor.has_capacity_for_monitor_spawn(41, false));
         assert!(monitor.incident_exclusion(42).is_some(), "a new start");
+        assert_eq!(startable(&monitor), [41]);
+    }
+
+    /// AC-145: with unattended work on, a scan prepares every task it could
+    /// start next. That is not a start, also after gwt was opened again.
+    #[test]
+    fn a_prepared_task_that_never_started_waits_for_the_incident() {
+        let mut monitor = waiting_project(&[41, 42]);
+        monitor.set_autonomous_mode(true);
+        let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+            required_checks: vec!["ci".into()],
+        };
+        for issue in monitor
+            .inbox
+            .iter()
+            .map(|item| item.issue.clone())
+            .collect::<Vec<_>>()
+        {
+            assert_eq!(
+                monitor.prepare_autonomous_candidate(&issue, &protection, NOW),
+                EligibilityDecision::Eligible
+            );
+        }
+        monitor.complete_active_launch(41, "tab::agent-41");
+        monitor
+            .incidents
+            .apply(broken(IncidentSeverity::Critical, &[]), NOW)
+            .unwrap();
+        monitor.requeue_window_at("tab::agent-41", LATER);
+        let reopened = SchedulerState::with_prefs(SchedulerConfig::default(), monitor.prefs());
+        for monitor in [&monitor, &reopened] {
+            let waiting = monitor.autonomous_record(42).unwrap();
+            assert!(waiting.last_heartbeat.is_some(), "a scan stamps it");
+            assert!(monitor.incident_exclusion(42).is_some(), "it never started");
+            assert_eq!(monitor.incident_exclusion(41), None, "it had started");
+        }
         assert_eq!(startable(&monitor), [41]);
     }
 

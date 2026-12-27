@@ -343,9 +343,10 @@ impl SchedulerPrefs {
             .filter(|incident| incident.holds(issue_number))
             // It holds no task that had started, so the cause is another one.
             .filter(|_| {
-                !self.autonomous_records.iter().any(|record| {
-                    record.issue_number == issue_number && record.last_heartbeat.is_some()
-                })
+                !self
+                    .autonomous_records
+                    .iter()
+                    .any(|record| record.issue_number == issue_number && record.had_started)
             })
             .map(|incident| incident.what.clone())
         else {

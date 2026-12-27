@@ -2888,6 +2888,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         retry_hold_reason: None,
         retry_hold_provider: None,
         last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
+        had_started: false,
         pr_number: None,
         reviewed_sha: None,
         review_passed: None,
