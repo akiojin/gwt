@@ -2,18 +2,27 @@
 use super::{combined_window_id, AppRuntime, OutboundEvent, WorktreeFormProjection};
 use gwt::mobile_host::{
     consent,
-    github::Endpoints,
+    github::{Endpoints, GitHubWaits},
     handshake::{PairingDesk, WaitingPhone},
     link::LinkSetup,
     panel::{configured_app, PanelAction, PanelContext, PanelView, APP_VARIABLE},
 };
 use gwt::mobile_transport::{MobileResync, MobileSessionLauncher};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use zeroize::Zeroizing;
 
 /// `api,web,stun` origins of a local GitHub stand-in, for tests of a debug
 /// build only.
 const ENDPOINTS_VARIABLE: &str = "GWT_MOBILE_TEST_ENDPOINTS";
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Kept while gwt runs, whether or not phone connections are on.
+static GITHUB_WAITS: LazyLock<GitHubWaits> = LazyLock::new(|| GitHubWaits::new(unix_now));
 
 fn setup(app: gwt::mobile_host::github::MobileApp) -> LinkSetup {
     let stand_in = cfg!(debug_assertions)
@@ -40,6 +49,7 @@ fn setup(app: gwt::mobile_host::github::MobileApp) -> LinkSetup {
                 );
             }
         }),
+        GITHUB_WAITS.clone(),
     );
     if let Some(value) = stand_in {
         let mut parts = value.split(',').map(str::to_owned);
@@ -80,10 +90,8 @@ impl AppRuntime {
     }
 
     pub(crate) fn mobile_phone_answer(&mut self, request_id: &str, answer: Result<bool, String>) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        self.mobile_host.answer_phone(request_id, answer, now);
+        self.mobile_host
+            .answer_phone(request_id, answer, unix_now());
     }
 
     /// Reply with the Project's tab and queue a snapshot of each of its panes

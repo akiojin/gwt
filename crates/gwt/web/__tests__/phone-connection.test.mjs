@@ -194,7 +194,7 @@ test("ends one phone's access after a second press", async () => {
   assert.ok(!screen.container.textContent.includes("Old one"));
   await screen.press("End access");
   assert.equal(screen.asked.length, 1);
-  screen.answer(state({ link: { revocations_left: 1 } }));
+  screen.answer(state({ link: { revocations_left: 1, keys_left: 1 } }));
   await screen.press("End access");
   assert.deepEqual(screen.asked.at(-1), { action: "revoke", device_id: "d1" });
   assert.match(screen.container.textContent, /still withdrawing its key/);
@@ -247,6 +247,42 @@ test("asks GitHub again at a press, but not before the time GitHub set", async (
   screen.timers.at(-1)();
   await screen.settle();
   assert.equal(screen.container.querySelector(".phone-problem"), null);
+});
+
+test("says when a code can be shown again, and what is left of an ended access", async () => {
+  const until = soon();
+  const at = new Date(Math.ceil(until / 60) * 60_000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const text = () => screen.container.textContent;
+  const has = label => [...screen.container.querySelectorAll("button")].some(node => node.textContent === label);
+  const screen = setUp(state({ link: { pairing_wait_until: until } }));
+  await screen.open();
+  assert.ok(text().includes(`You can show a code at ${at}.`), text());
+  assert.ok(!has("Show QR code"));
+
+  screen.answer(state({ pairing: { stage: "failed", reason: "GitHub asked gwt to wait." }, link: { pairing_wait_until: until } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.ok(text().includes(`You can try again at ${at}.`), text());
+  assert.ok(!has("Try again"));
+
+  // Over, although nobody read a new answer: the time alone decides.
+  screen.answer(state({ link: { pairing_wait_until: until - 400, revocations_left: 1, keys_left: 1, withdrawal_wait_until: until } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.ok(has("Show QR code"));
+  assert.ok(text().includes(`still withdrawing its key at GitHub, and goes on at ${at}`), text());
+
+  screen.answer(state({ link: { revocations_left: 1, keys_left: 0, withdrawal_wait_until: null } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.match(text(), /Its key is withdrawn\..*tries again by itself/);
+
+  // Turned off, nothing goes on until somebody looks again.
+  screen.answer(state({ enabled: false, devices: [{ device_id: "a", name: "Phone", project: "p", expires_at: until, revoked: true }],
+    link: { revocations_left: 1, keys_left: 1, withdrawal_wait_until: until } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.ok(text().includes(`Open this again after ${at}`), text());
 });
 
 test("says why gwt cut every phone off, and offers to turn it on again", async () => {
