@@ -598,6 +598,24 @@ body {
   color: var(--color-terminal-text);
 }
 
+/* The terminal has the size a phone gave it (mobile-remote-access FR-030). */
+[data-phone-grid]::after {
+  content: "Sized for your phone. Click here to use it on this computer.";
+  position: absolute;
+  /* The last lines, where a program is typed to, stay free. */
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 1;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--type-sm);
+  cursor: pointer;
+}
+
 .surface-terminal .terminal-root,
 .surface-terminal .terminal-root .xterm,
 .surface-terminal .terminal-root .xterm-viewport,

@@ -589,10 +589,13 @@ export class Connection {
     this.partial = null;
     this.onEvent = () => {};
     this.onEnd = () => {};
+    /// Whether nothing arrives for now, though the connection may come back.
+    this.onAway = () => {};
     let silence;
     peer.addEventListener("connectionstatechange", () => {
       clearTimeout(silence);
-      if (["failed", "closed"].includes(peer.connectionState)) this.close();
+      if (["failed", "closed"].includes(peer.connectionState)) return this.close();
+      this.onAway(peer.connectionState === "disconnected");
       // A PC that ended this phone's access goes silent without a word.
       if (peer.connectionState === "disconnected") {
         silence = setTimeout(() => this.close(), SILENCE_MS);
@@ -649,6 +652,11 @@ export class Connection {
         sequence: String(this.sequence++),
       });
     }
+  }
+
+  /// Give one pane this phone's size. A PC that cannot do it does nothing.
+  size(window, { cols, rows }) {
+    this.send({ type: "terminal_size", window, cols, rows });
   }
 
   resync() {
