@@ -185,6 +185,14 @@ fn on_a_new_machine_it_starts_as_soon_as_its_place_is_open() {
         "it was started without another look"
     );
 
+    // Its place is offered to nobody as a folder to open.
+    let found = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "find_project_folders"}),
+    );
+    let place = root.display().to_string();
+    assert!(!found.is_empty() && !serde_json::to_string(&found).unwrap().contains(&place));
+
     let config = AppRuntime::pm_new_launch_config(&root, &worktree).unwrap();
     assert!(config.reasoning_level.is_some(), "gwt chose how it works");
     let lineage = gwt::project_execution_policy::agent_lineage(&root, &config);
