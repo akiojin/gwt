@@ -2423,6 +2423,7 @@ fn spawn_scheduler_worker(
             }
         }
         loaded.monitor.set_wait_project_root(&scope.project_root);
+        loaded.monitor.recall_delivered_tasks(&scope.project_root);
         // Publish the initial projection before Ready becomes observable.
         // Status clients may connect as soon as the socket is bound and wait
         // on that state transition, so Ready must linearize after the value.
