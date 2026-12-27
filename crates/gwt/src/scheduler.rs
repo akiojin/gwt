@@ -23036,6 +23036,12 @@ impl SchedulerState {
             && !self.launched_windows.contains_key(&issue_number)
             && !self.has_monitor_pane_for_issue(issue_number)
             && !self.process_held_issues.contains(&issue_number)
+            // Its merge-watch ends it, however long a person takes to approve
+            // the PR and GitHub to merge it. The wait gave the slot back.
+            && !(self.autonomous_mode
+                && self.autonomous_record(issue_number).is_some_and(|record| {
+                    record.phase == AutonomousPhase::Delivering && record.pr_number.is_some()
+                }))
             && !self
                 .pending_launch_deliveries
                 .iter()
@@ -59295,10 +59301,15 @@ mod tests {
         }
 
         let mut monitor = delivering_monitor();
+        let mut open_issue = monitor.inbox_item(7).unwrap().issue.clone();
+        open_issue.body = Some("## Acceptance Criteria\n- [ ] AC-1: works\n".into());
         let _ = monitor.take_autonomous_notices();
         let scan = |monitor: &mut SchedulerState,
                     readback: &gwt_git::pr_status::PrMergeReadback,
                     now: &str| {
+            // The Issue is still open, with criteria that only the merge ends.
+            monitor.record_candidate(open_issue.clone());
+            assert!(monitor.queued_issue_numbers().is_empty(), "{now}");
             let expired = monitor.merge_watch_expired(7, now);
             let exit = DeliveringExit::decide(Some(readback), expired, true);
             if exit.is_none() {
