@@ -118,6 +118,46 @@ test("AC-035: what waits in every project stands beside the chat and opens where
   }
 });
 
+// SPEC pm-conversation-home FR-067 (AC-068).
+test("a question that waited since before this page is told once it is taken back, and no message is lost", async () => {
+  const home = fixture();
+  const waiting = decision("q", "Publish on Friday?", { created_at: at(500) });
+  const inChat = (minutes, item) => fromPm(item.id, minutes, "", { decision: { project_key: BETA, name: "Beta", decision: item } });
+  const talk = (from, to) => Array.from({ length: from - to + 1 }, (_, index) => owner(`m${from - index}`, from - index, `Message ${from - index}`));
+  const texts = () => home.messages().map(node => /Message \d+|Publish on Friday/.exec(node.textContent)?.[0]);
+  const all = messages => overall(messages, { before: "more" });
+  await home.load([projectView(BETA, "Beta", [waiting])], all([inChat(500, waiting), ...talk(30, 28)]));
+  // Newer messages push the page on; the question still comes with it.
+  home.tick();
+  home.read({ projects: [projectView(BETA, "Beta", [waiting])], all: all([inChat(500, waiting), ...talk(29, 26)]) });
+  await settle();
+  assert.deepEqual(texts(), ["Publish on Friday", "Message 30", "Message 29", "Message 28", "Message 27", "Message 26"]);
+  const gone = { ...waiting, status: "withdrawn", withdrawal: { gone: "expired", subject: "Friday", reason: "Friday has passed.", withdrawn_at: at(25) } };
+  home.tick();
+  home.read({ projects: [projectView(BETA, "Beta")], all: all([...talk(28, 26), inChat(25, gone)]) });
+  await settle();
+  assert.deepEqual(texts(), ["Message 30", "Message 29", "Message 28", "Message 27", "Message 26", "Publish on Friday"]);
+  assert.match(home.messages().at(-1).textContent, /Beta.*Taken back: Friday has passed\./);
+  // Decided after all, it is an old question again, and the messages stay.
+  const again = { ...waiting, earlier: [{ withdrawal: gone.withdrawal, reopened_at: at(1) }] };
+  home.tick();
+  home.read({ projects: [projectView(BETA, "Beta", [again])], all: all([inChat(500, again), ...talk(27, 24)]) });
+  await settle();
+  assert.deepEqual(texts(), ["Publish on Friday", "Message 30", "Message 29", "Message 28", "Message 27", "Message 26", "Message 25", "Message 24"]);
+  // What no project that is open here asked cannot be taken up from here.
+  home.tick();
+  home.read({ projects: [projectView(ALPHA, "Alpha")], all: all([...talk(27, 24), inChat(5, gone)]) });
+  await settle();
+  assert.equal(home.document.querySelector("[data-home-decide]"), null);
+});
+
+test("without the overall PM, Home tells what was taken back today", async () => {
+  const home = fixture();
+  const gone = (id, minutes) => decision(id, `Question ${id}?`, { withdrawal: { gone: "expired", subject: "Friday", reason: "Too late.", withdrawn_at: at(minutes) } });
+  await home.load([{ ...projectView(ALPHA, "Alpha", [], []), withdrawn: [gone("new", 5), gone("old", 3000)] }], null);
+  assert.deepEqual([...home.document.querySelectorAll("[data-home-withdrawn]")].map(node => node.dataset.homeWithdrawn), [`${ALPHA}:new`]);
+});
+
 test("AC-035: a project whose decisions cannot be read is named in the chat, never counted as none", async () => {
   const home = fixture();
   await home.load([{ ...projectView(ALPHA, "Alpha"), error: "busy" }, projectView(BETA, "Beta", [decision("d-6", "Merge it?")])], overall([]));
@@ -157,7 +197,7 @@ test("AC-022: All sends to the overall PM and answers any project's decision in 
   const takenBack = extra => overall([fromPm("1", 10, "", { decision: { project_key: BETA, name: "Beta", decision: { ...gone, ...extra } } })]);
   home.read({ projects: [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], all: takenBack() });
   await settle();
-  assert.match(home.messages()[0].textContent, /Publish on Friday\?.*The PM took this question back: It went in as it was\./);
+  assert.match(home.messages()[0].textContent, /Publish on Friday\?.*Taken back: It went in as it was\./);
   await click(home.messages()[0].querySelector("[data-home-decide]"));
   assert.equal(home.sent("home_reopen_decision").at(-1).decision_id, "d-1");
   home.socket.deliver({ kind: "decision_result", request_id: home.sent("home_reopen_decision").at(-1).request_id, decision_id: "d-1", ok: true, decisions: { waiting_count: 1, items: [{ ...waiting, earlier: [{ withdrawal: gone.withdrawal, reopened_at: at(0) }] }] } });

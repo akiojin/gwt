@@ -210,18 +210,22 @@ pub fn read(
             continue;
         };
         view.waiting_total += queue.waiting_count;
-        // One the PM took back does not leave the conversation without a word.
-        let ended = gwt_core::decision_queue::list(&project.root, None, true)
+        let answered = gwt_core::decision_queue::list(&project.root, None, true)
             .unwrap_or_default()
             .into_iter()
-            .filter(|item| {
-                (item.answer.is_some() || item.withdrawal.is_some()) && item.kind.reaches_user()
-            });
-        for item in queue.items.into_iter().chain(ended) {
-            let at = item.created_at.to_rfc3339_millis();
+            .filter(|item| item.answer.is_some() && item.kind.reaches_user());
+        for item in queue
+            .items
+            .into_iter()
+            .chain(answered)
+            .chain(queue.withdrawn)
+        {
             // A decision stands where it was raised, on that page only. One that
-            // waits is on the first page however old it is.
-            let waits_here = item.answer.is_none() && item.withdrawal.is_none() && before.is_none();
+            // waits is on the first page however old it is. One that was taken
+            // back stands where that happened, so that it is told there.
+            let taken_back = item.withdrawal.as_ref().map(|ended| ended.withdrawn_at);
+            let at = taken_back.unwrap_or(item.created_at).to_rfc3339_millis();
+            let waits_here = item.answer.is_none() && taken_back.is_none() && before.is_none();
             if !waits_here
                 && (from.as_ref().is_some_and(|from| at < *from)
                     || until.as_ref().is_some_and(|until| at >= *until))

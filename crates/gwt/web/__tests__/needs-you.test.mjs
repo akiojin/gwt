@@ -246,7 +246,7 @@ test("a question the PM took back stays in the conversation, with why, and can b
   await deliver({ decisions: [question("b")], withdrawn: [gone("a", "pr_merged", 0), gone("old", "replaced", 90)] });
   const line = id => document.querySelector(`[data-home-withdrawn$=":${id}"]`);
   assert.equal(document.querySelector("[data-home-topic$=':a']"), null);
-  assert.match(line("a").textContent, /Question a\?.*The PM took this question back: It went in as it was\./);
+  assert.match(line("a").textContent, /Question a\?.*Taken back: It went in as it was\./);
   assert.equal(line("a").querySelector(".task-mark").dataset.state, "stopped", "it is told apart from an answer");
   assert.equal(line("old").querySelector("[data-home-decide]"), null, "a newer question asks it");
   assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting");
