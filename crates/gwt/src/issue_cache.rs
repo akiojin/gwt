@@ -1291,6 +1291,11 @@ fn fetch_issue_json(repo_path: &Path, number: IssueNumber) -> Result<String, Str
     )
 }
 
+/// How long a launch, on its worker, waits to hear that its Issue is still open.
+/// On a busy Windows host this took over five seconds, and a refused launch
+/// waits for the next scan, about a minute later.
+const LAUNCH_READBACK_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Read only the Issue fields needed for launch admission. Unlike cache
 /// ingestion, an absent or unrecognized state is insufficient to confirm Open.
 pub(crate) fn fetch_issue_state_for_launch(
@@ -1323,7 +1328,7 @@ pub(crate) fn fetch_issue_state_for_launch(
     }
 
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        gwt_core::operation_deadline::now() + Duration::from_secs(5),
+        gwt_core::operation_deadline::now() + LAUNCH_READBACK_TIMEOUT,
     );
     let (owner, repo) = crate::scheduler_worker::github_remote_owner_and_repo(repo_path)
         .map_err(|error| error.to_string())?;
