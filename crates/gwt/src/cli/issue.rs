@@ -3256,6 +3256,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
             .has_monitor_pane_for_issue(number);
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         prefs.end_overtaken_queue_launches(number, running, facts);
+        prefs.name_incident_of_lapsed_launches(number, &now);
         prefs.decide_launch(&instruction, running, facts, &now)
     };
     // Process and Session reads stay outside the prefs lock. A replay is
@@ -4688,7 +4689,9 @@ pub fn stop_task_launch(
         window_id: identity.window_id,
     };
     if next == TaskStopNext::QueueFront {
-        return stop_launch_into_queue(project_root, &target, |monitor, now| {
+        // Between two runs, as while it waits for a free account, no process
+        // is left to end, but the launch still has to be taken back.
+        return stop_launch_into_queue(project_root, &target, false, |monitor, now| {
             monitor.stop_to_queue_front(&target, Some(TaskStopActor::Person), now)
         })
         .map_err(|error| error.to_string());
@@ -4717,17 +4720,18 @@ pub(crate) fn suspend_launch_for_memory(
     project_root: &Path,
     target: &crate::SchedulerStopTarget,
 ) -> io::Result<bool> {
-    stop_launch_into_queue(project_root, target, |monitor, now| {
+    stop_launch_into_queue(project_root, target, true, |monitor, now| {
         monitor.suspend_for_memory(target, now)
     })
 }
 
 /// Stop one running launch and leave its Issue in the queue, as `stop` places
 /// it. Its owning host stops the exact captured runtime; `false` when there is
-/// nothing to stop.
+/// nothing to stop, which with `needs_process` includes a launch without one.
 fn stop_launch_into_queue(
     project_root: &Path,
     target: &crate::SchedulerStopTarget,
+    needs_process: bool,
     stop: impl Fn(&mut crate::SchedulerState, &str) -> crate::SchedulerStopOutcome,
 ) -> io::Result<bool> {
     let number = target.issue_number;
@@ -4737,16 +4741,16 @@ fn stop_launch_into_queue(
     let session = monitor_target_session(project_root, number, window_id)
         .ok()
         .flatten();
-    let Some(request) = crate::monitor_duplicate_runtime::capture_stop_request(
+    let request = crate::monitor_duplicate_runtime::capture_stop_request(
         project_root,
         number,
         window_id.unwrap_or_default(),
         session.as_deref(),
         &now,
-    )?
-    else {
+    )?;
+    if needs_process && request.is_none() {
         return Ok(false);
-    };
+    }
     let (_, stopped) = crate::try_mutate_scheduler_prefs(
         &crate::scheduler_prefs_path_for_repo_path(project_root),
         |prefs| {
@@ -4765,8 +4769,10 @@ fn stop_launch_into_queue(
                 return Ok(false);
             }
             *prefs = monitor.prefs();
-            if !prefs.monitor_runtime_stop_requests.contains(&request) {
-                prefs.monitor_runtime_stop_requests.push(request.clone());
+            if let Some(request) = &request {
+                if !prefs.monitor_runtime_stop_requests.contains(request) {
+                    prefs.monitor_runtime_stop_requests.push(request.clone());
+                }
             }
             Ok(true)
         },

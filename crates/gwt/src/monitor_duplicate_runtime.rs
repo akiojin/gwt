@@ -2368,6 +2368,56 @@ mod stop_tests {
         });
     }
 
+    /// issue-monitor-autonomous-mode AC-183: while a task waits for a free
+    /// account no process runs. “Stop now, and to the front” still takes its
+    /// launch back; the guard on memory has nothing to end there.
+    #[test]
+    fn a_waiting_task_without_a_process_goes_to_the_front() {
+        use crate::scheduler::{TaskStopHow, TaskStopNext};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
+                enabled: true,
+                launched_issues: vec![crate::scheduler::SchedulerLaunchedIssue {
+                    issue_number: 41,
+                    window_id: "tab::waits".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42, 41], "pm", "2026-12-26T00:00:00Z");
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+        let target = crate::SchedulerStopTarget {
+            issue_number: 41,
+            claim_id: None,
+            delivery_id: None,
+            window_id: Some("tab::waits".into()),
+        };
+        assert!(!crate::cli::issue::suspend_launch_for_memory(&root, &target).unwrap());
+        assert_eq!(
+            crate::cli::stop_task_launch(
+                &root,
+                41,
+                TaskStopHow::Now,
+                TaskStopNext::QueueFront,
+                None
+            ),
+            Ok(true)
+        );
+        let monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&path).unwrap(),
+        );
+        assert!(!monitor.launch_identity(41).active);
+        assert_eq!(monitor.local_terminal_queue_numbers(), [41, 42]);
+        assert!(monitor.prefs().monitor_runtime_stop_requests.is_empty());
+    }
+
     #[test]
     fn retained_runtime_stop_reaps_tree_and_preserves_active_execution() {
         with_stop_fixture(|fixture| {
