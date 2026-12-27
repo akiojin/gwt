@@ -52,7 +52,7 @@ test("goes back to the copy only after a second press, and says when that did no
   assert.deepEqual([...document.querySelectorAll("button")].map(button => button.textContent), ["Try again"]);
   show({ copy_from: Date.parse("2026-12-27T03:10:00") / 1000 });
   await press("Go back to a copy…");
-  assert.match(document.querySelector("[role=alert]").textContent, /copy from Dec 27, 3:10 AM\?.*is kept next to the copy/);
+  assert.match(document.querySelector("[role=alert]").textContent, /copy made Dec 27, 3:10 AM\?.*is kept next to the copy/);
   await press("Not now");
   await press("Go back to a copy…");
   assert.deepEqual(sent, []);

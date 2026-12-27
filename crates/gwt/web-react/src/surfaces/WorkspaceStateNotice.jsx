@@ -13,7 +13,7 @@ function Notice({ notice, send }) {
   if (asking && notice.copy_from) return (
     <div className="workspace-state-notice" role="alert">
       <div>
-        <b>Go back to the copy from {moment(notice.copy_from)}?</b>
+        <b>Go back to the copy made {moment(notice.copy_from)}?</b>
         <p>What gwt noted about this project after that will be missing. The record it cannot read is kept next to the copy.</p>
       </div>
       <Press onClick={() => setAsking(false)}>Not now</Press>

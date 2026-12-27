@@ -20104,7 +20104,7 @@ function Notice({ notice, send }) {
   if (asking && notice.copy_from) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
-        "Go back to the copy from ",
+        "Go back to the copy made ",
         moment(notice.copy_from),
         "?"
       ] }),
