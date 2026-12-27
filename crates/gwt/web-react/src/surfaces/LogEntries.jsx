@@ -18,16 +18,16 @@ function logTimeLabel(value, now = new Date()) {
 const severityLabel = entry => String(entry.severity || "info").toUpperCase();
 // A message between agents carries its kind and nothing else of a record.
 const isMessage = entry => entry.fields?.kind === "messages";
-const hasFields = entry => !isMessage(entry) && !entry.command && Object.keys(entry.fields || {}).length > 0;
+const hasFields = entry => !isMessage(entry) && Object.keys(entry.fields || {}).length > 0;
 const exitCode = entry => Number(entry.fields?.exit_code) || null;
 
 // FR-029.
-const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker.";
+const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker, and shows at most 1 MB at a time.";
 
 // FR-018: only what this screen already shows.
 function logRecordText(entry) {
   return [`${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(), entry.message,
-    entry.command && exitCode(entry) !== null && `Exit code ${exitCode(entry)}`, entry.partial && PARTIAL, entry.detail,
+    entry.partial && PARTIAL, entry.detail,
     hasFields(entry) && JSON.stringify(entry.fields, null, 2)].filter(Boolean).join("\n");
 }
 
@@ -51,7 +51,7 @@ function LogDetail({ entry }) {
     {entry.partial && <p className="logs-partial">{PARTIAL}</p>}
     {entry.command && !entry.note && !entry.partial && !entry.detail && <p className="logs-partial">{entry.running ? "It has printed nothing yet." : "It printed nothing."}</p>}
     {entry.detail && <pre className={`logs-detail-block${entry.command ? " logs-output" : ""}`} tabIndex={entry.command ? 0 : undefined}>{entry.detail}</pre>}
-    {hasFields(entry) && <pre className="logs-detail-block">{JSON.stringify(entry.fields, null, 2)}</pre>}
+    {hasFields(entry) && !entry.command && <pre className="logs-detail-block">{JSON.stringify(entry.fields, null, 2)}</pre>}
   </div>;
 }
 

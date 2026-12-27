@@ -5,20 +5,36 @@ use gwt_core::process_console::{ProcessConsoleHub, ProcessLine, ProcessLinePart}
 
 use crate::protocol::{BackendEvent, CommandOutputLine, CommandOutputPart};
 
-/// What one answer holds at most. A longer output leaves its newest lines.
+/// What the lines of one answer hold at most, as they are sent. Of more than
+/// that the newest are left.
 const MAX_BYTES: usize = 1024 * 1024;
 /// GitHub answers with everything in one line.
 const MAX_LINE_CHARS: usize = 2000;
 
 pub fn news(hub: &ProcessConsoleHub, id: String, after: u64) -> BackendEvent {
-    let news = hub.news_after(after, MAX_BYTES);
+    let news = hub.news_after(after);
+    let mut cut = news.cut;
+    let (mut lines, mut bytes) = (Vec::new(), 0);
+    for line in news.lines.iter().rev() {
+        if bytes < MAX_BYTES {
+            let Some(line) = shown(line) else { continue };
+            bytes += serde_json::to_vec(&line).map_or(MAX_BYTES, |sent| sent.len() + 1);
+            if bytes <= MAX_BYTES {
+                lines.push(line);
+                continue;
+            }
+        }
+        if !cut.contains(&line.kind) {
+            cut.push(line.kind);
+        }
+    }
+    lines.reverse();
     BackendEvent::CommandOutput {
         id,
-        // gwt started again since: what the page has is of another run.
-        after: if after > news.last_seq { 0 } else { after },
+        after: news.after,
         last: news.last_seq,
-        lines: news.lines.iter().filter_map(shown).collect(),
-        cut: news.cut,
+        lines,
+        cut,
     }
 }
 
@@ -39,8 +55,9 @@ fn shown(line: &ProcessLine) -> Option<CommandOutputLine> {
     };
     let mut text = crate::log_export::shared_text(&line.message);
     if let Some((end, _)) = text.char_indices().nth(MAX_LINE_CHARS) {
+        let left_out = text[end..].chars().count();
         text.truncate(end);
-        text.push('…');
+        text.push_str(&format!("… ({left_out} more characters left out)"));
     }
     Some(CommandOutputLine {
         kind: line.kind,
@@ -93,20 +110,18 @@ mod tests {
         );
         assert!(!told.to_string().contains("hunter2"));
         assert_eq!(
-            lines[2]["text"].as_str().unwrap().chars().count(),
-            MAX_LINE_CHARS + 1
+            lines[2]["text"],
+            "x".repeat(MAX_LINE_CHARS) + "… (1000 more characters left out)"
         );
         assert_eq!(
             (&lines[3]["exit_code"], &lines[3]["duration_ms"]),
             (&1.into(), &40.into())
         );
-        assert_eq!(
-            (&told["kind"], &told["last"]),
-            (&"command_output".into(), &5.into())
-        );
+        assert_eq!(told["kind"], "command_output");
 
         // Asked again with the last number: nothing is sent twice.
-        let next = serde_json::to_value(news(&hub, "logs-1".to_string(), 5)).unwrap();
+        let last = told["last"].as_u64().unwrap();
+        let next = serde_json::to_value(news(&hub, "logs-1".to_string(), last)).unwrap();
         assert_eq!(next["lines"].as_array().unwrap().len(), 0);
         // A number of an earlier run of gwt starts over.
         let over = serde_json::to_value(news(&hub, "logs-1".to_string(), 99)).unwrap();
@@ -114,5 +129,31 @@ mod tests {
             (&over["after"], over["lines"].as_array().unwrap().len()),
             (&0.into(), 4)
         );
+    }
+
+    #[test]
+    fn an_answer_is_no_bigger_than_its_limit_as_it_is_sent() {
+        let hub = ProcessConsoleHub::new();
+        let gh = ProcessLine::new(ProcessKind::Gh, 1, ProcessStream::Stdout, "oldest");
+        hub.push(gh);
+        // Little text, but quotes double and every line has its own fields.
+        for _ in 0..5000 {
+            push(&hub, 7, &"\"".repeat(100), ProcessLinePart::Output);
+        }
+        push(&hub, 7, "newest", ProcessLinePart::Output);
+
+        let told = serde_json::to_value(news(&hub, "logs-1".to_string(), 0)).unwrap();
+        let sent = told.to_string().len();
+        assert!(
+            (MAX_BYTES - 1000..MAX_BYTES + 1000).contains(&sent),
+            "{sent}"
+        );
+        assert_eq!(
+            told["lines"].as_array().unwrap().last().unwrap()["text"],
+            "newest"
+        );
+        let mut cut: Vec<_> = told["cut"].as_array().unwrap().iter().collect();
+        cut.sort_by_key(|kind| kind.to_string());
+        assert_eq!(cut, ["gh", "git"]);
     }
 }

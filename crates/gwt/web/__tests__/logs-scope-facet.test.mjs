@@ -1009,6 +1009,69 @@ test("Command output lists each command with what it printed, while it is open",
   assert.equal(ticks.length, 0);
 });
 
+test("Command output is not asked for by a pane behind another tab, and a passed error goes", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const ticks = [];
+  const { body, sent, surface, window } = createFixture(createLogsSurface, { later: run => ticks.push(run), scheduleFrame: run => { run(); return () => {}; } });
+  const asked = () => sent.filter(message => message.kind === "load_command_output").length;
+  const pane = body.closest(".workspace-window");
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  chooseScope(body, window, "commands");
+  surface.applyLogsReceiveEvent(answer(0, 4, [line("start", 1, "$ git log")]));
+  pane.hidden = true;
+  ticks.shift()();
+  assert.equal(asked(), 1);
+  pane.hidden = false;
+  ticks.shift()();
+  assert.equal(asked(), 2, "it goes on when the pane is back");
+
+  surface.applyLogsReceiveEvent({ kind: "log_error", id: "logs-1", message: "gwt is busy" });
+  assert.match(body.querySelector(".logs-status.error").textContent, /gwt is busy/);
+  surface.applyLogsReceiveEvent(answer(4, 4, []));
+  assert.equal(body.querySelector(".logs-status.error"), null);
+  ticks.shift()();
+  // Lines went, and none came: the running command says so.
+  assert.doesNotMatch(body.textContent, /Partial output/);
+  surface.applyLogsReceiveEvent(answer(4, 9000, [], ["git"]));
+  assert.match(body.textContent, /Partial output/);
+});
+
+test("Command output keeps a bounded part of one long command, and of all", async () => {
+  const { createCommandOutput } = await import("../command-output.js");
+  const output = createCommandOutput();
+  let last = 0;
+  const news = (...lines) => output.apply(answer(last, ++last, lines));
+  const printed = (command, count) => Array.from({ length: count }, (_, index) => line("output", command, `${command}: ${index}`));
+  news(line("start", 1, "$ git log"), ...printed(1, 4000));
+  assert.equal(output.records()[0].partial, false);
+  news(...printed(1, 4000));
+  const [long] = output.records();
+  assert.equal(long.detail.split("\n").length, 5000);
+  assert.equal(long.partial, true);
+  // Others push it out while it runs. What it prints later is a row again,
+  // and nothing is counted for a row that is gone.
+  for (const command of [2, 3, 4, 5]) news(line("start", command, "$ git show"), ...printed(command, 5000), line("end", command, "", { exit_code: 0, duration_ms: 5 }));
+  assert.deepEqual(output.records().map(record => record.message), Array(4).fill("git show"));
+  news(...printed(1, 10));
+  assert.deepEqual(output.records().map(record => record.message), ["git show", "git show", "git show", "The start of this command is gone"]);
+});
+
+test("A copied command holds its time and its exit code", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const copied = [];
+  const copyText = async text => { copied.push(text); return true; };
+  const { body, surface, window } = createFixture(createLogsSurface, { copyText, later: () => {}, scheduleFrame: run => { run(); return () => {}; } });
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  chooseScope(body, window, "commands");
+  surface.applyLogsReceiveEvent(answer(0, 4, [line("start", 1, "$ git push"), line("output", 1, "rejected"), line("end", 1, "", { exit_code: 1, duration_ms: 1480 })]));
+  body.querySelector(".logs-entry-main").dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.equal(body.querySelector(".logs-detail-block:not(.logs-output)"), null, "the row already says both");
+  body.querySelector(".logs-copy-button").dispatchEvent(new window.Event("click", { bubbles: true }));
+  await new Promise(done => setTimeout(done));
+  assert.match(copied[0], /git push\nrejected\n\{[^]*"duration_ms": 1480,[^]*"exit_code": 1/);
+});
+
 test("Command output says when only a part is left", async () => {
   const { createLogsSurface } = await importLogsSurface();
   const { body, surface, window } = createFixture(createLogsSurface, { later: () => {}, scheduleFrame: run => { run(); return () => {}; } });

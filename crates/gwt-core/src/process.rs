@@ -60,9 +60,6 @@ pub fn run_command_with_env(cmd: &str, args: &[&str], env: &[(String, String)]) 
 // need to change their downstream logic.
 // =====================================================================
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static GIT_SPAWN_COUNTER: AtomicU64 = AtomicU64::new(1);
 static GIT_COMMAND_OBSERVER: std::sync::OnceLock<fn(&str, u64)> = std::sync::OnceLock::new();
 
 /// Observe logged Git completions on any thread: command label and wall time in ms.
@@ -77,9 +74,28 @@ pub(crate) fn notify_git_command_finished(label: &str, duration_ms: u64) {
     }
 }
 
-fn next_git_spawn_id() -> u64 {
+/// Puts `$ git …` on the hub, so the Console window shows the command instead
+/// of a number (SPEC-2809).
+fn start_logged_git(
+    args: &[&str],
+    current_dir: Option<&std::path::Path>,
+) -> crate::process_console::RunningCommand {
     note_thread_git_spawn();
-    GIT_SPAWN_COUNTER.fetch_add(1, Ordering::Relaxed)
+    let running = crate::process_console::RunningCommand::start(
+        &crate::process_console::global(),
+        crate::process_console::ProcessKind::Git,
+        crate::process_console::redact_line(&format!("git {}", args.join(" "))),
+        current_dir,
+    );
+    tracing::info!(
+        target: "gwt.process.summary",
+        kind = "git",
+        spawn_id = running.spawn_id(),
+        label = %running.label(),
+        phase = "start",
+        "process start",
+    );
+    running
 }
 
 thread_local! {
@@ -137,29 +153,7 @@ fn run_git_logged_inner(
     current_dir: Option<&std::path::Path>,
     scrub: bool,
 ) -> std::io::Result<std::process::Output> {
-    let spawn_id = next_git_spawn_id();
-    let label = crate::process_console::redact_line(&format!("git {}", args.join(" ")));
-    let started_at = std::time::Instant::now();
-
-    tracing::info!(
-        target: "gwt.process.summary",
-        kind = "git",
-        spawn_id = spawn_id,
-        label = %label,
-        phase = "start",
-        "process start",
-    );
-
-    // SPEC-2809 (revised) — push the actual command line as a banner
-    // into the hub so the Console window shows `$ git rev-parse ...`
-    // instead of an opaque `spawn_id=N` marker. The frontend detects
-    // the `$ ` prefix and styles it as an invocation header.
-    push_command_banner_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        current_dir,
-    );
+    let running = start_logged_git(args, current_dir);
 
     let mut command = hidden_command("git");
     command.args(args);
@@ -175,45 +169,7 @@ fn run_git_logged_inner(
     )?);
     let result = command.output();
 
-    let (exit_code, success, stdout_lines, stderr_lines) = match &result {
-        Ok(output) => {
-            forward_git_lines(spawn_id, &output.stdout, &output.stderr);
-            let stdout_lines = String::from_utf8_lossy(&output.stdout).lines().count() as u64;
-            let stderr_lines = String::from_utf8_lossy(&output.stderr).lines().count() as u64;
-            (
-                output.status.code(),
-                output.status.success(),
-                stdout_lines,
-                stderr_lines,
-            )
-        }
-        Err(_) => (None, false, 0, 0),
-    };
-
-    let duration_ms = started_at.elapsed().as_millis() as u64;
-    THREAD_GIT_DURATION_MS.with(|total| total.set(total.get().saturating_add(duration_ms)));
-    push_command_summary_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        exit_code,
-        duration_ms,
-    );
-
-    tracing::info!(
-        target: "gwt.process.summary",
-        kind = "git",
-        spawn_id = spawn_id,
-        label = %label,
-        phase = "end",
-        exit_code = exit_code.map(|c| c as i64),
-        duration_ms = duration_ms,
-        stdout_lines = stdout_lines,
-        stderr_lines = stderr_lines,
-        success = success,
-        "process end",
-    );
-
+    finish_logged_git(running, &result);
     result
 }
 
@@ -227,24 +183,7 @@ pub fn run_git_logged_with_stdin(
 ) -> std::io::Result<std::process::Output> {
     use std::io::Write;
 
-    let spawn_id = next_git_spawn_id();
-    let label = crate::process_console::redact_line(&format!("git {}", args.join(" ")));
-    let started_at = std::time::Instant::now();
-
-    tracing::info!(
-        target: "gwt.process.summary",
-        kind = "git",
-        spawn_id = spawn_id,
-        label = %label,
-        phase = "start",
-        "process start",
-    );
-    push_command_banner_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        current_dir,
-    );
+    let running = start_logged_git(args, current_dir);
 
     let mut command = hidden_command("git");
     command.args(args);
@@ -284,7 +223,16 @@ pub fn run_git_logged_with_stdin(
         }
     })();
 
-    let (exit_code, success, stdout_lines, stderr_lines) = match &result {
+    finish_logged_git(running, &result);
+    result
+}
+
+fn finish_logged_git(
+    running: crate::process_console::RunningCommand,
+    result: &std::io::Result<std::process::Output>,
+) {
+    let (spawn_id, label) = (running.spawn_id(), running.label().to_string());
+    let (exit_code, success, stdout_lines, stderr_lines) = match result {
         Ok(output) => {
             forward_git_lines(spawn_id, &output.stdout, &output.stderr);
             let stdout_lines = String::from_utf8_lossy(&output.stdout).lines().count() as u64;
@@ -296,18 +244,14 @@ pub fn run_git_logged_with_stdin(
                 stderr_lines,
             )
         }
-        Err(_) => (None, false, 0, 0),
+        Err(error) => {
+            running.say(&format!("process launch failed: {error}"));
+            (None, false, 0, 0)
+        }
     };
 
-    let duration_ms = started_at.elapsed().as_millis() as u64;
+    let duration_ms = running.end(exit_code);
     THREAD_GIT_DURATION_MS.with(|total| total.set(total.get().saturating_add(duration_ms)));
-    push_command_summary_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        exit_code,
-        duration_ms,
-    );
     tracing::info!(
         target: "gwt.process.summary",
         kind = "git",
@@ -320,67 +264,6 @@ pub fn run_git_logged_with_stdin(
         stderr_lines = stderr_lines,
         success = success,
         "process end",
-    );
-
-    result
-}
-
-/// Shared helper: push a synthetic banner line (the command string
-/// prefixed with `$ `) as the first line of a new spawn. Used by
-/// `run_git_logged` and `spawn_logged` so the Console window can render
-/// a per-invocation header without needing a separate metadata channel.
-pub fn push_command_banner_to_hub(
-    kind: crate::process_console::ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    current_dir: Option<&std::path::Path>,
-) {
-    let hub = crate::process_console::global();
-    let banner = match current_dir {
-        Some(dir) => format!("$ {} (cwd={})", label, dir.display()),
-        None => format!("$ {label}"),
-    };
-    hub.push(
-        crate::process_console::ProcessLine::new(
-            kind,
-            spawn_id,
-            crate::process_console::ProcessStream::Stdout,
-            banner,
-        )
-        .with_part(crate::process_console::ProcessLinePart::Command),
-    );
-}
-
-/// Shared helper: push a synthetic summary line at spawn end with the
-/// exit code + duration so the Console window shows a closing footer
-/// per command.
-pub fn push_command_summary_to_hub(
-    kind: crate::process_console::ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    exit_code: Option<i32>,
-    duration_ms: u64,
-) {
-    if kind == crate::process_console::ProcessKind::Git {
-        notify_git_command_finished(label, duration_ms);
-    }
-    let hub = crate::process_console::global();
-    let exit = match exit_code {
-        Some(code) => code.to_string(),
-        None => "?".to_string(),
-    };
-    let footer = format!("→ exit={exit} ({duration_ms}ms)");
-    hub.push(
-        crate::process_console::ProcessLine::new(
-            kind,
-            spawn_id,
-            crate::process_console::ProcessStream::Stdout,
-            footer,
-        )
-        .with_part(crate::process_console::ProcessLinePart::End {
-            exit_code,
-            duration_ms,
-        }),
     );
 }
 

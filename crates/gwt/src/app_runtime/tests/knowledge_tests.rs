@@ -1828,9 +1828,10 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
         })
     });
     let refused = ask(serde_json::json!({"kind": "load_command_output", "id": "no-window"}));
-    assert!(!refused
-        .iter()
-        .any(|event| matches!(event.event, BackendEvent::CommandOutput { .. })));
+    assert!(matches!(
+        &refused[..],
+        [OutboundEvent { event: BackendEvent::LogError { id, .. }, .. }] if id == "no-window"
+    ));
 
     // logs-window FR-028: the page without a project has no Logs window. It
     // reads gwt's own log, and nothing that belongs to a project.

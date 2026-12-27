@@ -80,46 +80,38 @@ fn docker_binary() -> OsString {
     gwt_core::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
 }
 
-// SPEC-2809 / SPEC-1924 Phase D-docker — per-spawn correlation id so the
-// Console window can render an invocation header between distinct docker
-// commands. Atomic so multiple compose calls from parallel handlers do not
-// collide.
-static DOCKER_SPAWN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_docker_spawn_id() -> u64 {
-    DOCKER_SPAWN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-fn emit_docker_start(spawn_id: u64, action: &str, args: &[&str]) {
-    let label = format!("docker {}", args.join(" "));
+/// Puts `$ docker …` on the hub, so the Console window's docker tab shows the
+/// command instead of a number (SPEC-2809).
+fn emit_docker_start(
+    hub: &gwt_core::process_console::ProcessConsoleHub,
+    action: &str,
+    args: &[&str],
+) -> gwt_core::process_console::RunningCommand {
+    let running = gwt_core::process_console::RunningCommand::start(
+        hub,
+        gwt_core::process_console::ProcessKind::Docker,
+        format!("docker {}", args.join(" ")),
+        None,
+    );
     tracing::info!(
         target: "gwt.process.summary",
         kind = "docker",
-        spawn_id = spawn_id,
-        label = %label,
+        spawn_id = running.spawn_id(),
+        label = %running.label(),
         action = action,
         phase = "start",
         "process start",
     );
-    // SPEC-2809 (revised) — push the command banner so the Console
-    // window's docker tab shows the actual command rather than an
-    // opaque spawn_id.
-    gwt_core::process::push_command_banner_to_hub(
-        gwt_core::process_console::ProcessKind::Docker,
-        spawn_id,
-        &label,
-        None,
-    );
+    running
 }
 
-fn emit_docker_end(spawn_id: u64, action: &str, exit_code: Option<i32>, duration_ms: u64) {
-    gwt_core::process::push_command_summary_to_hub(
-        gwt_core::process_console::ProcessKind::Docker,
-        spawn_id,
-        action,
-        exit_code,
-        duration_ms,
-    );
+fn emit_docker_end(
+    running: gwt_core::process_console::RunningCommand,
+    action: &str,
+    exit_code: Option<i32>,
+) {
+    let spawn_id = running.spawn_id();
+    let duration_ms = running.end(exit_code);
     tracing::info!(
         target: "gwt.process.summary",
         kind = "docker",
@@ -381,11 +373,36 @@ where
     // / streaming loop below is unchanged because rewriting it as async
     // would risk regressing compose timeout semantics.
     let hub = gwt_core::process_console::global();
-    let spawn_id = next_docker_spawn_id();
-    emit_docker_start(spawn_id, action, args);
-    let started_at = Instant::now();
-    let mut on_line = wrap_on_line_with_hub(on_line, hub.clone(), spawn_id);
+    let running = emit_docker_start(&hub, action, args);
+    let result = stream_container_runtime(
+        runtime_binary,
+        args,
+        action,
+        current_dir,
+        timeout,
+        envs,
+        wrap_on_line_with_hub(on_line, hub, running.spawn_id()),
+    );
+    if let Err(error) = &result {
+        running.say(&error.to_string());
+    }
+    let exit_code = result.as_ref().ok().and_then(|output| output.status.code());
+    emit_docker_end(running, action, exit_code);
+    result
+}
 
+fn stream_container_runtime<F>(
+    runtime_binary: &std::ffi::OsStr,
+    args: &[&str],
+    action: &str,
+    current_dir: Option<&std::path::Path>,
+    timeout: Duration,
+    envs: &[(String, String)],
+    mut on_line: F,
+) -> Result<Output>
+where
+    F: FnMut(CommandOutputStream, &str),
+{
     let mut command = gwt_core::process::hidden_command(runtime_binary);
     command
         .args(args)
@@ -477,13 +494,6 @@ where
         &mut collected_stdout,
         &mut collected_stderr,
         &mut on_line,
-    );
-
-    emit_docker_end(
-        spawn_id,
-        action,
-        status.code(),
-        started_at.elapsed().as_millis() as u64,
     );
 
     Ok(Output {
