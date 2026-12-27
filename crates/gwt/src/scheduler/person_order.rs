@@ -178,7 +178,41 @@ pub enum OrderQuestion {
     Kept { answer: String, detail: String },
 }
 
-/// Ask the person whether these tasks may trade places.
+impl OrderQuestion {
+    /// The same for a reply that is one text.
+    pub fn words(self) -> String {
+        match self {
+            Self::Asked { detail, .. } => detail,
+            Self::Kept { answer, detail } => format!("{detail} They said: {answer}"),
+        }
+    }
+}
+
+/// Ask before tasks that a person put in their place leave the queue. `None`
+/// where nobody placed them, or the person agreed.
+pub fn ask_before_leaving(
+    project_root: &Path,
+    leaving: &[u64],
+    why: &str,
+) -> io::Result<Option<OrderQuestion>> {
+    let path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    if leaving.is_empty() || !path.exists() {
+        return Ok(None);
+    }
+    let mut prefs = crate::load_scheduler_prefs(&path)?;
+    let changes = AgreedOrders::read(project_root)?.keep(&mut prefs, |prefs| {
+        let mut monitor = SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone());
+        monitor.terminal_queue_remove(leaving, "");
+        *prefs = monitor.prefs();
+        Ok(())
+    })?;
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    ask_about_order(project_root, &changes, Some(why)).map(Some)
+}
+
+/// Ask the person whether these tasks may trade places or leave the queue.
 pub fn ask_about_order(
     project_root: &Path,
     changes: &[PersonOrderChange],

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{themes_view, ThemeRefusal, ThemesView};
 use crate::{
-    scheduler::AgentAssignmentDecider,
+    scheduler::{person_order, AgentAssignmentDecider},
     scheduler_settlement::{certify_theme, settle_issue, IssueSettlement},
 };
 
@@ -457,7 +457,14 @@ pub fn change_theme(
             })?;
         }
         ThemeChange::Stop => {
-            stop(client, cache, project_root, number, &now.to_rfc3339())?;
+            stop(
+                client,
+                cache,
+                project_root,
+                number,
+                decided_by,
+                &now.to_rfc3339(),
+            )?;
         }
         ThemeChange::Restart => {
             restart(
@@ -563,12 +570,14 @@ pub fn finish_theme(
 
 /// Close the theme for now, and take its waiting tasks out of this computer's
 /// queue. Tasks that are running go on; the PM brings them to an end. Answers
-/// with the Issues that left the queue.
+/// with the Issues that left the queue. Where a person put one of them in its
+/// place, nothing is changed before they agree to it (pm-agent FR-016).
 pub fn stop(
     client: &dyn IssueClient,
     cache: &Cache,
     project_root: &Path,
     number: u64,
+    decided_by: AgentAssignmentDecider,
     now: &str,
 ) -> Result<Vec<u64>, ThemeRefusal> {
     let found = find(client, number)?;
@@ -578,6 +587,14 @@ pub fn stop(
             "The queue could not be read, so nothing was changed: {error}"
         ))
     })?;
+    if decided_by != AgentAssignmentDecider::User {
+        let why = format!("It stops theme #{number}, {}.", found.theme.title);
+        let question = person_order::ask_before_leaving(project_root, &waiting, &why)
+            .map_err(|error| ThemeRefusal(format!("Nothing was changed: {error}")))?;
+        if let Some(question) = question {
+            return Err(ThemeRefusal(question.words()));
+        }
+    }
     match theme_state(&found.theme.body, found.closed) {
         // Said again after the queue could not be changed.
         Some(ThemeState::Stopped { .. }) => {}
@@ -928,6 +945,40 @@ mod tests {
 
         let refusal = change(ThemeChange::Restart).unwrap_err();
         assert!(refusal.0.contains("not stopped"), "{}", refusal.0);
+    }
+
+    // pm-agent FR-016: the Project Manager stops it only after the person who
+    // put one of its tasks in place agreed. A person needs no question.
+    #[test]
+    fn stopping_asks_about_a_task_a_person_put_in_its_place() {
+        use gwt_core::decision_queue as decisions;
+
+        let (client, temp, cache) = themes("Rebuild it.\n");
+        let _home = ScopedGwtHome::set(temp.path());
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        change_queue(&project, &[9], |monitor| {
+            monitor.terminal_queue_push(&[30, 8, 9], "pm", NOW);
+            monitor.person_moves_in_queue(9, 0, NOW);
+        })
+        .unwrap();
+        let stop = |decided_by| stop(&client, &cache, &project, 7, decided_by, NOW);
+
+        let before = body(&client);
+        for _ in 0..2 {
+            let refusal = stop(AgentAssignmentDecider::Pm).unwrap_err();
+            assert!(refusal.0.contains("nothing was changed"), "{}", refusal.0);
+        }
+        assert_eq!(queue(&project), [9, 30, 8]);
+        assert_eq!(body(&client), before);
+        let asked = decisions::list(&project, None, false).unwrap();
+        assert_eq!(asked.len(), 1, "asked once");
+        assert!(asked[0].materials.contains("It stops theme #7, Refresh."));
+
+        let yes = &asked[0].options[0];
+        decisions::answer(&project, &asked[0].id, yes, decisions::AnsweredBy::User).unwrap();
+        assert_eq!(stop(AgentAssignmentDecider::Pm).unwrap(), [9, 8]);
+        assert_eq!(queue(&project), [30]);
     }
 
     // The Issue body can be edited by others: no number in it but the theme's
