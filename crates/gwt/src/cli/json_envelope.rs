@@ -8556,8 +8556,14 @@ mod tests {
             }
             params
         };
-        let _ = ok("scheduler.incident.close", close(json!({"follow_up_issue": 9})));
-        let _ = ok("scheduler.incident.close", close(json!({"no_follow_up": "A one-off."})));
+        let _ = ok(
+            "scheduler.incident.close",
+            close(json!({"follow_up_issue": 9})),
+        );
+        let _ = ok(
+            "scheduler.incident.close",
+            close(json!({"no_follow_up": "A one-off."})),
+        );
         for neither_or_both in [
             json!({}),
             json!({"follow_up_issue": 9, "no_follow_up": "A one-off."}),

@@ -17934,8 +17934,7 @@ impl SchedulerState {
         if matches!(
             reason,
             Reason::Disabled | Reason::Incident | Reason::Unknown
-        )
-            || (reason == Reason::MaxActiveSaturated && max_active > 0)
+        ) || (reason == Reason::MaxActiveSaturated && max_active > 0)
         {
             return None;
         }
