@@ -4099,42 +4099,48 @@ mod tests {
     // mobile-remote-access FR-030
     #[test]
     fn a_pane_that_takes_a_closed_ones_id_does_not_get_its_phones_size() {
-        use super::{ClientHub, ClientScope};
+        use super::{BackendEvent, ClientHub, ClientScope, OutboundEvent};
         let project = gwt_core::paths::project_scope_hash(std::path::Path::new("/mobile-fixture"));
         let clients = ClientHub::default();
         clients.register_scoped("browser".into(), ClientScope::Project(project.clone()));
-        let open = |windows: serde_json::Value| {
-            let workspace = crate::AppStateView {
-                app_version: "test".into(),
-                tabs: vec![serde_json::from_value(serde_json::json!({
-                    "id": "tab", "project_key": project.as_str(), "title": "", "project_root": "",
-                    "project_scope": "", "kind": "git",
-                    "workspace": {"viewport": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "windows": windows},
-                }))
-                .unwrap()],
-                active_tab_id: None,
-                recent_projects: Vec::new(),
-            };
-            clients.dispatch(vec![super::OutboundEvent::project(
-                project.clone(),
-                super::BackendEvent::WorkspaceState { workspace },
-            )]);
-        };
-        clients.take_pane_grid(&project, "tab::shell-1", 45, 30);
-        clients.take_pane_grid(&project, "tab::shell-2", 45, 30);
-        // Only the other terminal of this Project is still open.
-        open(serde_json::json!([{
-            "id": "tab::shell-2", "title": "Shell", "preset": "shell", "status": "running",
-            "geometry": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}, "z_index": 1,
-        }]));
-        assert_eq!(
-            clients.record_pane_grid("browser", "tab::shell-1", 120, 32),
-            Ok(())
-        );
-        assert_eq!(
-            clients.record_pane_grid("browser", "tab::shell-2", 120, 32),
-            Err((45, 30))
-        );
+        let open = crate::persistence::default_workspace_state().windows[..1].to_vec();
+        let kept = open[0].id.clone();
+        for pane in [kept.as_str(), "closed"] {
+            assert_eq!(
+                clients.take_pane_grid(&project, pane, 45, 30),
+                Some((45, 30))
+            );
+        }
+        clients.dispatch(vec![OutboundEvent::project(
+            project.clone(),
+            BackendEvent::WorkspaceState {
+                workspace: crate::AppStateView {
+                    app_version: "test".into(),
+                    tabs: vec![crate::ProjectTabView {
+                        id: "tab-1".into(),
+                        project_key: project.to_string(),
+                        title: "Project".into(),
+                        project_root: "/project".into(),
+                        project_scope: project.to_string(),
+                        kind: crate::ProjectKind::Git,
+                        workspace: crate::WorkspaceView {
+                            windows: open,
+                            work_items: Vec::new(),
+                            launches: Vec::new(),
+                            not_resumed: Vec::new(),
+                        },
+                        running_agent_count: 0,
+                        running_agents: Vec::new(),
+                        execution: None,
+                    }],
+                    active_tab_id: None,
+                    recent_projects: Vec::new(),
+                },
+            },
+        )]);
+        let sized = |pane: &str| clients.record_pane_grid("browser", pane, 120, 32);
+        assert_eq!(sized("closed"), Ok(()));
+        assert_eq!(sized(&kept), Err((45, 30)));
     }
 
     #[test]
