@@ -553,6 +553,21 @@ jobs:
       - name: Walk a task from the request to the report
         run: node --test crates/gwt/tests/rehearsal/flows.test.mjs
         timeout-minutes: 12
+      # A walk that stopped keeps its home, and only that shows which part
+      # waited for which. It holds stand-ins and made-up accounts only.
+      - name: Retain a stopped walk
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: stopped-walk
+          path: |
+            /tmp/gwt-rehearsal-*/*.jsonl
+            /tmp/gwt-rehearsal-*/*.log
+            /tmp/gwt-rehearsal-*/.gwt/logs/
+            /tmp/gwt-rehearsal-*/.gwt/machine-state/overall-pm/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
       # Issue #7662: the trace and the fixture's attached backend logs
       # (owner gwt.log, daemon stderr) are the only evidence of where a
       # Linux-only launch stalled.
