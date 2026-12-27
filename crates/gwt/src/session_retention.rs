@@ -35,11 +35,18 @@ pub(crate) fn prune_session_ledger(
         }
         Err(error) => return Err(error),
     };
-    let saved_windows = saved_window_session_ids()?;
     let sessions: HashMap<_, _> = gwt_agent::session_ledger::load_sessions(sessions_dir)?
         .into_iter()
         .map(|session| (session.id.clone(), session))
         .collect();
+    // One file per project store, and a host can have tens of thousands: they
+    // are read only for a Session they could keep.
+    let expired = |session: &Session| expired_stopped_session(session, now);
+    let saved_windows = if sessions.values().any(expired) {
+        saved_window_session_ids()?
+    } else {
+        BTreeSet::new()
+    };
     let mut stats = RetentionStats::default();
     for entry in entries {
         let Ok(entry) = entry else { continue };
@@ -302,14 +309,9 @@ fn saved_window_session_ids() -> io::Result<BTreeSet<String>> {
         if !project.file_type()?.is_dir() {
             continue;
         }
-        let workspace =
-            gwt::persistence::load_workspace_state(&project.path().join("workspace.json"))?;
-        ids.extend(
-            workspace
-                .windows
-                .into_iter()
-                .filter_map(|window| window.session_id),
-        );
+        ids.extend(gwt::persistence::saved_window_session_ids(
+            &project.path().join("workspace.json"),
+        )?);
     }
     Ok(ids)
 }

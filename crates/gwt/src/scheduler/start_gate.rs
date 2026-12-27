@@ -355,6 +355,14 @@ impl IssueStartGate {
         }
     }
 
+    /// The yes starts nothing any more, and neither does the PM: only Start.
+    pub(super) fn leave_the_start_to_a_person(&mut self) {
+        let order = self.first_order.as_mut();
+        if let Some(waits) = order.and_then(|order| order.to_start.as_mut()) {
+            *waits = FIRST_ORDER_BY_HAND.into();
+        }
+    }
+
     /// Answers only ever add up, and the newer list of writers wins.
     fn join(&mut self, other: Self) {
         if self.waits_for_first_order() || self.first_order.is_none() {
@@ -569,18 +577,14 @@ pub fn start_after_first_order(project_root: &Path) -> io::Result<Option<Result<
         return Ok(None);
     };
     let why = if !nobody_stopped(project_root, &prefs) {
-        "it was stopped, or automatic work was turned off, before you answered"
+        "it was stopped, or automatic work was turned off"
     } else if first_order_question(project_root) != agreed {
         "who pays for the work changed, or gwt could not check it, since it asked"
     } else {
         return Ok(Some(Ok(())));
     };
     mutate_scheduler_prefs(&path, |prefs| {
-        if let Some(order) = prefs.start_gate.first_order.as_mut() {
-            if order.to_start.is_some() {
-                order.to_start = Some(FIRST_ORDER_BY_HAND.into());
-            }
-        }
+        prefs.start_gate.leave_the_start_to_a_person()
     })?;
     Ok(Some(Err(format!(
         "You agreed to the first order, but gwt did not start the project: {why}. Press Start in Projects when you want it to start."
@@ -879,6 +883,17 @@ mod tests {
             assert!(started.switch_on_refusal(Some(true), None).is_none());
             mutate_scheduler_prefs(&path, |prefs| prefs.start_gate = started.start_gate).unwrap();
             assert_eq!(start_after_first_order(root).unwrap(), None, "only once");
+
+            // Automatic work turned off before the start, and on again later.
+            assert_eq!(agree(plan, &|| {}), Some(Ok(())));
+            let mut switched = SchedulerState::with_prefs(SchedulerConfig::default(), prefs());
+            for on in [false, true] {
+                switched.note_person_switch(None, Some(on), NOW);
+            }
+            let switched = switched.prefs();
+            mutate_scheduler_prefs(&path, |prefs| prefs.start_gate = switched.start_gate).unwrap();
+            assert_eq!(start_after_first_order(root).unwrap(), None);
+            assert!(!pm_may_start(), "only a person starts it now");
 
             // Stopped, or billed by now, since the question: it says so once.
             for meanwhile in [

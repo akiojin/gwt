@@ -2,7 +2,7 @@
 id: intake-lane-removal
 title: Intake レーン廃止 — Issue/Execution 単一モデルへの移行
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -101,6 +101,7 @@ supersedes_issues:
 - **FR-011 — Transport and handler removal**: `intake-session`, `open_intake_session`, and their frontend/backend dispatch handlers must be removed. A legacy `open_intake_session` payload must be rejected as an unknown frontend event and must not reach launch materialization.
 - **FR-012 — Wizard cleanup**: Intake-specific Launch Wizard mode, pending state, copy, and tests must be removed. Generic Issue registration/advisory capabilities in normal Execution launch flows remain unchanged.
 - **FR-013 — Worktree boundary**: The removed Intake route must no longer create `.intake-*` paths. Generic structural ephemeral-worktree support, cleanup safety, and the compatibility filesystem prefix remain unchanged under the existing AC-005 contract.
+- **FR-014 — 残した ephemeral worktree の見直し**: 起動時の掃除で、未追跡または ignore されたファイルを理由に残した worktree は、そのファイルと `HEAD` が変わらない間、次の起動で git に聞かずに残す。どちらかが変わったら、また調べる。覚えた理由で worktree を消すことは無く、消す前には必ず今の状態を調べる。残した worktree は、初めての時だけ 1 つずつ記録し、その後は数だけを記録する。
 
 ## 受け入れ基準
 
@@ -124,6 +125,7 @@ supersedes_issues:
 - **AC-018**: legacy workspace/wire compatibility、runtime classification、frontend contract、embedded asset wiring、Playwright coverage が自動テストで固定される（2026-08-05 Amendment の Success Criteria。元は ID なし、転記時に付番）。
 - **AC-019**: frontend source の canonical presentation API と DOM/CSS が worktree-form 語彙になり、旧 action-lane meaning は adapter 外へ漏れない（2026-08-05 Amendment の Success Criteria。元は ID なし、転記時に付番）。
 - **AC-020**: browser-check の user verification result が記録されるまで Ready PR gate を開かない（2026-08-05 Amendment の Success Criteria。元は ID なし、転記時に付番）。
+- **AC-021**: 未追跡または ignore されたファイルがある ephemeral worktree は、2 回目の起動では git を起動せずに残る。そのファイルが無くなると調べ直され、失う物が無ければ片付く。追跡しているファイルだけが変わった worktree は、毎回調べる。（FR-014）（検証方法：git の起動の数を数える自動テスト）
 
 ## 非機能要件
 
@@ -144,3 +146,4 @@ supersedes_issues:
 - v2 r1（2026-12-08、#8149）：原典（Issue #3245 のコメント 5454358837）と箇条単位で照合した。原典にあって本ファイルに無かった 2026-08-05 Amendment の Success Criteria 3 件を AC-018〜AC-020 として原文のまま追加し、同 Amendment の Edge Cases のうち落ちていた 3 項目を振る舞いに原文で追記した。差し替え 0 件、追加 3 件。
 - v3 r1（2026-12-25、#8149）：意味変更。`auto-merge` ラベルの廃止（裁定68）に合わせ、FR-006・AC-003 に一部の置き換えを明記した。文面は変えていない。
 - v4 r1（2026-12-25、#7007）：意味変更。無くなった titlebar・Window List・Fleet Minimap・command palette・空のキャンバスを指す部分を、FR-008c・FR-010・AC-009・AC-011・AC-012・AC-017 に明記した。元の文面は変えていない。
+- v6 r1（2026-12-27、#8121）：意味変更。残した ephemeral worktree を、起動のたびに調べ直さない規則を加えた（FR-014・AC-021）。数百個を残しているホストで、起動のたびに同じ答えを得るために 1 分以上かかっていたためである。
