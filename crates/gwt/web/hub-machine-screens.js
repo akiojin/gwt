@@ -121,7 +121,7 @@ export function createHubMachineScreens({
     // Whether this browser may notify is asked once, when a decision waits.
     mountNotificationOffer: container => notifications.mountOffer(container),
     decisionArrived: notifications.decisionArrived,
-    setCurrentVersion: current => { version.current = current || version.current; },
+    setCurrentVersion: current => { version.current = current || version.current; updateController.gwtAnswered(current); },
     // `view` is the view of the page that shows now.
     setShown(view) {
       const before = shown;
@@ -130,6 +130,7 @@ export function createHubMachineScreens({
       if (before === "settings" && before !== view) settings.disposeSettingsBody(settingsBody);
       notes.setVisible(view === "updates");
     },
+    connectionLost: updateController.connectionLost,
     connected() {
       bug.reconnect();
       notes.reconnect();

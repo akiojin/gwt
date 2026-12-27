@@ -1559,6 +1559,21 @@ fn gwtd_internal_docker_marker_refuses_an_explicit_codex_config() {
     );
 }
 
+/// gwt-cli AC-052.
+#[test]
+fn gwtd_hook_without_a_name_lists_the_names() {
+    let output = isolated_gwtd_command()
+        .arg("hook")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run gwtd hook");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for name in ["event <Event>", "provider-event <provider> <Event>"] {
+        assert!(stderr.contains(name), "missing {name}: {stderr}");
+    }
+}
+
 #[test]
 fn gwtd_managed_hook_event_remains_argv_transport_exception() {
     let (home, worktree, session_id) = prepared_hook_session();

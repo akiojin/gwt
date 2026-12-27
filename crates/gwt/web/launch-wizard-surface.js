@@ -150,7 +150,7 @@ function launchWizardView(state) {
     steps: (wizard.progress_steps || []).map(step => ({ key: step.key, label: step.label, detail: step.detail, state: step.state || "pending",
       phase: ["active", "done"].includes(step.state) ? STEP_PHASES[step.key] ?? null : null })),
     notes: [
-      wizard.is_hydrating && { text: "Loading branch workspace, recent sessions, and Docker options..." },
+      wizard.is_hydrating && { text: "Loading the branch, recent sessions, and Docker options..." },
       wizard.runtime_resolution_pending && { text: wizard.runtime_resolution_message || "Preparing runtime..." },
       launching && { text: wizard.launch_materialization_message || "Preparing worktree...", pending: true },
     ].filter(Boolean),

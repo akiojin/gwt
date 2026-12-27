@@ -8046,7 +8046,32 @@ pub fn worktree_sources_needing_backfill(
     project_root: &Path,
     sources: &[WorktreeReconcileSource],
 ) -> Vec<(String, WorktreeReconcileSource)> {
-    let mut pending = Vec::new();
+    // Every start asks this for every worktree, and a project keeps thousands
+    // of Work records, so what they cover is worked out once (Issue #8631).
+    let mut ids = HashSet::new();
+    let mut branches = HashSet::new();
+    let mut paths = Vec::new();
+    for item in &projection.work_items {
+        ids.insert(item.id.as_str());
+        for container in &item.execution_containers {
+            branches.extend(
+                container
+                    .branch
+                    .as_deref()
+                    .map(canonical_work_branch_identity),
+            );
+            paths.extend(container.worktree_path.as_deref());
+        }
+    }
+    // Resolving a path asks the filesystem, and an id or a branch nearly
+    // always answers first.
+    let worktrees = std::cell::LazyCell::new(|| {
+        paths
+            .into_iter()
+            .map(canonical_worktree_identity)
+            .collect::<HashSet<_>>()
+    });
+    let mut pending: Vec<(String, WorktreeReconcileSource)> = Vec::new();
     for source in sources {
         let Some(branch) = source
             .branch
@@ -8059,18 +8084,9 @@ pub fn worktree_sources_needing_backfill(
         let Some(work_id) = canonical_work_id(project_root, Some(branch), None) else {
             continue;
         };
-        let branch_identity = canonical_work_branch_identity(branch);
-        let worktree_identity = canonical_worktree_identity(&source.worktree_path);
-        let covered = projection.work_items.iter().any(|item| {
-            item.id == work_id
-                || item.execution_containers.iter().any(|container| {
-                    container.branch.as_deref().is_some_and(|existing| {
-                        canonical_work_branch_identity(existing) == branch_identity
-                    }) || container.worktree_path.as_deref().is_some_and(|existing| {
-                        canonical_worktree_identity(existing) == worktree_identity
-                    })
-                })
-        });
+        let covered = ids.contains(work_id.as_str())
+            || branches.contains(&canonical_work_branch_identity(branch))
+            || worktrees.contains(&canonical_worktree_identity(&source.worktree_path));
         if covered || pending.iter().any(|(id, _)| *id == work_id) {
             continue;
         }

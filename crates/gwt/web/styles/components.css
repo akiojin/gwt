@@ -313,6 +313,42 @@ body {
   line-height: 1.5;
 }
 
+.update-modal__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+  color: var(--color-text-muted);
+  font-size: var(--type-base);
+}
+
+.update-modal__steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.update-modal__steps li[data-state="current"] {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.update-modal__step-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+  font-size: var(--type-xs);
+}
+
+li[data-state="current"] > .update-modal__step-mark {
+  border-color: var(--color-accent, var(--color-focus-ring));
+}
+
 .update-modal__progress {
   position: relative;
   height: 8px;
@@ -1162,6 +1198,36 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-switch[aria-checked="true"] { background-color: var(--color-button-bg); }
 .task-switch[aria-checked="true"]::after { transform: translateX(12px); }
 .task-switch:disabled { cursor: default; opacity: 0.6; }
+
+/* Pressed, and gwt has not answered yet: the color still says what holds, and
+   the knob stands between the two. The word comes only when it takes a while. */
+:is(.task-switch, .settings-switch)[aria-busy="true"],
+.project-autonomy .text-button[aria-busy="true"],
+.task-link[aria-busy="true"] {
+  opacity: 0.65;
+  cursor: progress;
+}
+.task-switch[aria-busy="true"]::after { transform: translateX(6px); }
+:root[data-theme] .settings-switch[aria-busy="true"]::after { left: calc(50% - 7px); right: auto; }
+
+.switch-wait {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  white-space: nowrap;
+  animation: switch-wait 1ms linear 300ms both;
+}
+.switch-wait:empty { position: absolute; }
+.switch-wait--quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@keyframes switch-wait { from { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) {
+  .switch-wait { animation: none; }
+}
 
 .task-run__text {
   display: grid;
@@ -2572,14 +2638,18 @@ button.op-status-strip__cell {
   white-space: nowrap;
 }
 
-/* The whole sentence is in the card's title. */
-#op-strip-decision-waits {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+/* What waits is read whole or not at all: without room it goes to a second
+   line, which the bar does not show. The state beside it gives way first, and
+   the title of the cell holds all of it. */
+.op-status-strip__cell--issue-monitor { flex-wrap: wrap; align-content: flex-start; }
+.op-status-strip__cell--issue-monitor > * { line-height: 1.5rem; }
+
+/* What needs a person always has its room. */
+.op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) { min-width: 21em; }
 
 .op-status-strip__cell--issue-monitor .op-status-strip__value {
+  flex: 1 1 8em;
+  max-width: max-content;
   min-width: 0;
   text-align: left;
   white-space: nowrap;
@@ -2608,6 +2678,11 @@ button.op-status-strip__cell {
 
 /* Issue #8516: what presses least gives way first on a narrow bar. The bar is
    measured itself: the navigation and the version stand beside it. */
+@container status-strip (max-width: 1300px) {
+  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden]), #op-strip-decision-waits) + .op-status-strip__cell--runtime-health .op-status-strip__usage { display: none; }
+  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) .op-status-strip__label { display: none; }
+}
+
 @container status-strip (max-width: 1000px) {
   .op-status-strip__cell--issue-monitor .op-status-strip__label { display: none; }
 }
@@ -2621,6 +2696,7 @@ button.op-status-strip__cell {
 
 @container status-strip (max-width: 700px) {
   .op-status-strip__sub { display: none; }
+  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) { min-width: 7em; }
   .op-status-strip__cell--runtime-health { flex-shrink: 1; min-width: 5.5em; }
   .op-status-strip__cell--runtime-health .op-status-strip__value { min-width: 0; }
 }

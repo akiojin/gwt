@@ -334,12 +334,60 @@ test("an update is downloaded once and restarts only from the confirmed impact",
   cta.handleUpdateReady({ version: "9.38.0" });
   q("[data-update-modal-restart-now]").click();
   assert.equal(kinds("apply_update_start").length, 1);
-  assert.equal(kinds("get_update_restart_impact").length, 1);
+  // The screen reads the impact too. The question before the restart is its own.
+  const asked = kinds("get_update_restart_impact").filter(({ request_id }) => request_id.startsWith("update-restart-"));
+  assert.equal(asked.length, 1);
   assert.equal(kinds("apply_update_restart_now").length, 0, "the impact is shown before anything restarts");
-  const request = kinds("get_update_restart_impact")[0].request_id;
+  const request = asked[0].request_id;
   cta.handleUpdateRestartImpact({ request_id: request, issue_numbers: [11], blocking: [{ kind: "active_pane", label: "Builder", state: "running" }] });
   assert.ok(q("[data-update-modal-wait-for-idle]"), "waiting for every agent stays offered");
   assert.equal(kinds("apply_update_restart_now").length, 0);
+});
+
+test("the screen says what updating now would stop, before it is pressed", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { load, available, cta, controller, kinds, q } = makeFixture();
+  const asks = () => kinds("get_update_restart_impact");
+  const answer = (blocking, more = {}) => cta.handleUpdateRestartImpact({ request_id: asks().at(-1).request_id, issue_numbers: [], blocking, continuing_agents: 0, ...more });
+  const said = () => q("[data-updates-impact]").textContent;
+  const agent = (label) => ({ kind: "active_pane", window_id: label, label, state: "running" });
+  load({ current_version: "9.37.0" });
+  assert.equal(asks().length, 0, "nothing is offered, so nothing is asked");
+  available();
+  assert.equal(asks().length, 1);
+  assert.match(said(), /running agents stop/);
+  answer([]);
+  assert.equal(said(), "Nothing is running now, so updating stops no work.");
+  t.mock.timers.tick(30_000);
+  assert.equal(asks().length, 2);
+  t.mock.timers.tick(30_000);
+  assert.equal(asks().length, 2, "one question at a time");
+  answer([agent("a"), agent("b"), { kind: "pending_acquire_claim", issue_number: 4 }]);
+  assert.equal(said(), "Running now: 2 agents, 1 task about to start. If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.");
+  t.mock.timers.tick(30_000);
+  answer([agent("a"), agent("b")], { continuing_agents: 2 });
+  assert.equal(said(), "Running now: 2 agents. The agents keep working while gwt restarts.");
+  t.mock.timers.tick(30_000);
+  answer([agent("a"), agent("b")], { continuing_agents: 1 });
+  assert.match(said(), /1 of 2 agents stop and the others keep working\./);
+  t.mock.timers.tick(30_000);
+  answer([agent("a"), { kind: "held_verification_lease", lease_id: "l" }], { continuing_agents: 1 });
+  assert.match(said(), /the agents keep working\. Tasks about to start and checks are interrupted, and begin again\./);
+  t.mock.timers.tick(30_000);
+  const before = asks().length;
+  controller.reconnect();
+  assert.equal(asks().length, before + 1, "an answer lost with the connection is asked for again");
+  answer([], { error: "unreadable" });
+  assert.match(said(), /running agents stop/, "what could not be read is not told as nothing");
+  t.mock.timers.tick(30_000);
+  controller.setVisible(false);
+  t.mock.timers.tick(120_000);
+  assert.equal(asks().length, before + 2, "a closed screen asks nothing");
+  // The last question was lost with the connection while the screen was closed.
+  cta.connectionLost();
+  controller.reconnect();
+  controller.setVisible(true);
+  assert.equal(asks().length, before + 3);
 });
 
 test("an update dismissed from the corner is still offered on the screen", () => {

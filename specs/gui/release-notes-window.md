@@ -2,8 +2,8 @@
 id: release-notes-window
 title: gwt の更新の画面 — 版と更新の状態・CHANGELOG バンドル閲覧・任意バージョンへの更新／ダウングレード
 area: gui
-version: 8
-revision: 2
+version: 9
+revision: 1
 status: current
 depends_on:
   - release-flow
@@ -133,6 +133,7 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 - **FR-037**: 一番新しい行が、いま動いている版への更新なら、`Go back to {前の版}` を出す。前の版が古い時は、ダウングレードの確認（FR-016）を必ず通る。自動更新がオンなら、確認の窓に、戻すと自動更新がオフになることを書き、戻す時にオフにする（戻した直後に、また新しい版へ更新されないため）。変わったことの行からのダウングレードも同じにする
 - **FR-038**: 入れ終わっていて Windows の再起動を待っている間（installer-and-update FR-108）、版の枠に `{版} is installed` と、Windows を再起動すると使えることを出す。その間、版の枠の操作、一覧からの更新とダウングレード、前の版に戻す操作は押せない
 - **FR-039**: 版の変更は、gwt を使う人に分かる物（Security、Upgrade Notes、Features、Bug Fixes、Performance、Revert の順。知らない種類はその後）を先に出す。gwt 自体の開発の行（Documentation、Refactor、Styling、Testing、Ci、Build、Miscellaneous Tasks、Merge、Version）は「Changes for the people who build gwt」に畳む。使う人に分かる物が1つも無い版では、初めから開いておく。畳んだ物も消さない。
+- **FR-040**: 更新を勧めている間（`available`、`ready`）、版の枠に、いま動いている物の数（担当、始まる前のタスク、仕上がりの検査）と、今すぐ更新すると止まる物、続く物を出す。動いている物が無ければ、何も止まらないと書く。数は再起動の前の確認（`get_update_restart_impact`）と同じ物を使い、画面を開いている間だけ、出した時と 30 秒ごとに読み直す。読めない時と、まだ返事が無い時は、数を出さずに、担当が止まることだけを書く（FR-029 の文）。再起動の前の確認は、これとは別に必ず読み直す。
 
 ## 受け入れ基準
 
@@ -191,6 +192,7 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 - **AC-045**: 自動更新がオンの時に `Go back to {前の版}` を押すと、確認の窓に自動更新が止まることが出る。押すまでは何も送られず、押すと、自動更新のオフと `apply_update_to_version` が1回ずつ送られる。動いている版が記録と違う時は、このボタンは出ない（FR-037）
 - **AC-046**: `update_settings` の `status.awaiting_os_restart` があると、版の枠に、入っている版と Windows の再起動の案内が出て、更新の操作が出ない。幅 390 でも横にあふれない（FR-038）
 - **AC-047**: Documentation、UX、Bug Fixes、Testing、Features、Security の順に書かれた版を開くと、Security、Features、Bug Fixes、UX が見え、残りは畳まれている。（検証方法：frontend unit）（FR-039）
+- **AC-048**: 更新があるまま画面を開くと、押す前に、動いている担当の数と、止まる物、続く物が出る。動いている物が無い時、読めない時は、それぞれの文になる。画面を閉じると、読み直さない。（検証方法：frontend unit）（FR-040）
 
 ## 非機能要件
 
@@ -211,6 +213,7 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 
 ## 変更履歴
 
+- v9 r1（2026-12-27、#7007、全体のモックとの比べ直し）：意味変更。更新を押す前に、止まる物の数を出すことにした（FR-040、AC-048）。
 - v8 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 3 件に、廃止または一部置き換えの印を付けた（AC-002、AC-007、AC-011）。元の文面は変えていない。
 - v8 r1（2026-12-26、#7007）：意味変更。更新に失敗した時に、今の版のまま動いていて、担当が止まっていないことを出すようにした（FR-031・AC-042）。
 - v7 r1（2026-12-26、#7007）：意味変更。使う人に分かる変更を先に出すことにした（FR-039、AC-047）。

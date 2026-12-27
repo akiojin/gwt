@@ -199,7 +199,7 @@ test("what could not be read is said, never shown as none", () => {
   const { open, type, answer } = fixture("?view=open&from=url");
   type("https://github.com/example/library-desk");
   answer({ repository: "example/library-desk", can_write: true, base_branch: "main" });
-  assert.match(open().textContent, /required checks could not be read\. Until they are, you are asked before each merge/);
+  assert.match(open().textContent, /No task starts by itself yet: the checks GitHub requires before a merge could not be read/);
   assert.equal((open().textContent.match(/Could not be read/g) || []).length, 3);
 });
 

@@ -780,7 +780,7 @@ test("Workspace detail renders backend execution diagnosis without replacing the
   assert.match(text, /Docs only/);
   assert.match(text, /Capability generation\s*4/);
   assert.match(text, /Successor created/);
-  assert.match(text, /Workspace update\s*Not applicable/);
+  assert.match(text, /Work update\s*Not applicable/);
   assert.match(text, /Workspace update authority mismatch/);
   assert.match(text, /Persist failed/);
   assert.match(text, /Binding repair outcome\s*Failed/);

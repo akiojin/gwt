@@ -534,6 +534,16 @@ test("a project can stop at once, and its tasks go back to the front", async () 
     return sent().at(-1);
   };
   assert.equal((await stop()).now, undefined);
+  // Until gwt answers, the project still reads as running and takes no second press.
+  const action = document.querySelector('[data-project-autonomy-action="stop"]');
+  assert.equal(document.querySelector("[data-project-autonomy-state]").textContent, "Running");
+  assert.equal(action.getAttribute("aria-disabled"), "true");
+  action.click();
+  await settle();
+  assert.equal(document.querySelector("[data-project-stop-dialog]"), null);
+  socket.deliver(hubState([{ ...projectA, autonomy }]));
+  await settle();
+  assert.equal(action.hasAttribute("aria-disabled"), false, "gwt's answer counts, also when nothing changed");
   assert.deepEqual(await stop("now"), { kind: "set_project_autonomy", project_key: projectA.project_key, running: false, now: true });
   socket.deliver(hubState([{ ...projectA, autonomy: { ...autonomy, active_agents: 0 } }]));
   document.querySelector('[data-project-autonomy-action="stop"]').click();
@@ -587,7 +597,7 @@ test("a failed open is reported without a link", () => {
   assert.equal(alert.getAttribute("role"), "alert");
   assert.match(alert.textContent, /could not open.*not a Git repository.*Choose/i);
   sockets[0].deliver({ kind: "project_open_error", message: "TypeError: repo_0x56" });
-  assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
+  assert.match(alert.textContent, /could not open.*not available here.*Check/i);
   assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
   sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
   assert.match(alert.textContent, /for the tasks failed.*Open the project/);
@@ -603,6 +613,27 @@ test("the Hub reconnects after its socket closes", () => {
   timers.at(-1)();
   assert.equal(sockets.length, 2);
   assert.equal(new URL(sockets[1].url).search, "");
+});
+
+test("an update on the page at / ends its last step when the new gwt answers", () => {
+  const { app, document, sockets, timers } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  app.showView("updates");
+  sockets[0].deliver({ kind: "update_state", state: "available", current: "1.0.0", latest: "99.0.0", asset_url: "https://example.test/a" });
+  for (const draw of timers.splice(0)) draw();
+  document.querySelector("[data-updates-apply]").click();
+  sockets[0].deliver({ kind: "update_ready", version: "99.0.0", asset_path: "/x" });
+  document.querySelector("[data-update-modal-restart-now]").click();
+  const request = sockets[0].sent.findLast(({ kind, request_id }) => kind === "get_update_restart_impact" && request_id.startsWith("update-restart-"));
+  sockets[0].deliver({ kind: "update_restart_impact", request_id: request.request_id, blocking: [], issue_numbers: [], continuing_agents: 0 });
+  document.querySelector("[data-update-modal-confirm-restart]").click();
+  sockets[0].handlers.close();
+  assert.match(document.getElementById("update-modal").textContent, /gwt v99\.0\.0 is starting/);
+  timers.at(-1)();
+  sockets[1].open();
+  sockets[1].deliver({ kind: "hub_state", hub: { app_version: "99.0.0", projects: [projectA] } });
+  assert.equal(document.getElementById("update-modal"), null);
 });
 
 test("the folder dialog is asked for once, and a cancel, an error or a busy one gives the button back", () => {

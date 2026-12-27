@@ -2,8 +2,8 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 11
-revision: 3
+version: 12
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -405,7 +405,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-260: canonical `gwt-execute` guidance は、実装不能時に build lifecycle が active なら `build.abort` を先に実行し、その後 `execution.blocked` で ECR を settle する順序を規定しなければならない。
 - FR-261: canonical `pr.create` は non-Release の `draft:false`（省略 default を含む）を external mutation 前に拒否し、Draft create と review convergence の recovery path を machine-readable envelope に含めなければならない（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
 - FR-262: Release PR exemption は exact `base=main`／`head=develop` の create に限定し、既存 Release PR gate と挙動を変更してはならない
-- FR-263: canonical `pr.ready` は GitHub Reviews API と reviewThreads API の current readback を行い、submitted CodeRabbit review の欠落または unresolved thread の存在を fail-closed で拒否しなければならない。outdated thread も未解決なら blocker とする。
+- FR-263: canonical `pr.ready` は GitHub Reviews API と reviewThreads API の current readback を行い、submitted CodeRabbit review の欠落または unresolved thread の存在を fail-closed で拒否しなければならない。outdated thread も未解決なら blocker とする。（一部置き換え、2026-12-27 に明記：CodeRabbit の審査が無いことは、断る理由にしない（#7810）。今の形：担当が実行しても、登録された PM が実行しても、`pr.ready` は指摘のスレッドを読み直し、未解決が 1 件でもあれば、件数と、読む・答える・解決する操作を示して断る。スレッドを読めない時も断る）
 - FR-264: review preflight の API/parse failure、unknown author、または不完全 record は pass にしてはならない。拒否時は Ready transport と PR obligation settlement を実行しない（補足、2026-12-26 に明記：通常の PR を Draft で作る部分の置き換えは FR-261 と同じ。削除せず明記して残す）
 - FR-265: `gwt-manage-pr` の SKILL.md、`references/create-flow.md`、`references/deliver-flow.md` と `gwt-execute` は、通常 PR を常に Draft 作成し、CI/CodeRabbit review/thread 対応後に担当 agent が `pr.ready` を実行する手順へ更新しなければならない。skill 本文は英語を維持する。（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
 - FR-266: canonical coordination guidance の英語版、日本語版、hook reminder/generated guidance の三つの注入 surface は新しい terminal delivery 順序を共有し、materialized Claude/Codex assets と byte/semantic parity を維持しなければならない。（補足、2026-12-26 に明記：通常の PR を Draft で作る部分の置き換えは FR-261 と同じ。削除せず明記して残す）
@@ -975,3 +975,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v11 r1（2026-12-27、#8149）：意味変更。止めてあるタスクで、スケジューラーがレビュー、取り込み、始め直しを自分で進めないようにした（FR-154・FR-156、AS-0707r-133・136 の一部）。
 - v11 r2（2026-12-26、#8149）：FR-122a の共有のブランチに、人が選んだ元のブランチ（workspace-initialization FR-070）を加えた。
 - v11 r3（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 60 件に、廃止または一部置き換えの印を付けた（AC-013、AC-014、AC-016、AC-018、AC-022、AS-0707a-8、AS-0707a-9、AS-0707b-12、AS-0707b-14、AS-0707d-19、AS-0707d-21、AS-0707f-34、AS-0707f-35、AS-0707g-37、AS-0707h-41、AS-0707h-42、AS-0707h-43、AS-0707h-46、AS-0707i-49、AS-0707i-50、AS-0707i-51、AS-0707i-53、AS-0707j-58、AS-0707j-61、AS-0707j-62、AS-0707k-64、AS-0707k-65、AS-0707k-66、AS-0707k-67、AS-0707k-68、AS-0707k-69、AS-0707k-71、AS-0707l-73、AS-0707l-75、AS-0707l-80、AS-0707m-82、AS-0707m-83、AS-0707m-84、AS-0707m-85、AS-0707m-86、AS-0707m-87、AS-0707m-88、AS-0707m-89、AS-0707m-90、AS-0707n-93、AS-0707n-96、AS-0707o-103、AS-0707q-123、AS-0707q-130、AS-0707q-131、AS-0707q-132、AS-0707s-147、AS-0707s-151、AS-0707t-158、AS-0819-239、AS-0819-240、AS-0819-241、AS-0819-242、AS-0819-243、SC-243）。元の文面は変えていない。
+- v12 r1（2026-12-27、#8149）：意味変更。FR-263 の今の形を書いた。`pr.ready` は、未解決の指摘が残っている PR と、指摘を読めなかった PR を断る。CodeRabbit の審査が無いことは断る理由にしない。

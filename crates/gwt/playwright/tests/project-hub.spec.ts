@@ -262,7 +262,7 @@ test.describe("Project Hub and routes", () => {
     // The same failure must render again each time.
     for (const message of [literal, literal, ""]) {
       await page.evaluate(message => (window as any).__gwtHubReply({ kind: "project_open_error", message }), message);
-      await expect(error).toHaveText("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+      await expect(error).toHaveText("Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.");
       await expect(error).toBeVisible();
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element === (window as any).__hubRootControl)).toBe(true);
