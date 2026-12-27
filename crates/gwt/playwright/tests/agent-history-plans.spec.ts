@@ -53,7 +53,7 @@ test.describe("Agent history and planned assignments", () => {
     await expect(rows).toHaveCount(4);
     // Newest first, across members.
     await expect(rows.nth(0).locator("td")).toHaveText(
-      ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 10:00"]);
+      ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "High", "Waiting for input", "2026-11-20 10:00"]);
     // The Project Manager's row is listed. A model saved on its environment is
     // not the session's own (Issue #4777 AC-HIST1), and it is never a dash.
     await expect(rows.nth(1)).toHaveAttribute("data-role", "pm");

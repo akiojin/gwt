@@ -277,7 +277,7 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
     const modal = await openFixture(page);
     await injectWizard(page, MANUAL_SETUP);
     await expect(modal).toHaveClass(/open/);
-    await expect(modal.getByText("gpt-6.1-sol · medium")).toBeVisible();
+    await expect(modal.getByText("gpt-6.1-sol · Standard")).toBeVisible();
     await expect(
       modal.getByText("gwt picks the model and reasoning for new work."),
     ).toBeVisible();
