@@ -6386,6 +6386,7 @@ mod tests {
             pending_startup_auto_resume_sessions: Vec::new(),
             startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
+            home_start: Default::default(),
             startup_restore_drain_phase: None,
             update_resume_tab_ids: std::collections::HashSet::new(),
             update_drain_released_projects: Vec::new(),

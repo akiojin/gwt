@@ -1811,9 +1811,8 @@ impl AppRuntime {
                 continue;
             }
             let restores = self.project_state_mut(&context).and_then(|state| {
-                (state.project_views.view_count() > 0
-                    && !state.project_views.deferred_restores.is_empty())
-                .then(|| std::mem::take(&mut state.project_views.deferred_restores))
+                (state.project_views.is_open() && !state.project_views.deferred_restores.is_empty())
+                    .then(|| std::mem::take(&mut state.project_views.deferred_restores))
             });
             if let Some(restores) = restores {
                 events
