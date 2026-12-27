@@ -245,8 +245,9 @@ impl AppRuntime {
         self.asked_of_the_person(id).is_some()
     }
 
-    /// What a window that waits needs from the person: an answer, or its tool
-    /// signed in to again. `Some(None)` is a question its tool does not name.
+    /// What a window that waits needs from the person: an answer, its tool
+    /// signed in to again, or an account that can take the work on.
+    /// `Some(None)` is a question its tool does not name.
     /// With a usage limit, or on the way to another account, gwt goes on by
     /// itself.
     fn asked_of_the_person(&self, id: &str) -> Option<Option<String>> {
@@ -258,6 +259,7 @@ impl AppRuntime {
         match of_waiting_window(detail) {
             PmHold::Asking { detail } => Some(detail),
             PmHold::SignedOut { tool } => Some(Some(format!("Sign in to {tool} again"))),
+            PmHold::NoAccount { detail } => Some(Some(format!("It cannot go on: {detail}"))),
             _ => None,
         }
     }

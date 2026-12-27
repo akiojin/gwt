@@ -34286,6 +34286,11 @@ exit 1
             )
             .unwrap();
             settle_blocked(blocked_repo.path(), "projection-blocked");
+            let blocked_ledger =
+                GenerationTransactionContext::resolve(blocked_repo.path(), blocked_owner)
+                    .unwrap()
+                    .owner_dir
+                    .join(GENERATION_LEDGER_FILE);
 
             let corrupt_repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(corrupt_repo.path());
@@ -34326,6 +34331,14 @@ exit 1
             );
             assert_projection_has_no_protected_recovery(&active);
 
+            // Written a moment ago, however slow the steps before were: a
+            // ledger at rest is remembered, and then nobody validates twice.
+            fs::File::options()
+                .write(true)
+                .open(&blocked_ledger)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now())
+                .unwrap();
             GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
             GENERATION_SNAPSHOT_DECODE_COUNT.with(|count| count.set(0));
             let blocked = diagnose_for_projection(blocked_repo.path(), Some("projection-blocked"));

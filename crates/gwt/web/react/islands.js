@@ -197,8 +197,8 @@ __export(time_format_exports, {
   formatClockTime: () => formatClockTime,
   formatElapsed: () => formatElapsed,
   formatObservedTime: () => formatObservedTime,
-  limitInWords: () => limitInWords,
-  shortIdentifier: () => shortIdentifier
+  shortIdentifier: () => shortIdentifier,
+  waitInWords: () => waitInWords
 });
 module.exports = __toCommonJS(time_format_exports);
 const MINUTE = 6e4, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -245,11 +245,15 @@ function formatClockTime(value, { now = /* @__PURE__ */ new Date(), timeZone } =
   if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
   return { text: localTime(new Date(time), now, timeZone, " at "), title: value };
 }
-function limitInWords(detail, options) {
-  const found = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(typeof detail === "string" ? detail.trim() : "");
-  if (!found) return "";
-  const [, tool, until] = found;
-  return `The usage limit of ${tool[0].toUpperCase()}${tool.slice(1)} is reached. It goes on ${formatClockTime(until, options).text}.`;
+function waitInWords(detail, options) {
+  const said = typeof detail === "string" ? detail.trim() : "", again = (until) => `It goes on ${formatClockTime(until, options).text}.`;
+  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(said);
+  if (limit) return `The usage limit of ${limit[1][0].toUpperCase()}${limit[1].slice(1)} is reached. ${again(limit[2])}`;
+  if (said === "Resuming with another account") return "It goes on with another account.";
+  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(said);
+  if (!held) return "";
+  const resets = /^account (?:resets at (\S+)|reset time unknown)$/.exec(held[1]);
+  return resets ? `Every account it can use is at its limit. ${again(resets[1])}` : `It cannot go on: ${held[1]}.${held[2] ? ` ${held[2]}` : ""}`;
 }
 function shortIdentifier(value) {
   const full = String(value ?? "");
@@ -9994,14 +9998,13 @@ function logTimeLabel(value, now = /* @__PURE__ */ new Date()) {
 }
 const severityLabel = (entry) => String(entry.severity || "info").toUpperCase();
 const isMessage = (entry) => entry.fields?.kind === "messages";
-const hasFields = (entry) => !isMessage(entry) && !entry.command && Object.keys(entry.fields || {}).length > 0;
+const hasFields = (entry) => !isMessage(entry) && Object.keys(entry.fields || {}).length > 0;
 const exitCode = (entry) => Number(entry.fields?.exit_code) || null;
-const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker.";
+const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker, and only the newest 1 MB of them reaches this list.";
 function logRecordText(entry) {
   return [
     `${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(),
     entry.message,
-    entry.command && exitCode(entry) !== null && `Exit code ${exitCode(entry)}`,
     entry.partial && PARTIAL,
     entry.detail,
     hasFields(entry) && JSON.stringify(entry.fields, null, 2)
@@ -10022,7 +10025,7 @@ function LogDetail({ entry }) {
     entry.partial && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "logs-partial", children: PARTIAL }),
     entry.command && !entry.note && !entry.partial && !entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "logs-partial", children: entry.running ? "It has printed nothing yet." : "It printed nothing." }),
     entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: `logs-detail-block${entry.command ? " logs-output" : ""}`, tabIndex: entry.command ? 0 : void 0, children: entry.detail }),
-    hasFields(entry) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: JSON.stringify(entry.fields, null, 2) })
+    hasFields(entry) && !entry.command && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: JSON.stringify(entry.fields, null, 2) })
   ] });
 }
 const LogRow = (0, import_react.memo)(function LogRow2({ entry, open, severity, copied, onSelect, onCopy, onOpenIssue }) {

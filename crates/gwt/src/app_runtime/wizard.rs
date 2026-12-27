@@ -4767,12 +4767,12 @@ impl AppRuntime {
                     )
                 }
                 Some(super::SchedulerLaunchDeliveryState::Launched { window_id }) => {
-                    return self.scheduler_launch_succeeded_delivery_events(
+                    return self.replayed_launched_delivery_events(
                         project_root,
                         issue_number,
                         &window_id,
-                        Some(delivery_id),
-                    )
+                        delivery_id,
+                    );
                 }
                 Some(super::SchedulerLaunchDeliveryState::LaunchFailed { message, .. }) => {
                     return self.schedule_scheduler_launch_failure(context, request, message, None);
@@ -5738,11 +5738,11 @@ impl AppRuntime {
                     );
                 }
                 Some(super::SchedulerLaunchDeliveryState::Launched { window_id }) => {
-                    return self.scheduler_launch_succeeded_delivery_events(
+                    return self.replayed_launched_delivery_events(
                         project_root,
                         issue_number,
                         &window_id,
-                        Some(delivery_id),
+                        delivery_id,
                     );
                 }
                 Some(super::SchedulerLaunchDeliveryState::LaunchFailed {
@@ -6072,6 +6072,28 @@ impl AppRuntime {
             },
         ));
         events
+    }
+
+    /// A repeated request for a launch the owner already acknowledged. It may
+    /// have waited in the queue behind that launch until the next one, after
+    /// the person stopped the pane. An ended pane has nothing to acknowledge,
+    /// and asking for it told the person of a failure that never was.
+    fn replayed_launched_delivery_events(
+        &mut self,
+        project_root: &Path,
+        issue_number: u64,
+        window_id: &str,
+        delivery_id: &str,
+    ) -> Vec<OutboundEvent> {
+        if !self.window_is_live(window_id) {
+            return Vec::new();
+        }
+        self.scheduler_launch_succeeded_delivery_events(
+            project_root,
+            issue_number,
+            window_id,
+            Some(delivery_id),
+        )
     }
 
     fn existing_scheduler_delivery_window(
