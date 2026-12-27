@@ -316,20 +316,26 @@ fn account_for_launch(
     let by_hand = started_by_hand(config);
     // Opened again without anybody's press, it stays where it ran.
     let whole_tool = store.tool_waits_for_a_yes(tool) && !config.automatic_restore;
-    let had_one = store.accounts.iter().any(|account| account.tool == tool);
+    let ones_of_tool = |store: &Store| {
+        store
+            .accounts
+            .iter()
+            .filter(|item| item.tool == tool)
+            .count()
+    };
+    let had = ones_of_tool(&store);
     store.accounts.retain(|account| {
         !waiting.contains(&account.id)
             || (by_hand && (whole_tool || [preferred, ran_on].contains(&Some(account.id.as_str()))))
     });
     let gone = |id: &str| waiting.contains(id) && store.account(id).is_none();
-    if preferred.is_some_and(gone)
-        || (had_one && !store.accounts.iter().any(|account| account.tool == tool))
-    {
+    if preferred.is_some_and(gone) || (had > 0 && ones_of_tool(&store) == 0) {
         return Err(format!(
             "{}.",
             execution_environments::paid_use_reason(tool)
         ));
     }
+    let left_out_paid = ones_of_tool(&store) < had;
     // A sign-in its maker refused starts nothing while another one is there
     // (scheduler FR-103). Alone it stays, so that the tool says what is wrong.
     let refused: Vec<String> = store
@@ -408,6 +414,11 @@ fn account_for_launch(
             };
         }
         account_homes::sign_in_state(tool, home).map(|_| Credentials::default())
+    })
+    .map_err(|error| match left_out_paid {
+        // Signing in again is one way on, and allowing the other is one.
+        true => format!("{error} {}.", execution_environments::paid_use_reason(tool)),
+        false => error,
     })?;
     let Some((account, credentials)) = selected else {
         return Ok(None);
