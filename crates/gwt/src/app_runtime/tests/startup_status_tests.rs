@@ -84,7 +84,35 @@ fn policy_owner_hook(
     status: &str,
 ) {
     let session = pane.session.as_ref().unwrap();
-    let mut event = runtime_hook_state_for_event(status, source, &session.id);
+    let event = runtime_hook_state_for_event(status, source, &session.id);
+    policy_owner_event(owner, pane, event);
+}
+
+/// The report Claude Code sends when an error ended a turn.
+fn policy_owner_turn_failure(
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    cause: &str,
+    said: &str,
+) -> gwt::project_runtime::test_support::OwnerRuntimeProbe {
+    let session = pane.session.as_ref().unwrap();
+    let mut event = runtime_hook_state_for_event("running", "StopFailure", &session.id);
+    event.kind = gwt::RuntimeHookEventKind::Forward;
+    event.status = None;
+    event.turn_failure = Some(Box::new(gwt::daemon_runtime::HookTurnFailure {
+        cause: cause.into(),
+        said: Some(said.into()),
+    }));
+    policy_owner_event(owner, pane, event);
+    owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap()
+}
+
+fn policy_owner_event(
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    mut event: gwt::RuntimeHookEvent,
+) {
+    let session = pane.session.as_ref().unwrap();
     event.project_root = session
         .project_state_root
         .as_ref()
@@ -277,6 +305,78 @@ fn codex_capacity_resume_submits_once_after_a_quiet_minute() {
     );
     pane.pty.write_input(b"GWT_INPUT_BARRIER\r").unwrap();
     assert!(!capacity_output_through(&mut output, "GWT_INPUT_BARRIER").contains("[gwt]"));
+    super::pane_control_tests::control_close(&owner, &pane);
+}
+
+/// skill-system-and-hooks FR-237: Claude Code names what ended the turn. What
+/// passes by itself is tried once more for each failure; the rest waits.
+#[cfg(unix)]
+#[test]
+fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (owner, pane) = policy_owner_fixture(
+        temp.path(),
+        gwt_agent::AgentId::ClaudeCode,
+        "stty -echo; while IFS= read -r line; do printf 'GWT_INPUT:%s\\n' \"$line\"; done",
+    );
+    let mut output = owner.subscribe();
+    let overloaded = "API Error: 529 Overloaded. This is a server-side issue.";
+    let probe = || owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap();
+    // What the PM hears of the last status.
+    let mut statuses = owner.subscribe();
+    let mut told = || {
+        let mut last = None;
+        while let Ok(event) = statuses.try_recv() {
+            if let gwt::project_runtime::events::OwnerEvent::Status { stopped_by, .. } = event {
+                last = Some(stopped_by);
+            }
+        }
+        last.expect("a status was published")
+    };
+
+    // A person has to act on this one, and gwt says which.
+    policy_owner_hook(&owner, &pane, "PreToolUse", "running");
+    let billing = policy_owner_turn_failure(&owner, &pane, "billing_error", "Payment required");
+    assert_eq!(billing.status, WindowProcessStatus::Waiting);
+    let error = billing.policy.api_error.unwrap();
+    assert!(!error.transient && error.summary == "Payment required");
+    assert!(billing.capacity_resume.unwrap().due.is_none());
+    assert_eq!(told().as_deref(), Some("Payment required"));
+
+    // The next turn ends on one that passes, already painted when it is told.
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    assert_eq!(probe().status, WindowProcessStatus::Running);
+    policy_owner_screen(&owner, &pane, &format!("● {overloaded}\n› "));
+    assert!(probe().capacity_resume.unwrap().due.is_none(), "not told");
+    let failed = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
+    assert_eq!(failed.status, WindowProcessStatus::Waiting);
+    let due = failed.capacity_resume.unwrap().due.expect("one try is due");
+    assert_eq!(told(), None, "gwt answers it first");
+    owner_fixture_block_on(owner.tick_runtime_policy(due)).unwrap();
+    let observed = capacity_output_through(&mut output, "verification gates still apply.\r\n");
+    assert!(observed.contains("[gwt] Automated retry"), "{observed}");
+
+    // It failed again: gwt does not go round in circles.
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    let again = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
+    assert_eq!(again.status, WindowProcessStatus::Waiting);
+    let resume = again.capacity_resume.unwrap();
+    assert!(resume.attempted && resume.due.is_none());
+    assert!(told().unwrap().contains("Overloaded"), "now it is news");
+
+    // A turn came to its end, so the next failure is another one.
+    policy_owner_hook(&owner, &pane, "Stop", "idle");
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    let later = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
+    assert!(later.capacity_resume.unwrap().due.is_some());
+
+    // Someone cut the turn off meanwhile, and says how it goes on.
+    policy_owner_hook(&owner, &pane, "Interrupt", "idle");
+    assert!(probe().capacity_resume.unwrap().due.is_none());
+    assert!(told().unwrap().contains("someone interrupted its turn"));
+    policy_owner_screen(&owner, &pane, "› ");
+    assert_eq!(probe().status, WindowProcessStatus::Idle);
     super::pane_control_tests::control_close(&owner, &pane);
 }
 
@@ -691,6 +791,8 @@ fn agent_activity_abandons_a_pending_quota_candidate() {
         "the agent ran a tool after the notice appeared, so it is not blocked"
     );
 
+    // Its turn ended with the notice, and the account reads as used up.
+    policy_owner_hook(&owner, &pane, "Stop", "idle");
     let mut exhausted = gwt_core::usage::ProviderUsage::degraded(
         gwt_core::usage::UsageProvider::ClaudeCode,
         gwt_core::usage::UsageState::Ok,
@@ -929,7 +1031,7 @@ fn the_usage_snapshot_tick_promotes_a_settled_candidate() {
         .split("fn observe_owner_screen_policy(")
         .next()
         .unwrap();
-    assert!(tick.contains(".quota_candidate_since"));
+    assert!(tick.contains(".quota_candidate_due"));
     assert!(tick.contains("self.observe_owner_screen_policy"));
     pane.pane.lock().unwrap().process_bytes(b"\x1b[2J\x1b[H");
     owner_fixture_block_on(owner.observe_runtime_policy(
