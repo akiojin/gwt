@@ -2,6 +2,7 @@ import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
+import { interruption, runningNow } from "../components/update-impact.js";
 
 function Action({ name, primary, children, ...props }) {
   const marker = { [`data-update-modal-${name}`]: "true" };
@@ -26,15 +27,17 @@ function DownloadProgress({ progress }) {
   </>;
 }
 
-const countOf = (impact, kind) => impact?.blocking.filter(item => item.kind === kind).length ?? 0;
-
-// Agents in a seat host go on while gwt restarts, so they stop nothing.
-function interruption(impact) {
-  const agents = countOf(impact, "active_pane");
-  const continuing = Math.min(impact?.continuing_agents ?? 0, agents);
-  const others = countOf(impact, "pending_acquire_claim") + countOf(impact, "held_verification_lease");
-  const harmless = agents > 0 && continuing === agents && others === 0;
-  return { agents, continuing, others, stopsWork: Boolean(impact?.blocking.length) && !harmless };
+// Where an update stands. `checking` starts when the last byte has arrived.
+const STEPS = ["Download", "Check", "Restart"];
+function UpdateSteps({ current }) {
+  return <ol className="update-modal__steps" aria-label="Steps of the update">
+    {STEPS.map((step, index) => (
+      <li key={step} data-state={index < current ? "done" : index === current ? "current" : "next"}
+        aria-current={index === current ? "step" : undefined}>
+        <span className="update-modal__step-mark" aria-hidden="true">{index < current ? "✓" : index + 1}</span>{step}
+      </li>
+    ))}
+  </ol>;
 }
 
 function restartEffect(impact) {
@@ -52,10 +55,7 @@ function restartEffect(impact) {
 
 function RestartImpact({ impact }) {
   if (!impact) return <p className="update-modal__hint" role="status">Checking which agents and tasks would be interrupted…</p>;
-  const interrupted = [["active_pane", "agent"], ["pending_acquire_claim", "task about to start", "tasks about to start"],
-    ["held_verification_lease", "check of finished work", "checks of finished work"], ["active_execution", "change being made", "changes being made"]]
-    .map(([kind, one, many = `${one}s`]) => [countOf(impact, kind), one, many])
-    .filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
+  const interrupted = runningNow(impact);
   return <>
     <p className="update-modal__hint">{interrupted.length ? `Now: ${interrupted.join(", ")}.` : "Nothing is running."}</p>
     {impact.issue_numbers.length ? <p className="update-modal__hint">Tasks: {impact.issue_numbers.map(number => `#${number}`).join(", ")}.</p> : null}
@@ -64,22 +64,25 @@ function RestartImpact({ impact }) {
 }
 
 export function UpdateModal(props) {
-  const { state, version, anyway, impact, submitted, onCancelRestart } = props;
+  const { state, version, anyway, impact, onCancelRestart } = props;
   const dialog = useRef(null);
   const busy = interruption(impact).stopsWork;
   const confirming = state === "restart-preview" || state === "restart-confirm";
   useLayoutEffect(() => {
     const panel = dialog.current;
     const release = createFocusTrap(panel, { document: panel.ownerDocument });
-    focusWithoutScroll(panel.querySelector(busy ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])"));
+    focusWithoutScroll(panel.querySelector(busy && confirming ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])") ?? panel);
     return release;
   }, [state, version, anyway, busy]);
 
   let title, body, actions;
   if (state === "downloading") {
+    const { downloaded, total } = props.progress ?? {};
+    const checking = Boolean(total) && downloaded >= total;
     title = "Updating gwt";
     body = <>
-      <p className="update-modal__version" data-update-modal-version="true">Downloading v{version}</p>
+      <UpdateSteps current={checking ? 1 : 0} />
+      <p className="update-modal__version" data-update-modal-version="true" role="status">{checking ? `Checking v${version} before it is used` : `Downloading v${version}`}</p>
       <DownloadProgress progress={props.progress} />
     </>;
     actions = <Action name="cancel" onClick={props.onCancel}>Cancel</Action>;
@@ -110,6 +113,15 @@ export function UpdateModal(props) {
       <Action name="retry" onClick={props.onRetry}>Retry</Action>
       <Action name="close" onClick={props.onClose}>Close</Action>
     </>;
+  } else if (state === "restarting") {
+    title = "Updating gwt";
+    body = <>
+      <UpdateSteps current={2} />
+      <p className="update-modal__version" role="status">{props.lost
+        ? `gwt v${version} is starting. This page connects again by itself.`
+        : `Restarting gwt to use v${version}. This page connects again by itself.`}</p>
+      {props.lost ? <p className="update-modal__hint">If it does not come back in a few minutes, open gwt again on the computer it runs on.</p> : null}
+    </>;
   } else if (confirming) {
     title = busy ? "Restart gwt and stop active work?" : "Restart gwt?";
     body = <>
@@ -117,9 +129,9 @@ export function UpdateModal(props) {
       <RestartImpact impact={impact} />
     </>;
     actions = <>
-      <Action name="cancel-restart" disabled={submitted} onClick={onCancelRestart}>Cancel</Action>
-      <Action name="wait-for-idle" primary={busy} disabled={!impact || submitted} onClick={props.onWait}>Apply after all agents finish</Action>
-      <Action name="confirm-restart" primary={!busy} disabled={!impact || submitted} onClick={props.onConfirm}>Restart now</Action>
+      <Action name="cancel-restart" onClick={onCancelRestart}>Cancel</Action>
+      <Action name="wait-for-idle" primary={busy} disabled={!impact} onClick={props.onWait}>Apply after all agents finish</Action>
+      <Action name="confirm-restart" primary={!busy} disabled={!impact} onClick={props.onConfirm}>Restart now</Action>
     </>;
   }
   return <div id="update-modal" className="modal-backdrop open update-modal" data-state={state}
@@ -133,9 +145,9 @@ export function UpdateModal(props) {
           onCancelRestart();
         }
       }}>
-      <div className="modal-header"><h2 id="update-modal-title">{title}</h2>{confirming ? <SheetClose disabled={submitted} onClose={onCancelRestart} /> : null}</div>
+      <div className="modal-header"><h2 id="update-modal-title">{title}</h2>{confirming ? <SheetClose onClose={onCancelRestart} /> : null}</div>
       <div className="modal-body">{body}</div>
-      <div className="update-modal__actions modal-footer">{actions}</div>
+      {actions ? <div className="update-modal__actions modal-footer">{actions}</div> : null}
     </div>
   </div>;
 }

@@ -642,6 +642,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       projectsFolder.connectionLost();
       openProject.connectionLost();
       now.connectionLost();
+      machine.connectionLost();
       environments.connectionLost();
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>

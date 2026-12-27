@@ -885,9 +885,86 @@ test("issue #5646: Restart now previews typed impact and requires an explicit co
   assert.ok(panel.querySelector(".modal-header"));
   assert.ok(panel.querySelector(".modal-body"));
   assert.ok(panel.querySelector(".modal-footer"));
-  modal.querySelector("[data-update-modal-confirm-restart]").click();
-  modal.querySelector("[data-update-modal-confirm-restart]").click();
+  const confirm = modal.querySelector("[data-update-modal-confirm-restart]");
+  confirm.click();
+  confirm.click();
   assert.equal(fixture.sent.filter((event) => event.kind === "apply_update_restart_now").length, 1);
+});
+
+const updateSteps = (document) => [...document.querySelectorAll(".update-modal__steps li")].map((step) => step.dataset.state);
+
+test("the modal says whether the update is downloaded, checked or restarting", () => {
+  const { document, options } = createFixture();
+  const controller = createUpdateCtaController(options);
+  controller.showAvailable("9.26.0");
+  document.getElementById("update-cta").click();
+  const said = () => document.querySelector("#update-modal .update-modal__version").textContent;
+  assert.deepEqual(updateSteps(document), ["current", "next", "next"]);
+  controller.handleUpdateProgress({ downloaded: 0, total: 400, version: "9.26.0" });
+  controller.handleUpdateProgress({ downloaded: 399, total: 400, version: "9.26.0" });
+  assert.equal(said(), "Downloading v9.26.0");
+  assert.deepEqual(updateSteps(document), ["current", "next", "next"]);
+  controller.handleUpdateProgress({ downloaded: 400, total: 400, version: "9.26.0" });
+  assert.equal(said(), "Checking v9.26.0 before it is used");
+  assert.deepEqual(updateSteps(document), ["done", "current", "next"]);
+  assert.equal(document.querySelector('.update-modal__steps [aria-current="step"]').textContent, "2Check");
+  assert.ok(document.querySelector("[data-update-modal-cancel]"), "the update can still be cancelled");
+});
+
+function restartingFixture() {
+  const fixture = createFixture();
+  const controller = createUpdateCtaController(fixture.options);
+  controller.showAvailable("9.26.0");
+  fixture.document.getElementById("update-cta").click();
+  controller.handleUpdateReady({ version: "9.26.0" });
+  fixture.document.querySelector("[data-update-modal-restart-now]").click();
+  controller.handleUpdateRestartImpact({ request_id: fixture.sent.at(-1).request_id, blocking: [], issue_numbers: [] });
+  return { ...fixture, controller, confirm: () => fixture.document.querySelector("[data-update-modal-confirm-restart]").click() };
+}
+
+test("a confirmed restart is the last step, and ends when the new gwt answers", () => {
+  const { document, controller, confirm, versionUpdates } = restartingFixture();
+  const modal = () => document.getElementById("update-modal");
+  // A connection that is lost before the restart was confirmed changes nothing.
+  controller.connectionLost();
+  controller.gwtAnswered("9.25.0");
+  assert.equal(modal().dataset.state, "restart-confirm");
+  confirm();
+  assert.equal(modal().dataset.state, "restarting");
+  assert.deepEqual(updateSteps(document), ["done", "done", "current"]);
+  assert.match(modal().textContent, /Restarting gwt to use v9\.26\.0\. This page connects again by itself\./);
+  assert.equal(modal().querySelector("button"), null);
+  modal().querySelector("[role=dialog]").dispatchEvent(Object.assign(new document.defaultView.Event("keydown", { bubbles: true }), { key: "Escape" }));
+  // What the gwt that is about to close still says does not end the wait.
+  controller.gwtAnswered("9.25.0");
+  assert.equal(modal().dataset.state, "restarting");
+  controller.connectionLost();
+  assert.match(modal().textContent, /gwt v9\.26\.0 is starting\..*open gwt again on the computer it runs on/);
+  controller.gwtAnswered("9.26.0");
+  assert.equal(modal(), null);
+  assert.equal(document.getElementById("update-cta"), null);
+  assert.equal(controller.overviewModel.read().phase, "idle");
+  assert.deepEqual(versionUpdates.at(-1), { current: "9.26.0", latest: null });
+});
+
+test("a gwt that came back with another version still offers the update, and a refusal is told", () => {
+  const back = restartingFixture();
+  back.confirm();
+  back.controller.connectionLost();
+  back.controller.gwtAnswered("9.25.0");
+  assert.equal(back.document.getElementById("update-modal"), null);
+  assert.equal(back.controller.overviewModel.read().phase, "ready");
+  assert.equal(back.controller.overviewModel.read().version, "9.26.0");
+
+  const refused = restartingFixture();
+  refused.confirm();
+  refused.controller.handleUpdateApplyError({ stage: "Restart now", reason: "The helper did not start." });
+  assert.equal(refused.document.getElementById("update-modal").dataset.state, "failed");
+});
+
+test("the pages tell the update when the connection is lost and which gwt answers", () => {
+  assert.match(appSource, /updateCtaController\.connectionLost\(\)/);
+  assert.match(appSource, /updateCtaController\.gwtAnswered\(hub\.app_version\)/);
 });
 
 test("agents in a seat host are announced as continuing, and only real losses ask to wait", () => {
