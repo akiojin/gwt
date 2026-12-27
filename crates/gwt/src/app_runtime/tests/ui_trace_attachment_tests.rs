@@ -1285,6 +1285,7 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,

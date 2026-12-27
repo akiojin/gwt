@@ -7194,6 +7194,10 @@ pub struct AutonomousIssueRecord {
     /// signal from the launched agent — the anchor for stuck/idle detection.
     #[serde(default)]
     pub last_heartbeat: Option<String>,
+    /// pm-agent FR-221: a launch of this task was confirmed. `last_heartbeat`
+    /// does not say so: a scan stamps it on a candidate that only waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub had_started: bool,
     /// SPEC #3200: the open PR number produced by the implementation agent, set
     /// when the loop transitions Implementing→Reviewing. `None` until a PR exists.
     #[serde(default)]
@@ -8222,6 +8226,7 @@ impl AutonomousIssueRecord {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -26400,6 +26405,7 @@ impl SchedulerState {
             .map(str::to_string)
             .unwrap_or_else(|| gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds());
         self.record_autonomous_heartbeat(issue_number, &now);
+        self.autonomous_record_mut(issue_number).had_started = true;
         true
     }
 
@@ -27266,6 +27272,7 @@ impl SchedulerState {
                     record.needs_human_kind = None;
                 }
                 record.active_launch_id = Some(window_id);
+                record.had_started = true;
             }
             readopted.push(issue_number);
         }
@@ -29880,6 +29887,7 @@ impl SchedulerState {
             record.retry_hold_provider = None;
             record.active_launch_id = None;
             record.last_heartbeat = None;
+            record.had_started = false;
             record.phase = AutonomousPhase::Idle;
             record.needs_human_kind = None;
             record.steering = None;
@@ -36862,6 +36870,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -37004,6 +37013,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -37092,6 +37102,7 @@ mod tests {
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,
@@ -37180,6 +37191,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -37257,6 +37269,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
