@@ -2890,7 +2890,7 @@ test("ready fit and refresh queues run without hidden animation frames", (t) => 
   assert.equal(fits.pendingCount() + refreshes.pendingCount(), 0);
 });
 
-// mobile-remote-access FR-030, AC-038
+// mobile-remote-access FR-030, AC-040
 test("a terminal a phone uses keeps the phone's size here, until it is used here", () => {
   const calls = [];
   const grids = terminalViewportReflow.createPhoneGrids({

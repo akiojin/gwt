@@ -281,11 +281,16 @@ impl OwnerState {
             .and_then(UtcTimestamp::parse_rfc3339)
             .filter(|reset| *reset > now);
         state.attempts.record_limit(&account_id, resets_at);
+        // The limit replaces a request that waited because its account is gone.
+        let account_deleted = state
+            .request
+            .as_ref()
+            .is_some_and(|request| request.incarnation == incarnation && request.account_deleted);
         state.request = Some(SwitchRequest {
             incarnation,
             account_id,
             reason: AccountSwitchReason::RateLimit,
-            account_deleted: false,
+            account_deleted,
             selected: None,
             probing: false,
             read_failed: false,
@@ -466,10 +471,7 @@ impl OwnerState {
         let source_id = source.id.clone();
         let model = source.model.clone();
         let allow_fresh_start = request.reason == AccountSwitchReason::RateLimit
-            && self
-                .runtimes
-                .get(id)
-                .is_some_and(|runtime| runtime.hook_status == Some(WindowProcessStatus::Starting));
+            && self.runtimes.get(id).is_some_and(may_start_fresh);
         if source.exact_resume_session_id().is_none()
             && !allow_fresh_start
             && !request.no_other_account
@@ -543,8 +545,9 @@ impl OwnerState {
                 AccountPoolProbe {
                     asked_for: reason,
                     missing_model: model.filter(|_| !without_model.is_empty()),
-                    other_tool_is_free: issue
-                        .is_some_and(|issue| another_tool_can_start(&root, issue, &tool)),
+                    other_tool_is_free: issue.is_some_and(|issue| {
+                        another_tool_can_start(&root, issue, &tool, signed_out)
+                    }),
                     // A record that can't be read now is asked again before the
                     // pane goes on.
                     task_is_over: waiting.is_some_and(|launch| launch.is_over() == Ok(true)),
@@ -638,6 +641,8 @@ impl OwnerState {
         .map(str::to_owned);
         let missing_conversation = request.account_deleted
             && state.retired.is_none()
+            && !(request.reason == AccountSwitchReason::RateLimit
+                && may_start_fresh(&self.runtimes[id]))
             && self.runtimes[id]
                 .agent
                 .as_ref()
@@ -972,6 +977,8 @@ impl OwnerState {
             request.reason = AccountSwitchReason::Manual;
             request.refusal = None;
             request.no_other_account = false;
+            // What is being read now answers for the limit, not for this.
+            request.probing = false;
         } else {
             state.request = None;
         }
@@ -1215,17 +1222,30 @@ fn until_first_reset(
     refusal
 }
 
+/// Whether no sign-in of `tool` can start anything on this computer.
+fn signed_out(tool: &str) -> bool {
+    crate::scheduler::tool_sign_in_is_missing(
+        tool,
+        gwt_agent::LaunchRuntimeTarget::Host,
+        crate::scheduler::provider_auth_state_from_env,
+    )
+}
+
 /// Whether the project can start `issue` now with a tool other than `tool`.
-fn another_tool_can_start(root: &std::path::Path, issue: u64, tool: &str) -> bool {
+fn another_tool_can_start(
+    root: &std::path::Path,
+    issue: u64,
+    tool: &str,
+    signed_out: impl Fn(&str) -> bool,
+) -> bool {
     let path = crate::scheduler_prefs_path_for_repo_path(root);
     let tool = crate::scheduler::normalize_scheduler_provider(tool);
     crate::load_scheduler_prefs(&path).is_ok_and(|prefs| {
         // A project that is stopping or off starts nothing in its place.
         prefs.enabled
-            && prefs
-                .tools_for_issue(issue)
-                .iter()
-                .any(|(other, reason)| reason.is_none() && Some(other) != tool.as_ref())
+            && prefs.tools_for_issue(issue).iter().any(|(other, reason)| {
+                reason.is_none() && Some(other) != tool.as_ref() && !signed_out(other)
+            })
     })
 }
 
@@ -1239,6 +1259,11 @@ fn at_work(runtime: &WindowRuntime) -> bool {
             Some(WindowProcessStatus::Idle | WindowProcessStatus::Waiting)
         );
     !stopped && runtime.pty.try_wait().ok().flatten().is_none()
+}
+
+/// An agent that never took a turn has no conversation to lose.
+fn may_start_fresh(runtime: &WindowRuntime) -> bool {
+    runtime.hook_status == Some(WindowProcessStatus::Starting)
 }
 
 fn ready_to_switch(runtime: &WindowRuntime, request: &SwitchRequest) -> bool {
@@ -1629,9 +1654,13 @@ mod tests {
                 .iter()
                 .any(|(tool, reason)| tool != "codex" && reason.is_none());
             assert!(free, "{tools:?}");
-            assert_eq!(
-                super::another_tool_can_start(root.path(), 42, "codex"),
-                enabled
+            let free = |signed_out| {
+                super::another_tool_can_start(root.path(), 42, "codex", |_| signed_out)
+            };
+            assert_eq!(free(false), enabled);
+            assert!(
+                !free(true),
+                "nothing can start on a tool that is signed out"
             );
         }
     }
@@ -1669,10 +1698,11 @@ mod tests {
         // Its account was deleted meanwhile, which is asked only once.
         let mut deleted = ask(gwt_agent::AccountSwitchReason::RateLimit);
         deleted.request.as_mut().unwrap().account_deleted = true;
+        deleted.request.as_mut().unwrap().probing = true;
         state.account_switches.insert("pane".into(), deleted);
         state.agent_works_again("pane", 1);
         let request = state.account_switches["pane"].request.as_ref().unwrap();
-        assert!(request.account_deleted);
+        assert!(request.account_deleted && !request.probing);
         assert_eq!(request.reason, gwt_agent::AccountSwitchReason::Manual);
     }
 

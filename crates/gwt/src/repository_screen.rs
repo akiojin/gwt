@@ -22,6 +22,8 @@ use crate::worktree::cleanup::{self, AutoCleanup};
 /// backend window, so it has no window id.
 pub const REPOSITORY_SCREEN_ID: &str = "repository-screen";
 
+/// How many of the changes set aside before a cleanup are listed.
+const SAVED_WORK_SHOWN: usize = 20;
 const TEXT_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const DIRECTORY_MAX_ENTRIES: usize = 2000;
 /// A person waits for the answer of a check, so it does not wait for ever.
@@ -128,7 +130,19 @@ pub struct RepositoryView {
     /// When this computer last fetched. `None` when nothing tells.
     pub github_checked_at: Option<String>,
     pub worktrees: Vec<RepositoryWorktree>,
+    /// `None` when Git could not tell.
+    #[serde(default)]
+    pub saved_work: Option<SavedCopies>,
     pub auto_cleanup: AutoCleanup,
+}
+
+/// Uncommitted changes gwt set aside before it removed a worktree
+/// (worktree-cleanup FR-024).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCopies {
+    pub total: usize,
+    /// The newest ones.
+    pub copies: Vec<gwt_git::saved_work::SavedWork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +329,11 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
         })
         .collect();
 
+    let saved_work = gwt_git::saved_work::list_saved_work(&git_root, None, SAVED_WORK_SHOWN)
+        .map(|(copies, total)| SavedCopies { total, copies })
+        .map_err(|error| tracing::warn!(%error, "the saved changes could not be listed"))
+        .ok();
+
     Ok(RepositoryView {
         path: folder.display().to_string(),
         base: base.map(ToString::to_string),
@@ -322,6 +341,7 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
         github,
         github_checked_at: last_fetch(&git_root),
         worktrees,
+        saved_work,
         auto_cleanup: cleanup::auto_cleanup(project_root),
     })
 }

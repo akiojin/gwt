@@ -38,6 +38,9 @@ const COPY = {
   waiting: rest => `${rest} more waiting`,
   fewer: "Show fewer",
   notSorted: count => `${count} ${count === 1 ? "message is" : "messages are"} not sorted into requests yet.`,
+  someThemes: "This repository has more open issues than one read covers, so some themes may be missing.",
+  readRest: "Read the rest",
+  readingRest: "Reading the rest…",
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
@@ -337,7 +340,7 @@ function List({ view, selected, actions }) {
       {view.progress ? <><p className="task-note" role="status">{view.progress}</p>
         <div className="task-section task-unread" aria-hidden="true">{[70, 52, 63, 45].map(width => <span key={width} style={{ width: `${width}%` }} />)}</div></> : null}
       {view.searchNote ? <p className="task-note issue-search-gap" role="status">{view.searchNote}</p> : null}
-      {view.themeNote ? <p className="task-note">{view.themeNote}</p> : null}
+      {view.themeNote ? <ThemeNote note={view.themeNote} onReadRest={actions.readRestOfThemes} /> : null}
       {view.notResumed ? <NotResumed view={view.notResumed} actions={actions} /> : null}
       {view.empty ? (
         <div className="task-empty issue-list-empty" data-kind={view.empty.kind}>
@@ -366,6 +369,12 @@ function List({ view, selected, actions }) {
     </>
   );
 }
+
+const ThemeNote = ({ note, onReadRest }) => (
+  <p className="task-note" role="status" data-some-themes="">{COPY.someThemes}{" "}
+    {note.more ? <button type="button" className="task-link" data-action="read-rest" aria-disabled={note.reading || undefined} onClick={onReadRest}>{note.reading ? COPY.readingRest : COPY.readRest}</button> : null}
+    {note.error ? ` ${note.error}` : null}</p>
+);
 
 export function TasksScreen({ view, selected, actions }) {
   if (!view.split && !view.results) return <List view={view} selected={selected} actions={actions} />;

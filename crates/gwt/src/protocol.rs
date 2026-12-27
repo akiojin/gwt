@@ -542,6 +542,12 @@ pub enum FrontendEvent {
         action: crate::notices::NoticeAction,
     },
     RetryWorkspaceStateLoad,
+    /// The person goes back to gwt's copy of a record it cannot read. The
+    /// unreadable record is kept beside it.
+    RestoreWorkspaceStateCopy {
+        /// Unix time of the copy the person saw.
+        copy_from: u64,
+    },
     ProjectAggregateAck {
         revision: u64,
         visible: bool,
@@ -897,6 +903,9 @@ pub enum FrontendEvent {
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
         request_id: u64,
+        /// How many times the person asked to read further.
+        #[serde(default)]
+        further: usize,
     },
     /// SPEC gui/theme-management FR-025: add a task with what is wanted and
     /// its theme. `queue` puts it into this terminal's queue as well.
@@ -956,6 +965,9 @@ pub enum FrontendEvent {
     DeleteTheme {
         number: u64,
         request_id: u64,
+        /// How many times the person asked to read further.
+        #[serde(default)]
+        further: usize,
     },
     /// SPEC gui/theme-management FR-019 to FR-024: change what a theme is for
     /// or done when, stop it, start it again, or say that a finished one is
@@ -963,6 +975,9 @@ pub enum FrontendEvent {
     ChangeTheme {
         number: u64,
         request_id: u64,
+        /// How many times the person asked to read further.
+        #[serde(default)]
+        further: usize,
         #[serde(flatten)]
         change: crate::themes::ThemeChange,
     },
@@ -3560,6 +3575,10 @@ pub struct WorkspaceStateNoticeView {
     pub path: String,
     pub message: String,
     pub kind: WorkspaceStateNoticeKind,
+    /// Unix time of the copy the person can go back to, if there is one.
+    pub copy_from: Option<u64>,
+    /// Why going back to it did not work.
+    pub restore_problem: Option<String>,
 }
 
 /// Project-scoped, receiver-observed identity used for one fleet plan/apply cycle.
@@ -3680,6 +3699,9 @@ pub struct AgentAssignmentHistoryView {
     /// no registered environment stays unknown.
     #[serde(default)]
     pub environment: Option<String>,
+    /// Why the Session runs on its account, where gwt recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_choice: Option<gwt_agent::session::AccountChoice>,
     pub issue_number: Option<u64>,
     /// The Session recorded a repository other than the project's, so its
     /// issue number is not one of the project's issues.
@@ -3721,6 +3743,9 @@ pub struct AgentWorkFactsView {
     /// The execution environment the project runs this tool on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// Why the Session runs on its account, where gwt recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_choice: Option<gwt_agent::session::AccountChoice>,
     #[serde(default)]
     pub started_at: String,
 }

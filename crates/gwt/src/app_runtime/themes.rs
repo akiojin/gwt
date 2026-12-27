@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// The screen offers no more than this, which covers 10,000 open Issues.
+const MAX_FURTHER: usize = 9;
+
 /// What the project page asked about its themes.
 pub(super) enum ThemeRequest {
     Read,
@@ -20,6 +23,7 @@ impl AppRuntime {
         client_id: ClientId,
         context: &ProjectContext,
         request_id: u64,
+        further: usize,
         request: ThemeRequest,
     ) -> Vec<OutboundEvent> {
         let project_root = context.project_root.clone();
@@ -27,7 +31,7 @@ impl AppRuntime {
         let proxy = self.proxy.for_project(context.clone());
         let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let event = match theme_request(&project_root, &client_factory, &request) {
+            let event = match theme_request(&project_root, &client_factory, further, &request) {
                 Ok(view) => BackendEvent::Themes {
                     request_id,
                     view: Box::new(view),
@@ -59,6 +63,7 @@ impl AppRuntime {
 pub(super) fn theme_request(
     project_root: &Path,
     client_factory: &RuntimeIssueClientFactory,
+    further: usize,
     request: &ThemeRequest,
 ) -> Result<gwt::themes::ThemesView, gwt::themes::ThemeRefusal> {
     let (owner, repo) = gwt::scheduler_worker::github_remote_owner_and_repo(project_root)
@@ -68,6 +73,7 @@ pub(super) fn theme_request(
             ))
         })?;
     let client = client_factory(&owner, &repo)?;
+    client.read_themes_further(further.min(MAX_FURTHER));
     let cache = gwt_github::Cache::new(
         gwt::issue_cache::issue_cache_root_for_repo_path(project_root)
             .unwrap_or_else(|| gwt::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo)),

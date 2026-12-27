@@ -154,7 +154,7 @@ test("a phone that is let in shows the terminal", async ({ page }, info) => {
   await info.attach("phone-terminal-466", { path: shot, contentType: "image/png" });
 });
 
-// mobile-remote-access FR-030, AC-038
+// mobile-remote-access FR-030, AC-040
 test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await serveKnown(page);
   await page.addInitScript(() => {
@@ -218,7 +218,7 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await expect.poll(async () => (await sizes()).length).toBe(3);
 });
 
-// mobile-remote-access FR-039, AC-039
+// mobile-remote-access FR-041, AC-041
 test("the last screen stays while a lost connection comes back", async ({ page }, info) => {
   await serveKnown(page);
   await page.setViewportSize({ width: 466, height: 678 });

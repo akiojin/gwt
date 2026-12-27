@@ -67,6 +67,9 @@ pub struct ThemeView {
     pub url: String,
     pub issues_total: u64,
     pub issues_completed: u64,
+    /// Those of them that GitHub says were closed as completed today, in local
+    /// time.
+    pub issues_completed_today: u64,
     pub issues: Vec<ThemeIssueView>,
     /// The PM conversation turn the theme was recorded from, when the PM
     /// recorded it (Issue #7644).
@@ -185,12 +188,12 @@ fn themes_view(listing: ThemeListing, cache: &Cache, now: UtcTimestamp) -> Theme
         themes: listing
             .themes
             .into_iter()
-            .map(|theme| theme_view(theme, false))
+            .map(|theme| theme_view(theme, false, now))
             .collect(),
         ended: listing
             .ended
             .into_iter()
-            .map(|theme| theme_view(theme, true))
+            .map(|theme| theme_view(theme, true, now))
             .filter(|theme| theme.state.is_some())
             .collect(),
         completed_today,
@@ -198,7 +201,7 @@ fn themes_view(listing: ThemeListing, cache: &Cache, now: UtcTimestamp) -> Theme
     }
 }
 
-fn theme_view(theme: ThemeIssue, closed: bool) -> ThemeView {
+fn theme_view(theme: ThemeIssue, closed: bool, now: UtcTimestamp) -> ThemeView {
     let words = theme_words(&theme.body);
     ThemeView {
         purpose: words.purpose,
@@ -211,6 +214,16 @@ fn theme_view(theme: ThemeIssue, closed: bool) -> ThemeView {
         url: theme.url,
         issues_total: theme.sub_issues_total,
         issues_completed: theme.sub_issues_completed,
+        issues_completed_today: theme
+            .sub_issues
+            .iter()
+            .filter(|issue| issue.state == IssueState::Closed && !issue.cancelled)
+            .filter(|issue| {
+                issue
+                    .closed_at
+                    .is_some_and(|at| at.local_datetime().date() == now.local_datetime().date())
+            })
+            .count() as u64,
         issues: theme
             .sub_issues
             .into_iter()
@@ -390,6 +403,7 @@ mod tests {
                     title: format!("Issue {number}"),
                     state: *state,
                     cancelled: false,
+                    closed_at: None,
                     url: format!("https://github.com/o/r/issues/{number}"),
                     in_repository: true,
                 })
@@ -456,19 +470,34 @@ mod tests {
             .write_snapshot(&snapshot(10, IssueState::Open))
             .unwrap();
         let client = FakeIssueClient::new();
-        client.seed_themes(vec![theme(
+        let now = UtcTimestamp::now();
+        let mut listed = theme(
             7,
-            &[(8, IssueState::Open), (9, IssueState::Closed)],
-        )]);
+            &[
+                (8, IssueState::Open),
+                (9, IssueState::Closed),
+                (11, IssueState::Closed),
+                (12, IssueState::Closed),
+            ],
+        );
+        for (index, days, cancelled) in [(1, 0, false), (2, -3, false), (3, 0, true)] {
+            listed.sub_issues[index].closed_at = now.checked_add(Duration::days(days));
+            listed.sub_issues[index].cancelled = cancelled;
+        }
+        client.seed_themes(vec![listed]);
 
-        let view = load_themes_view(&client, &cache, UtcTimestamp::now()).unwrap();
+        let view = load_themes_view(&client, &cache, now).unwrap();
 
         assert_eq!(view.completed_today, 1);
         assert!(!view.truncated);
         let theme = &view.themes[0];
         assert_eq!(theme.number, 7);
         assert_eq!(theme.summary, "Rebuild every screen. In one pass.");
-        assert_eq!((theme.issues_total, theme.issues_completed), (2, 1));
+        assert_eq!((theme.issues_total, theme.issues_completed), (4, 3));
+        assert_eq!(
+            theme.issues_completed_today, 1,
+            "#11 was closed on another day, #12 was given up"
+        );
         assert_eq!(theme.issues[0].state, "open");
         assert_eq!(theme.issues[1].state, "closed");
         assert!(theme.issues[1].in_repository);

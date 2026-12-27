@@ -415,6 +415,7 @@ pub fn prepare_agent_launch(
         {
             emit(AgentLaunchEvent::Progress { message });
         }
+        let account_choice = selected_account.as_ref().map(|selected| selected.choice);
         let (execution_account, verified_copilot, model_key) = selected_account
             .map_or((None, None, None), |selected| {
                 (Some(selected.account), selected.copilot, selected.key)
@@ -594,6 +595,7 @@ pub fn prepare_agent_launch(
             execution_account,
             config.execution_account_switch_reason,
         );
+        session.execution_account_choice = account_choice;
         // Keep a separate observation identity if the resumed authority
         // cannot be installed. Never overwrite the coordinator's Session.
         let unbound_session_id = session.id.clone();
