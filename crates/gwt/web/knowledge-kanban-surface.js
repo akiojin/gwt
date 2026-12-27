@@ -756,6 +756,7 @@ function issuePullRequestFacts(work, record) {
     closed.get("hold"),
   ].filter(Boolean);
   if (merge.length) facts.push(["Merge", `On hold: ${merge.join(". ")}`]);
+  else if (closed.has("approval")) facts.push(["Merge", "Waiting for an approval on GitHub. It merges by itself after that."]);
   else if (closed.has("checking")) facts.push(["Merge", "GitHub is still checking whether it can be merged."]);
   else if (passed) facts.push(["Merge", "Ready. Waiting for GitHub to merge it."]);
   if (record.attempts > 1) facts.push(["Attempts", String(record.attempts)]);
