@@ -39,7 +39,7 @@ const COPY = {
   signedIn: "gwt is signed in to GitHub again.",
   automaticOff: (names, all) => ({ steps: names.length > 2 && !all ? names : [],
     title: `Run automatically is off in ${all ? "every project" : names.length > 2 ? `${names.length} projects` : names.join(" and ")}`,
-    text: `Nothing starts ${all ? "" : "there "}by itself, not even what went on before gwt was closed.`,
+    text: `Nothing starts ${all ? "" : "there "}by itself, not even what went on before gwt was closed. Start in Projects turns it on.`,
     action: { id: "open-projects", label: "Open Projects" } }),
   limitOver: "GitHub's request limit is over. New tasks can start.",
   accountsFull: (until, hint) => ({ title: "Every chosen account is at its limit", steps: [],
