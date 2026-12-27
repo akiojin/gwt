@@ -934,7 +934,12 @@ pub(super) fn run_with_data<E: CliEnv>(
                     let author_session = mutation_binding.as_ref().and_then(|binding| {
                         gwt_agent::Session::load(&gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", binding.session_id))).ok()
                     });
-                    let mut checked_body = crate::session_launch::with_named_pr_author(body, author_session.as_ref());
+                    // spec-management FR-048: the decision of the branch.
+                    let body = match mutation_worktree.as_deref() {
+                        Some(worktree) => crate::spec_code::with_decision(worktree, body),
+                        None => body.to_string(),
+                    };
+                    let mut checked_body = crate::session_launch::with_named_pr_author(&body, author_session.as_ref());
                     checked_body = crate::session_launch::stamp_github_body(
                         &checked_body,
                         env.github_writer().as_ref(),

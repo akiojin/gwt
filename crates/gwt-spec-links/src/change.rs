@@ -194,8 +194,6 @@ fn judge_spec(
     }
 }
 
-/// What the comments near the changed lines name; where none stands near,
-/// what the file names.
 fn find_candidates(
     file: &ChangedFile,
     specs: &Specs,
@@ -206,7 +204,25 @@ fn find_candidates(
         (_, Some(before)) => (before, &file.removed),
         _ => return,
     };
-    let named: Vec<(usize, &Spec, Option<String>)> = references(&file.path, text, &specs.ids())
+    for found in named_near(specs, &file.path, text, lines) {
+        match candidates.get_mut(&found.spec) {
+            Some(candidate) => {
+                candidate.distance = candidate.distance.min(found.distance);
+                candidate.criteria.extend(found.criteria);
+                candidate.files.extend(found.files);
+            }
+            None => {
+                candidates.insert(found.spec.clone(), found);
+            }
+        }
+    }
+}
+
+/// The current specifications that the comments near `lines` name, nearest
+/// first. Where no comment stands near, or no line is given, those that the
+/// file names anywhere.
+pub fn named_near(specs: &Specs, path: &str, text: &str, lines: &[usize]) -> Vec<Candidate> {
+    let named: Vec<(usize, &Spec, Option<String>)> = references(path, text, &specs.ids())
         .iter()
         .filter_map(|reference| {
             let (spec, criterion) = specs.resolve(reference)?;
@@ -225,24 +241,25 @@ fn find_candidates(
         nearest.min()
     };
     let any_near = named.iter().any(|(line, _, _)| distance(*line).is_some());
+    let mut candidates: BTreeMap<&str, Candidate> = BTreeMap::new();
     for (line, spec, criterion) in named {
         let distance = match distance(line) {
             Some(distance) => distance,
             None if any_near => continue,
             None => usize::MAX,
         };
-        let candidate = candidates
-            .entry(spec.id.clone())
-            .or_insert_with(|| Candidate {
-                spec: spec.id.clone(),
-                distance,
-                criteria: BTreeSet::new(),
-                files: BTreeSet::new(),
-            });
+        let candidate = candidates.entry(&spec.id).or_insert_with(|| Candidate {
+            spec: spec.id.clone(),
+            distance,
+            criteria: BTreeSet::new(),
+            files: BTreeSet::from([path.to_string()]),
+        });
         candidate.distance = candidate.distance.min(distance);
-        candidate.files.insert(file.path.clone());
         candidate
             .criteria
             .extend(criterion.filter(|criterion| spec.criteria.contains_key(criterion)));
     }
+    let mut candidates: Vec<Candidate> = candidates.into_values().collect();
+    candidates.sort_by(|a, b| (a.distance, &a.spec).cmp(&(b.distance, &b.spec)));
+    candidates
 }
