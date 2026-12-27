@@ -125,7 +125,7 @@ const text = (value) => (typeof value === "string" ? value : "");
 // `null` until the list has arrived.
 function taskCounts(tasks) {
   return tasks ? { running: count(tasks.running), block: count(tasks.waiting), waiting: count(tasks.waiting), stopped: count(tasks.stopped),
-    idle: count(tasks.idle), error: count(tasks.error) } : null;
+    idle: count(tasks.idle), error: count(tasks.error), trouble: Boolean(tasks.trouble) } : null;
 }
 
 // SPEC 5016 AC-HS1: the one derived state for operator attention. The counts
@@ -205,8 +205,8 @@ export function createProjectPageMetadata({
   let latestRevision = -1;
   let attentionSyncPending = false;
   function shown() {
-    const { running, block, error } = summary.read();
-    return JSON.stringify([Boolean(model.read().unread), running, block, error > 0]);
+    const { running, block, error, trouble } = summary.read();
+    return JSON.stringify([Boolean(model.read().unread), running, block, error > 0 || Boolean(trouble)]);
   }
   function render() {
     if (!project) {
@@ -215,10 +215,11 @@ export function createProjectPageMetadata({
       return;
     }
     const { unread = false } = model.read();
-    const { running, block: blocked, error: errors } = summary.read();
+    const { running, block: blocked, error: errors, trouble } = summary.read();
     documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you — gwt`;
     try {
-      const state = errors > 0 ? "error" : blocked > 0 ? "blocked" : running > 0 ? "running" : "idle";
+      // A PM that stopped with an error is no task, and marks the project all the same.
+      const state = errors > 0 || trouble ? "error" : blocked > 0 ? "blocked" : running > 0 ? "running" : "idle";
       const token = { error: "--color-state-blocked", blocked: "--color-state-needs-input", running: "--color-state-active", idle: "--color-state-idle" }[state];
       const style = windowRef.getComputedStyle(documentRef.documentElement);
       const color = style.getPropertyValue(token).trim() || "currentColor";

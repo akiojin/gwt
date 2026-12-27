@@ -58,6 +58,9 @@ test("the foot counts what waits for the person where every badge does, and an a
   assert.deepEqual([side.store.read().own.running, side.store.read().own.waiting, side.store.read().own.error, side.store.read().own.paused], [1, 0, 1, 1], "the bar of the project's page counts its own");
   side.setWaiting({ [A]: 1, [B]: 2, c: null });
   assert.equal(side.store.read().own.waiting, 1);
+  side.receive({ kind: "side_list", full: false, projects: [], removed: [], tasks: [task("ask-here", "waiting")] });
+  assert.deepEqual([side.store.read().own.asking, side.store.read().own.waiting, side.store.read().own.trouble], [1, 1, false], "a task that asks is known at once");
+  side.receive({ kind: "side_list", full: false, projects: [], removed: ["ask-here"], tasks: [] });
   side.setWaiting({ [A]: 0, [B]: 2, c: null });
   side.receive({ kind: "side_list", full: false, projects: [], removed: [], tasks: [task("asks", "waiting", { project_key: B })] });
   assert.deepEqual([side.store.read().counts.waiting, side.store.read().counts.url], [2, `/p/${B}?view=issues`]);

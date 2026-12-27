@@ -149,7 +149,9 @@ function sideView({ list, waiting, currentKey, open }) {
   // The same for the project of this page, for its own bar.
   const ownIn = state => list.tasks.reduce((count, task) => count + (task.project_key === currentKey && task.state === state), 0);
   const own = list.loaded && currentKey ? { ...Object.fromEntries(ORDER.map(state => [state, ownIn(state)])),
-    ...(Number.isSafeInteger(waiting[currentKey]) && { waiting: Math.max(0, waiting[currentKey]) }) } : null;
+    // What its row says: the questions, once they are counted, and its trouble.
+    ...(Number.isSafeInteger(waiting[currentKey]) && { waiting: projects.find(project => project.current)?.needs ?? Math.max(0, waiting[currentKey]) }),
+    asking: ownIn("waiting"), trouble: projects.some(project => project.current && project.trouble) } : null;
   return { loaded: list.loaded, counts, own, projects, tasks: shown, more, next, pm: list.pm };
 }
 

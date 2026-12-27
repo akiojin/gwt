@@ -129,8 +129,9 @@ test("live server projects the seeded agent aggregate and keeps Hub metadata fix
   await gotoLiveGwt(page, base!, { projectKey: process.env.GWT_PLAYWRIGHT_PROJECT_KEY || "99a8660247f5bc49" });
   await expect.poll(() => aggregates.length).toBeGreaterThan(0);
   expect(aggregates.at(-1)).toMatchObject({ running_count: 0, block_count: 1 });
-  await expect(page).toHaveTitle("Issue 4540 Check — 0 running · 1 needs you — gwt");
-  await expect(page.locator('link[rel="icon"]')).toHaveAttribute("data-state", "blocked");
+  // The stopped PM of the aggregate is no task, so the navigation counts nothing.
+  await expect(page).toHaveTitle("Issue 4540 Check — 0 running · 0 need you — gwt");
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute("data-state", "idle");
   await page.screenshot({ path: testInfo.outputPath("live-project-metadata.png") });
   await gotoLiveGwt(page, base!, { hub: true });
   await expect(page).toHaveTitle("gwt — Home");
@@ -153,7 +154,8 @@ test("live shared metadata renders one accepted revision in title, favicon, and 
     const server = socket.connectToServer();
     server.onMessage(message => {
       const event = typeof message === "string" ? JSON.parse(message) : null;
-      if (event?.kind !== "project_agent_aggregate") socket.send(message);
+      // The numbers here are the aggregate's: those of the navigation would replace them.
+      if (!["project_agent_aggregate", "side_list"].includes(event?.kind)) socket.send(message);
     });
     socket.onMessage(message => {
       const event = typeof message === "string" ? JSON.parse(message) : null;
@@ -252,7 +254,7 @@ test("live shared metadata renders one accepted revision in title, favicon, and 
   expect(errors).toEqual([]);
 });
 
-test("SPEC #5016 AC-HS2: live title and status strip render one server aggregate", async ({ page }, testInfo) => {
+test("SPEC #5016 AC-HS2: live title and status strip render one count", async ({ page }, testInfo) => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
   test.skip(!base, "requires browser-check isolated checkout server");
   const errors = collectErrors(page);
@@ -261,12 +263,12 @@ test("SPEC #5016 AC-HS2: live title and status strip render one server aggregate
   const theme = testInfo.project.name.endsWith("light") ? "light" : "dark";
   await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  // The seeded stopped PM pane is the only agent: the server aggregate is RUN 0 / BLOCK 1.
-  await expect(page).toHaveTitle(/— 0 running · 1 needs you — gwt$/);
-  for (const [strip, value] of [["running", "0"], ["waiting", "1"], ["idle", "0"], ["error", "0"]]) {
+  // The seeded stopped PM pane is the only agent, and it is no task (gui-full-refresh FR-009).
+  await expect(page).toHaveTitle(/— 0 running · 0 need you — gwt$/);
+  for (const [strip, value] of [["running", "0"], ["waiting", "0"], ["idle", "0"], ["error", "0"]]) {
     await expect(page.locator(`#op-strip-${strip}`)).toHaveText(value);
   }
-  await expect(page.locator(".op-status-strip__cell--waiting .op-status-strip__label")).toHaveText("BLOCK");
+  await expect(page.locator(".op-status-strip__cell--waiting .op-status-strip__label")).toHaveText("Needs you");
   await page.screenshot({ path: testInfo.outputPath(`live-hs2-${theme}.png`) });
   expect(errors).toEqual([]);
 });

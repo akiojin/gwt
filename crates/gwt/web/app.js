@@ -487,6 +487,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const decisionCountsModel = createUiStateStore({ applied: 0, total: null, atLeast: 0, own: null });
       // Decisions registered by other processes appear within this period, as on Home.
       const DECISION_COUNTS_REFRESH_MS = 5_000;
+      const DECISION_COUNTS_HIDDEN_MS = 60_000;
+      let decisionCountsReadAt = 0;
       const projectExecutionPolicy = createProjectExecutionPolicyModel(routeProjectKey);
       const projectViewReadiness = createProjectViewReadiness({ document, projectKey: routeProjectKey, send });
       const { model: agentActivityModel, applyAgentActivitySnapshot, clearAgentActivity } = createAgentActivityModel(routeProjectKey);
@@ -5581,8 +5583,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // project queues themselves, as Home does, whether or not a PM window is
       // open. The header's PM is the device's, so it counts every open
       // project; the status bar counts this project's queue.
-      function requestDecisionCounts() {
-        if (document.visibilityState === "hidden") return;
+      // The title of a hidden tab shows the count too: it is read once a minute
+      // there, and at once when a task starts or stops asking.
+      function requestDecisionCounts({ now = false } = {}) {
+        if (!now && document.visibilityState === "hidden" && Date.now() - decisionCountsReadAt < DECISION_COUNTS_HIDDEN_MS) return;
+        decisionCountsReadAt = Date.now();
         send({ kind: "load_decision_counts", request_id: ++decisionCountsRequested });
       }
       decisionCountsModel.subscribe(state => `${state.total}|${state.atLeast}`, syncAppChromePm);
@@ -5590,8 +5595,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       decisionCountsModel.subscribe(state => state.own, own => {
         applyPmDecisions("decision-queue", own == null ? null : { waiting: own });
       });
-      // A hidden page skips the read; the next tick after it shows again catches up.
-      window.setInterval(requestDecisionCounts, DECISION_COUNTS_REFRESH_MS);
+      window.setInterval(() => requestDecisionCounts(), DECISION_COUNTS_REFRESH_MS);
+      appChrome.side.subscribe(({ own }) => own?.asking, () => requestDecisionCounts({ now: true }));
       schedulerModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
       let renderedRosterNames = null;
       rosterModel.subscribeFrame(state => JSON.stringify([state.revision === null, ...state.members.map(member =>

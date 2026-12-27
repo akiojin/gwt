@@ -71,6 +71,15 @@ test("the tab counts what the navigation counts once its list has arrived", () =
   flush();
   assert.equal(document.title, "Repo A — 1 running · 1 needs you — gwt", "the agents are not counted a second way");
 });
+test("a PM that stopped with an error marks the tab, and is no task with an error", () => {
+  const { document, controller } = setup();
+  controller.setProjectName("Repo A");
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0, trouble: true });
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "error");
+  assert.equal(controller.summary.read().error, 0);
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0, trouble: false });
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "running");
+});
 test("Hub metadata remains fixed despite aggregate and name input", () => {
   const { document, sent, controller } = setup(false);
   controller.setProjectName("Repo A");

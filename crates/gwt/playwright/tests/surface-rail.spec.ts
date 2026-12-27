@@ -1565,3 +1565,44 @@ test("#8715 the shared header does not present a partial queue total as zero", a
   await counts(3, 0);
   await expect(pm).toHaveAttribute("aria-label", /nothing waits for you$/);
 });
+
+// gui-full-refresh FR-009, AC-026 and AC-027.
+test("the bar at the foot and the browser tab count what the navigation counts, and a phone marks one tab", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installSurfaceAssets(page);
+  await installSurfaceRailBackend(page);
+  await page.goto(surfaceAppUrl);
+  await expect(page.locator('[data-destination="pm"]')).toBeVisible();
+  const send = (kinds: Array<Record<string, unknown>>) => page.evaluate(events => {
+    const key = location.pathname.split("/").filter(Boolean).at(-1);
+    for (const event of events) (window as any).__surfaceRailSocket().emit(JSON.parse(JSON.stringify(event).replaceAll("$key", key!)));
+  }, kinds);
+  const task = (id: string, state: string, issue_number: number) => ({ id, project_key: "$key", title: `Task ${issue_number}`, state, issue_number, started_at_ms: issue_number });
+  // One agent works, two wait for their limit, and the person stopped one.
+  await send([
+    { kind: "project_agent_aggregate", aggregate: { running_count: 1, block_count: 3, waiting_count: 2, idle_count: 0, error_count: 0, unread: false, revision: 90 } },
+    { kind: "decision_counts", request_id: 90, projects: [{ project_key: "$key", waiting_count: 0 }] },
+    { kind: "side_list", full: true, projects: [{ project_key: "$key", title: "gwt", project_root: "/fixture", running: 1, pm: "limit" }],
+      tasks: [task("run", "running", 41), task("limit-a", "paused", 42), task("limit-b", "paused", 43), task("halt", "stopped", 44)] },
+  ]);
+  const count = (state: string) => page.locator(`#op-strip-${state}`);
+  await expect(count("running")).toHaveText("1");
+  await expect(count("waiting")).toHaveText("0");
+  await expect(page).toHaveTitle(/1 running · 0 need you/);
+  await page.screenshot({ path: info.outputPath("foot-limit-1440.png") });
+  // A question is asked: every place says one.
+  await send([{ kind: "decision_counts", request_id: 91, projects: [{ project_key: "$key", waiting_count: 1 }] }]);
+  await expect(count("waiting")).toHaveText("1");
+  await expect(page).toHaveTitle(/1 running · 1 needs you/);
+  await page.screenshot({ path: info.outputPath("foot-question-1440.png") });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const marked = page.locator('.app-tabs [aria-current="page"], .app-tabs [aria-expanded="true"]');
+  for (const tab of ["tab-tasks", "tab-more"]) {
+    await page.locator(`[data-destination="${tab}"]`).click();
+    await expect(marked).toHaveCount(1);
+    await expect(marked).toHaveAttribute("data-destination", tab);
+    await page.screenshot({ path: info.outputPath(`foot-${tab}-390.png`) });
+    await page.keyboard.press("Escape");
+  }
+});

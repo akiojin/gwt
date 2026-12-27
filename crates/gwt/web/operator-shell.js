@@ -151,8 +151,8 @@ function telemetryCountsView(counts, branches) {
   return {
     running, waiting, idle, error, branches: works,
     // What the numbers mean, for the button that holds them.
-    label: `Open Tasks. Agents: ${running} running${inline ? ` (${inline} shown inside Tasks)` : ""}, ${waiting} ${waiting === 1 ? "needs" : "need"} you, ${error} with errors, ${idle} idle${works === "—" ? "" : `. Work: ${works}`}`,
-    runningNote: inline ? `${inline} of ${running} running agents are shown inside Tasks` : "",
+    label: `Open Tasks. In this project: ${running} running${inline ? ` (${inline} shown inside Tasks)` : ""}, ${waiting} ${waiting === 1 ? "needs" : "need"} you, ${error} with errors, ${idle} idle${works === "—" ? "" : `. Work: ${works}`}`,
+    runningNote: inline && inline <= running ? `${inline} of ${running} running agents are shown inside Tasks` : "",
   };
 }
 
