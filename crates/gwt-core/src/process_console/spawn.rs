@@ -1621,6 +1621,7 @@ mod tests {
 
     use std::ffi::OsString;
     use std::io::Write;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;

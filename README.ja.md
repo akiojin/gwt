@@ -1164,8 +1164,8 @@ PM 窓の会計は別に表示します。
 検証が完走しない可能性と、時間に依存するテストの失敗が無関係な PR を妨げる可能性を警告します。
 画面では、**gwt settings > Tasks > Tasks at once** がこの端末で同時に進める数で、
 **Do less while this computer is busy** がオンの間は、CPU・メモリ・ディスクが足りない時に gwt が数を減らします。
-自動化からは、`scheduler.config.set` に `{"max_active":4}`（256 以下の正数）を渡して数を決め、
-`{"max_active_mode":"auto"}` でこの切り替えをオンにします。数を減らしても、動いている作業は止めません。
+数は 1〜32 です。Project Manager は、`scheduler.config.set` に `{"max_active":2}` を渡して数を減らし、
+`{"max_active_mode":"auto"}` でこの切り替えをオンにします。数を増やすのは、`settings.machine.set` のカードをあなたが承認した時だけです。数を減らしても、動いている作業は止めません。
 `scheduler.status` は実効上限、
 `max_active_agents_override`（共有の要求値）、`max_active_agents_scope: "machine"`、共有実測値の `agent_capacity` を返します。
 `agent_roster_capacity` と `agent_roster_revision` は、gwt が動かすエージェントのために持つ枠を表します。人がエージェントを登録することはありません。
@@ -1257,7 +1257,7 @@ reason 省略時は最後の理由付き決定を履歴として保持します�
 鮮度や理由が今も適用できることを証明しません。記録が無い場合は null です。
 reason の null、空文字、異なる型は拒否します。
 `scheduler.config.set` は処理停止、Autonomous
-モード無効化、正の `max_active` 上限設定に対応します。条件付きで設定を変更する場合は、
+モード無効化、`max_active` の上限を減らすことに対応します。条件付きで設定を変更する場合は、
 `scheduler.status` の `saved_config` と `config_token` を読み、同じトークンを
 `config.set` の `expected_config_token` として渡します。不一致なら設定を保存せず、
 scan も要求しません。status を再読して変更を再判断し、成功後も読み戻して確認します。

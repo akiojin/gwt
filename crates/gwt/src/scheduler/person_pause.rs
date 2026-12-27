@@ -212,8 +212,26 @@ mod tests {
                 held_holder_session_id: None,
                 exited_holder_session_id: None,
                 person_pause,
+                interrupted: false,
             },
         )])
+    }
+
+    /// scheduler FR-106: the person who cut the turn off says how it goes on.
+    #[test]
+    fn a_task_whose_agent_was_interrupted_is_not_stuck_until_it_is_told_to_go_on() {
+        let mut monitor = launched();
+        let mut seen = read(PersonPauseReading::GoesOn);
+        seen.get_mut(&42).unwrap().interrupted = true;
+        crate::scheduler_worker::apply_process_holds(&mut monitor, &seen);
+        assert!(monitor.recover_stuck_autonomous(LATER).is_empty());
+        assert!(monitor.autonomous_record(42).unwrap().steering.is_none());
+        // Nothing else waits for that person, as it does for a paused task.
+        assert!(!monitor.hold_paused_pull_request(42, 7));
+
+        seen.get_mut(&42).unwrap().interrupted = false;
+        crate::scheduler_worker::apply_process_holds(&mut monitor, &seen);
+        assert_eq!(monitor.stuck_autonomous_issues(LATER), [42]);
     }
 
     #[test]

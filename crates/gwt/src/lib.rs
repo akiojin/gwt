@@ -155,6 +155,7 @@ pub mod session_output;
 pub mod setup_checks;
 pub mod sign_in_losses;
 pub mod spec_assignments;
+pub mod spec_code;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod standing_instructions;
@@ -300,11 +301,11 @@ pub use persistence::{
     collapse_duplicate_session_tabs, default_session_state, default_workspace_state,
     empty_workspace_state, legacy_workspace_state_path, load_restored_workspace_state,
     load_session_state, load_workspace_state, migrate_legacy_workspace_state,
-    pause_process_windows_for_restore, project_title_from_path, save_session_state,
-    save_workspace_state, save_workspace_state_durable, workspace_state_path, AgentKanbanLane,
-    PersistedSessionState, PersistedSessionTabState, PersistedWindowRegistry, PersistedWindowState,
-    ProjectKind, RecentProjectEntry, WindowPlacement, WindowProcessStatus, WindowState,
-    WindowSurfaceOwner, WindowWorktreeForm,
+    pause_process_windows_for_restore, project_title_from_path, project_title_from_worktree,
+    save_session_state, save_workspace_state, save_workspace_state_durable, workspace_state_path,
+    AgentKanbanLane, PersistedSessionState, PersistedSessionTabState, PersistedWindowRegistry,
+    PersistedWindowState, ProjectKind, RecentProjectEntry, WindowPlacement, WindowProcessStatus,
+    WindowState, WindowSurfaceOwner, WindowWorktreeForm,
 };
 pub use preset::{
     detect_shell_program, resolve_launch_spec, LaunchSpec, PresetResolveError, ShellProgram,

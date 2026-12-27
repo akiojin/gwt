@@ -39,7 +39,7 @@ const COPY = {
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
-  waitingFor: label => `waiting since ${label}`,
+  waitingFor: label => `asked ${label}`,
   reply: "Reply to this topic",
   replyMessage: "Reply to this message",
   quoted: "Show the message this answers",

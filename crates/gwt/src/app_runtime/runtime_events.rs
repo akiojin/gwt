@@ -1255,6 +1255,7 @@ impl AppRuntime {
                 let mut public = event.clone();
                 public.continuation_readiness_nonce = None;
                 public.native_prompt_id = None;
+                public.turn_failure = None;
                 events.push(OutboundEvent::project(
                     key,
                     BackendEvent::RuntimeHookEvent { event: public },

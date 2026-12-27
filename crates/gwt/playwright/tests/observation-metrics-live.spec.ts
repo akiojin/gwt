@@ -41,7 +41,7 @@ test("Issue #7524 displays measured verification slots with the results", async 
         .filter(({ payload }: any) => payload.kind === "issue_monitor_status")
         .at(-1)?.payload.status.verification_capacity;
       return slots && [...document.querySelectorAll("[data-measured]")].map(line => line.textContent)
-        .includes(`Verification runs on this machine: ${slots.running} of ${slots.capacity}`);
+        .includes(`Checks running on this computer: ${slots.running} of ${slots.capacity}`);
     })).toBe(true);
     await page.screenshot({ path: info.outputPath(`measured-${theme}.png`) });
     expect(errors, "zero console/page errors").toEqual([]);

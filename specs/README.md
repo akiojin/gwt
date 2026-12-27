@@ -12,6 +12,7 @@
 - 各ファイルは YAML フロントマター（id／title／area／version／revision／status／depends_on／issues）を持ち、本文は固定見出し（目的と対象範囲／対象外／用語／振る舞い／機能要件／受け入れ基準／非機能要件／依存仕様／変更履歴）で書く。
 - `registry.yaml` はフロントマターから生成する派生物で、手で編集しない。PR にも含めない。
 - 基準とコードの紐づけは、仕様の隣の `<仕様ID>.bind.yaml` に置く（FR-021〜FR-031）。紐づけだけの変更では版も改訂番号も上げない。検査は `node scripts/spec-bindings.mjs check`、ファイルからの逆引きは `node scripts/spec-bindings.mjs lookup <パス>`、registry の生成は `node scripts/spec-bindings.mjs registry --out specs/registry.yaml`。変更が触れる仕様・基準の警告（必須化しない）は `node scripts/spec-bindings.mjs impact --base <rev>`（FR-032〜FR-035）。
+- 担当の仕様の決め方（`spec.decide`）と、決める前に知らせるか止めるかは、`rules.json` で選ぶ（FR-048〜FR-051）。
 - コードの注釈に `<仕様ID> <基準ID>` と書くと、それも紐づけになる（FR-043）。仕様からコードと試験、ファイルから仕様を引くのは `cargo run -p gwt-spec-links -- of <仕様ID またはパス>`、近い仕様を探すのは `cargo run -p gwt-spec-links -- similar <ファイル>`。
 
 ## 変更の流れ

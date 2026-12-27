@@ -38,7 +38,7 @@ const COPY = {
   ownPm: {
     title: "The Project Manager of this project",
     running: ["active", "PM running"], starting: ["launching", "PM starting"],
-    waiting: ["auth_required", "PM waits for you"], limit: ["quota_hold", "PM waits for its limit"],
+    waiting: ["auth_required", "PM waits for you"], limit: ["quota_hold", "PM at its limit"],
     blocked: ["error", "PM could not start"], error: ["error", "PM stopped with an error"], stopped: ["error", "PM not running"],
   },
   switchProject: "Switch project",
@@ -316,6 +316,12 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     side: sideList.store,
     // The task in view, marked in the navigation; null on every other screen.
     setOpenTask: task => sideList.setOpenTask(task),
+    // What a task of this project does now, and when that changes.
+    taskAsked: {
+      of: number => sideList.stateOf(currentKey, number),
+      subscribe: change => sideList.store.subscribeFrame(({ tasks, more }) => JSON.stringify([...tasks, ...more]
+        .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.stateLabel])), change),
+    },
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
