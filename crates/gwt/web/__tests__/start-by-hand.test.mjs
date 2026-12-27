@@ -53,6 +53,18 @@ test("one press starts the chosen task, and the sheet closes once the work began
   assert.ok(!page.find("h2"));
 });
 
+// docker-devcontainer-ui FR-034.
+test("a task whose container failed starts once on this computer, with one press", async () => {
+  const page = await sheet({ open: { issue: 30, now: true } });
+  assert.deepEqual(page.starts(), [{ kind: "start_by_hand", target: "task", issue_number: 30, request: "", tool: null, branch: null, docker: false }]);
+  await page.wizard({ launch_materialization_pending: true, launch_materialization_message: "Preparing the folder" });
+  await page.wizard(null);
+  assert.ok(!page.find("h2"), "it closes once the work began");
+  const full = await sheet({ room: { active: 2, max: 2 }, open: { issue: 30, now: true } });
+  assert.equal(full.starts().length, 0);
+  assert.match(full.text(), /2 tasks already run/);
+});
+
 // issue-monitor-autonomous-mode AC-080.
 test("a Start pressed on a lost connection says so and can be pressed again", async () => {
   const page = await sheet();

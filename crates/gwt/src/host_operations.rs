@@ -1382,7 +1382,7 @@ fn about(operation: &HostOperation, params: &Map<String, Value>, before: &Value)
     .collect()
 }
 
-fn required_reason(reason: Option<&str>) -> Result<String, String> {
+pub(crate) fn required_reason(reason: Option<&str>) -> Result<String, String> {
     let reason = one_line(reason.unwrap_or_default());
     if reason.is_empty() || reason.chars().count() > MAX_REASON_CHARS {
         return Err(format!(

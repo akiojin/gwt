@@ -2737,9 +2737,15 @@ quota:
 - When the user asks to clean up worktrees that are no longer needed, use JSON
   operation `worktree.remove_merged` instead of `git worktree remove`: the
   default call is a dry run listing merged, idle, clean `work/*` worktrees and
-  every kept worktree with its reason; rerun with `dry_run:false` (optionally
-  `branches:[...]`) to remove them with their local branches. The agent's own
-  records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+  every kept worktree with its reason; rerun with `dry_run:false`, a `reason`
+  and `branches:[...]` with the candidates' names to remove them with their
+  local branches. gwt deletes nothing then: it shows the user one Decide card
+  that names every folder and branch, and answers
+  `approval.status:"confirmation_required"`. Carry on with other work, and send
+  the same call again after the user approves it. gwt asks again when the list
+  changed meanwhile. The agent's own records (`tasks/`, `.gwt/`) are copied out
+  first, and the reply names the copy. `branch.prune_merged` deletes merged
+  branches on GitHub under the same approval.
 - When uncommitted work went missing with a worktree, read JSON operation
   `worktree.saved_work` (optionally `branch`): a forced clean-up sets such work
   aside first, and each row has the command that brings it back as a new branch.
@@ -5668,6 +5674,7 @@ mod tests {
             "`include_unmerged:true`",
             "`include_protected_workspaces:true`",
             "`worktree.remove_merged`",
+            "`approval.status:\"confirmation_required\"`",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }

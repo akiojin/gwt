@@ -186,7 +186,7 @@ function pythonText({ versions, found = [], install_command: command = "" }) {
   return {
     command,
     needs: `Needs ${versions}.${found.length ? ` Found, but not usable: ${found.join("; ")}.` : ""}`,
-    next: command ? "To install it, run this in a terminal, then press Check again." : "Install one of them with your system's package manager, then press Check again."
+    next: command ? "To install it, run this in a terminal, then press Check again." : "Install one of them from python.org or with your system's package manager, then press Check again."
   };
 }
 });
@@ -14895,9 +14895,9 @@ __export(RegistrationNotice_exports, {
 });
 module.exports = __toCommonJS(RegistrationNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-function RegistrationNotice({ lines, actions }) {
+function RegistrationNotice({ title, lines, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__notice gwt-hub__change", "aria-labelledby": "registration-notice-title", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "registration-notice-title", children: "You no longer register agents" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "registration-notice-title", children: title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: lines.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: line }, line)) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: actions.read, children: "Got it" })
   ] });
@@ -18304,6 +18304,7 @@ function Failure({ failure, actions }) {
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__failure-acts", children: [
       failure.canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-action": "retry", disabled: failure.retrying, onClick: actions.retry, children: failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again" }) : null,
+      failure.inDocker && actions.startOnHost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "start-on-host", title: "Only this start. The project's setting stays as it is", disabled: failure.retrying, onClick: actions.startOnHost, children: "Start without Docker" }) : null,
       actions.reportFailure && (failure.canRetry || !failure.held) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "report-bug", title: "For a problem of gwt itself, not of this project", onClick: () => actions.reportFailure(failure), children: "Report a gwt bug" }) : null
     ] }),
     failure.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__error", children: failure.error }) : null

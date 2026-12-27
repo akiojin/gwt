@@ -71,6 +71,9 @@ pub struct MachineSettingsChange {
     /// The person has read that agents are no longer registered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_notice_read: Option<bool>,
+    /// The person has read what the overall Project Manager changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overall_pm_notice_read: Option<bool>,
 }
 
 impl MachineSettingsChange {
@@ -363,6 +366,10 @@ fn set_workers(change: &MachineSettingsChange) -> Result<(), MachineSettingsErro
 }
 
 fn set_speed(change: &MachineSettingsChange) -> Result<(), MachineSettingsError> {
+    if change.overall_pm_notice_read == Some(true) {
+        crate::overall_pm::notice_read()
+            .map_err(|error| MachineSettingsError::Storage(error.to_string()))?;
+    }
     let read = change.registration_notice_read == Some(true);
     if change.speed.is_none() && change.paid_speed_allowed.is_none() && !read {
         return Ok(());
@@ -403,6 +410,7 @@ fn snapshot(
         speed: store.speed.unwrap_or(TraitSpeed::Normal),
         paid_speed_allowed: store.paid_speed_allowed,
         registration_notice: store.registration_notice == Some(true),
+        overall_pm_notice: crate::overall_pm::notice_waits(),
         earlier_personalities: crate::earlier_agents::personalities().unwrap_or_default(),
         settings_directory: display_path(directory, home.as_ref()),
         projects_folder_note: folder
@@ -798,6 +806,41 @@ mod tests {
         assert!(said(serde_json::json!({"speed": "fast"})));
         assert!(!said(serde_json::json!({"registration_notice_read": true})));
         assert!(!said(serde_json::json!({})));
+    }
+
+    /// first-run-setup FR-023: a computer with projects is told once what the
+    /// overall Project Manager changes; a new one has nothing to compare.
+    #[test]
+    fn what_the_overall_pm_changes_is_said_once_to_a_computer_in_use() {
+        for in_use in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let path = home.path().join("config.toml");
+            let said = |change: serde_json::Value| {
+                let change = serde_json::from_value(change).unwrap();
+                match update_event(&path, None, &change) {
+                    BackendEvent::MachineSettings {
+                        overall_pm_notice,
+                        error: None,
+                        ..
+                    } => overall_pm_notice,
+                    other => panic!("{other:?}"),
+                }
+            };
+            if in_use {
+                let project = gwt_core::paths::gwt_projects_dir().join("a/project-state");
+                std::fs::create_dir_all(&project).unwrap();
+                std::fs::write(project.join("issue-monitor.json"), "{}").unwrap();
+            }
+            assert!(!said(serde_json::json!({})), "nothing changed yet");
+            crate::overall_pm::set_enabled(true).unwrap();
+            assert_eq!(said(serde_json::json!({})), in_use);
+            assert_eq!(said(serde_json::json!({"speed": "fast"})), in_use);
+            assert!(!said(serde_json::json!({"overall_pm_notice_read": true})));
+            crate::overall_pm::set_enabled(false).unwrap();
+            crate::overall_pm::set_enabled(true).unwrap();
+            assert!(!said(serde_json::json!({})), "never a second time");
+        }
     }
 
     /// work-slots FR-016: one speed, and paying for one is a choice of its own.

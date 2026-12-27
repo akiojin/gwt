@@ -23,7 +23,8 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 1. identity が build より先: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`。最初の 2 つは installed gwtd で実行する。
 2. 初回 build は lease 不要の bootstrap step であり、heavy な検証コマンドではない。順序は build → `verify.plan` → `verify.run` とし、lease を保持・待機したまま build しない。
-3. checkout のコードを実行する operation（`execution.*` / `workspace.*` / `build.*` / `verify.*`）には、以後 `<checkout-root>/target/debug/gwtd` を明示して使う。`GWT_BIN_PATH` や PATH 上のバイナリは、これらの operation には使わない。読み取りの `issue.*` / `pr.*` / `board.*` は installed gwtd で実行してよい。
+3. build の後は役目を分ける。作業の記録（`execution.*` / `workspace.*` / `build.*` / `issue.*` / `pr.*` / `board.*`）は installed gwtd（`GWT_BIN_PATH` か PATH）、検証（`verify.*` と、checkout で足した operation）は `<checkout-root>/target/debug/gwtd` を明示して使う。
+4. 記録の形を足す変更で、installed gwtd が検証の結果を読めない時は、`execution.repair` をせず、installed gwtd で `verify.plan` と `verify.run` をやり直す。それも断られたら Board に書き、PM に任せる。
 
 通常のコマンド:
 
