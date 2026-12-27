@@ -1018,14 +1018,19 @@ impl AppRuntime {
             })
             .map(|item| item.issue.number)
             .collect();
-        let waited = std::mem::replace(&mut state.signed_out_tasks, waiting);
+        // After a restart the first list may already hold a task that was put
+        // back. Its window still says that the agent stopped there.
+        let waited = state.signed_out_tasks.replace(waiting);
         let mut events = Vec::new();
         for item in inbox {
             let goes_on = matches!(
                 item.state,
                 gwt::MonitorInboxState::Queued | gwt::MonitorInboxState::Launched
             );
-            if goes_on && waited.contains(&item.issue.number) {
+            let waited = waited
+                .as_ref()
+                .is_none_or(|waited| waited.contains(&item.issue.number));
+            if goes_on && waited {
                 events.extend(self.go_on_after_sign_in_events(&context, item.issue.number));
             }
         }

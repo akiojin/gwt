@@ -904,6 +904,11 @@ fn an_open_agent_goes_on_once_its_task_no_longer_waits_for_the_sign_in() {
         after - before
     };
     use gwt::MonitorInboxState::{Launched, NeedsHuman, Queued};
+    assert_eq!(
+        told(Queued, None),
+        1,
+        "put back before a restarted gwt saw it wait"
+    );
     assert_eq!(told(Launched, None), 0, "it was not parked yet");
     assert_eq!(told(NeedsHuman, Some(&reason)), 0);
     assert_eq!(told(NeedsHuman, Some(&reason)), 0);

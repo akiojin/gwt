@@ -2131,8 +2131,9 @@ pub(crate) struct ProjectRuntimeState {
     /// Issue #3702: one coalesced wake waiting for the PM composer to submit
     /// or clear. Keyed by the live PM window id.
     pub(crate) pending_pm_wakes: HashMap<String, pm::PmWakeDecision>,
-    /// The tasks that wait for a sign-in, as the last list said.
-    pub(crate) signed_out_tasks: std::collections::BTreeSet<u64>,
+    /// The tasks that wait for a sign-in, as the last list said; `None` until
+    /// this gwt saw a list.
+    pub(crate) signed_out_tasks: Option<std::collections::BTreeSet<u64>>,
     /// Issue #4375: repositories whose PM worktree preparation is running on a
     /// blocking worker. Preparing the worktree is Git work that used to run on
     /// the GUI event loop, where it was atomic; this gate keeps a second ensure
