@@ -371,10 +371,13 @@ impl AppRuntime {
                     continue;
                 }
                 // The scheduler gives the place of a reviewer that is done to
-                // the next one, although its window stays.
-                let reviewed = status == WindowProcessStatus::Idle
-                    && self.scheduler_review_dispatch_windows.contains(&id);
-                places += usize::from(!reviewed && self.window_has_a_process(&id));
+                // the next one, although its window stays. A review that only
+                // starts may be put off again, and the number would jump.
+                let works = !matches!(
+                    status,
+                    WindowProcessStatus::Idle | WindowProcessStatus::Starting
+                ) || !self.scheduler_review_dispatch_windows.contains(&id);
+                places += usize::from(works && self.window_has_a_process(&id));
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;

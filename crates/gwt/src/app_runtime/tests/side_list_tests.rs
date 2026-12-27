@@ -424,6 +424,17 @@ fn an_agent_that_waits_keeps_its_place() {
         (&project["running"], &project["places"]),
         (&0.into(), &1.into())
     );
+    // A review that only starts can be put off again.
+    let review = "a::asks".to_string();
+    runtime.scheduler_review_dispatch_windows.insert(review);
+    for (status, places) in [
+        (WindowProcessStatus::Starting, 0),
+        (WindowProcessStatus::Running, 1),
+    ] {
+        runtime.runtimes.get_mut("a::asks").unwrap().status = status;
+        let list = change(&mut runtime).unwrap();
+        assert_eq!(list["projects"][0]["places"], places);
+    }
     close_test_owner_runtime(&mut runtime, "a::asks");
     let list = change(&mut runtime).expect("the place is free");
     assert_eq!(list["projects"][0]["places"], 0);
