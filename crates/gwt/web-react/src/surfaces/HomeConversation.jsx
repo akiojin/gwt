@@ -33,6 +33,9 @@ const COPY = {
   answerNow: "Answer now",
   askPm: "Ask the PM about this",
   answered: "Answered:",
+  withdrawn: "Taken back:",
+  decide: "Decide this myself",
+  decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
@@ -353,19 +356,25 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
   );
 }
 
-// An answered question stays where it was asked, with the answer (FR-059).
-function Answered({ topic, busy, highlighted, place, actions }) {
+// A question that ended stays in the conversation, with the answer (FR-059) or
+// with why the PM took it back (FR-067).
+function Ended({ topic, named, busy, highlighted, place, actions }) {
+  const answered = topic.kind === "answered";
+  const marker = { [answered ? "data-home-answered" : "data-home-withdrawn"]: topic.id };
+  const button = answered ? { marker: { "data-home-take-back": true }, text: COPY.takeBack, hint: COPY.takeBackHint }
+    : { marker: { "data-home-decide": true }, text: COPY.decide, hint: COPY.decideHint };
   return (
-    <article className={`gwt-home__line${highlighted ? " is-highlighted" : ""}`} data-home-answered={topic.id} tabIndex={-1} ref={place}>
-      <TaskMark state="done" />
+    <article className={`gwt-home__line${highlighted ? " is-highlighted" : ""}`} {...marker} tabIndex={-1} ref={place}>
+      <TaskMark state={answered ? "done" : "stopped"} />
       <div>
-        <p>{topic.question} <TaskLink topic={topic} actions={actions} /></p>
-        <p>{COPY.answered} <b>{topic.answer}</b> <Time iso={topic.answeredAt} /></p>
+        <p>{topic.question} <TaskLink topic={topic} actions={actions} />{named && topic.project ? <small> {topic.project}</small> : null}</p>
+        {answered ? <p>{COPY.answered} <b>{topic.answer}</b> <Time iso={topic.answeredAt} /></p>
+          : <p>{COPY.withdrawn} {topic.reason} <Time iso={topic.withdrawnAt} /></p>}
         {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
         {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
       </div>
-      {topic.canReopen ? <button type="button" className="text-button" data-home-take-back disabled={busy} title={COPY.takeBackHint}
-        aria-label={`${COPY.takeBack}: ${topic.question}`} onClick={() => actions.reopen(topic.projectKey, topic.decisionId)}>{COPY.takeBack}</button> : null}
+      {topic.canReopen ? <button type="button" className="text-button" {...button.marker} disabled={busy} title={button.hint}
+        aria-label={`${button.text}: ${topic.question}`} onClick={() => actions.reopen(topic.projectKey, topic.decisionId)}>{button.text}</button> : null}
     </article>
   );
 }
@@ -583,8 +592,8 @@ export function HomeConversation({ store, actions, drafts }) {
             words={<span className="gwt-home__dots" aria-hidden="true"><i /><i /><i /></span>} />
         ) : topic.kind === "decision" ? (
           <Question key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />
-        ) : topic.kind === "answered" ? (
-          <Answered key={topic.id} topic={topic} busy={view.busy} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} />
+        ) : topic.kind === "answered" || topic.kind === "withdrawn" ? (
+          <Ended key={topic.id} topic={topic} named={!view.inProject} busy={view.busy} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} />
         ) : (
           <Said key={topic.id} topic={topic} view={view} continued={continues(topics[index - 1], topic)} highlighted={highlight === topic.id} place={place(topic.id)}
             actions={actions} onReply={reply} onJump={jumpTo} />

@@ -308,6 +308,7 @@ export function connectionRows(view, pools, environments) {
   };
   const accounts = view?.accounts || [];
   const services = new Map(accounts.map(account => [account.id, account.service_name || account.tool_name]));
+  const keys = new Set(accounts.filter(account => account.key_end).map(account => account.id));
   const groups = [...environments].sort((left, right) => place(left) - place(right));
   return groups.flatMap(environment => {
     const pool = environment.kind === "set"
@@ -337,6 +338,7 @@ export function connectionRows(view, pools, environments) {
       signIn: account.signIn, usage: account.usage,
       state: rowState({ environment, signIn: account.signIn, usage: account.usage }),
       deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
+      keyMaker: keys.has(account.id) ? MAKERS[account.tool] || services.get(account.id) : null,
     }));
   });
 }

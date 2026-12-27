@@ -26,8 +26,15 @@ export function unheardView(detail) {
 
 // Every gate that keeps a queued issue from starting, one sentence each and in
 // the order they arrive, with when a gate lifts by itself (scheduler FR-072).
+//
+// A list of tools that cannot be read stops every task, and its cause and the
+// way out stand only in the detail (`unavailable_tools_reason`).
+const UNREAD_TOOLS = /gwt cannot read its list of tools and accounts, .*? with an empty list/s;
+const unreadTools = wait => (wait?.code === "member_unavailable" ? text(wait.detail).match(UNREAD_TOOLS)?.[0] : null);
 export function startWaitLabel(wait) {
   if (!wait?.message) return "";
+  const unread = unreadTools(wait);
+  if (unread) return `${unread}.`;
   const until = new Date(wait.until || "");
   if (Number.isNaN(until.getTime())) return wait.message;
   const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -51,6 +58,8 @@ const START_WAIT_HELP = {
   github_sign_in: go("github", "Sign in to GitHub"), slots_full: go("limit", "Change how many run at once"),
 };
 export function startWaitHelp({ code, link, detail, blocked_by: numbers = [] }) {
+  // No screen here can repair the file.
+  if (unreadTools({ code, detail })) return null;
   if (code === "branch_protection") return link ? { kind: "link", label: "Open the branch settings on GitHub", href: link } : null;
   if (["dependency", "bundled_with"].includes(code)) return numbers.length === 1 ? { kind: "task", label: `Open #${numbers[0]}`, number: numbers[0] } : null;
   // The gate names the computer whose queue holds the task.

@@ -3815,11 +3815,19 @@ fn issue8890_idle_project_stop_reaches_hub_when_daemon_confirms_it() {
         assert!(!stopped.monitor_enabled && stopped.pm_paused);
         assert_eq!(stopped.active_agents, 0);
         assert!(stopped.drain.is_none());
-        let repeat = runtime.scheduler_daemon_status_events(&repo, Box::new(status));
+        let repeat = runtime.scheduler_daemon_status_events(&repo, Box::new(status.clone()));
         assert!(
             hub_autonomy(&repeat).is_none(),
             "unchanged ticks must stay quiet"
         );
+        // project-list-screen FR-011: the row counts what waits for its turn.
+        assert_eq!(stopped.queued_tasks, Some(0));
+        let longer = gwt::SchedulerStatusView {
+            queue_len: 3,
+            ..status
+        };
+        let events = runtime.scheduler_daemon_status_events(&repo, Box::new(longer));
+        assert_eq!(hub_autonomy(&events).unwrap().queued_tasks, Some(3));
     }
 }
 

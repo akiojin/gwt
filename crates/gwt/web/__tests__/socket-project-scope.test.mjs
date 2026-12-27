@@ -10,12 +10,10 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentSwitchModel } from "../agent-activity-model.js";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
 import { whileDisconnected } from "../connection-overlay.js";
+import { createLogsSurface } from "../logs-surface.js";
 import { loadProfileWindowSurface } from "./profile-window-fixture.mjs";
 
 const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-const logsSource = readFileSync(new URL("../logs-surface.js", import.meta.url), "utf8")
-  .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
-const { createLogsSurface } = await import(`data:text/javascript;base64,${Buffer.from(logsSource).toString("base64")}`);
 const { createProfileWindowSurface } = await loadProfileWindowSurface();
 const indexSource = readFileSync(new URL("../project-index-search-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);

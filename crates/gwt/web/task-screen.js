@@ -34,7 +34,7 @@ function stateOf(task) {
 // `onReport` opens the report about gwt with the reason of a task's failure.
 // `onStartOnHost` starts a task once without the project's container.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onOpenFact, onAskPm, onGo, onReport, onStartOnHost, onBack, upload = uploadAttachmentFile }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onOpenFact, onAskPm, onGo, onGithubRetry, onReport, onStartOnHost, onBack, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -55,7 +55,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     startOnHost: onStartOnHost && (() => onStartOnHost(place.read().number)),
     askPmAbout: onAskPm && (question => onAskPm(`About “${question.question}”${place.read().number ? ` (#${place.read().number})` : ""}: `)),
     readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme, openFact: onOpenFact,
-    moveInQueue, goTo: onGo, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
+    moveInQueue, goTo: onGo, retryGithub: onGithubRetry, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null;
   // What was put on record about the task on the screen, read when it is shown
@@ -222,7 +222,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;
     drawn = number ?? loneWindow;
-    const task = { ...withQueue(found), checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list,
+    const task = { ...withQueue(found), githubStop: read().githubStop ?? null, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list,
       // The one just given stands at the end, where it can be taken back.
       answers: notes.answers.filter(({ id }) => id !== notes.said?.id), sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.

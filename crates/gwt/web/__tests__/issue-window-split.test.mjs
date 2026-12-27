@@ -260,6 +260,20 @@ test("the terminals that stand side by side are chosen above them", async (t) =>
   assert.equal(root.dataset.previewHidden, "true");
 });
 
+// The whole mock of 2026-12: an agent without an Issue stands there as well.
+test("a one-off task can stand beside the others, and leads to its own screen", async (t) => {
+  const loose = { ...previewWindow("agent-9", null), linked_issue_number: undefined, placement: undefined, purpose_title: "Tidy the notes" };
+  const fx = await makeFixture(t, { workspaceWindows: [previewWindow("agent-1", 3671), loose, { ...loose, id: "agent-10", status: "stopped" }] });
+  applyEntries(fx.surface, fx.load, [knowledgeEntry(3671)], null);
+  await openSplit(fx.body);
+  assert.deepEqual(pairs(fx.body).map(pair => pair.dataset.windowId), ["agent-1", "agent-9"], "one that ended has no terminal to show");
+  assert.match(fx.body.querySelector('[data-pair-choice="agent-9"]').textContent, /^One-off .*Tidy the notes$/);
+  const pair = pairs(fx.body)[1];
+  assert.match(pair.querySelector(".issue-split-number").textContent, /^One-off task/);
+  assert.deepEqual([...pair.querySelectorAll(".knowledge-row-action")].map(button => button.textContent), ["Expand"], "what is done to a task has no place here");
+  assert.ok(fx.terminalMounts.some(mount => mount.id === "agent-9" && mount.options?.readOnly === false));
+});
+
 test("T-018: switching back to list restores the tasks and leaves the runtime alone", async (t) => {
   const fx = await makeFixture(t, {
     workspaceWindows: [previewWindow("agent-1", 3671), previewWindow("agent-2", 3672)],

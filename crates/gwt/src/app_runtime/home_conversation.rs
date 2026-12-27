@@ -116,6 +116,7 @@ impl AppRuntime {
             .collect();
         let sessions_dir = self.sessions_dir.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
             let mut projects: Vec<_> = projects
                 .into_iter()
                 .map(
@@ -134,9 +135,14 @@ impl AppRuntime {
                             gwt::pm_current::load_decisions_with(&root, &answers)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
-                        // Home reads every open project and draws neither list.
+                        // Home reads every open project. It draws no answers, and
+                        // of what was taken back only the last day.
                         if !in_project {
-                            project.withdrawn = Vec::new();
+                            project.withdrawn.retain(|item| {
+                                item.withdrawal.as_ref().is_some_and(|ended| {
+                                    now.whole_seconds_since(ended.withdrawn_at) < 24 * 60 * 60
+                                })
+                            });
                             project.answered = Vec::new();
                         } else {
                             project.pm_present = gwt::pm_current::PmPresent::read(
