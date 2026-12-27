@@ -2152,6 +2152,9 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
     display: none;
   }
 
+  /* In line with what stands below it. */
+  .app-head__page { padding-inline-start: var(--space-2); }
+
   /* The tabs at the bottom already carry this entry. */
   .app-head [data-destination="notifications"] {
     display: none;
