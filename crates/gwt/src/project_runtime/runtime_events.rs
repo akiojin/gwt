@@ -658,12 +658,13 @@ pub fn classify_exit(
             None
         };
     state.quota_hold = quota_match.as_ref().map(|(notice, screen)| {
-        let evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
-            &input.now.to_rfc3339_millis(),
+        let evidence = refusal_evidence(
+            input.now,
             input.window_id,
             screen,
-        )
-        .with_poller(input.agent_id, input.accounts);
+            input.agent_id,
+            input.accounts,
+        );
         provider_usage_limit_failure(notice, input.agent_id, Some(evidence))
     });
     let keep_recovery = !input.exit_confirmed
@@ -902,6 +903,31 @@ fn limit_usage(
     }
 }
 
+/// What a refusal rests on. The account it names is the tool's own sign-in,
+/// which another sign-in can replace. One of the further accounts is no such
+/// replacement, so a refusal there names none.
+fn refusal_evidence(
+    now: gwt_core::timestamp::UtcTimestamp,
+    window_id: &str,
+    screen: &str,
+    agent_id: Option<&str>,
+    accounts: &[gwt_core::usage::ProviderUsage],
+) -> crate::SchedulerProviderQuotaHoldEvidence {
+    let mut evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
+        &now.to_rfc3339_millis(),
+        window_id,
+        screen,
+    )
+    .with_poller(agent_id, accounts);
+    if let [account] = accounts {
+        let own = account.provider.agent_command();
+        if account.pool_account_id.as_deref().unwrap_or(own) != own {
+            evidence.account_id = None;
+        }
+    }
+    evidence
+}
+
 /// The readings of the account that `session` runs on, of all of `accounts`.
 pub fn readings_of_session(
     session: &gwt_agent::Session,
@@ -1092,12 +1118,13 @@ pub fn observe_screen_policy(
                 } else {
                     state.quota_candidate_since = None;
                     state.quota_candidate_due = None;
-                    let evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
-                        &input.now.to_rfc3339_millis(),
+                    let evidence = refusal_evidence(
+                        input.now,
                         input.window_id,
                         input.screen.unwrap_or_default(),
-                    )
-                    .with_poller(input.agent_id, input.accounts);
+                        input.agent_id,
+                        input.accounts,
+                    );
                     let failure =
                         provider_usage_limit_failure(&notice, input.agent_id, Some(evidence));
                     outcome.detail = Some(gwt_core::usage::describe_provider_limit_notice(
@@ -1202,7 +1229,7 @@ pub fn early_stop(state: &RuntimePolicyState) -> Option<String> {
         return None;
     }
     if state.cut_off {
-        return Some("its turn was interrupted, and it waits for what it is told next".into());
+        return Some("someone interrupted its turn in its terminal, and says there how it goes on. Leave it until then, unless that was you.".into());
     }
     let error = state.api_error.as_ref()?;
     (state.turn_failure.is_some()
@@ -1599,6 +1626,35 @@ mod tests {
             owner_identity: None,
         });
         assert_eq!(read(&session), ["second"]);
+
+        // A limit that was met there is still met at the next reading.
+        let of = |account: &str| {
+            let mut rows = super::readings_of_session(&session, &rows);
+            rows[0].account_id = Some(account.into());
+            rows[0].limit_reached = true;
+            rows
+        };
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let evidence = |accounts: &[ProviderUsage]| {
+            super::refusal_evidence(now, "owner::agent", "refused", Some("codex"), accounts)
+        };
+        let mut state = super::RuntimePolicyState {
+            quota_hold: Some(crate::SchedulerFailure::ProviderUsageLimit {
+                provider: "codex".into(),
+                resets_at: None,
+                evidence: Some(Box::new(evidence(&of("person-b")))),
+            }),
+            ..Default::default()
+        };
+        let mut all = rows.to_vec();
+        all[1].account_id = Some("person-a".into());
+        all[2].account_id = Some("person-b".into());
+        assert!(!super::release_policy_quota(&mut state, &all, now));
+        assert!(state.quota_hold.is_some());
+        // The scheduler ties a hold to the tool's own sign-in, as before.
+        assert_eq!(evidence(&of("person-b")).account_id, None);
+        assert_eq!(evidence(&all[1..2]).account_id.as_deref(), Some("person-a"));
+
         session.execution_account.as_mut().unwrap().account_id = "codex-3".into();
         assert!(read(&session).is_empty(), "no reading of its account");
     }

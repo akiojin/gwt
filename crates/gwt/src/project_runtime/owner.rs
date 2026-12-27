@@ -12379,7 +12379,11 @@ impl OwnerState {
         let now = gwt_core::timestamp::UtcTimestamp::now();
         let mut changed = Vec::new();
         for (id, runtime) in &mut self.runtimes {
-            if super::runtime_events::release_policy_quota(&mut runtime.policy, &accounts, now) {
+            let own = runtime.agent.as_ref().map_or_else(
+                || accounts.clone(),
+                |agent| super::runtime_events::readings_of_session(&agent.snapshot, &accounts),
+            );
+            if super::runtime_events::release_policy_quota(&mut runtime.policy, &own, now) {
                 runtime.detail = None;
                 changed.push((
                     id.clone(),

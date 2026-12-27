@@ -81,6 +81,11 @@ fn handle_with_observation(
         );
         return Ok(HookOutput::Silent);
     }
+    // A session that ends or reloads can cut its own turn off. Nobody says how
+    // that one goes on, so it stays a turn that gwt tells to go on.
+    if event == "Interrupt" && !interrupted_by_a_person(input) {
+        return Ok(HookOutput::Silent);
+    }
     // Before any turn state is recorded: a dropped prompt starts no turn.
     if event == "UserPromptSubmit" {
         if let Some(reason) = pm_loop_stop_check::cancelled_delivery(worktree_root, input) {
@@ -290,6 +295,13 @@ fn handle_nested_event(
         ),
     );
     result
+}
+
+fn interrupted_by_a_person(input: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input)
+        .ok()
+        .and_then(|input| Some(input.get("source")?.as_str()? == "user"))
+        .unwrap_or(true)
 }
 
 #[cfg(debug_assertions)]
@@ -1779,6 +1791,13 @@ mod tests {
             let working = gwt_agent::SessionRuntimeState::load(path).unwrap();
             assert_eq!(working.status, gwt_agent::AgentStatus::Running);
 
+            // The end of the session cuts its turn off too.
+            for source in ["session", "system"] {
+                let input = format!(r#"{{"source":"{source}","reason":"other"}}"#);
+                assert_eq!(fire("Interrupt", &input), HookOutput::Silent);
+                let state = gwt_agent::SessionRuntimeState::load(path).unwrap();
+                assert_eq!(state.status, gwt_agent::AgentStatus::Running, "{source}");
+            }
             let output = fire("Interrupt", r#"{"source":"user","reason":"stop"}"#);
             assert_eq!(output, HookOutput::Silent);
             let state = gwt_agent::SessionRuntimeState::load(path).unwrap();

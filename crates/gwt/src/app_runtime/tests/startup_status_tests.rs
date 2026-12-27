@@ -374,7 +374,7 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     // Someone cut the turn off meanwhile, and says how it goes on.
     policy_owner_hook(&owner, &pane, "Interrupt", "idle");
     assert!(probe().capacity_resume.unwrap().due.is_none());
-    assert!(told().unwrap().contains("its turn was interrupted"));
+    assert!(told().unwrap().contains("someone interrupted its turn"));
     policy_owner_screen(&owner, &pane, "› ");
     assert_eq!(probe().status, WindowProcessStatus::Idle);
     super::pane_control_tests::control_close(&owner, &pane);
