@@ -100,7 +100,9 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     },
     async start() {
       rmSync(at("url"), { force: true });
-      rig.gwt = start(join(bin, "gwt"), ["--no-tray", "--no-open"], "gwt");
+      // A gwt without a tray ends with the program that started it, and after an
+      // update that is the updater. So the one that updates is an ordinary gwt.
+      rig.gwt = start(join(bin, "gwt"), updates ? ["--no-open"] : ["--no-tray", "--no-open"], "gwt");
       await rig.arrives();
     },
     // gwt is up: started by this rig, or by the update that replaced it.
@@ -182,8 +184,9 @@ async function releaseServer(at) {
   return { url, row, offer() {
     const now = /^version = "(\d+\.\d+\.\d+)"/m.exec(readFileSync(resolve(here, "../../../../Cargo.toml"), "utf8"))[1];
     // The same length, so that the number can be put into the program itself.
-    const next = now.replace(/^\d/, digit => String(Number(digit) % 9 + 1)), folder = at("release");
-    if (next < now) throw new Error(`no version of the same length after ${now}`);
+    const [major, minor, patch] = now.split(".").map(Number), folder = at("release");
+    const next = [[major, minor, patch + 1], [major, minor + 1, patch], [major + 1, minor, patch]].map(parts => parts.join(".")).find(version => version.length === now.length);
+    if (!next) throw new Error(`no version of the same length after ${now}`);
     mkdirSync(folder);
     for (const name of ["gwt", "gwtd"]) {
       const program = readFileSync(at(`app/${name}`));
