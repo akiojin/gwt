@@ -10,7 +10,7 @@ use reqwest::{header, Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::Duration,
@@ -60,6 +60,66 @@ impl GitHubError {
             self,
             Self::Unreachable | Self::Unauthorized | Self::Limited(_)
         )
+    }
+}
+
+/// What GitHub counts apart. A wait it asks of one says nothing of the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Allowance {
+    /// Calls with the person's sign-in, also a phone's key.
+    Person,
+    /// Asking for a phone's key.
+    Approval,
+    /// Withdrawing a key, which needs no sign-in.
+    Withdrawal,
+}
+
+/// Until when GitHub asked gwt to stay away. Every call goes by it, whoever
+/// asked for the call. It outlives one turn of phone connections, so that
+/// turning them off and on is no way around it.
+#[derive(Clone)]
+pub struct GitHubWaits {
+    now: fn() -> u64,
+    until: Arc<[AtomicU64; 3]>,
+}
+
+/// An hour, and some for a clock that was put right meanwhile. A longer wait
+/// is not believed: the clock was set back.
+const LONGEST_WAIT: u64 = 3600 + 300;
+
+impl GitHubWaits {
+    pub fn new(now: fn() -> u64) -> Self {
+        Self {
+            now,
+            until: Arc::default(),
+        }
+    }
+
+    /// Unix time when gwt may call again, while it may not.
+    pub(super) fn until(&self, allowance: Allowance) -> Option<u64> {
+        let until = self.until[allowance as usize].load(Ordering::Acquire);
+        let left = until.checked_sub((self.now)())?;
+        (1..=LONGEST_WAIT).contains(&left).then_some(until)
+    }
+
+    fn left(&self, allowance: Allowance) -> Result<(), GitHubError> {
+        match self.until(allowance) {
+            Some(until) => Err(GitHubError::Limited(
+                until.saturating_sub((self.now)()).max(1),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn note<T>(
+        &self,
+        allowance: Allowance,
+        answer: Result<T, GitHubError>,
+    ) -> Result<T, GitHubError> {
+        if let Err(GitHubError::Limited(seconds)) = answer {
+            self.until[allowance as usize].store((self.now)() + seconds, Ordering::Release);
+        }
+        answer
     }
 }
 
@@ -193,6 +253,7 @@ pub struct GitHub {
     etag: Option<String>,
     /// Told of every call that spends the person's hourly allowance.
     meter: Arc<dyn Fn() + Send + Sync>,
+    waits: GitHubWaits,
 }
 
 impl GitHub {
@@ -200,6 +261,7 @@ impl GitHub {
         endpoints: Endpoints,
         token: Zeroizing<String>,
         meter: Arc<dyn Fn() + Send + Sync>,
+        waits: GitHubWaits,
     ) -> Result<Self, GitHubError> {
         let client = Client::builder()
             .user_agent("gwt")
@@ -213,6 +275,7 @@ impl GitHub {
             token,
             etag: None,
             meter,
+            waits,
         })
     }
 
@@ -220,8 +283,24 @@ impl GitHub {
     pub fn signed_out(
         endpoints: Endpoints,
         meter: Arc<dyn Fn() + Send + Sync>,
+        waits: GitHubWaits,
     ) -> Result<Self, GitHubError> {
-        Self::new(endpoints, Zeroizing::default(), meter)
+        Self::new(endpoints, Zeroizing::default(), meter, waits)
+    }
+
+    /// Send one call, unless GitHub asked gwt to wait with calls like it.
+    async fn send(
+        &self,
+        allowance: Allowance,
+        request: RequestBuilder,
+    ) -> Result<Response, GitHubError> {
+        self.waits.left(allowance)?;
+        let answer = request
+            .send()
+            .await
+            .map_err(|_| GitHubError::Unreachable)
+            .and_then(check);
+        self.waits.note(allowance, answer)
     }
 
     fn api(&self, method: Method, path: &str, token: Option<&str>) -> RequestBuilder {
@@ -242,12 +321,13 @@ impl GitHub {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<T, GitHubError> {
+        self.waits.left(Allowance::Person)?;
         (self.meter)();
         let mut request = self.api(method, path, Some(&self.token));
         if let Some(body) = body {
             request = request.json(&body);
         }
-        read(send(request).await?).await
+        read(self.send(Allowance::Person, request).await?).await
     }
 
     /// The person's connection repository, or `None` if there is none yet.
@@ -345,6 +425,7 @@ impl GitHub {
 
     /// Look at every open mailbox. An unchanged answer costs no allowance.
     pub async fn look(&mut self, repository: &LinkRepository) -> Result<Look, GitHubError> {
+        self.waits.left(Allowance::Person)?;
         let path = format!(
             "/repos/{}/issues?state=open&sort=created&direction=desc&per_page=100",
             repository.full_name
@@ -370,7 +451,7 @@ impl GitHub {
             });
         }
         (self.meter)();
-        let response = check(response)?;
+        let response = self.waits.note(Allowance::Person, check(response))?;
         let etag = response
             .headers()
             .get(header::ETAG)
@@ -397,7 +478,7 @@ impl GitHub {
             .post(format!("{}/login/device/code", self.endpoints.web))
             .header(header::ACCEPT, "application/json")
             .form(&[("client_id", app.client_id.as_str())]);
-        let view: DeviceCodeView = read(send(request).await?).await?;
+        let view: DeviceCodeView = read(self.send(Allowance::Approval, request).await?).await?;
         // Shown to the person as a link: never anywhere but GitHub.
         let expected = format!("{}/login/device", self.endpoints.web);
         if view.verification_uri != expected {
@@ -440,7 +521,7 @@ impl GitHub {
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ("repository_id", repository_id.as_str()),
                 ]);
-            let view: TokenView = read(send(request).await?).await?;
+            let view: TokenView = read(self.send(Allowance::Approval, request).await?).await?;
             if let Some(token) = view.access_token.map(Zeroizing::new) {
                 let checked = match view.expires_in {
                     // The phone cannot renew a token, so an App set up to
@@ -471,15 +552,18 @@ impl GitHub {
         repository: &LinkRepository,
     ) -> Result<(), GitHubError> {
         let request = self.api(Method::GET, "/user/installations?per_page=100", Some(token));
-        let found: Installations = read(send(request).await?).await?;
+        let found: Installations = read(self.send(Allowance::Person, request).await?).await?;
         let mut reached = false;
         for installation in found.installations {
             let path = format!(
                 "/user/installations/{}/repositories?per_page=2",
                 installation.id
             );
-            let list: Repositories =
-                read(send(self.api(Method::GET, &path, Some(token))).await?).await?;
+            let list: Repositories = read(
+                self.send(Allowance::Person, self.api(Method::GET, &path, Some(token)))
+                    .await?,
+            )
+            .await?;
             match (list.total_count, list.repositories.as_slice()) {
                 (0, []) => {}
                 (1, [only]) if only.id == repository.id => reached = true,
@@ -494,7 +578,7 @@ impl GitHub {
         let request = self
             .api(Method::POST, "/credentials/revoke", None)
             .json(&serde_json::json!({ "credentials": [token] }));
-        send(request).await.map(|_| ())
+        self.send(Allowance::Withdrawal, request).await.map(|_| ())
     }
 }
 
@@ -510,10 +594,6 @@ fn own_repository(found: RepositoryView, login: &str) -> Result<LinkRepository, 
         id: found.id,
         full_name: found.full_name,
     })
-}
-
-async fn send(request: RequestBuilder) -> Result<Response, GitHubError> {
-    check(request.send().await.map_err(|_| GitHubError::Unreachable)?)
 }
 
 fn check(response: Response) -> Result<Response, GitHubError> {
