@@ -25447,6 +25447,12 @@ impl SchedulerState {
                     AutonomousPhase::Reviewing | AutonomousPhase::Delivering
                 )
             })
+            // Work that is merged has nothing left to arm. The review that the
+            // PM asked for on it needs only a running project, as its start does.
+            .filter(|record| {
+                let merged_work = record.pending_merged_evidence_review().is_some();
+                review_pause(self.config.enabled, self.autonomous_mode, merged_work).is_some()
+            })
             .filter_map(|record| record.pr_number.map(|pr| (record.issue_number, pr)))
             .collect()
     }
@@ -60869,6 +60875,37 @@ mod tests {
             "merge clears the autonomous record",
         );
         assert_eq!(monitor.attempt_count(42), 0);
+    }
+
+    /// Scheduler FR-105, AC-073: the review that the PM asks for on merged work
+    /// runs to its verdict with automatic work off, and only a stopped project
+    /// ends it.
+    #[test]
+    fn a_review_of_merged_work_keeps_its_verdict_while_automatic_work_is_off() {
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_autonomous_mode(false);
+        let now = "2026-09-01T00:01:00Z";
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        let mut dispatch = review_dispatch_for(42, 7);
+        dispatch.reviewed_sha = "aaa".into();
+        dispatch.criterion_texts = vec![("AC-1".into(), "done".into())];
+        monitor
+            .dispatch_merged_evidence_review(dispatch, 123, "comment:456", "token".into(), now)
+            .unwrap();
+        assert_eq!(monitor.take_pending_review_dispatches_at(now).len(), 1);
+        // The scan stops nothing, so the verdict still has its review.
+        assert_eq!(monitor.kill_switch_disarm_targets(), []);
+        monitor.config.enabled = false;
+        assert_eq!(monitor.kill_switch_disarm_targets(), [(42, 7)]);
+        monitor.config.enabled = true;
+        let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[{"id":"AC-1","verdict":"pass"}]}"#;
+        assert_eq!(
+            monitor.apply_merged_evidence_review_verdict(42, "aaa", "token", verdict),
+            Some(true)
+        );
     }
 
     #[test]
