@@ -424,7 +424,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     } else if (before === "environments" && before !== view) {
       environments.closeLogin(false);
     }
-    setActiveSurface(view === "open" ? "projects" : view);
+    // "Needs you" on an address of its own names itself.
+    setActiveSurface(view === "open" ? "projects" : view, decisionsRoute && view === "home" ? null : view);
     // The first setup is left by finishing it.
     if (view !== "setup") places.seen({ screen: view });
   }
@@ -480,7 +481,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
     setRunning,
     // How many tasks run at once is one of gwt's settings.
-    changeAtOnce: () => openSettings(),
+    changeAtOnce: () => openInProject("task-settings"),
     search(text) { page.update(state => ({ ...state, search: text })); render(); },
     openFolder: () => openFrom("folder"),
     close: key => closeController.request(key, { projectWide: true }),

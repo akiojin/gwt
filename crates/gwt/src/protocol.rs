@@ -2513,6 +2513,9 @@ pub struct SideProjectView {
     pub picture: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
+    /// Agents that take one of the places of this computer: all that have a
+    /// process, also one that waits for an answer or reviews a task.
+    pub places: usize,
     /// A task of it failed.
     pub error: bool,
     /// Its own PM could not start or ended with an error.

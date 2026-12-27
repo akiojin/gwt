@@ -350,6 +350,26 @@ impl DecisionRequest {
     }
 }
 
+/// A yes to the first order starts the project (first-run-setup FR-051).
+/// Blocking.
+fn start_after_first_order(
+    proxy: &super::AppEventProxy,
+    root: &std::path::Path,
+    client_id: &ClientId,
+) {
+    match gwt::start_after_first_order(root) {
+        Ok(None) => {}
+        Ok(Some(start)) => proxy.send(UserEvent::FirstOrderAgreed {
+            project_root: root.to_path_buf(),
+            client_id: client_id.clone(),
+            not_started: start.err(),
+        }),
+        Err(error) => {
+            tracing::warn!(%error, "the start after the first order is tried again later");
+        }
+    }
+}
+
 /// Write one answer to the queue and tell the client that asked. Blocking.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decide(
@@ -378,6 +398,7 @@ pub(super) fn decide(
             if let Err(error) = gwt::take_start_answers(&root) {
                 tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
             }
+            start_after_first_order(&proxy, &root, &reply_client);
         }
         if let Ok(deliveries) = queue::pending_deliveries(&root) {
             proxy.send(UserEvent::DecisionAnswersPending {
@@ -451,7 +472,53 @@ pub(crate) struct DecisionAnswerInFlight {
     started: std::time::Instant,
 }
 
+fn first_order_start_key(project_root: &std::path::Path) -> String {
+    format!("first order\n{}", project_root.display())
+}
+
 impl AppRuntime {
+    /// Start the project like its Start button does. What a person did since
+    /// they answered wins. Once in the life of this process: a start that was
+    /// refused said why, and Start is there.
+    pub(crate) fn start_with_the_first_order(
+        &mut self,
+        project_root: &std::path::Path,
+        client_id: ClientId,
+        not_started: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        if let Some(message) = not_started {
+            return vec![OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::SchedulerToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "warn".into(),
+                    message,
+                    issue_number: None,
+                },
+            )
+            .with_error_project_root(&context.project_root)];
+        }
+        if !gwt::agreed_first_order_waits_for_the_start(project_root)
+            || !self
+                .decision_answers_sent
+                .insert(first_order_start_key(project_root))
+        {
+            return Vec::new();
+        }
+        let mut events = self.handle_frontend_event_for_project(
+            &context,
+            client_id,
+            gwt::FrontendEvent::SetSchedulerEnabled { enabled: true },
+        );
+        events.push(self.hub_state_broadcast());
+        events
+    }
+
     pub(super) fn pm_request_task_events(
         &self,
         context: &ProjectContext,
@@ -678,7 +745,14 @@ impl AppRuntime {
                 continue;
             };
             let proxy = self.proxy.for_project(context);
+            // gwt was closed, or the tab was, between the yes and the start.
+            let start_waits = !self
+                .decision_answers_sent
+                .contains(&first_order_start_key(&root));
             let _ = self.blocking_tasks.try_spawn(move || {
+                if start_waits {
+                    start_after_first_order(&proxy, &root, &ClientId::default());
+                }
                 match gwt_core::decision_queue::pending_deliveries(&root) {
                     Ok(deliveries) if !deliveries.is_empty() => {
                         proxy.send(UserEvent::DecisionAnswersPending {

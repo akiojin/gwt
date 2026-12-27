@@ -114,8 +114,9 @@ pub use bundle::{
 pub use delivery_limits::{DeliveryLimits, DeliveryLimitsChange, DeliveryLimitsView};
 mod start_gate;
 pub use start_gate::{
-    ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
-    refresh_start_gate, take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
+    agreed_first_order_waits_for_the_start, ask_about_outside_issue, hold_until_first_order,
+    propose_first_order, read_start_gate, refresh_start_gate, start_after_first_order,
+    take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
 };
 pub use start_wait::{
     grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES, ISSUE_ABSENT,
@@ -2316,9 +2317,13 @@ pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
         || crate::machine_agent_admission::is_manual_capacity_hold(message)
         || crate::agent_registry::is_roster_read_timeout(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
+        || message == EVERY_TOOL_HELD_REFUSAL
         || is_start_wait_refusal(message)
 }
 
+/// Every tool a start may use is at its limit.
+pub const EVERY_TOOL_HELD_REFUSAL: &str =
+    "No eligible Issues launch candidate: every provider is held";
 /// An earlier Issue is still open.
 pub(crate) const DEPENDENCY_ADMISSION_REFUSAL: &str = "Issues dependency admission refused Issue #";
 /// gwt waits for an update.
@@ -6355,6 +6360,7 @@ pub struct SchedulerState {
     process_held_issues: BTreeSet<u64>,
     /// Tasks whose agent somebody interrupted in its terminal, as the last scan
     /// read them. It waits for that person, however long it takes.
+    #[serde(skip)]
     interrupted_issues: BTreeSet<u64>,
     /// The held Issues whose hold no live Session proves; never persisted.
     #[serde(skip)]
@@ -6612,6 +6618,9 @@ pub struct SchedulerState {
     /// SPEC #3200 Option A: review-agent spawn requests produced by the
     /// orchestration loop, drained by the daemon→GUI payload builder.
     pending_review_dispatches: VecDeque<AutonomousReviewDispatch>,
+    /// When a queued review whose start this computer refused is tried again.
+    #[serde(default)]
+    review_start_retries: BTreeMap<u64, String>,
     /// SPEC #3200 FR-034 (T-111): operator notices produced by autonomous
     /// lifecycle transitions (merged / needs-human / retry / auto-merge armed).
     /// Drained into `toast` payloads by the daemon→GUI payload builder; retained
@@ -10377,6 +10386,7 @@ impl SchedulerState {
             pending_launch_deliveries: VecDeque::new(),
             queued_launch_session_strategies: BTreeMap::new(),
             pending_review_dispatches: VecDeque::new(),
+            review_start_retries: BTreeMap::new(),
             pending_autonomous_notices: VecDeque::new(),
             launching_claimed_at: BTreeMap::new(),
             autonomous_handoffs: Vec::new(),
@@ -21732,6 +21742,8 @@ impl SchedulerState {
                 "review window for PR #{pr_number} is already live ({})",
                 window.window_id
             )
+        } else if let Some(reason) = self.review_limit_wait(issue_number, pr_number, now) {
+            reason
         } else {
             let max_active = self.effective_max_active_agents();
             let occupied = self.occupied_slot_count();
@@ -21751,6 +21763,40 @@ impl SchedulerState {
             .map(|hold| hold.since.clone())
             .unwrap_or_else(|| now.to_string());
         Some(AutonomousReviewDispatchHold { reason, since })
+    }
+
+    /// FR-105: a review waits while every tool it may use is at its limit, so
+    /// that no window opens only to be refused.
+    fn review_limit_wait(&self, issue_number: u64, pr_number: u64, now: &str) -> Option<String> {
+        if self.provider_quota_holds.is_empty() || self.launch_profiles.is_empty() {
+            return None;
+        }
+        let shared = SharedPrefs::new();
+        let pool = self.shared_launch_profiles(&shared, issue_number);
+        let holds = self.shared_admission_holds(&shared);
+        if pool.is_empty()
+            || select_launch_profile(&pool, holds, None, now)
+                .selected
+                .is_some()
+        {
+            return None;
+        }
+        let instant = parse_rfc3339_utc(now)?;
+        let first = pool
+            .iter()
+            .filter_map(|profile| {
+                let tool = normalize_scheduler_provider(&profile.agent_id)?;
+                let reset_at = hold_reset_after(holds, &tool, instant)?;
+                (reset_at != PROVIDER_QUOTA_UNKNOWN_RESET_AT).then_some(reset_at)
+            })
+            .min_by_key(|reset_at| parse_rfc3339_utc(reset_at));
+        let until = first.map_or_else(
+            || "no refusal said until when".to_string(),
+            |reset_at| format!("the first one is free at {reset_at}"),
+        );
+        Some(format!(
+            "independent review for PR #{pr_number} waits to start: every tool it may use is at its limit; {until}"
+        ))
     }
 
     /// Issue #4815 AC-1/AC-2: the review ladder's own refusal. `head_sha` is
@@ -22235,6 +22281,7 @@ impl SchedulerState {
                 attempt,
             },
         );
+        self.review_start_retries.remove(&issue_number);
         self.push_review_dispatch(dispatch);
         Ok(())
     }
@@ -22284,8 +22331,52 @@ impl SchedulerState {
         if !current_review || !unstarted_window {
             return false;
         }
+        self.review_start_retries.remove(&dispatch.issue_number);
         self.push_review_dispatch(dispatch.clone());
         true
+    }
+
+    /// FR-105: this computer had no room for the review. Without a pause the
+    /// next tick would open its window again, only to be refused again.
+    pub(crate) fn requeue_refused_review_dispatch(
+        &mut self,
+        dispatch: &AutonomousReviewDispatch,
+        reason: &str,
+        now: &str,
+    ) -> bool {
+        if !self.requeue_review_dispatch_for_update_drain(dispatch) {
+            return false;
+        }
+        let issue_number = dispatch.issue_number;
+        let Some(retry_at) = rfc3339_plus_secs(now, self.autonomous_tuning.retry_backoff_base_secs)
+        else {
+            return true;
+        };
+        let since = self
+            .autonomous_record(issue_number)
+            .and_then(|record| record.review_dispatch_hold.as_ref())
+            .map_or_else(|| now.to_string(), |hold| hold.since.clone());
+        self.hold_review_dispatch(
+            issue_number,
+            AutonomousReviewDispatchHold {
+                reason: format!(
+                    "independent review for PR #{} waits to start, next try at {retry_at}: {reason}",
+                    dispatch.pr_number
+                ),
+                since,
+            },
+        );
+        self.review_start_retries.insert(issue_number, retry_at);
+        true
+    }
+
+    /// Whether the next try of a refused review start is not due yet.
+    fn review_start_waits(&self, issue_number: u64, now: &str) -> bool {
+        self.review_start_retries
+            .get(&issue_number)
+            .and_then(|retry_at| parse_rfc3339_utc(retry_at))
+            .zip(parse_rfc3339_utc(now))
+            .is_some_and(|(retry_at, now)| now < retry_at)
     }
 
     /// Issue #4117: keep the review ledger in step with the canvas. A review
@@ -24956,6 +25047,13 @@ impl SchedulerState {
         if self.update_drain().is_some() {
             return Vec::new();
         }
+        // A refused start that is not due yet stands aside, and keeps its turn.
+        let (waiting, due) = std::mem::take(&mut self.pending_review_dispatches)
+            .into_iter()
+            .partition::<VecDeque<_>, _>(|dispatch| {
+                self.review_start_waits(dispatch.issue_number, now)
+            });
+        self.pending_review_dispatches = due;
         let available = self.remaining_materialization_slots();
         let count = available.min(self.pending_review_dispatches.len());
         let above_limit = self.review_above_limit();
@@ -24965,7 +25063,17 @@ impl SchedulerState {
             .collect::<Vec<_>>();
         dispatches
             .extend(above_limit.and_then(|index| self.pending_review_dispatches.remove(index)));
+        for dispatch in waiting.into_iter().rev() {
+            self.pending_review_dispatches.push_front(dispatch);
+        }
         for dispatch in &dispatches {
+            if self
+                .review_start_retries
+                .remove(&dispatch.issue_number)
+                .is_some()
+            {
+                self.clear_review_dispatch_hold(dispatch.issue_number);
+            }
             if let Some(window) =
                 self.review_windows
                     .get_mut(&dispatch.issue_number)
@@ -68204,6 +68312,108 @@ mod tests {
                 .and_then(|record| record.reviewed_sha.clone()),
             Some("sha-410-v2".to_string())
         );
+    }
+
+    /// FR-105, AC-072: a computer without room refuses the window of a review.
+    /// The review keeps its turn, says why it waits, and is tried again only
+    /// after a pause.
+    #[test]
+    fn a_review_that_this_computer_refused_pauses_before_its_next_try() {
+        let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+        monitor.set_max_active_agents(3);
+        let start = "2026-09-07T04:00:00Z";
+        let at = |secs: u64| rfc3339_plus_secs(start, secs).unwrap();
+        let dispatch = review_dispatch_for(41, 410);
+        monitor.dispatch_review(dispatch.clone(), start).unwrap();
+        let mut asked = 0;
+        // Something is published every second while the computer has no room.
+        for second in 0..=180 {
+            for refused in monitor.take_pending_review_dispatches_at(&at(second)) {
+                asked += 1;
+                assert_eq!(review_hold_of(&monitor, 41), None);
+                assert!(monitor.requeue_refused_review_dispatch(
+                    &refused,
+                    "Limit of work at once reached: 3/3",
+                    &at(second),
+                ));
+            }
+            let hold = review_hold_of(&monitor, 41).expect("the wait has a reason");
+            assert!(
+                hold.contains("waits to start, next try at")
+                    && hold.contains("Limit of work at once reached: 3/3"),
+                "{hold}"
+            );
+        }
+        assert_eq!(asked, 4, "once a minute, not at every tick");
+        assert_eq!(review_attempts_of(&monitor, 41), None, "no try is used up");
+        assert_eq!(monitor.review_windows().len(), 1);
+
+        // Another review goes ahead of the one that waits.
+        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+        monitor
+            .dispatch_review(review_dispatch_for(42, 420), &at(181))
+            .unwrap();
+        let started: Vec<_> = monitor
+            .take_pending_review_dispatches_at(&at(182))
+            .into_iter()
+            .map(|dispatch| dispatch.issue_number)
+            .collect();
+        assert_eq!(started, [42]);
+        // There is room again: the wait ends by itself, and leaves no reason.
+        assert_eq!(
+            monitor.take_pending_review_dispatches_at(&at(241)),
+            [dispatch]
+        );
+        assert_eq!(review_hold_of(&monitor, 41), None);
+    }
+
+    /// FR-105, AC-072: while every tool is at its limit no review window
+    /// opens, and a start that is still refused for it is no failed review.
+    #[test]
+    fn a_review_waits_while_every_tool_is_at_its_limit() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let now = "2026-09-07T04:00:00Z";
+        let reset = "2026-09-07T06:00:00Z";
+        let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+        monitor.set_max_active_agents(3);
+        monitor.launch_profiles = ["codex", "claude"]
+            .map(|tool| serde_json::from_value(serde_json::json!({"agent_id": tool})).unwrap())
+            .to_vec();
+        monitor
+            .provider_quota_holds
+            .insert("codex".into(), "2026-09-07T09:00:00Z".into());
+        assert_eq!(monitor.review_dispatch_hold(41, 410, None, now), None);
+
+        monitor
+            .provider_quota_holds
+            .insert("claude".into(), reset.into());
+        for _ in 0..5 {
+            let hold = monitor
+                .dispatch_review(review_dispatch_for(41, 410), now)
+                .expect_err("no tool can start it");
+            assert!(
+                hold.reason
+                    .contains("every tool it may use is at its limit")
+                    && hold.reason.contains(reset),
+                "{}",
+                hold.reason
+            );
+        }
+        assert!(monitor.take_pending_review_dispatches_at(now).is_empty());
+        assert!(monitor.review_windows().is_empty());
+
+        // The limits are read again at the start itself.
+        monitor
+            .dispatch_review(review_dispatch_for(41, 410), reset)
+            .unwrap();
+        monitor.take_pending_review_dispatches_at(reset);
+        monitor.record_launch_failed_at(41, EVERY_TOOL_HELD_REFUSAL, reset);
+        assert_eq!(review_attempts_of(&monitor, 41).unwrap().count, 0);
+        assert!(review_hold_of(&monitor, 41).is_some_and(|hold| hold.contains("waits to start")));
     }
 
     /// FR-105, AC-069: a review whose tool is signed out never uses up the

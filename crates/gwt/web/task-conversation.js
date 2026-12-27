@@ -165,7 +165,8 @@ function withSteps(details, work) {
 
 // Items of one agent in its own order. An item without a readable time stands
 // with the one before it.
-function sessionFeed(session, identity) {
+const LIMIT_SAID = /^You've (?:hit|reached) your [^\n]{0,40}\blimit\b[^\n]{0,60}$/i;
+function sessionFeed(session, identity, selected) {
   const work = new Map();
   for (const row of session.work) {
     const after = row.after ?? null;
@@ -179,6 +180,12 @@ function sessionFeed(session, identity) {
   };
   addWork(null);
   for (const message of session.history) {
+    // The tool's own words for the limit that gwt already tells above, which it
+    // does for the selected agent.
+    if (selected && identity.limitTold && message === session.history.at(-1) && message.role !== "user" && LIMIT_SAID.test(String(message.text).trim())) {
+      addWork(message.id);
+      continue;
+    }
     const kind = message.author === "gwt" ? "brief" : message.role === "user" ? "person" : "agent";
     add({ kind, key: `${identity.id}:${message.id}`, message, ...(kind === "person" ? { attached: writtenOf(message) } : {}) }, message.timestamp);
     addWork(message.id);
@@ -201,11 +208,11 @@ function withFilesReply(session, event) {
 // Whose conversations stand on the screen.
 const shownSessions = ({ task, reached }) => task ? [...task.sessions, ...(task.earlier || []).slice(0, reached)] : [];
 
-function feedOf(task, shown, sessions) {
+function feedOf(task, shown, sessions, selected) {
   const several = shown.length > 1;
   let items = shown.flatMap(identity => {
     const session = sessions[identity.id];
-    return session?.loaded && !unsupported(session) ? sessionFeed(session, identity) : [];
+    return session?.loaded && !unsupported(session) ? sessionFeed(session, identity, selected?.id === identity.id) : [];
   });
   // Two agents page on their own. Nothing older than the shortest loaded
   // record is shown, or the other agent would seem to have been silent.
@@ -239,7 +246,7 @@ function taskConversationView(state) {
   const names = new Map(shown.map(session => [session.id, session]));
   const items = [];
   let previous = null;
-  for (const item of feedOf(task, shown, state.sessions)) {
+  for (const item of feedOf(task, shown, state.sessions, selected)) {
     const agent = item.sessionId ? names.get(item.sessionId) : null;
     const speaker = `${item.kind}:${item.sessionId ?? ""}`;
     const session = item.sessionId ? state.sessions[item.sessionId] : null;

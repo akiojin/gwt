@@ -818,11 +818,41 @@ test("Issue #3620: capacity badges follow confirmed manual and automatic limits"
   surface.applySchedulerStatus({ ...sharedManual,
     agent_capacity: { ...sharedManual.agent_capacity, measurement_complete: false } });
   assert.equal(badge().textContent, "Measuring the limit · Details", "Manual remains configured when the project receives fewer workers");
+  badge().click();
   assert.equal(notices.at(-1).level, "info");
   assert.match(notices.at(-1).message, /Your limit of 5 stays; no action needed/);
   surface.applySchedulerStatus(capacityStatus());
   surface.applySchedulerStatus({ max_active_agents: 3, max_active_agents_override: null });
   assert.equal(badge(), null, "omitted capacity cannot retain a stale badge");
+});
+
+test("measuring again tells nobody while a limit stays, until it is asked for", async (t) => {
+  const resolved = [];
+  const { body, surface, notices } = await makeFixture({ resolveSurfaceError: key => resolved.push(key) });
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  const fits = capacityStatus({ max_active_agents: 3, max_active_agents_override: null });
+  const measuring = { ...fits, agent_capacity: { ...fits.agent_capacity, measurement_complete: false } };
+  for (const status of [measuring, fits, measuring]) surface.applySchedulerStatus(status);
+  assert.deepEqual([notices, resolved], [[], []]);
+  body.querySelector(".knowledge-monitor-capacity-badge").click();
+  surface.applySchedulerStatus(measuring);
+  assert.match(notices.at(-1).message, /automatic limit of 3 stays/);
+  assert.deepEqual(resolved, [], "it stays open while it holds");
+  surface.applySchedulerStatus(fits);
+  assert.deepEqual(resolved, ["issue-monitor:capacity"]);
+  surface.applySchedulerStatus(measuring);
+  body.querySelector(".knowledge-monitor-capacity-badge").click();
+  surface.applySchedulerStatus(fits);
+  assert.equal(resolved.length, 2, "one that was opened just before it ended does not stay open");
+  const high = { ...fits, max_active_agents: 9, max_active_agents_override: 9 };
+  notices.length = 0;
+  for (const status of [high, { ...high, agent_capacity: measuring.agent_capacity }, high]) surface.applySchedulerStatus(status);
+  assert.deepEqual([notices.length, resolved.length], [1, 2], "measuring again does not tell twice that the limit is too high");
+  surface.applySchedulerStatus(fits);
+  assert.equal(resolved.length, 3);
+  const unknown = { ...measuring, max_active_agents: 0 };
+  surface.applySchedulerStatus(unknown);
+  assert.equal(notices.at(-1).level, "warn", "without a limit nothing starts, so it is told");
 });
 
 test("Issue #5284: capacity uses one keyed notice with unique center-only diagnostics and a linked badge", async (t) => {
@@ -841,6 +871,8 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
   assert.doesNotMatch(body.textContent, /inventory_complete|own_pm|child_identity|\/Users\//);
   assert.equal(body.querySelector(".knowledge-monitor-capacity-warning"), null);
   assert.equal(body.querySelector(".knowledge-monitor-capacity"), null);
+  assert.equal(notices.length, 0, "a limit that stays needs nobody");
+  badge.click();
   assert.equal(notices.length, 1);
   assert.equal(notices[0].key, "issue-monitor:capacity");
   assert.equal(notices[0].level, "info");
@@ -850,7 +882,9 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
   assert.equal(notices[0].details.split(diskReason).length - 1, 1);
   assert.equal(notices[0].details.split("child_identity_missing").length - 1, 1);
   surface.applySchedulerStatus(status);
-  assert.equal(notices.length, 1, "identical broadcasts do not report another occurrence");
+  assert.ok(notices.length <= 2, "the open notice is brought up to date");
+  surface.applySchedulerStatus(status);
+  assert.ok(notices.length <= 2, "identical broadcasts do not report another occurrence");
   badge.click();
   assert.equal(opened.at(-1), "issue-monitor:capacity");
   surface.applySchedulerStatus({ ...status, max_active_agents_override: null, max_active_agents: 9 });

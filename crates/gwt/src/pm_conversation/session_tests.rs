@@ -1,6 +1,7 @@
 //! An agent Session's conversation: words, and the work folded between them.
 
 use super::*;
+use crate::pm_conversation::session::command_title;
 use serde_json::{json, Value};
 use std::io::Write;
 
@@ -113,7 +114,7 @@ fn claude_work_is_one_entry_between_the_words_and_unfolds_on_request() {
             call(
                 "t1",
                 "Bash",
-                json!({"command": "cargo test\n--all", "description": "Run"}),
+                json!({"command": "cargo test\n--all", "description": "Run all tests"}),
             ),
             result("t1", "1 failed", true),
             call(
@@ -163,7 +164,7 @@ fn claude_work_is_one_entry_between_the_words_and_unfolds_on_request() {
     let unfolded = fixture.unfold("t1", None).unwrap();
     assert!(!unfolded.has_older);
     assert_eq!(unfolded.steps.len(), 2);
-    assert_eq!(unfolded.steps[0].name.title, "cargo test");
+    assert_eq!(unfolded.steps[0].name.title, "Run all tests");
     assert_eq!(unfolded.steps[0].input, "cargo test\n--all");
     assert_eq!(unfolded.steps[0].output, "1 failed");
     assert_eq!(unfolded.steps[0].state, SessionStepState::Failed);
@@ -173,6 +174,23 @@ fn claude_work_is_one_entry_between_the_words_and_unfolds_on_request() {
         "only an entry unfolds"
     );
     assert!(fixture.unfold("gone", None).is_none());
+}
+
+/// The first line of a call of gwt is only how it is called.
+#[test]
+fn a_call_of_gwt_is_named_by_what_it_asks() {
+    for (command, title) in [
+        ("gwtd <<'JSON'\n{\"operation\": \"issue.view\", \"number\": 7}\nJSON\necho {", "gwt: issue view"),
+        ("cd /tmp && \"/opt/gwt/bin/gwtd\" <<JSON\n{\n  \"operation\": \"pr.create_draft\"\n}\nJSON", "gwt: pr create draft"),
+        ("gwtd <<'JSON'\nnot json\nJSON", "gwtd <<'JSON'"),
+        ("cat <<'EOF' > gwtd.md\n{\"operation\": \"x\"}\nEOF", "cat <<'EOF' > gwtd.md"),
+        ("cargo test\n--all", "cargo test"),
+        ("cargo test; gwtd <<'JSON'\n{\"operation\": \"x\"}\nJSON", "cargo test; gwtd <<'JSON'"),
+        ("cd /x/gwtd-work && gwtd <<'JSON'\n{\"operation\": \"issue.view\"}\nJSON", "gwt: issue view"),
+    ] {
+        assert_eq!(command_title(command, None), title);
+    }
+    assert_eq!(command_title("ls", Some(" ")), "ls");
 }
 
 /// A long task is in a file, and gwt's own first words say so.
