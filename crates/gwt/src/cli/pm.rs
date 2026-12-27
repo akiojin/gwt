@@ -478,6 +478,19 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
             alternative_operation: None,
             effect: None,
         });
+    let owner_values =
+        crate::host_operations::OWNER_ONLY_VALUES
+            .iter()
+            .map(|(event, value, owner_action)| Capability {
+                operation: format!("gui.{}", crate::host_operations::event_kind(event)),
+                params: Some(serde_json::json!([value])),
+                executable: false,
+                reason: Some(CapabilityGapReason::OwnerOnly),
+                owner_action: Some((*owner_action).to_string()),
+                permission_stage: None,
+                alternative_operation: None,
+                effect: None,
+            });
     let gaps = CAPABILITY_GAPS
         .iter()
         .map(|(operation, params, reason, owner_action)| Capability {
@@ -493,7 +506,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
         });
     CapabilitiesReport {
         schema_version: 1,
-        capabilities: dispatched.chain(gaps).chain(owner_only).chain([
+        capabilities: dispatched.chain(gaps).chain(owner_only).chain(owner_values).chain([
             "actions.diagnostic.request",
             "actions.diagnostic.cancel",
         ].into_iter().map(|operation| Capability {

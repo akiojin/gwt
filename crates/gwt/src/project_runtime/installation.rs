@@ -2755,6 +2755,14 @@ impl SchedulerSpawnAdmissionInput {
     }
 }
 
+/// What a start of `issue_number` would read now, without starting anything.
+pub(crate) fn scheduler_start_facts(
+    project_root: &Path,
+    issue_number: u64,
+) -> Result<crate::SchedulerState, String> {
+    prepare_scheduler_spawn_capacity(project_root, issue_number, &mut Vec::new())
+}
+
 pub(super) fn prepare_scheduler_spawn_capacity(
     project_root: &Path,
     issue_number: u64,

@@ -52,7 +52,7 @@ impl UpdateHours {
     const NIGHT_STARTS: u32 = 23 * 60;
     const NIGHT_ENDS: u32 = 6 * 60;
 
-    fn from_setting(value: Option<&str>) -> Self {
+    pub(crate) fn from_setting(value: Option<&str>) -> Self {
         match value {
             Some("night") => Self::Night,
             _ => Self::Any,

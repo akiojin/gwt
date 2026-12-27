@@ -500,6 +500,7 @@ mod idle_windows {
                     *number,
                     SchedulerExecutionObservation {
                         settlement: *settlement,
+                        no_action: false,
                         reaped_at: None,
                         process_held: false,
                         process_hold_proven: false,

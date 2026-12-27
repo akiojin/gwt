@@ -89,6 +89,7 @@ fn saved_switch_resume(
 mod urgent;
 pub use urgent::{SchedulerUrgentGrant, SchedulerUrgentQueue, SchedulerUrgentQueueProjection};
 
+pub(crate) mod recall;
 mod restore_wait;
 pub(crate) use restore_wait::admit_issue_restore;
 pub use restore_wait::{
@@ -101,6 +102,8 @@ use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
 mod delivery_limits;
 pub mod queue_places;
+mod start_recheck;
+pub use start_recheck::tool_sign_in_is_missing;
 mod start_wait;
 mod stuck;
 mod tiers;
@@ -4014,11 +4017,19 @@ pub enum SchedulerExecutionSettlement {
     Unknown,
 }
 
+/// Why the PM decides about a launch that ended by itself (FR-014).
+const SETTLED_AS_BLOCKED: &str = "the member settled its execution as blocked and cannot continue";
+const NO_ACTION_WITH_WORK_LEFT: &str =
+    "the member ended with no action, so it could not do the work that is left";
+
 /// Issue #4244: settlement and process liveness are independent. A settled
 /// holder does not prove that another agent in the same worktree has exited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulerExecutionObservation {
     pub settlement: SchedulerExecutionSettlement,
+    /// Issue #7936: the member ended this Completed execution with
+    /// `execution.no_action`, so it delivered nothing.
+    pub no_action: bool,
     /// The exact generation's startup reaper settlement, when available.
     pub reaped_at: Option<gwt_core::timestamp::UtcTimestamp>,
     /// A live worktree agent or ambiguous runtime evidence vetoes recovery.
@@ -6308,6 +6319,9 @@ pub struct SchedulerState {
     bundle_declarers: BTreeSet<u64>,
     #[serde(skip)]
     dependency_completions: BTreeMap<u64, SchedulerDependencyObservation>,
+    /// FR-102: refused starts that the last look found still waiting.
+    #[serde(skip)]
+    refused_starts_waiting: BTreeSet<u64>,
     /// Issues whose current facts are exactly what this scan's bulk observation
     /// read from its candidate list; any later single observation removes them.
     #[serde(skip)]
@@ -10194,6 +10208,7 @@ impl SchedulerState {
             dependency_facts: BTreeMap::new(),
             bundle_declarers: BTreeSet::new(),
             dependency_completions: BTreeMap::new(),
+            refused_starts_waiting: BTreeSet::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
             unread_dependencies: BTreeSet::new(),
             dependency_sources: SchedulerDependencySources::default(),
@@ -20025,22 +20040,15 @@ impl SchedulerState {
             {
                 continue;
             }
-            let (state, reason, verification_ids) = match self
+            let Some(action) = self
                 .merged_issue_settlements
                 .get(&item.issue.number)
                 .map(|settlement| &settlement.action)
-            {
-                Some(MergedIssueSettlementAction::AwaitMeasurement { .. }) => (
-                    MonitorInboxState::AwaitingMeasurement,
-                    "Only measurement evidence remains; update acceptance after measurement or explicitly return to queue.",
-                    None,
-                ),
-                Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
-                    MonitorInboxState::AwaitingVerification,
-                    "Implementation delivered; only checks after the merge remain: on a release, on another host, or by the owner. Update acceptance after verification or explicitly return to queue.",
-                    Some(unmet),
-                ),
-                _ => continue,
+            else {
+                continue;
+            };
+            let Some((state, reason)) = recall::delivered_wait(action) else {
+                continue;
             };
             // Recording each candidate and rebasing preferences both revisit
             // the inbox. Classification can only park this row; if all four
@@ -20052,16 +20060,7 @@ impl SchedulerState {
             {
                 continue;
             }
-            let criteria = crate::scheduler_gate::classify_acceptance_criteria(
-                item.issue.body.as_deref().unwrap_or(""),
-            );
-            let should_wait = match verification_ids {
-                Some(unmet) => {
-                    criteria.unchecked == *unmet && criteria.only_external_verification_remaining()
-                }
-                None => criteria.only_measurement_remaining(),
-            };
-            if !should_wait {
+            if !recall::only_checks_remain(action, &item.issue) {
                 continue;
             }
             item.state = state;
@@ -22854,27 +22853,16 @@ impl SchedulerState {
                 .pending_launches
                 .iter()
                 .any(|launch| launch.issue_number == issue_number)
+            && Self::has_remaining_work(&issue)
         {
-            let criteria = crate::scheduler_gate::classify_acceptance_criteria(
-                issue.body.as_deref().unwrap_or(""),
+            self.requeue_issue_for_relaunch(issue_number, QueuePosition::Tail);
+            self.fence_relaunch_preserving_attempts(
+                issue_number,
+                "settled delivery; remaining work",
+                &format_rfc3339_utc(gwt_core::timestamp::UtcTimestamp::now()),
+                false,
             );
-            // SPEC task readiness owns slice completion, even when the
-            // recognized acceptance block describes an already delivered slice.
-            let remaining_work = if issue.is_spec() {
-                Self::issue_completion_decision(&issue) == IssueCompletionDecision::Incomplete
-            } else {
-                !criteria.unchecked.is_empty()
-            };
-            if criteria.machine_checkable && remaining_work {
-                self.requeue_issue_for_relaunch(issue_number, QueuePosition::Tail);
-                self.fence_relaunch_preserving_attempts(
-                    issue_number,
-                    "settled delivery; remaining work",
-                    &format_rfc3339_utc(gwt_core::timestamp::UtcTimestamp::now()),
-                    false,
-                );
-                existing = self.inbox_item(issue_number).cloned();
-            }
+            existing = self.inbox_item(issue_number).cloned();
         }
         let error_message = self.failed_issues.get(&issue_number).cloned().or_else(|| {
             existing.as_ref().and_then(|item| {
@@ -24282,6 +24270,7 @@ impl SchedulerState {
             }
             if !confirmed.contains(&number)
                 || !self.retry_ready_for_saved_profile(number, now)
+                || self.refused_start_waits(number)
                 || self.inbox_item(number).is_none()
                 || self
                     .permission_readiness_block_for_launch(number, now)
@@ -24418,6 +24407,7 @@ impl SchedulerState {
         if available == 0 {
             return Ok(0);
         }
+        self.recheck_refused_starts(now);
 
         // SPEC #3590 AC-3: a claim the Project policy withholds takes no slot.
         // It is still journaled so the row names the hold (#7665 AC-5), but
@@ -24432,7 +24422,9 @@ impl SchedulerState {
             if confirmed.is_some_and(|confirmed| !confirmed.contains(&issue_number)) {
                 continue;
             }
-            if !self.retry_ready_for_saved_profile(issue_number, now) {
+            if !self.retry_ready_for_saved_profile(issue_number, now)
+                || self.refused_start_waits(issue_number)
+            {
                 continue;
             }
             let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
@@ -30876,7 +30868,7 @@ impl SchedulerState {
         for (number, observation) in completed {
             if self.retire_exited_settled_holder(number, observation, now) {
                 child_exits.released.push(number);
-                if self.finish_terminal_launch_release(number, observation.settlement, now) {
+                if self.finish_terminal_launch_release(number, observation, now) {
                     child_exits.requeued.push(number);
                 }
             }
@@ -30942,7 +30934,7 @@ impl SchedulerState {
             // The interrupted launch was already requeued by apply_idle_release.
             // Do not retire that fresh successor's queue entry as finished work.
             if settlements[&number].settlement != SchedulerExecutionSettlement::Interrupted
-                && self.finish_terminal_launch_release(number, settlements[&number].settlement, now)
+                && self.finish_terminal_launch_release(number, &settlements[&number], now)
             {
                 outcome.requeued.push(number);
             }
@@ -30983,12 +30975,52 @@ impl SchedulerState {
         }
     }
 
+    /// The Issue still lists work a launch can do.
+    fn has_remaining_work(issue: &SchedulerIssue) -> bool {
+        let criteria = crate::scheduler_gate::classify_acceptance_criteria(
+            issue.body.as_deref().unwrap_or(""),
+        );
+        // SPEC task readiness owns slice completion, even when the
+        // recognized acceptance block describes an already delivered slice.
+        let remaining = if issue.is_spec() {
+            Self::issue_completion_decision(issue) == IssueCompletionDecision::Incomplete
+        } else {
+            !criteria.unchecked.is_empty()
+        };
+        criteria.machine_checkable && remaining
+    }
+
+    /// Issue #7936: the member found nothing it could do, and the Issue still
+    /// lists open work. Starting it again by itself only repeats that, so the
+    /// PM decides (scheduler FR-014). Only the released `Launched` row counts:
+    /// once the PM has the Issue, the same old execution says nothing new.
+    fn gave_up_on_remaining_work(
+        &self,
+        number: u64,
+        observation: &SchedulerExecutionObservation,
+    ) -> bool {
+        observation.no_action
+            && observation.settlement == SchedulerExecutionSettlement::Completed
+            && !self.delivered_verification_launch_held(number)
+            && self.inbox_item(number).is_some_and(|item| {
+                item.state == MonitorInboxState::Launched
+                    && item.issue.state == SchedulerIssueState::Open
+                    && Self::has_remaining_work(&item.issue)
+            })
+    }
+
     fn finish_terminal_launch_release(
         &mut self,
         number: u64,
-        settlement: SchedulerExecutionSettlement,
+        observation: &SchedulerExecutionObservation,
         now: &str,
     ) -> bool {
+        if self.gave_up_on_remaining_work(number, observation)
+            && self.return_launch_to_pm(number, NO_ACTION_WITH_WORK_LEFT, now)
+        {
+            return false;
+        }
+        let settlement = observation.settlement;
         // Completed ends a slice, not an unfinished SPEC. Preserve its
         // admission and publish the existing rebase fence before queuing a
         // fresh successor. Other terminal owners retain the retirement rule.
@@ -31001,15 +31033,9 @@ impl SchedulerState {
                 let issue = &item.issue;
                 issue.state == SchedulerIssueState::Open
                     && issue.is_spec()
-                    && Self::issue_completion_decision(issue) == IssueCompletionDecision::Incomplete
+                    && Self::has_remaining_work(issue)
                     && self.allows_issue_labels(issue)
                     && self.candidate_exclusion(issue).is_none()
-                    && {
-                        let criteria = crate::scheduler_gate::classify_acceptance_criteria(
-                            issue.body.as_deref().unwrap_or(""),
-                        );
-                        criteria.machine_checkable
-                    }
             });
         if next_slice {
             self.requeue_issue_for_relaunch(number, QueuePosition::Tail);
@@ -31041,7 +31067,7 @@ impl SchedulerState {
                 false,
             );
         } else if settlement != SchedulerExecutionSettlement::Blocked
-            || !self.return_blocked_launch_to_pm(number, now)
+            || !self.return_launch_to_pm(number, SETTLED_AS_BLOCKED, now)
         {
             self.terminal_queue_remove(&[number], now);
         }
@@ -31049,14 +31075,14 @@ impl SchedulerState {
     }
 
     /// A member that settled its execution as Blocked declared that it cannot go
-    /// on. That is a failure of the work, so the Issue stays queued and the PM
+    /// on, and so did one that ended without action while work is left. That is a failure of the work, so the Issue stays queued and the PM
     /// decides who continues (scheduler FR-014). The caller already released
     /// the slot and requested the pane close.
     ///
     /// Returns false, changing nothing, when there is no such decision to make:
     /// no member can be assigned, the work is delivered or in review, or the
     /// Issue already ended or waits for a person.
-    fn return_blocked_launch_to_pm(&mut self, number: u64, now: &str) -> bool {
+    fn return_launch_to_pm(&mut self, number: u64, message: &str, now: &str) -> bool {
         let handed_over = self.merged_issues.contains(&number)
             || self.current_delivery_retires_failure(number)
             || self.autonomous_record(number).is_some_and(|record| {
@@ -31079,7 +31105,7 @@ impl SchedulerState {
         }
         self.record_classified_autonomous_failure(
             number,
-            "the member settled its execution as blocked and cannot continue",
+            message,
             SchedulerFailureClass::Agent,
             now,
         );
@@ -31107,7 +31133,7 @@ impl SchedulerState {
     /// exceptions being a window that died with its execution record still
     /// Active, whose Issue is requeued (Issue #4131 AC-2) because the work it
     /// was launched for was interrupted rather than finished, and a member that
-    /// settled as Blocked ([`Self::return_blocked_launch_to_pm`]). Nothing here
+    /// settled as Blocked ([`Self::return_launch_to_pm`]). Nothing here
     /// changes `enabled`, `max_active_agents`, or any claim (AC-6).
     pub fn reconcile_idle_windows(
         &mut self,
@@ -31277,21 +31303,27 @@ impl SchedulerState {
         }
         // A dead holder host is settled by the prune below, which reads the
         // same observation.
-        let blocked = outcome
+        let returned = outcome
             .idle_windows
             .iter()
             .filter(|idle| idle.bound && idle.idle_kind == SchedulerIdleKind::ExecutionSettled)
             .filter_map(|idle| idle.issue_number)
-            .filter(|number| {
-                outcome.released.contains(number)
-                    && settlements.get(number).is_some_and(|observation| {
-                        observation.settlement == SchedulerExecutionSettlement::Blocked
-                            && (!observation.holder_host_dead || observation.process_held)
-                    })
+            .filter(|number| outcome.released.contains(number))
+            .filter_map(|number| {
+                let observation = settlements.get(&number)?;
+                if observation.holder_host_dead && !observation.process_held {
+                    return None;
+                }
+                if observation.settlement == SchedulerExecutionSettlement::Blocked {
+                    Some((number, SETTLED_AS_BLOCKED))
+                } else {
+                    self.gave_up_on_remaining_work(number, observation)
+                        .then_some((number, NO_ACTION_WITH_WORK_LEFT))
+                }
             })
             .collect::<Vec<_>>();
-        for number in blocked {
-            self.return_blocked_launch_to_pm(number, now);
+        for (number, message) in returned {
+            self.return_launch_to_pm(number, message, now);
         }
         self.prune_dead_terminal_launches(&mut outcome, settlements, now);
         outcome
@@ -63880,6 +63912,69 @@ mod tests {
         }
     }
 
+    /// Issue #7936: a member that found nothing to do used to be started again
+    /// after every scan while the Issue still listed open work.
+    #[test]
+    fn a_member_that_ends_without_action_is_not_started_again_by_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        for (exited, spec) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("exited={exited} spec={spec}");
+            let mut issue = auto_issue(42, "## Acceptance Criteria\n- [ ] AC-1: remaining\n");
+            if spec {
+                let body = issue.body.take();
+                issue = spec_issue(42, SchedulerReadiness::ReadyWithOpenTasks, IDLE_NOW);
+                issue.body = body;
+            }
+            let mut monitor = launched_member_monitor();
+            monitor
+                .inbox
+                .iter_mut()
+                .find(|item| item.issue.number == 42)
+                .unwrap()
+                .issue = issue.clone();
+            let mut observed = settlements(&[(42, SchedulerExecutionSettlement::Completed)]);
+            let observation = observed.get_mut(&42).unwrap();
+            observation.no_action = true;
+            observation.exited_holder_session_id = exited.then(|| "holder".into());
+            // The second round is the same old execution, seen again.
+            for _ in 0..2 {
+                monitor.reconcile_dead_terminal_launches(&observed, IDLE_NOW);
+                monitor.record_window_snapshot(idle_snapshot(
+                    IDLE_NOW,
+                    if exited {
+                        Vec::new()
+                    } else {
+                        vec![idle_observation(
+                            "tab-1::agent-42",
+                            Some(42),
+                            WindowState::Idle,
+                            false,
+                        )]
+                    },
+                ));
+                scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&issue), IDLE_NOW);
+                monitor.reconcile_idle_windows(&observed, IDLE_NOW);
+            }
+            assert_eq!(monitor.active_count(), 0, "{case}");
+            assert!(monitor.queued_issue_numbers().contains(&42), "{case}");
+            assert_eq!(monitor.attempt_count(42), 1, "{case}");
+            assert_eq!(
+                monitor
+                    .assignment_waits()
+                    .iter()
+                    .map(|wait| (wait.issue_number, wait.cause))
+                    .collect::<Vec<_>>(),
+                vec![(42, AgentAssignmentWaitCause::WorkFailed)],
+                "{case}"
+            );
+            assert!(
+                monitor.agent_schedule_launch_exclusion(42).is_some(),
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn a_blocked_settlement_after_the_work_was_handed_over_is_not_a_failure() {
         let temp = tempfile::tempdir().unwrap();
@@ -64240,6 +64335,7 @@ mod tests {
                 42,
                 SchedulerExecutionObservation {
                     settlement,
+                    no_action: false,
                     reaped_at: None,
                     process_held,
                     process_hold_proven: process_held,
@@ -64308,6 +64404,7 @@ mod tests {
                     *number,
                     SchedulerExecutionObservation {
                         settlement: *settlement,
+                        no_action: false,
                         reaped_at: None,
                         process_held: false,
                         process_hold_proven: false,
@@ -64471,6 +64568,7 @@ mod tests {
             42,
             SchedulerExecutionObservation {
                 settlement: SchedulerExecutionSettlement::Completed,
+                no_action: false,
                 reaped_at: None,
                 process_held: true,
                 process_hold_proven: true,
