@@ -595,6 +595,20 @@ fn record_scheduler_worker_phase(phase: &'static str, started: &mut std::time::I
     *started = now;
 }
 
+/// The configured review model, when `reviewer` is the tool that did the work.
+/// It is a model of that tool, and another one does not know it
+/// (launch-profile-candidate-pool FR-013).
+pub(super) fn review_model_for_tool(
+    project_root: &Path,
+    issue_number: u64,
+    reviewer: &str,
+    configured: Option<String>,
+) -> Option<String> {
+    configured.filter(|_| {
+        gwt::work_results::last_tool(project_root, issue_number).is_none_or(|tool| tool == reviewer)
+    })
+}
+
 struct SilentSchedulerLaunchRequest {
     issue_number: u64,
     linked_issue_kind: gwt::LinkedIssueKind,
@@ -6329,6 +6343,8 @@ impl AppRuntime {
         let implementer_model = previous_profiles
             .preferred_profile()
             .and_then(|profile| profile.model.clone());
+        let review_model =
+            review_model_for_tool(&project_root, issue_number, &profile_agent_id, review_model);
         let review_model_override = gwt::scheduler::resolve_review_model(
             implementer_model.as_deref(),
             review_model.as_deref(),
