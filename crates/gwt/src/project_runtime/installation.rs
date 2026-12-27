@@ -1871,12 +1871,15 @@ pub fn emit_agent_launch_stage(spawn_id: u64, stage: &str, detail: &str) {
     // canonical log + Logs window only).
     let hub = gwt_core::process_console::global();
     let label = format!("[{stage}] {detail}");
-    hub.push(gwt_core::process_console::ProcessLine::new(
-        gwt_core::process_console::ProcessKind::AgentBootstrap,
-        spawn_id,
-        gwt_core::process_console::ProcessStream::Stdout,
-        label,
-    ));
+    hub.push(
+        gwt_core::process_console::ProcessLine::new(
+            gwt_core::process_console::ProcessKind::AgentBootstrap,
+            spawn_id,
+            gwt_core::process_console::ProcessStream::Stdout,
+            label,
+        )
+        .with_part(gwt_core::process_console::ProcessLinePart::Note),
+    );
 }
 
 pub fn launch_argv_summary(args: &[String]) -> String {

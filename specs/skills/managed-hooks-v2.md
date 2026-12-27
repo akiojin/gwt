@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 12
+version: 13
 revision: 1
 status: current
 depends_on: []
@@ -204,7 +204,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-078: UserPromptSubmit / SessionStart must inject a Runtime Stale Interruption context for stale/conflict/backfill-required Execution sessions, including owner, changed sections, old/new revisions, current state, and stale-safe next commands.
 - FR-079: Stale-safe operation allowlist must be explicit and tested. It must allow read-only inspection, owner refresh/adopt/backfill, Board/diagnostics, memory/self-improvement, and blocked reporting while denying production source edits, verification runs that would create pass evidence, PR mutation, autonomous review/merge, and child execution launch.
 - FR-080: Existing running/resumed sessions with linked Issue/SPEC but missing Execution Control Record must be detected at hook boundaries and canonical JSON gates. They must be backfilled from fresh owner snapshots or moved to `backfill_required`; absence of a control record is not a bypass.
-- FR-081: `workflow_bypass` and legacy hook fail-open policy must not bypass stale/conflict/backfill-required owner control for producing-work mutations or PR/completion gates. Any emergency override must be typed, audited, non-default, and unable to mark work complete without full evidence.
+- FR-081: `workflow_bypass` and legacy hook fail-open policy must not bypass stale/conflict/backfill-required owner control for producing-work mutations or PR/completion gates. Any emergency override must be typed, audited, non-default, and unable to mark work complete without full evidence.（一部置き換え、2026-12-27 に明記：`workflow_bypass` と、それを入れ切りする `workflow.bypass` は、どの確認も見ていなかったので無くした。リリースの手順からも、入れる段と外す段を外した。例外を効かせる道は作らない）
 - FR-082: Issue Monitor autonomous mode must pause review/merge/PR-ready/verification dispatch for stale or backfill-required owner state and require refresh/reverification before monitor-signed evidence is accepted.
 - FR-083: Subordinate or resumed sessions linked to the same Primary owner must inherit the Primary Execution Control Record state or perform authorized transfer/adoption before mutating work
 - FR-084: Execution Control Record schema/version incompatibility must be detected by runtime hooks and final gates. Mutating work may be blocked with repair instructions; completion/PR gates must fail closed until migration/backfill succeeds.
@@ -976,3 +976,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v11 r2（2026-12-26、#8149）：FR-122a の共有のブランチに、人が選んだ元のブランチ（workspace-initialization FR-070）を加えた。
 - v11 r3（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 60 件に、廃止または一部置き換えの印を付けた（AC-013、AC-014、AC-016、AC-018、AC-022、AS-0707a-8、AS-0707a-9、AS-0707b-12、AS-0707b-14、AS-0707d-19、AS-0707d-21、AS-0707f-34、AS-0707f-35、AS-0707g-37、AS-0707h-41、AS-0707h-42、AS-0707h-43、AS-0707h-46、AS-0707i-49、AS-0707i-50、AS-0707i-51、AS-0707i-53、AS-0707j-58、AS-0707j-61、AS-0707j-62、AS-0707k-64、AS-0707k-65、AS-0707k-66、AS-0707k-67、AS-0707k-68、AS-0707k-69、AS-0707k-71、AS-0707l-73、AS-0707l-75、AS-0707l-80、AS-0707m-82、AS-0707m-83、AS-0707m-84、AS-0707m-85、AS-0707m-86、AS-0707m-87、AS-0707m-88、AS-0707m-89、AS-0707m-90、AS-0707n-93、AS-0707n-96、AS-0707o-103、AS-0707q-123、AS-0707q-130、AS-0707q-131、AS-0707q-132、AS-0707s-147、AS-0707s-151、AS-0707t-158、AS-0819-239、AS-0819-240、AS-0819-241、AS-0819-242、AS-0819-243、SC-243）。元の文面は変えていない。
 - v12 r1（2026-12-27、#8149）：意味変更。FR-263 の今の形を書いた。`pr.ready` は、未解決の指摘が残っている PR と、指摘を読めなかった PR を断る。CodeRabbit の審査が無いことは断る理由にしない。
+- v13 r1（2026-12-27、#7007）：意味変更。どの確認も見ていなかった `workflow_bypass` と `workflow.bypass` を無くした（FR-081）。

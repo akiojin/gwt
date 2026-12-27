@@ -126,7 +126,6 @@ mod tests {
             ("execution.complete", "{}", session),
             ("execution.continue", r#"{"operation_id":"op-1"}"#, session),
             ("intake.outcome.record", r#"{"kind":"no_action"}"#, session),
-            ("workflow.bypass", r#"{"mode":"chore"}"#, session),
             (
                 "pane.send",
                 r#"{"text":"hello"}"#,

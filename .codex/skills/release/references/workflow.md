@@ -39,17 +39,6 @@ develop (version and changelog) → release/vX.Y.Z (frozen) → main (PR)
 ### Main Steps
 
 1. Use Prepare Release from the current worktree; do not switch branches.
-1a. **Arm the release bypass (required, Issue #3267).** A release is ownerless
-    chore work, and the workflow-policy owner guard blocks its mutating steps
-    (`git fetch`/`git commit`/`cargo update`/`Cargo.toml` edits/`gh run rerun`)
-    when no owner Issue/SPEC is linked. Arm a session-scoped bypass with a
-    single heredoc using the **literal `gwtd` command name** (variable-style
-    invocations may not be recognized by older hooks):
-    `{"schema_version":1,"operation":"workflow.bypass","params":{"mode":"release"}}`.
-    The bypass auto-expires after 6 hours; re-arm if a long transient-recovery
-    loop outlives it. **Always disarm with `{"mode":"off"}` at completion and
-    on every abort path.** If the operation is unknown, the local gwtd is too
-    old — build `./target/debug/gwtd` or see Issue #3267.
 2. Read remote `main`, `develop`, and tags without pulling develop into the current worktree. CI performs the checkout and source mutations.
 3. Identify the latest `v*` tag and confirm there are unreleased commits.
 4. Classify the next version from commits after the latest tag: `feat` or a breaking marker -> minor, `fix` -> patch, otherwise patch. Never derive major from commits; major only when the user explicitly instructs it (Issue #4373). List breaking-marker commits for the user. Do not use `git-cliff --bumped-version`.
@@ -61,4 +50,3 @@ develop (version and changelog) → release/vX.Y.Z (frozen) → main (PR)
 9. Use the workflow's `release/v{VERSION} -> main` PR and report its frozen head. For an interrupted run with an existing snapshot, use `release.status` with `release_branch:"release/v{VERSION}", base_branch:"main", ensure_release_pr:true`. This dedicated reconcile finds or creates only that snapshot PR; generic current-branch PR creation may fail the verified HEAD gate. Never recreate a moving `develop -> main` PR. **A release is NOT complete at PR creation.**
 10. After the PR merges, poll `pr.view` until `[MERGED]`, then find the `release.yml` run (`gh run list --workflow release.yml --branch main`) and poll until it completes.
 11. **Monitor, detect errors, and confirm publication (required).** On `release.yml` failure, fetch logs via JSON operation `actions.logs` / `actions.job_logs` (available after the run completes) and classify: transient/infra failures (crates.io download, curl, HTTP2 framing, registry update, runner provisioning) → `actions.rerun` with `failed_only:true` (max 3 retries); non-transient failures (compile/test/clippy/signing) → report and stop. Confirm completion with `gh release view v{VERSION} --json isDraft,assets,publishedAt`: only report "release complete" once `isDraft=false` with all platform assets attached. See `.claude/commands/release.md` step 13 for the full procedure.
-12. Disarm the release bypass right after the completion report (and on abort): `{"schema_version":1,"operation":"workflow.bypass","params":{"mode":"off"}}`.

@@ -124,6 +124,11 @@ fn counts_tokens(key: &str) -> bool {
         .is_match(key)
 }
 
+/// `text` without what opens an account or names a person, as in a file.
+pub fn shared_text(text: &str) -> String {
+    masked_text(text, Path::new(""))
+}
+
 fn masked_text(text: &str, project_root: &Path) -> String {
     // Records carry JSON of other programs, where a quoted name and its value
     // hide from the rules for plain text.
