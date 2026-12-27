@@ -461,6 +461,21 @@ pub(crate) fn write_text_atomically(path: &Path, content: &str) -> io::Result<()
     Ok(())
 }
 
+/// Replace a bundled file in one step. Unlike [`write_text_atomically`] this
+/// does not wait for the disk: the next refresh puts back a file that a power
+/// loss damaged, and a first launch writes hundreds of them.
+pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    crate::asset_io::ensure_safe_mutation(path, crate::asset_io::AssetRoute::Write)?;
+    let staging = atomic_staging_path(path, "gwt-managed")?;
+    let result = crate::asset_io::write(&staging, contents)
+        .map_err(io::Error::from)
+        .and_then(|()| commit_staged_file(&staging, path));
+    if result.is_err() {
+        let _ = crate::asset_io::remove_file(&staging);
+    }
+    result
+}
+
 fn atomic_staging_path(path: &Path, fallback_name: &str) -> io::Result<PathBuf> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     crate::asset_io::create_dir_all(dir)?;
