@@ -58,6 +58,7 @@ async function makeFixture(options = {}) {
   const windowData = { id: "win-1", preset: "issue" };
   const windowMap = new Map([[windowData.id, body]]);
   const sent = [];
+  const started = [];
   const notices = [];
   const opened = [];
   const reports = [];
@@ -77,7 +78,7 @@ async function makeFixture(options = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    startByHand() {},
+    startByHand: options => started.push(options),
     launchPending: {},
     reportSurfaceNotice: notice => notices.push(notice),
     reportSurfaceError: error => reports.push(error),
@@ -87,7 +88,7 @@ async function makeFixture(options = {}) {
   surface.mountKnowledgeWindow(windowData, body);
   const load = sent.find((message) => message.kind === "load_knowledge_bridge");
   assert.ok(load, "Issue surface requests its cache-backed rows");
-  return { body, document, mod, sent, surface, load, windowMap, notices, opened, reports, setLiveAgents, activity };
+  return { body, document, mod, sent, started, surface, load, windowMap, notices, opened, reports, setLiveAgents, activity };
 }
 
 // Opens a task the way a person does and answers its detail request.
@@ -973,7 +974,7 @@ test("Tasks show the monitor's state for each issue and open it with one press",
 
   // The queue moves and the start of one task are on its own page.
   openTask(page, 42).querySelector('[data-action="launch-now"]').click();
-  assert.deepEqual(sent.at(-1), { kind: "issue_monitor_launch_now", issue_number: 42, linked_issue_kind: "spec" });
+  assert.deepEqual(page.started, [{ issue: 42, fromQueue: true }], "the one sheet of every start by hand");
   openTask(page, 44).querySelector('[data-action="move-up"]').click();
   assert.deepEqual(sent.at(-1), { kind: "issue_monitor_queue_move", issue_number: 44, position: 0 });
 

@@ -1067,10 +1067,12 @@ test.describe("Issue Bridge load recovery", () => {
     const launchCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
     await launchNow.click();
     const launchControls = await page.evaluate(cursor => window.__knowledgeLoadMessages.slice(cursor)
-      .filter(message => /^(open_issue_monitor|set_issue_monitor_|issue_monitor_|reorder_issue_monitor_)/.test(message.kind)), launchCursor);
-    expect(launchControls, "Launch now targets one issue without opening or starting Issues").toEqual([
-      { kind: "issue_monitor_launch_now", issue_number: 3273, linked_issue_kind: "spec" },
-    ]);
+      .filter(message => /^(open_issue_monitor|set_issue_monitor_|issue_monitor_|reorder_issue_monitor_|start_by_hand$)/.test(message.kind)), launchCursor);
+    expect(launchControls, "Launch now opens the sheet of a start by hand and starts nothing yet").toEqual([]);
+    const startSheet = page.locator(".start-by-hand.open");
+    await expect(startSheet.locator('[data-start-field="task"]')).toHaveValue("3273");
+    await startSheet.locator('[data-start-action="cancel"]').click();
+    await expect(startSheet).toHaveCount(0);
     await showTaskList(issueSurface);
     await expect(run).toHaveCount(1);
     // Queue reordering lives on the task's own page.
@@ -1103,11 +1105,6 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(popover).toHaveCount(0);
 
     const messages = await page.evaluate(() => window.__knowledgeLoadMessages);
-    expect(messages).toContainEqual({
-      kind: "issue_monitor_launch_now",
-      issue_number: 3273,
-      linked_issue_kind: "spec",
-    });
     // SPEC #4499 T-303: queue order moves through issue.monitor.queue.move.
     expect(messages).toContainEqual({
       kind: "issue_monitor_queue_move",

@@ -3609,6 +3609,7 @@ fn automatic_resume_capability_install(fail_install: bool, restored: bool) {
     assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
     let config = gwt_agent::LaunchConfig {
         automatic_restore: restored,
+        place_once: false,
         ..config
     };
     let executor = tokio::runtime::Runtime::new().unwrap();

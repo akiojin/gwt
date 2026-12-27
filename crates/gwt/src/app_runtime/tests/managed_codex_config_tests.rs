@@ -309,10 +309,6 @@ fn every_way_to_start_work_is_refused_until_the_repository_is_converted() {
             id: issues,
             issue_number: 42,
         },
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 42,
-            linked_issue_kind: Some(LinkedIssueKind::Issue),
-        },
         FrontendEvent::ResumeWorkspaceAgent {
             operation_id: "resume-before-migration".into(),
             session_id: "earlier-session".into(),
@@ -331,6 +327,21 @@ fn every_way_to_start_work_is_refused_until_the_repository_is_converted() {
         );
         assert!(!told.contains("fatal:"), "{asked}: {told}");
     }
+
+    // The one sheet of every start by hand says the same in its own words.
+    let events = runtime.handle_frontend_event(
+        "client-1".into(),
+        serde_json::from_value(
+            serde_json::json!({"kind": "start_by_hand", "target": "task",
+            "issue_number": 42, "from_queue": true}),
+        )
+        .unwrap(),
+    );
+    assert!(
+        matches!(&events[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { message, .. }, .. }]
+            if message.contains("Change the layout of the folder first")),
+        "{events:?}"
+    );
 
     // No wizard opened, so there is nothing to materialize either.
     assert!(runtime

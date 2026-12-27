@@ -32,9 +32,19 @@ pub struct StartByHandAsk {
     pub branch: Option<String>,
     #[serde(default)]
     pub docker: bool,
+    /// The task was started from the queue ("Launch now"): the work is the
+    /// queue's own, and how the start ends shows on the task.
+    #[serde(default)]
+    pub from_queue: bool,
 }
 
 impl StartByHandAsk {
+    /// The queued task this starts.
+    pub fn queued_issue(&self) -> Option<u64> {
+        self.issue_number
+            .filter(|_| self.from_queue && self.target == StartByHandTarget::Task)
+    }
+
     /// Why this cannot start, before anything is looked up.
     pub fn refusal(&self) -> Option<&'static str> {
         match self.target {
@@ -71,6 +81,8 @@ pub struct StartByHandChoices {
     pub remote_branches: Vec<String>,
     /// The project says how to run in Docker.
     pub docker: bool,
+    /// gwt itself would start this task in Docker.
+    pub docker_first: bool,
 }
 
 /// The branches a launch can go on with: not the ones everything is merged
@@ -109,6 +121,7 @@ mod tests {
             tool: None,
             branch: None,
             docker: false,
+            from_queue: false,
         }
     }
 

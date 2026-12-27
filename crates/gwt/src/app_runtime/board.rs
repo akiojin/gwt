@@ -350,6 +350,7 @@ impl AppRuntime {
         }
 
         let mut config = builder.build();
+        config.place_once = session.place_once;
         if !session.display_name.trim().is_empty() {
             config.display_name = session.display_name;
         }

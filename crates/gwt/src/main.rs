@@ -1353,10 +1353,24 @@ fn admit_prepared_update(
         admission.failed();
         let message = "gwt update is waiting for agent maintenance to finish. Retry after maintenance completes.";
         app.record_update_apply_observation(&manifest.version, "pending_waiting", message);
-        return (
-            false,
-            vec![OutboundEvent::global_update_notice("info", message)],
-        );
+        // installer-and-update AC-124: the page that asked shows "Restarting"
+        // until it hears that nothing restarts.
+        let asked_by_a_page = client_id != app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID
+            && client_id != app_runtime::UPDATE_MANUAL_DRAIN_CLIENT_ID;
+        let event = if asked_by_a_page {
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::UpdateApplyError {
+                    message: Some(message.to_string()),
+                    stage: Some("Restart now".into()),
+                    reason: Some(message.to_string()),
+                    log_path: None,
+                },
+            )
+        } else {
+            OutboundEvent::global_update_notice("info", message)
+        };
+        return (false, vec![event]);
     }
     if let Some(gwt_core::update::UpdateState::Available { latest, .. }) = &app.pending_update {
         if gwt_core::update::pending_version_is_newer(latest, &manifest.version) {
@@ -6550,7 +6564,7 @@ mod tests {
             ),
             workspace_resume_context: None,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: false,
+            auto_submit_after_runtime_resolution: None,
             scheduler_profile_save: None,
             scheduler_launch_issue_number: None,
             origin: super::app_runtime::LaunchWizardOrigin::ManualLaunchAgent,
@@ -6673,7 +6687,7 @@ mod tests {
             ),
             workspace_resume_context: None,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: false,
+            auto_submit_after_runtime_resolution: None,
             scheduler_profile_save: None,
             scheduler_launch_issue_number: None,
             origin: super::app_runtime::LaunchWizardOrigin::ManualLaunchAgent,
@@ -6924,6 +6938,22 @@ mod tests {
             .0,
             "a restored drain must not auto-apply the known failed version"
         );
+        // An agent tool is being updated: gwt does not restart, and the page
+        // that pressed "Restart now" hears so (installer-and-update AC-124).
+        runtime.agent_maintenance.busy = true;
+        assert!(admission.begin_resolution());
+        let (admitted, events) =
+            super::admit_prepared_update(&mut runtime, &manifest, &mut admission, "manual");
+        assert!(!admitted);
+        assert!(matches!(
+            events.as_slice(),
+            [OutboundEvent {
+                target: DispatchTarget::Client(client),
+                event: BackendEvent::UpdateApplyError { stage: Some(stage), reason: Some(reason), .. },
+                ..
+            }] if client == "manual" && stage == "Restart now" && reason.contains("maintenance")
+        ));
+        runtime.agent_maintenance.busy = false;
         assert!(admission.begin_resolution());
         assert!(
             super::admit_prepared_update(&mut runtime, &manifest, &mut admission, "manual").0,
@@ -9233,7 +9263,7 @@ mod tests {
             ),
             workspace_resume_context: None,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: false,
+            auto_submit_after_runtime_resolution: None,
             scheduler_profile_save: None,
             scheduler_launch_issue_number: None,
             origin: super::app_runtime::LaunchWizardOrigin::ManualLaunchAgent,
@@ -12274,6 +12304,7 @@ fn main() -> std::io::Result<()> {
                 // While a project cannot be read it is tried again each minute.
                 if settle_at <= std::time::Instant::now() {
                     settle_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    gwt_core::freed_memory::release();
                     // The one speed (work-slots FR-017), taken over once.
                     if !speed_is_settled {
                         match gwt::earlier_agents::settle_speed() {
