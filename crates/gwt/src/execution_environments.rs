@@ -152,6 +152,20 @@ pub struct Store {
     /// Project Manager starts on one.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub accounts_off: BTreeSet<String>,
+    /// Sign-ins the user said gwt may use although each use is billed
+    /// (tools-and-accounts FR-008). An API key added in gwt needs no entry:
+    /// adding it was that word.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    paid_use_allowed: BTreeSet<String>,
+    /// A plan was deleted or turned off while such a sign-in stood behind it.
+    /// It does not become the chosen one by being what is left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    paid_use_asks: bool,
+    /// [`Store::accounts_that_wait_for_a_yes`] of the whole computer, kept
+    /// while a project's part of it is taken: leaving a plan out in a project
+    /// does not choose what is billed by use.
+    #[serde(skip)]
+    waiting: Option<BTreeSet<String>>,
     /// The user allowed a speed that is paid on top of the plan (Issue #9052,
     /// launch-resolver FR-023). Nothing else ever turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -173,6 +187,31 @@ pub struct Store {
     deleted_environment_ids: BTreeSet<String>,
 }
 
+/// What every such reason says.
+pub const PAID_USE_WAITS: &str = "is billed for each use, so gwt does not start it by itself";
+
+/// Why nothing starts by itself on a tool whose sign-in waits for a yes.
+pub(crate) fn paid_use_reason(tool: &str) -> String {
+    format!(
+        "{} {PAID_USE_WAITS}. To allow that, turn its account on in Settings, under Accounts",
+        tool_name(tool)
+    )
+}
+
+/// A sign-in that is billed by use without the person having added it to gwt
+/// as an API key.
+fn paid_by_use(account: &Account) -> bool {
+    !account.uses_api_key() && crate::account_homes::is_billed_by_api_key(account)
+}
+
+/// Where the accounts cannot be read: whether the sign-in of the tool itself
+/// is billed by use.
+pub(crate) fn own_sign_in_is_paid_by_use(tool: &str) -> bool {
+    let mut store = Store::default();
+    store.register_account(tool);
+    store.accounts.iter().any(paid_by_use)
+}
+
 fn schema_version() -> u32 {
     SCHEMA_VERSION
 }
@@ -186,6 +225,9 @@ impl Default for Store {
             pm_environment_ids: Vec::new(),
             account_order: Vec::new(),
             accounts_off: BTreeSet::new(),
+            paid_use_allowed: BTreeSet::new(),
+            paid_use_asks: false,
+            waiting: None,
             paid_speed_allowed: false,
             speed: None,
             registration_notice: None,
@@ -496,6 +538,7 @@ impl Store {
             index = previous;
         }
         self.reorder_within_tools();
+        self.chose_first(Some(account_id));
         Ok(())
     }
 
@@ -515,9 +558,13 @@ impl Store {
                 );
             }
             // Before the person ordered them, what is billed comes last.
+            let chosen = !self.pm_environment_ids.is_empty();
             order.sort_by_key(|id| {
-                self.account(id)
-                    .is_some_and(|account| account.uses_api_key())
+                let account = self.account(id);
+                (
+                    account.is_some_and(|account| !chosen && paid_by_use(account)),
+                    account.is_some_and(Account::uses_api_key),
+                )
             });
         }
         order.extend(&known);
@@ -548,6 +595,8 @@ impl Store {
         }
         self.account_order = account_ids.to_vec();
         self.sort_accounts();
+        let first = account_ids.iter().find(|id| self.account(id).is_some());
+        self.chose_first(first.map(String::as_str));
         Ok(())
     }
 
@@ -566,20 +615,129 @@ impl Store {
         }
         if on {
             self.accounts_off.remove(account_id);
+            if self.account(account_id).is_some_and(paid_by_use) {
+                self.paid_use_allowed.insert(account_id.to_owned());
+            }
             return Ok(());
         }
-        // Work starts on a model server only where the user says so.
-        let another = self
-            .accounts
-            .iter()
-            .any(|other| other.id != account_id && !self.accounts_off.contains(&other.id));
+        // Work starts on a model server, or on a sign-in that is billed by
+        // use, only where the user says so.
+        let waiting = self.accounts_that_wait_for_a_yes();
+        let another = self.accounts.iter().any(|other| {
+            other.id != account_id
+                && !self.accounts_off.contains(&other.id)
+                && !waiting.contains(&other.id)
+        });
         if !is_server && !another {
             return Err(Refusal(
                 "Keep at least one account on. Nothing could start without it.".into(),
             ));
         }
+        self.keep_paid_use_as_it_is();
         self.accounts_off.insert(account_id.to_owned());
+        self.paid_use_allowed.remove(account_id);
         Ok(())
+    }
+
+    /// The accounts whose every use is billed, and which gwt only found signed
+    /// in that way.
+    pub fn accounts_paid_by_use(&self) -> BTreeSet<String> {
+        let paid = self.accounts.iter().filter(|account| paid_by_use(account));
+        paid.map(|account| account.id.clone()).collect()
+    }
+
+    /// Before an account goes: what may be billed now goes on, and nothing
+    /// else becomes the first in the order without a word of the person.
+    fn keep_paid_use_as_it_is(&mut self) {
+        let waiting = self.accounts_that_wait_for_a_yes();
+        if waiting.is_empty() {
+            return;
+        }
+        let first = self.accounts.iter().filter(|account| {
+            paid_by_use(account) && !waiting.contains(&account.id) && !self.paid_use_asks
+        });
+        let first: Vec<String> = first.map(|account| account.id.clone()).collect();
+        self.paid_use_allowed.extend(first);
+        self.paid_use_asks = true;
+    }
+
+    /// The person put this account before the others.
+    fn chose_first(&mut self, account_id: Option<&str>) {
+        let paid =
+            account_id.and_then(|id| self.account(id).filter(|account| paid_by_use(account)));
+        if let Some(id) = paid.map(|account| account.id.clone()) {
+            self.paid_use_allowed.insert(id);
+        }
+    }
+
+    fn paid_use_is_allowed(&self, account_id: &str) -> bool {
+        self.paid_use_allowed.contains(account_id)
+    }
+
+    /// The sign-ins here that nothing starts on by itself: each use is billed
+    /// and nobody chose them (tools-and-accounts FR-008). The one the person
+    /// put first, or that is the only kind there is, is chosen.
+    pub fn accounts_that_wait_for_a_yes(&self) -> BTreeSet<String> {
+        if let Some(waiting) = &self.waiting {
+            return waiting.clone();
+        }
+        let paid: Vec<&String> = self
+            .accounts
+            .iter()
+            .filter(|account| paid_by_use(account) && !self.paid_use_is_allowed(&account.id))
+            .map(|account| &account.id)
+            .collect();
+        if paid.is_empty() {
+            return BTreeSet::new();
+        }
+        let order = self.account_order(&[]);
+        let first = order
+            .iter()
+            .find(|id| {
+                self.account(id)
+                    .is_some_and(|account| !crate::account_homes::was_never_signed_in(account))
+            })
+            .filter(|_| !self.paid_use_asks);
+        paid.into_iter()
+            .filter(|id| Some(*id) != first)
+            .cloned()
+            .collect()
+    }
+
+    /// What the user turned off, and what waits for that yes.
+    pub fn accounts_not_used(&self) -> BTreeSet<String> {
+        let mut off = self.accounts_off.clone();
+        off.extend(
+            self.clone()
+                .without_accounts_off()
+                .accounts_that_wait_for_a_yes(),
+        );
+        off
+    }
+
+    /// The same store for work that a person starts by hand with `tool`: they
+    /// chose it by that.
+    pub(crate) fn with_tool_chosen_by_hand(&self, tool: &str) -> Self {
+        let mut store = self.clone();
+        let own = store.accounts.iter().filter(|account| account.tool == tool);
+        let own: Vec<String> = own.map(|account| account.id.clone()).collect();
+        let used = self.clone().without_accounts_off();
+        if used.tool_waits_for_a_yes(tool) {
+            store.paid_use_allowed.extend(own);
+        }
+        store
+    }
+
+    /// Whether all that `tool` could sign in with here waits for that yes.
+    pub(crate) fn tool_waits_for_a_yes(&self, tool: &str) -> bool {
+        let waiting = self.accounts_that_wait_for_a_yes();
+        !waiting.is_empty()
+            && self
+                .accounts
+                .iter()
+                .filter(|account| account.tool == tool)
+                .all(|account| waiting.contains(&account.id))
+            && self.accounts.iter().any(|account| account.tool == tool)
     }
 
     /// Whether every account of `tool` is turned off, so that it starts
@@ -593,8 +751,27 @@ impl Store {
         pool.peek().is_some() && pool.all(|account| self.accounts_off.contains(&account.id))
     }
 
+    /// Before what waits for a yes is looked at, where work is about to start.
+    pub(crate) fn learn_how_it_is_billed(&self, tool: &str) {
+        let of_tool = self.accounts.iter().filter(|account| account.tool == tool);
+        of_tool.for_each(crate::account_homes::learn_how_it_is_billed);
+    }
+
+    /// Settle what waits for a yes before accounts are left out.
+    fn with_what_waits(mut self) -> Self {
+        if self.waiting.is_none() {
+            let on = self.clone().take_accounts_off();
+            self.waiting = Some(on.accounts_that_wait_for_a_yes());
+        }
+        self
+    }
+
     /// What starts something: nothing here is turned off.
-    pub(crate) fn without_accounts_off(mut self) -> Self {
+    pub(crate) fn without_accounts_off(self) -> Self {
+        self.with_what_waits().take_accounts_off()
+    }
+
+    fn take_accounts_off(mut self) -> Self {
         if self.accounts_off.is_empty() {
             return self;
         }
@@ -745,16 +922,14 @@ impl Store {
 
     /// The accounts of `tool` gwt may choose by itself, in their order. An API
     /// key the person added in gwt is one of them: adding it was the consent
-    /// (runtime-environment-model FR-031). A sign-in of the tool that turns out
-    /// to be billed per request is among them only when the person put it
-    /// first: running out of a plan is no permission to pay more.
+    /// (runtime-environment-model FR-031). Another sign-in that is billed by
+    /// use is among them only when the person chose it: running out of a plan
+    /// is no permission to pay more.
     pub(crate) fn accounts_without_extra_charge(&self, tool: &str) -> Vec<&str> {
-        let billed = |account: &Account| {
-            !account.uses_api_key() && crate::account_homes::is_billed_by_api_key(account)
-        };
-        let pool = self.accounts.iter().filter(|account| account.tool == tool);
-        let may_bill = pool.clone().next().is_some_and(billed);
-        pool.filter(|account| may_bill || !billed(account))
+        let waiting = self.accounts_that_wait_for_a_yes();
+        self.accounts
+            .iter()
+            .filter(|account| account.tool == tool && !waiting.contains(&account.id))
             .map(|account| account.id.as_str())
             .collect()
     }
@@ -764,15 +939,16 @@ impl Store {
         Ok(self.with_accounts_of(&prefs))
     }
 
-    pub(crate) fn with_accounts_of(mut self, prefs: &crate::SchedulerPrefs) -> Self {
-        self.accounts
+    pub(crate) fn with_accounts_of(self, prefs: &crate::SchedulerPrefs) -> Self {
+        let mut used = self.with_what_waits();
+        used.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
-        self.without_accounts_off()
+        used.without_accounts_off()
     }
 
     /// What a project uses of this computer: nothing starts on the rest.
     pub(crate) fn used_by(&self, prefs: &crate::SchedulerPrefs) -> Self {
-        let mut used = self.clone();
+        let mut used = self.clone().with_what_waits();
         used.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
         used.environments
@@ -836,9 +1012,11 @@ impl Store {
         else {
             return Vec::new();
         };
+        self.keep_paid_use_as_it_is();
         let removed = self.accounts.remove(index);
         self.account_order.retain(|id| id != account_id);
         self.accounts_off.remove(account_id);
+        self.paid_use_allowed.remove(account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -1233,9 +1411,17 @@ pub fn set_account_order(account_ids: &[String]) -> io::Result<()> {
     mutate(|store| Ok(store.set_account_order(account_ids, &model_server_ids()?)?)).map(|_| ())
 }
 
-/// Use an account on this computer, or stop using it.
+/// Use an account on this computer, or stop using it. The first-run setup
+/// allows a tool's own sign-in here before gwt has registered it.
 pub fn set_account_used(account_id: &str, on: bool) -> io::Result<()> {
-    mutate(|store| Ok(store.set_account_used(account_id, on, &model_server_ids()?)?)).map(|_| ())
+    mutate(|store| {
+        let servers = model_server_ids()?;
+        if on && store.account(account_id).is_none() && !servers.iter().any(|id| id == account_id) {
+            store.register_account(account_id);
+        }
+        Ok(store.set_account_used(account_id, on, &servers)?)
+    })
+    .map(|_| ())
 }
 
 /// Register the account of every tool in `tools` that carries its own
@@ -2193,6 +2379,98 @@ mod tests {
         let moved = ids(&["claude", "claude-2", "codex"]);
         store.set_account_order(&moved, &[]).unwrap();
         assert_eq!(places(&store), moved);
+    }
+
+    /// tools-and-accounts FR-008 and AC-008.
+    #[test]
+    fn a_sign_in_that_is_billed_by_use_waits_until_the_person_chooses_it() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sign_in = |by_key: bool| {
+            let codex = home.path().join(".codex");
+            std::fs::create_dir_all(&codex).unwrap();
+            let auth = if by_key {
+                r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#
+            } else {
+                r#"{"tokens":{"refresh_token":"fixture"}}"#
+            };
+            std::fs::write(codex.join("auth.json"), auth).unwrap();
+        };
+        let waits = |store: &Store| !store.accounts_that_wait_for_a_yes().is_empty();
+        sign_in(true);
+
+        // Alone it is the first in the order, and work starts on it as before.
+        assert!(!waits(&store_with(&["codex"])));
+        // Beside a plan it is not, whichever was registered first.
+        for tools in [["codex", "claude"], ["claude", "codex"]] {
+            let mut store = store_with(&tools);
+            assert!(waits(&store) && store.tool_waits_for_a_yes("codex"));
+            assert_eq!(store.account_order(&[]), ["claude", "codex"]);
+            assert!(store.accounts_without_extra_charge("codex").is_empty());
+            assert_eq!(store.accounts_not_used(), ["codex".to_string()].into());
+            let only = store.set_account_used("claude", false, &[]).unwrap_err();
+            assert!(only.0.contains("Keep at least one"), "it does not count");
+
+            store.set_account_used("codex", true, &[]).unwrap();
+            assert_eq!(store.accounts_without_extra_charge("codex"), ["codex"]);
+            let content = serde_json::to_string(&store).unwrap();
+            assert!(!waits(&serde_json::from_str(&content).unwrap()));
+            store.set_account_used("codex", false, &[]).unwrap();
+            store.accounts_off.clear();
+            assert!(waits(&store), "turning it off takes the yes back");
+        }
+
+        // Put first by the person.
+        let mut store = store_with(&["claude", "codex"]);
+        store
+            .set_account_order(&ids(&["codex", "claude"]), &[])
+            .unwrap();
+        assert!(!waits(&store));
+
+        // What is left after the plan is deleted was not chosen by that.
+        let mut store = store_with(&["claude", "codex"]);
+        store.delete_account("claude");
+        assert!(store.tool_waits_for_a_yes("codex"));
+        store.set_account_used("codex", true, &[]).unwrap();
+        assert!(!waits(&store));
+
+        // Nor by leaving the plan out in one project.
+        let mut store = store_with(&["claude", "codex"]);
+        let prefs = crate::SchedulerPrefs {
+            environments_off: Some(Default::default()),
+            sign_ins_off: ["claude".to_string()].into(),
+            ..Default::default()
+        };
+        for used in [
+            store.used_by(&prefs),
+            store.clone().with_accounts_of(&prefs),
+        ] {
+            assert_eq!(used.accounts.len(), 1);
+            assert!(used.tool_waits_for_a_yes("codex"));
+        }
+        // One turned off before gwt asked: the person left only this one on.
+        store.accounts_off.insert("claude".into());
+        assert!(!store.used_by(&prefs).tool_waits_for_a_yes("codex"));
+
+        // Adding a plan and giving up changes nothing. Signed in, it is there.
+        let mut store = store_with(&["codex"]);
+        let plan = home.path().join("accounts/codex-2");
+        std::fs::create_dir_all(&plan).unwrap();
+        with_accounts(&mut store, &[("codex-2", "codex")]);
+        store.accounts[1].credential_home = Some(plan.to_str().unwrap().into());
+        assert!(!waits(&store));
+        std::fs::write(
+            plan.join("auth.json"),
+            r#"{"tokens":{"refresh_token":"fixture"}}"#,
+        )
+        .unwrap();
+
+        // An account of the same tool with a plan does not open it either.
+        assert_eq!(store.accounts_without_extra_charge("codex"), ["codex-2"]);
+        assert!(!store.tool_waits_for_a_yes("codex"));
+
+        sign_in(false);
+        assert!(!waits(&store_with(&["claude", "codex"])));
     }
 
     #[test]

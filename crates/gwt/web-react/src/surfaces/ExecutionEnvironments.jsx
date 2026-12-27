@@ -188,6 +188,7 @@ function Detail({ model, row, headingRef, actions }) {
               <input type="checkbox" className="settings-checkbox settings-switch" checked={place.on} disabled={place.onlyOne || model.saving} onChange={() => onUse(place.id, !place.on)} />
               <span>Use this account on this computer</span>
             </label>
+            {place.paid ? <p className="exec-env__hint" data-paid>{place.paid}.</p> : null}
             {place.onlyOne ? <p className="exec-env__hint">Keep at least one account on. Nothing could start without it.</p> : null}
           </>
         ) : (

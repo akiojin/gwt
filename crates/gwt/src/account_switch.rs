@@ -173,13 +173,23 @@ fn account_for_launch(
         // gwt hands over no sign-in here, but what is turned off starts nothing
         // with the tool's own either (tools-and-accounts FR-021, FR-031).
         if let Ok(store) = execution_environments::load() {
+            store.learn_how_it_is_billed(tool);
             if store.tool_is_off(tool) {
                 return Err(turned_off_refusal(config));
             }
+            let mut used = store.clone().without_accounts_off();
             if let Some(root) = project_root {
-                if store.project_leaves_out(&project_prefs(root)?, tool) {
+                let prefs = project_prefs(root)?;
+                if store.project_leaves_out(&prefs, tool) {
                     return Err(left_out_refusal(config));
                 }
+                used = store.with_accounts_of(&prefs);
+            }
+            if !started_by_hand(config) && used.tool_waits_for_a_yes(tool) {
+                return Err(format!(
+                    "{}.",
+                    execution_environments::paid_use_reason(tool)
+                ));
             }
         }
         return Ok(None);
@@ -227,9 +237,18 @@ fn account_for_launch(
         );
         // tools-and-accounts FR-031: a tool the project uses no account of does
         // not start here, whatever it would sign in with.
-        if let (Some(root), Ok(store)) = (project_root, execution_environments::load()) {
-            if store.project_leaves_out(&project_prefs(root)?, tool) {
-                return Err(left_out_refusal(config));
+        if let Ok(store) = execution_environments::load() {
+            if let Some(root) = project_root {
+                if store.project_leaves_out(&project_prefs(root)?, tool) {
+                    return Err(left_out_refusal(config));
+                }
+            }
+            // A key of this computer's environment is no choice of gwt's user.
+            if !started_by_hand(config) && store.without_accounts_off().tool_waits_for_a_yes(tool) {
+                return Err(format!(
+                    "{}.",
+                    execution_environments::paid_use_reason(tool)
+                ));
             }
         }
         report(message);
@@ -243,6 +262,13 @@ fn account_for_launch(
                 .is_none()
                 && config.execution_account_id.is_none() =>
         {
+            if !started_by_hand(config) && execution_environments::own_sign_in_is_paid_by_use(tool)
+            {
+                return Err(format!(
+                    "{}.",
+                    execution_environments::paid_use_reason(tool)
+                ));
+            }
             tracing::warn!(%error, "Could not read execution accounts; using the existing launch environment");
             return Ok(None);
         }
@@ -258,6 +284,7 @@ fn account_for_launch(
     if store.tool_is_off(tool) {
         return Err(turned_off_refusal(config));
     }
+    store.learn_how_it_is_billed(tool);
     let mut store = store.without_accounts_off();
     if let Some(root) = project_root {
         let holds_conversation = |store: &Store| {
@@ -278,6 +305,29 @@ fn account_for_launch(
     let preferred = resume_account
         .map(|account| account.account_id.as_str())
         .or(config.execution_account_id.as_deref());
+    // tools-and-accounts FR-008: what is billed for each use is taken only
+    // where a person chose it: in the accounts, or by starting this work by
+    // hand with it. Nobody chose what gwt starts by itself, also when it goes
+    // on with work that already ran there.
+    let waiting = store.accounts_that_wait_for_a_yes();
+    let ran_on = previous.map(|account| account.account_id.as_str());
+    let by_hand = started_by_hand(config);
+    // Opened again without anybody's press, it stays where it ran.
+    let whole_tool = store.tool_waits_for_a_yes(tool) && !config.automatic_restore;
+    let had_one = store.accounts.iter().any(|account| account.tool == tool);
+    store.accounts.retain(|account| {
+        !waiting.contains(&account.id)
+            || (by_hand && (whole_tool || [preferred, ran_on].contains(&Some(account.id.as_str()))))
+    });
+    let gone = |id: &str| waiting.contains(id) && store.account(id).is_none();
+    if preferred.is_some_and(gone)
+        || (had_one && !store.accounts.iter().any(|account| account.tool == tool))
+    {
+        return Err(format!(
+            "{}.",
+            execution_environments::paid_use_reason(tool)
+        ));
+    }
     // New work starts with the first account that has room. An agent's leaves
     // the Project Manager its share, and the Project Manager itself would go
     // on from a fuller one right after (Issue #9052).
@@ -373,6 +423,16 @@ fn account_for_launch(
         copilot: credentials.copilot,
         key,
     }))
+}
+
+/// Whether a person started this work, or the conversation it goes on with,
+/// and chose its tool. The Project Manager is started by gwt.
+fn started_by_hand(config: &LaunchConfig) -> bool {
+    let is_pm = config
+        .working_dir
+        .as_deref()
+        .is_some_and(crate::pm_registry::is_canonical_pm_worktree);
+    config.launch_route.is_attended() && !is_pm
 }
 
 /// Connect a launch to the model server it names, or to the one its
@@ -623,6 +683,131 @@ mod tests {
         execution_environments::set_account_used("claude", false).unwrap();
         let refused = start(AgentId::ClaudeCode, None).unwrap_err();
         assert!(refused.contains("is turned off"), "{refused}");
+    }
+
+    /// tools-and-accounts FR-008: the launch itself never takes what is billed
+    /// by use without the person's word.
+    #[test]
+    fn a_launch_that_no_person_makes_never_takes_a_sign_in_that_is_billed_by_use() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        std::fs::write(codex.join("auth.json"), by_key).unwrap();
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        use gwt_agent::LaunchRoute::{Autonomous, Manual};
+        use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
+        let start = |route, target, account: Option<&str>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+                .launch_route(route)
+                .build();
+            config.runtime_target = target;
+            config.execution_account_id = account.map(str::to_owned);
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        for target in [Host, Docker] {
+            let refused = start(Autonomous, target, None).unwrap_err();
+            assert!(
+                refused.contains("Codex is billed for each use"),
+                "{refused}"
+            );
+        }
+        let own = Ok(Some("codex".to_string()));
+        assert_eq!(start(Manual, Host, None), own, "a person started Codex");
+        assert!(start(Autonomous, Host, Some("codex")).is_err());
+        assert_eq!(start(Manual, Host, Some("codex")), own);
+        assert_eq!(start(Manual, Docker, None), Ok(None));
+
+        // Work that ran there before, as when a used-up plan had moved it: gwt
+        // does not go on with it by itself, a person does.
+        let mut ran_there = Session::new(home.path(), "develop", AgentId::Codex);
+        ran_there.agent_session_id = Some("conversation".into());
+        ran_there.execution_account = Some(ExecutionAccount {
+            account_id: "codex".into(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        let go_on = |route, cwd: &Path| {
+            let mut config =
+                crate::session_launch::launch_config_from_persisted_session(&ran_there);
+            config.launch_route = route;
+            config.working_dir = Some(cwd.to_path_buf());
+            account_for_launch(
+                &mut config,
+                None,
+                Some(&ran_there),
+                home.path(),
+                &Keys(None),
+                |_| {},
+            )
+            .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        assert_eq!(go_on(Manual, home.path()), own);
+        assert!(go_on(Autonomous, home.path()).is_err());
+        // Started by hand on a plan that is gone, and opened again when gwt
+        // starts: it does not move there. What ran there stays there.
+        let reopen = |account: &str| {
+            let mut session = ran_there.clone();
+            session.execution_account.as_mut().unwrap().account_id = account.into();
+            let mut config = crate::session_launch::launch_config_from_persisted_session(&session);
+            config.automatic_restore = true;
+            pool_account_for_launch(&mut config, None, Some(&session), home.path(), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        assert!(reopen("codex-9").is_err());
+        assert_eq!(reopen("codex"), own);
+        // The Project Manager is started by gwt, whatever its route says.
+        let pm = gwt_core::paths::gwt_projects_dir().join("fixture/pm/worktree");
+        assert!(go_on(Manual, &pm).is_err());
+
+        // A project that leaves the plan out has not chosen it by that.
+        let root = home.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::mutate_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root), |prefs| {
+            prefs.environments_off = Some(Default::default());
+            prefs.sign_ins_off = ["claude".to_string()].into();
+        })
+        .unwrap();
+        let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+            .launch_route(Autonomous)
+            .build();
+        let there = account_for_launch(
+            &mut config,
+            Some(&root),
+            None,
+            home.path(),
+            &Keys(None),
+            |_| {},
+        );
+        assert!(there.is_err());
+        assert!(
+            crate::pm_registry::project_manager_waits_for_a_yes(&root, "claude")
+                .is_some_and(|reason| reason.contains("Codex is billed for each use"))
+        );
+        assert_eq!(
+            crate::pm_registry::project_manager_waits_for_a_yes(home.path(), "claude"),
+            None
+        );
+
+        // Beside a plan of the same tool it is not the way out, by hand too.
+        let (_, plan) =
+            execution_environments::mutate(|store| store.add_pool_account("codex")).unwrap();
+        assert!(start(Manual, Host, None).is_err(), "the plan is signed out");
+        let file = Path::new(plan.credential_home.as_deref().unwrap()).join("auth.json");
+        std::fs::write(file, r#"{"tokens":{"refresh_token":"fixture"}}"#).unwrap();
+        assert_eq!(start(Manual, Host, None), Ok(Some(plan.id.clone())));
+
+        execution_environments::set_account_used("codex", true).unwrap();
+        assert_eq!(start(Autonomous, Host, Some("codex")), own);
+        assert!(start(Autonomous, Host, None).is_ok());
     }
 
     #[test]

@@ -509,7 +509,11 @@ impl OwnerState {
         self.input_jobs += 1;
         super::spawn_owner_worker(move || {
             let now = UtcTimestamp::now();
-            let pool = crate::execution_environments::load_for_project(&root).map(|store| {
+            let store = crate::execution_environments::load().and_then(|store| {
+                store.learn_how_it_is_billed(&tool);
+                store.for_project(&root)
+            });
+            let pool = store.map(|store| {
                 let without_model = accounts_without_model(
                     &store.accounts,
                     &tool,
@@ -526,16 +530,12 @@ impl OwnerState {
                     } else {
                         Vec::new()
                     },
-                    signed_in: switch_candidates(
-                        &store.accounts,
+                    signed_in: accounts_to_go_on_with(
+                        &store,
                         &tool,
                         &current,
                         reason,
-                        |account| {
-                            !without_model.contains(&account.id)
-                                && crate::account_homes::pool_sign_in(account).is_some()
-                        },
-                        crate::account_homes::is_billed_by_api_key,
+                        &without_model,
                     ),
                 }
             });
@@ -944,6 +944,30 @@ impl OwnerState {
 
 /// The signed-in accounts a switch may choose from. A quota refusal switches
 /// unasked, so it never leaves a plan for an account billed per request.
+fn accounts_to_go_on_with(
+    store: &crate::execution_environments::Store,
+    tool: &str,
+    current: &str,
+    reason: AccountSwitchReason,
+    without_model: &[String],
+) -> Vec<String> {
+    // Never where each use is billed before the person said so
+    // (tools-and-accounts FR-008), also when the account it ran on is deleted.
+    let waiting = store.accounts_that_wait_for_a_yes();
+    switch_candidates(
+        &store.accounts,
+        tool,
+        current,
+        reason,
+        |account| {
+            !waiting.contains(&account.id)
+                && !without_model.contains(&account.id)
+                && crate::account_homes::pool_sign_in(account).is_some()
+        },
+        crate::account_homes::is_billed_by_api_key,
+    )
+}
+
 fn switch_candidates(
     accounts: &[Account],
     tool: &str,
@@ -1134,6 +1158,42 @@ mod tests {
         assert_eq!(next(&accounts, "key").as_deref(), Some("plan-2"));
         assert_eq!(candidates(&accounts, "key", RateLimit).len(), 3);
         assert_eq!(candidates(&accounts, "plan-1", Manual).len(), 3);
+    }
+
+    #[test]
+    fn running_work_never_goes_on_where_each_use_is_billed_without_a_yes() {
+        use gwt_agent::AccountSwitchReason::{Manual, RateLimit};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sign_in = |home: &std::path::Path, auth: &str| {
+            std::fs::create_dir_all(home).unwrap();
+            std::fs::write(home.join("auth.json"), auth).unwrap();
+        };
+        // Samples, not keys anybody could use.
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        sign_in(&home.path().join(".codex"), by_key);
+        let mut store = crate::execution_environments::Store::default();
+        store.register_account("codex");
+        let mut plans = Vec::new();
+        for _ in 0..2 {
+            let plan = store.add_pool_account("codex").unwrap();
+            let home = std::path::PathBuf::from(plan.credential_home.unwrap());
+            sign_in(&home, r#"{"tokens":{"refresh_token":"fixture"}}"#);
+            plans.push(plan.id);
+        }
+        let next = |store: &_, current: &str, reason| {
+            super::accounts_to_go_on_with(store, "codex", current, reason, &[])
+        };
+        for reason in [RateLimit, Manual] {
+            assert_eq!(next(&store, &plans[0], reason), plans, "{reason:?}");
+        }
+        // The plan it ran on was deleted, and one is left. Then none is.
+        store.delete_account(&plans[0]);
+        assert_eq!(next(&store, &plans[0], Manual), plans[1..]);
+        store.delete_account(&plans[1]);
+        assert_eq!(next(&store, &plans[1], Manual), [""; 0]);
+        store.set_account_used("codex", true, &[]).unwrap();
+        assert_eq!(next(&store, &plans[1], Manual), ["codex"]);
     }
 
     #[test]

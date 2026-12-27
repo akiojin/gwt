@@ -23,10 +23,11 @@
 //!   launch tools. That excluded a signed-in Grok absent from both inventories.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Component, Path, PathBuf},
     process::Stdio,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -357,27 +358,178 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
     }
 }
 
-/// Whether this account signs in with an API key alone, so using it is billed
-/// per request instead of drawing on a plan. Of the tools' own sign-ins, only
-/// Codex records this in a file.
+/// Whether each use of this account is billed instead of drawing on a plan:
+/// an API key, or for Claude Code a cloud provider. Of the tools' own
+/// sign-ins, only Codex and Claude Code say so.
 pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Account) -> bool {
     if account.uses_api_key() {
         return true;
     }
-    if resolve_agent_id(&account.tool) != Some(AgentId::Codex) {
+    let home = account.credential_home.as_deref().map(Path::new);
+    let Some(used) = home
+        .map(Path::to_path_buf)
+        .or_else(|| usual_home(&account.tool))
+    else {
+        return false;
+    };
+    match resolve_agent_id(&account.tool) {
+        Some(AgentId::Codex) => {
+            read_json(&used.join("auth.json")).is_some_and(|auth| codex_auth_uses_api_key(&auth))
+        }
+        Some(AgentId::ClaudeCode) => claude_is_billed_by_use(home, &used, |key| {
+            // The shell that runs the tests is not part of them.
+            std::env::var(key).ok().filter(|_| !cfg!(test))
+        }),
+        _ => false,
+    }
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// What `claude auth status` said about a home without a sign-in file, which
+/// is how macOS keeps one, and when. It is asked where a sign-in is looked
+/// for, never here: this is read for every waiting task.
+static CLAUDE_SAID_BILLED: Mutex<BTreeMap<PathBuf, (bool, Instant)>> = Mutex::new(BTreeMap::new());
+
+/// An answer this old is asked for again before a launch goes by it.
+const CLAUDE_SAID_IS_FRESH: Duration = Duration::from_secs(60);
+/// One that keeps work waiting is asked for again in the background.
+const CLAUDE_ASKED_AGAIN: Duration = Duration::from_secs(10 * 60);
+
+fn claude_said_billed(used: &Path) -> Option<(bool, Instant)> {
+    let said = CLAUDE_SAID_BILLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    said.get(used).copied()
+}
+
+/// Ask Claude Code how this account is paid for, where no file says so. Run it
+/// where work is about to start: it can take a moment.
+pub(crate) fn learn_how_it_is_billed(account: &crate::execution_environments::Account) {
+    let home = account.credential_home.as_deref().map(Path::new);
+    let Some(used) = home.map(Path::to_path_buf).or_else(|| usual_home("claude")) else {
+        return;
+    };
+    if account.tool != "claude"
+        || account.uses_api_key()
+        || has_file_sign_in("claude", &used)
+        || claude_said_billed(&used).is_some_and(|(_, at)| at.elapsed() < CLAUDE_SAID_IS_FRESH)
+    {
+        return;
+    }
+    sign_in_state("claude", home);
+}
+
+/// Claude Code signs in with an API key or through a cloud provider where its
+/// settings or this computer's environment say so, or where no plan's sign-in
+/// is kept beside a saved key.
+fn claude_is_billed_by_use(
+    home: Option<&Path>,
+    used: &Path,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    const CLOUDS: [&str; 3] = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ];
+    let says = |text: &str| !matches!(text.trim(), "" | "0" | "false");
+    let set = |value: &Value| match value {
+        Value::String(text) => says(text),
+        Value::Bool(on) => *on,
+        Value::Number(_) => value.as_i64() != Some(0),
+        _ => false,
+    };
+    let by_settings = read_json(&used.join("settings.json")).is_some_and(|settings| {
+        let of_env = |key: &str| set(&settings["env"][key]);
+        set(&settings["apiKeyHelper"])
+            || of_env("ANTHROPIC_API_KEY")
+            || CLOUDS.iter().any(|key| of_env(key))
+    });
+    if by_settings
+        || CLOUDS
+            .iter()
+            .any(|key| env(key).is_some_and(|on| says(&on)))
+    {
+        return true;
+    }
+    // The file can be large, so it is read only where it decides.
+    let state = || {
+        read_json(&match home {
+            Some(home) => home.join(".claude.json"),
+            None => used.with_file_name(".claude.json"),
+        })
+    };
+    let said = claude_said_billed(used);
+    let on_a_plan = has_file_sign_in("claude", used) || said.is_some_and(|(billed, _)| !billed);
+    if let Some(key) = env("ANTHROPIC_API_KEY").filter(|key| says(key)) {
+        // Beside a plan it counts once the person let Claude Code use it.
+        let end: Vec<char> = key.trim().chars().rev().take(20).collect();
+        let end: String = end.into_iter().rev().collect();
+        let let_in = || {
+            state().is_some_and(|state| {
+                state["customApiKeyResponses"]["approved"]
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|key| key.as_str() == Some(&end)))
+            })
+        };
+        if !on_a_plan || let_in() {
+            return true;
+        }
+    }
+    if on_a_plan {
         return false;
     }
-    let home = match account.credential_home.as_deref() {
-        Some(home) => PathBuf::from(home),
-        None => match gwt_config::home::user_home() {
-            Some(user_home) => user_home.join(".codex"),
-            None => return false,
-        },
+    if let Some((_, at)) = said {
+        ask_claude_again(home, used, at);
+        return true;
+    }
+    state().is_some_and(|state| has_secret(&state["primaryApiKey"]))
+}
+
+/// A person may have signed in to a plan since.
+fn ask_claude_again(home: Option<&Path>, used: &Path, asked: Instant) {
+    if asked.elapsed() < CLAUDE_ASKED_AGAIN {
+        return;
+    }
+    let mut said = CLAUDE_SAID_BILLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match said.get_mut(used) {
+        Some(entry) if entry.1 == asked => entry.1 = Instant::now(),
+        _ => return,
+    }
+    let home = home.map(Path::to_path_buf);
+    std::thread::spawn(move || sign_in_state("claude", home.as_deref()));
+}
+
+/// An account whose sign-in was begun and never finished, as far as its files
+/// say. It is no plan that work could wait for.
+pub(crate) fn was_never_signed_in(account: &crate::execution_environments::Account) -> bool {
+    let Some(home) = account.credential_home.as_deref().map(Path::new) else {
+        return false;
     };
-    fs::read(home.join("auth.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|auth| codex_auth_uses_api_key(&auth))
+    if account.uses_api_key() || has_file_sign_in(&account.tool, home) {
+        return false;
+    }
+    match resolve_agent_id(&account.tool) {
+        Some(AgentId::ClaudeCode) => {
+            claude_said_billed(home).is_none()
+                && read_json(&home.join(".claude.json")).is_none_or(|state| {
+                    !state["oauthAccount"].is_object() && !has_secret(&state["primaryApiKey"])
+                })
+        }
+        Some(AgentId::Codex) => {
+            // Codex can be set to keep its sign-in outside its files.
+            let elsewhere = usual_home("codex")
+                .and_then(|home| fs::read_to_string(home.join("config.toml")).ok())
+                .is_some_and(|config| config.contains("cli_auth_credentials_store"));
+            !elsewhere && !home.join("auth.json").exists()
+        }
+        _ => false,
+    }
 }
 
 fn codex_auth_uses_api_key(auth: &Value) -> bool {
@@ -431,10 +583,28 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
         credential_overrides,
     )
     .is_some_and(|output| {
-        output.success()
-            && (agent != &AgentId::ClaudeCode
-                || serde_json::from_str::<Value>(&output.stdout)
-                    .is_ok_and(|body| body["loggedIn"].as_bool() == Some(true)))
+        if agent != &AgentId::ClaudeCode {
+            return output.success();
+        }
+        let said = serde_json::from_str::<Value>(&output.stdout)
+            .ok()
+            .filter(|body| output.success() && body["loggedIn"].as_bool() == Some(true));
+        if let (Some(body), Some(used)) = (
+            &said,
+            home.map(Path::to_path_buf).or_else(|| usual_home("claude")),
+        ) {
+            CLAUDE_SAID_BILLED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(
+                    used,
+                    (
+                        crate::setup_checks::claude_billed_by(body).is_some(),
+                        Instant::now(),
+                    ),
+                );
+        }
+        said.is_some()
     })
 }
 
@@ -1328,6 +1498,57 @@ mod tests {
             assert_eq!(is_billed_by_api_key(&account("codex")), billed, "{auth}");
             assert!(!is_billed_by_api_key(&account("claude")));
         }
+    }
+
+    #[test]
+    fn claude_code_is_billed_by_use_where_its_settings_or_its_saved_key_say_so() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = crate::execution_environments::Store::default();
+        store.register_account("claude");
+        let billed = || is_billed_by_api_key(&store.accounts[0]);
+        let own = home.path().join(".claude");
+        fs::create_dir_all(&own).unwrap();
+        assert!(!billed(), "nothing is known");
+        fs::write(
+            home.path().join(".claude.json"),
+            r#"{"primaryApiKey":"fixture"}"#,
+        )
+        .unwrap();
+        assert!(billed());
+        let plan = r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#;
+        fs::write(own.join(".credentials.json"), plan).unwrap();
+        assert!(!billed(), "a plan is used first");
+        for (settings, expected) in [
+            (r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#, true),
+            (r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"0"}}"#, false),
+            (r#"{"apiKeyHelper":"print-key"}"#, true),
+            (r#"{"env":{"ANTHROPIC_API_KEY":"fixture"}}"#, true),
+            ("{", false),
+        ] {
+            fs::write(own.join("settings.json"), settings).unwrap();
+            assert_eq!(billed(), expected, "{settings}");
+        }
+
+        // What this computer's environment hands to Claude Code.
+        let with = |set: &[(&str, &str)]| {
+            claude_is_billed_by_use(None, &own, |key| {
+                let found = set.iter().find(|(name, _)| *name == key);
+                found.map(|(_, value)| value.to_string())
+            })
+        };
+        assert!(with(&[("CLAUDE_CODE_USE_VERTEX", "1")]));
+        assert!(!with(&[("CLAUDE_CODE_USE_VERTEX", "0")]));
+        let key = [("ANTHROPIC_API_KEY", "fixture-0123456789-0123456789")];
+        assert!(!with(&key), "Claude Code asks before it leaves the plan");
+        let let_in = r#"{"customApiKeyResponses":{"approved":["123456789-0123456789"]}}"#;
+        fs::write(home.path().join(".claude.json"), let_in).unwrap();
+        assert!(with(&key));
+        assert!(!with(&[]));
+        fs::write(home.path().join(".claude.json"), "{}").unwrap();
+        assert!(!with(&key));
+        fs::remove_file(own.join(".credentials.json")).unwrap();
+        assert!(with(&key), "there is nothing else to sign in with");
     }
 
     #[test]

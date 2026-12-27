@@ -3793,53 +3793,54 @@ pub(crate) fn prepare_owner_agent_admission(
             // Issue #7647: on the project's environment the candidate is
             // already that environment's tool, traits and runtime options.
             let tool = config.agent_id.command();
-            let matches = prefs
-                .member_launch_candidate_with_tool_filter(
+            let candidate = if config.launch_route.is_attended() {
+                prefs.member_launch_candidate_by_hand(member_id, Some(issue_number), tool)
+            } else {
+                prefs.member_launch_candidate_with_tool_filter(
                     member_id,
                     Some(issue_number),
                     |candidate| candidate.eq_ignore_ascii_case(tool),
                 )
-                .is_some_and(|profile| {
-                    let profile = crate::execution_environments::candidate_as_started(
-                        prefs,
-                        profile,
-                        Some(issue_number),
+            };
+            let matches = candidate.is_some_and(|profile| {
+                let profile = crate::execution_environments::candidate_as_started(
+                    prefs,
+                    profile,
+                    Some(issue_number),
+                );
+                if !profile
+                    .agent_id
+                    .eq_ignore_ascii_case(config.agent_id.command())
+                {
+                    return false;
+                }
+                let (default_model, default_reasoning) =
+                    crate::launch_wizard::default_launch_tuning(
+                        config.agent_id.command(),
+                        profile.model.as_deref(),
                     );
-                    if !profile
-                        .agent_id
-                        .eq_ignore_ascii_case(config.agent_id.command())
-                    {
-                        return false;
-                    }
-                    let (default_model, default_reasoning) =
-                        crate::launch_wizard::default_launch_tuning(
-                            config.agent_id.command(),
-                            profile.model.as_deref(),
-                        );
-                    let mut builder = gwt_agent::AgentLaunchBuilder::new(config.agent_id.clone())
-                        .runtime_target(profile.runtime_target)
-                        .fast_mode(
-                            profile.fast_mode && config.agent_id != gwt_agent::AgentId::Codex,
-                        )
-                        .codex_speed(profile.codex_speed);
-                    if let Some(model) = profile.model.or(default_model) {
-                        builder = builder.model(model);
-                    }
-                    if let Some(reasoning) = profile.reasoning.or(default_reasoning) {
-                        builder = builder.reasoning_level(reasoning);
-                    }
-                    let expected = builder.build();
-                    expected.model == config.model
-                        && expected.reasoning_level == config.reasoning_level
-                        && runs_where_selected(expected.runtime_target, config, input.project_root)
-                        && expected.fast_mode == config.fast_mode
-                        && expected.codex_speed == config.codex_speed
-                        && config
-                            .permission_decision
-                            .requested_skip_permissions
-                            .unwrap_or(false)
-                            == profile.skip_permissions
-                });
+                let mut builder = gwt_agent::AgentLaunchBuilder::new(config.agent_id.clone())
+                    .runtime_target(profile.runtime_target)
+                    .fast_mode(profile.fast_mode && config.agent_id != gwt_agent::AgentId::Codex)
+                    .codex_speed(profile.codex_speed);
+                if let Some(model) = profile.model.or(default_model) {
+                    builder = builder.model(model);
+                }
+                if let Some(reasoning) = profile.reasoning.or(default_reasoning) {
+                    builder = builder.reasoning_level(reasoning);
+                }
+                let expected = builder.build();
+                expected.model == config.model
+                    && expected.reasoning_level == config.reasoning_level
+                    && runs_where_selected(expected.runtime_target, config, input.project_root)
+                    && expected.fast_mode == config.fast_mode
+                    && expected.codex_speed == config.codex_speed
+                    && config
+                        .permission_decision
+                        .requested_skip_permissions
+                        .unwrap_or(false)
+                        == profile.skip_permissions
+            });
             if !matches {
                 return Err(SCHEDULER_SPAWN_ADMISSION_STALE.into());
             }

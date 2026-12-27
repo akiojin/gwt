@@ -353,6 +353,35 @@ pub fn project_manager_place(
     )
 }
 
+/// Why the Project Manager cannot start: each use of every account it could
+/// take is billed, and the person has not said yes (tools-and-accounts
+/// FR-008).
+pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Option<String> {
+    let store = store_of_project(project_root)?;
+    if !project_manager_places(&store, saved, &Default::default()).is_empty() {
+        return None;
+    }
+    let tools = project_manager_tools(&store, saved);
+    let tool = tools.iter().find(|tool| store.tool_waits_for_a_yes(tool))?;
+    Some(format!(
+        "{} Then use Restart Project Manager.",
+        crate::execution_environments::paid_use_reason(tool) + "."
+    ))
+}
+
+fn paid_use_waits(project_root: &Path) -> Option<std::collections::BTreeSet<String>> {
+    store_of_project(project_root).map(|store| store.accounts_that_wait_for_a_yes())
+}
+
+/// The accounts of this computer that the project uses.
+fn store_of_project(project_root: &Path) -> Option<crate::execution_environments::Store> {
+    let store = crate::execution_environments::load().ok()?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
+            .unwrap_or_default();
+    Some(store.used_by(&prefs))
+}
+
 /// Where the Project Manager goes on between two replies, because little is
 /// left where it is `running`, and whether that still has room for a reply.
 /// `None` while it stays, also when no other place can take it.
@@ -362,7 +391,15 @@ pub fn project_manager_next_place(
     running: &ProjectManagerRuns,
 ) -> Option<(ProjectManagerSeat, bool)> {
     let (next, places) = project_manager_choice(project_root, saved, Some(running))?;
-    if running.is_on(&next) || next.room.is_some_and(|room| room.left <= 0.0) {
+    if running.is_on(&next) {
+        return None;
+    }
+    // Where each use is billed without the person's word it does not wait for
+    // the plan to come back, it waits on the plan.
+    let leaves_at_once = running.account.as_deref().is_some_and(|account| {
+        paid_use_waits(project_root).is_some_and(|waiting| waiting.contains(account))
+    });
+    if !leaves_at_once && next.room.is_some_and(|room| room.left <= 0.0) {
         return None;
     }
     let one_more_reply = !running.lowered
@@ -395,7 +432,11 @@ fn project_manager_choice(
                     .account(id)
                     .is_some_and(|account| crate::account_homes::pool_sign_in(account).is_some())
             });
-        if signed_in || places.len() == 1 {
+        // Looking for the sign-in can have shown that it is billed by use.
+        let waits = chosen.account.as_ref().is_some_and(|id| {
+            paid_use_waits(project_root).is_some_and(|waiting| waiting.contains(id))
+        });
+        if !waits && (signed_in || places.len() == 1) {
             return Some((chosen, places));
         }
         places.retain(|place| *place != chosen);
@@ -450,6 +491,9 @@ pub(crate) fn project_manager_places(
             _ => None,
         };
         let accounts = store.accounts_without_extra_charge(&tool);
+        if accounts.is_empty() && store.tool_waits_for_a_yes(&tool) {
+            continue;
+        }
         if accounts.is_empty() {
             let room = held.or_else(|| {
                 // Its own sign-in is not known here, so the contract new work

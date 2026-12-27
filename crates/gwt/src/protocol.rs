@@ -4032,6 +4032,9 @@ pub struct ExecutionEnvironmentsView {
     pub account_order: Vec<String>,
     /// The ones among them that are turned off on this computer.
     pub accounts_off: std::collections::BTreeSet<String>,
+    /// The sign-ins whose every use is billed (tools-and-accounts FR-008).
+    /// One that waits for the user's yes to that is also among `accounts_off`.
+    pub accounts_paid_by_use: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     /// The companies whose keys can be added beside the makers of the tools.

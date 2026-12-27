@@ -353,6 +353,9 @@ const PLAN_PAGES = {
   codex: { sign_in: "https://chatgpt.com/codex/settings/usage" },
 };
 
+// A sign-in that costs money each time (tools-and-accounts FR-008).
+const paidText = off => off ? "Billed for each use, so gwt uses it only after you turn it on" : "Billed for each use";
+
 // Every account of this computer in the order of use, one row each, whatever
 // its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
 // `connectionRows`; a local model has none there.
@@ -360,6 +363,7 @@ export function accountColumn(view, rows) {
   const accounts = new Map((view?.accounts || []).map(account => [account.id, account]));
   const servers = new Map((view?.model_servers || []).map(server => [server.id, server]));
   const off = new Set(view?.accounts_off || []);
+  const paid = new Set(view?.accounts_paid_by_use || []);
   const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
   const column = order.flatMap(id => {
     const server = servers.get(id);
@@ -374,10 +378,12 @@ export function accountColumn(view, rows) {
     const product = account.key_end ? "API" : account.service_name || account.tool_name;
     return [{
       id, kind: account.key_end ? "api_key" : "sign_in",
-      maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named, detail: named ? who : "",
+      maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named,
+      detail: [named ? who : "", paid.has(id) ? paidText(off.has(id)) : ""].filter(Boolean).join(" · "),
+      paid: paid.has(id) ? paidText(off.has(id)) : "",
       tools: toolsOf(view, account), usage: row.usage, state: row.state,
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
-      planPage: PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,
+      planPage: paid.has(id) ? null : PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,
     }];
   });
   const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;

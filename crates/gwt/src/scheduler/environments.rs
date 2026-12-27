@@ -288,9 +288,21 @@ impl SchedulerPrefs {
     /// The saved list's tools, or `None` when the list was never saved and a
     /// pool that names no agent chooses as it always did.
     fn saved_environment_tools(&self, store: Option<&Store>) -> Option<Vec<String>> {
-        (!self.execution_environments.is_empty() || self.environments_off.is_some())
-            .then(|| self.environment_tools_in(store))
-            .flatten()
+        if self.execution_environments.is_empty() && self.environments_off.is_none() {
+            return None;
+        }
+        let mut tools = self.environment_tools_in(store)?;
+        if let Some(store) = store {
+            self.leave_out_what_waits_for_a_yes(store, &mut tools);
+        }
+        Some(tools)
+    }
+
+    /// Nothing starts by itself where each use is billed and the person has
+    /// not said so (tools-and-accounts FR-008).
+    fn leave_out_what_waits_for_a_yes(&self, store: &Store, tools: &mut Vec<String>) {
+        let used = store.used_by(self);
+        tools.retain(|tool| !used.tool_waits_for_a_yes(tool));
     }
 
     fn knows(&self, id: &str) -> bool {
@@ -523,7 +535,8 @@ impl SchedulerPrefs {
         tools
             .into_iter()
             .filter(|tool| {
-                hold_reset_after(&self.provider_quota_holds, tool, now).is_none()
+                !store.tool_waits_for_a_yes(tool)
+                    && hold_reset_after(&self.provider_quota_holds, tool, now).is_none()
                     && level_unavailable(tool, level).is_none()
                     && has_levels(tool) == known
                     && usable(tool)
@@ -558,7 +571,8 @@ impl SchedulerPrefs {
         fast: bool,
         mut usable: impl FnMut(&str) -> bool,
     ) -> Option<String> {
-        let tools = self.environment_tools_in(Some(store))?;
+        let mut tools = self.environment_tools_in(Some(store))?;
+        self.leave_out_what_waits_for_a_yes(store, &mut tools);
         let Some(work) = work else {
             return tools.into_iter().find(|tool| usable(tool));
         };
@@ -638,10 +652,13 @@ impl SchedulerPrefs {
         }
         let places = self.places(&store, tools.clone(), work.level, false, |_| true);
         let known = tools.iter().any(|tool| has_levels(tool));
+        let used = store.used_by(self);
         let reason = |tool: &String| {
             let name = gwt_agent::resolve_agent_id(tool)
                 .map_or(tool.clone(), |agent| agent.display_name().to_string());
-            level_unavailable(tool, work.level)
+            used.tool_waits_for_a_yes(tool)
+                .then(|| execution_environments::paid_use_reason(tool))
+                .or_else(|| level_unavailable(tool, work.level))
                 .or_else(|| {
                     (has_levels(tool) != known)
                         .then(|| format!("{name} chooses its own model, so its level is unknown"))
@@ -740,6 +757,23 @@ impl SchedulerPrefs {
         self.member_launch_candidate_with_tool_filter(member_id, issue_number, |_| true)
     }
 
+    /// The same for work that a person starts by hand with `tool`, also where
+    /// nothing starts on it by itself (tools-and-accounts FR-008).
+    pub fn member_launch_candidate_by_hand(
+        &self,
+        member_id: &str,
+        issue_number: Option<u64>,
+        tool: &str,
+    ) -> Option<SchedulerLaunchProfile> {
+        let store = execution_environments::load().ok()?;
+        self.member_candidate_from(
+            &store.with_tool_chosen_by_hand(tool),
+            member_id,
+            issue_number,
+            |candidate| candidate == tool,
+        )
+    }
+
     /// The same for the tools `usable` accepts. The Issue decides which of
     /// them has the model it needs; work without one starts undecided.
     pub fn member_launch_candidate_with_tool_filter(
@@ -749,6 +783,16 @@ impl SchedulerPrefs {
         usable: impl Fn(&str) -> bool,
     ) -> Option<SchedulerLaunchProfile> {
         let store = execution_environments::load().ok()?;
+        self.member_candidate_from(&store, member_id, issue_number, usable)
+    }
+
+    fn member_candidate_from(
+        &self,
+        store: &Store,
+        member_id: &str,
+        issue_number: Option<u64>,
+        usable: impl Fn(&str) -> bool,
+    ) -> Option<SchedulerLaunchProfile> {
         let pool = self.launch_profile_pool();
         let member = self
             .agent_roster
@@ -756,8 +800,8 @@ impl SchedulerPrefs {
             .members
             .iter()
             .find(|member| member.agent_member_id == member_id)?;
-        let work = self.work_to_start(Some(&store), issue_number.unwrap_or_default(), None);
-        self.member_candidate_with_store(&store, &pool, member, Some(work), usable)
+        let work = self.work_to_start(Some(store), issue_number.unwrap_or_default(), None);
+        self.member_candidate_with_store(store, &pool, member, Some(work), usable)
     }
 
     pub(super) fn member_candidate_with_store(
@@ -1624,6 +1668,88 @@ mod tests {
         used(&[(Weekly, 85.0)], &[(Weekly, 70.0)]);
         assert_eq!(chosen(&prefs), ["codex", "codex", "codex"]);
         assert_eq!(prefs.unavailable_tools_reason(3), "");
+    }
+
+    /// tools-and-accounts FR-008 and AC-008: a used-up plan is no permission to
+    /// go on where each request is paid for.
+    #[test]
+    fn a_used_up_plan_waits_instead_of_moving_to_a_sign_in_that_is_paid_by_use() {
+        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState, UsageWindow, WindowKind};
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &["gpt-8-astra", "gpt-8-sol"]);
+        // A sample, not a key anybody could use.
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        std::fs::write(codex.join("auth.json"), by_key).unwrap();
+        let used = |percent: f32| {
+            let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(LATER);
+            let row = ProviderUsage {
+                windows: vec![UsageWindow::new(WindowKind::Weekly, percent, reset)],
+                ..ProviderUsage::degraded(
+                    gwt_core::usage::UsageProvider::ClaudeCode,
+                    UsageState::Ok,
+                )
+            };
+            let path = snapshot_store::provider_usage_snapshot_path();
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            snapshot_store::write_provider_usage_snapshot(&path, &[row], now).unwrap();
+        };
+        let project_manager = |prefs: &SchedulerPrefs| {
+            let store = execution_environments::load().unwrap().used_by(prefs);
+            let holds = &prefs.provider_quota_holds;
+            let places = crate::pm_registry::project_manager_places(&store, "claude", holds);
+            environment_choice::choose_for_project_manager(&places, None)
+                .map(|place| place.tool.clone())
+                .unwrap_or_default()
+        };
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("claude", "claude"), ("codex", "codex")]);
+        decide(&mut prefs, 1, serde_json::json!({"level": "level_2"}));
+        used(10.0);
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("claude"));
+        assert_eq!(project_manager(&prefs), "claude");
+
+        used(100.0);
+        let seen = (pick(&prefs, 1), project_manager(&prefs));
+        assert_eq!(seen, (None, "claude".to_string()), "both wait for the plan");
+        let reason = prefs.unavailable_tools_reason(1);
+        assert!(
+            reason.contains("Claude Code has nothing left")
+                && reason.contains("Codex is billed for each use"),
+            "{reason}"
+        );
+
+        // A review looks for another tool than the one that did the work, and
+        // a project without agents of its own takes the tools as they are.
+        let other_eyes = |prefs: &SchedulerPrefs| {
+            let store = execution_environments::load().unwrap();
+            let work = prefs.work_to_start(Some(&store), 1, None);
+            prefs.agent_environment_tool(&store, Some(work), false, |tool| tool != "claude")
+        };
+        used(10.0);
+        assert_eq!(other_eyes(&prefs), None);
+        assert_eq!(
+            tools(&prefs.environment_candidates(vec![candidate("claude", None)])),
+            ["claude"]
+        );
+        // A person may choose it for one task.
+        let by_hand = prefs.member_launch_candidate_by_hand("m-claude", Some(1), "codex");
+        assert_eq!(
+            by_hand.map(|started| started.agent_id).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(other_eyes(&prefs), None, "and it stays with that");
+        used(100.0);
+
+        // Chosen by the person: it goes on as before.
+        execution_environments::set_account_used("codex", true).unwrap();
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("codex"));
+        assert_eq!(project_manager(&prefs), "codex");
+        assert_eq!(other_eyes(&prefs).as_deref(), Some("codex"));
+        assert_eq!(prefs.unavailable_tools_reason(1), "");
+        used(10.0);
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("claude"));
     }
 
     /// launch-resolver FR-023, AC-022: no payment on top of a plan before the

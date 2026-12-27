@@ -246,7 +246,7 @@ impl SetupCheck {
 
 /// Who bills the sign-in that `claude auth status --json` describes, unless a
 /// plan covers it.
-fn claude_billed_by(answer: &serde_json::Value) -> Option<String> {
+pub(crate) fn claude_billed_by(answer: &serde_json::Value) -> Option<String> {
     if answer["authMethod"] == "third_party" {
         return Some("Your cloud provider".into());
     }
