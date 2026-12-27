@@ -404,7 +404,6 @@ fn refresh_pm_runtime_assets(
             false,
             &[],
         )?;
-        materialize_pm_project_policy(worktree, &runtime, targets)?;
         gwt_skills::materialize_managed_git_hooks(worktree)?;
         Ok(ManagedAssetMaterialization {
             hook_bin,
@@ -454,12 +453,9 @@ fn pm_guidance_scope(worktree: &Path) -> gwt_skills::pm_guidance::PmGuidanceScop
     }
 }
 
-/// Opt-in content rides the existing generated gwt-pm leaf and its snapshot.
-fn materialize_pm_project_policy(
-    worktree: &Path,
-    runtime: &Path,
-    targets: &[ManagedAssetTarget],
-) -> io::Result<()> {
+/// The project rules this PM reads by opt-in, empty when there are none. They
+/// ride the existing generated gwt-pm leaf and its snapshot.
+fn pm_project_policy(worktree: &Path) -> io::Result<String> {
     let prefs_path = worktree
         .parent()
         .and_then(Path::parent)
@@ -507,19 +503,7 @@ fn materialize_pm_project_policy(
         };
         policy.push_str(&format!("\n### {}\n\n{}\n", relative.display(), content));
     }
-    if policy.is_empty() {
-        return Ok(());
-    }
-    let scope = pm_guidance_scope(worktree);
-    for &target in targets {
-        gwt_skills::pm_guidance::generate_pm_guidance_with_policy(
-            &runtime.join(target.skills_root()),
-            target,
-            &policy,
-            &scope,
-        )?;
-    }
-    Ok(())
+    Ok(policy)
 }
 
 /// Preserve only untracked gwt-owned collisions before the non-force Git
@@ -1300,6 +1284,21 @@ impl PmManagedAssetSnapshot {
                 continue;
             }
 
+            // One file takes the place of another in a single step, so a
+            // session that reads it meanwhile never finds it missing.
+            let is_file =
+                |path: &Path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
+            if entry.existed && is_file(&entry.target) && is_file(&entry.backup) {
+                if let Err(error) = fs::rename(&entry.backup, &entry.target) {
+                    failures.push(format!(
+                        "restore {}: {error}; backup retained at {}",
+                        entry.target.display(),
+                        entry.backup.display()
+                    ));
+                }
+                continue;
+            }
+
             let quarantine = match unique_pm_managed_asset_sibling(&entry.target, "failed") {
                 Ok(path) => path,
                 Err(error) => {
@@ -1701,7 +1700,14 @@ fn managed_asset_distribution_plan(
         || crate::pm_registry::pm_worktree_for_runtime_dir(worktree).is_some()
     {
         gwt_skills::distribute::plan_pm_distribution_to_worktree_for_targets(
-            worktree, targets, policy,
+            worktree,
+            targets,
+            policy,
+            if crate::overall_pm::is_home_worktree(worktree) {
+                gwt_skills::overall_pm_guidance::managed_paths
+            } else {
+                gwt_skills::pm_guidance::managed_paths
+            },
         )
     } else {
         gwt_skills::distribute::plan_distribution_to_worktree_for_targets(worktree, targets, policy)
@@ -1759,8 +1765,7 @@ fn materialize_managed_gwt_assets_for_targets(
     if targets.is_empty() {
         return Ok(None);
     }
-    // SPEC-3431 T-052: gwt-pm is generated, not bundled, so the prune above
-    // deletes it like any other unknown `gwt-*` skill. Regenerating here — the
+    // SPEC-3431 T-052: gwt-pm is generated, not bundled. Writing it here — the
     // one funnel every launch, resume, and refresh passes through — is what
     // makes the `$gwt-pm` bootstrap prompt resolvable at all. The predicate is
     // structural (canonical PM worktree path), so no other worktree can be
@@ -1774,6 +1779,10 @@ fn materialize_managed_gwt_assets_for_targets(
         codex_hook_discovery_mode,
         optional,
     )?;
+    let policy = match crate::pm_registry::pm_worktree_for_runtime_dir(worktree) {
+        Some(repository) if !is_overall_pm => pm_project_policy(&repository)?,
+        _ => String::new(),
+    };
     for &target in targets {
         generate_coordination_guidance_for(worktree, target).map_err(|error| {
             io::Error::other(format!(
@@ -1781,10 +1790,18 @@ fn materialize_managed_gwt_assets_for_targets(
             ))
         })?;
         if is_pm {
+            let scope = pm_guidance_scope(worktree);
             if is_overall_pm {
                 generate_overall_pm_guidance(worktree, target)
+            } else if policy.is_empty() {
+                generate_pm_guidance_for(worktree, target, &scope)
             } else {
-                generate_pm_guidance_for(worktree, target, &pm_guidance_scope(worktree))
+                gwt_skills::pm_guidance::generate_pm_guidance_with_policy(
+                    &worktree.join(target.skills_root()),
+                    target,
+                    &policy,
+                    &scope,
+                )
             }
             .map_err(|error| {
                 io::Error::other(format!("failed to generate {target:?} PM skill: {error}"))
@@ -2454,6 +2471,94 @@ mod tests {
             prior_hook,
             "runtime rollback must include the canonical Git hook owned leaves"
         );
+    }
+
+    /// skill-system-and-hooks AC-928: a session that reads its skills while
+    /// gwt refreshes them always finds each file, and always a whole one.
+    #[test]
+    fn a_session_reads_whole_skills_throughout_a_refresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let pm = gwt_core::paths::gwt_projects_dir().join("test/pm/worktree");
+        let task = temp.path().join("task");
+        for worktree in [&pm, &task] {
+            std::fs::create_dir_all(worktree).unwrap();
+            repoint_git(worktree, &["init", "--quiet"]);
+        }
+        std::fs::write(pm.join("AGENTS.md"), "PROJECT RULES").unwrap();
+        let state = pm.parent().unwrap().parent().unwrap().join("project-state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("agents.json"),
+            r#"{"settings":{"project_policy_files":["AGENTS.md"]}}"#,
+        )
+        .unwrap();
+        let refresh = || {
+            for worktree in [&pm, &task] {
+                super::refresh_managed_gwt_assets_for_agent(
+                    worktree,
+                    &gwt_agent::AgentId::ClaudeCode,
+                )
+                .unwrap();
+            }
+        };
+        refresh();
+        let skills = pm.parent().unwrap().join("runtime/.claude/skills");
+        let files = [
+            skills.join("gwt-pm/SKILL.md"),
+            skills.join("gwt-pm/references/resident-loop.md"),
+            skills.join("gwt-pm/references/project-policy.md"),
+            skills.join("gwt-coordination/SKILL.md"),
+            skills.join("gwt-discussion/SKILL.md"),
+            task.join(".claude/skills/gwt-coordination/SKILL.md"),
+            task.join(".claude/skills/gwt-execute/SKILL.md"),
+        ]
+        .map(|path| {
+            let whole = std::fs::read(&path).unwrap();
+            (path, whole)
+        });
+        // Each refresh has these to put back, as after an update of gwt.
+        let older = [
+            skills.join("gwt-discussion/SKILL.md"),
+            task.join(".claude/skills/gwt-execute/SKILL.md"),
+        ];
+        struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for StopReader<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut odd = std::collections::BTreeSet::new();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    for (path, whole) in &files {
+                        match gwt_skills::asset_io::read(path) {
+                            Ok(read) if read == *whole || read == b"older" => {}
+                            Ok(read) => {
+                                odd.insert(format!("{}: {} bytes", path.display(), read.len()));
+                            }
+                            Err(error) => {
+                                odd.insert(error.to_string());
+                            }
+                        }
+                    }
+                }
+                odd
+            });
+            {
+                // Also when a refresh fails, or the reader would never end.
+                let _stop = StopReader(&done);
+                for _ in 0..5 {
+                    for path in &older {
+                        gwt_core::atomic_file::write_atomic(path, b"older").unwrap();
+                    }
+                    refresh();
+                }
+            }
+            assert_eq!(reader.join().unwrap(), std::collections::BTreeSet::new());
+        });
     }
 
     #[cfg(unix)]

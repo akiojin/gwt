@@ -5,7 +5,10 @@
 //! checkout, under the same skill name, so the one bootstrap prompt starts
 //! either PM with its own contract.
 
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use crate::{distribute::ManagedAssetTarget, guidance::Guidance, pm_guidance::SKILL_NAME};
 
@@ -105,6 +108,11 @@ const GUIDANCE: Guidance<'static> = Guidance {
 
 pub fn render_skill_md(provider: ManagedAssetTarget) -> String {
     GUIDANCE.render(provider)
+}
+
+/// The one file of this contract; it has no references.
+pub fn managed_paths(skills_root: &Path) -> Vec<PathBuf> {
+    vec![crate::pm_guidance::skill_path(skills_root)]
 }
 
 /// Write the skill below the provider's own directory of `worktree`.

@@ -431,6 +431,10 @@ pub(crate) fn write_settings_atomically(path: &Path, value: &Value) -> io::Resul
 
 pub(crate) fn write_text_atomically(path: &Path, content: &str) -> io::Result<()> {
     crate::asset_io::ensure_safe_mutation(path, crate::asset_io::AssetRoute::Write)?;
+    let end = if content.ends_with('\n') { "" } else { "\n" };
+    if fs::read(path).is_ok_and(|current| current == [content, end].concat().as_bytes()) {
+        return Ok(());
+    }
     let tmp_path = atomic_staging_path(path, "gwt-managed")?;
     crate::asset_io::ensure_safe_mutation(&tmp_path, crate::asset_io::AssetRoute::Write)?;
     // Only clean up a staging file this invocation successfully created.
@@ -440,9 +444,7 @@ pub(crate) fn write_text_atomically(path: &Path, content: &str) -> io::Result<()
     let mut tmp = fs::File::create(&tmp_path).map_err(staging_write)?;
     let result = (|| {
         tmp.write_all(content.as_bytes())?;
-        if !content.ends_with('\n') {
-            tmp.write_all(b"\n")?;
-        }
+        tmp.write_all(end.as_bytes())?;
         tmp.sync_all()
     })()
     .map_err(staging_write);
@@ -459,6 +461,26 @@ pub(crate) fn write_text_atomically(path: &Path, content: &str) -> io::Result<()
         return Err(error);
     }
     Ok(())
+}
+
+/// Replace a bundled file in one step. Unlike [`write_text_atomically`] this
+/// does not wait for the disk: the next refresh puts back a file that a power
+/// loss damaged, and a first launch writes hundreds of them. Answers whether
+/// it wrote: a file that already holds these bytes stays, unless it is a link,
+/// which is refused whatever it leads to.
+pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> io::Result<bool> {
+    crate::asset_io::ensure_safe_mutation(path, crate::asset_io::AssetRoute::Write)?;
+    if fs::read(path).is_ok_and(|current| current == contents) {
+        return Ok(false);
+    }
+    let staging = atomic_staging_path(path, "gwt-managed")?;
+    let result = crate::asset_io::write(&staging, contents)
+        .map_err(io::Error::from)
+        .and_then(|()| commit_staged_file(&staging, path));
+    if result.is_err() {
+        let _ = crate::asset_io::remove_file(&staging);
+    }
+    result.map(|()| true)
 }
 
 fn atomic_staging_path(path: &Path, fallback_name: &str) -> io::Result<PathBuf> {
