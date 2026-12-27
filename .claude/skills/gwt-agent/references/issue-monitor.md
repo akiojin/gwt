@@ -79,7 +79,7 @@ The registered project PM and the user decide which Issues start, the order, and
 when a seat starts or stops. Nobody chooses who works on an Issue. From any other
 agent Session, the operations that change these (`priority.*`,
 `queue.push/move/remove/demote/adopt`, `launch_now`, `stop`, `failover`,
-`schedule.assign/reassign`) are refused and change nothing. Ask the PM instead.
+`schedule.assign/reassign`, `incident.open/close`) are refused and change nothing. Ask the PM instead.
 
 Ask the Issues runtime to take an Issue next — move it to the priority head and
 trigger an immediate scan. The launch itself still goes through the Monitor's
