@@ -2,7 +2,7 @@
 id: pr-ci-throughput
 title: PR CI の所要時間短縮 — 全作業の着地律速の解消
 area: ci
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -41,7 +41,7 @@ PR の CI が遅く、すべての作業の着地が律速されている問題�
 
 - CI の各ジョブは、正しさのゲートとして異なる目的を持つものだけを PR／push のクリティカルパスに置く。観測専用の計測は nightly／手動へ移す。
 - Flake detection の反復は、固定予算の使い切りではなく上限回数と総時間予算で制御する。develop 向け PR と develop push では実行せず、context の名前は skipped で報告する（FR-023）。
-- develop 向け PR では、変更を実際に止めている検査だけを実行する。Mac と Windows のテストなどは、先行版ごとに 1 回、マージ後のツリーで実行し、合格するまで先行版を公開しない（FR-023・FR-024）。変更の影響が及ばない検査は省く（FR-026）。
+- develop 向け PR では、変更を実際に止めている検査だけを実行する。Mac と Windows のテストなどは、先行版ごとに 1 回、マージ後のツリーで実行し、合格するまで先行版を公開しない（FR-023・FR-024）。変更の影響が及ばない検査は省く（FR-026）。Windows だけで使うコードの Clippy は、Linux の runner の上で、マージの前に検査する（FR-029）。
 - 仕様ファイルだけを変える変更では、仕様ファイルを検査する作業だけを実行し、仕様ファイルを読まない重い job は省く（FR-020〜FR-022）。
 - 計測は repo 内のスクリプト（`scripts/ci_throughput.py`）で行い、各子 Issue は変更前後の数値をそれで記録する。計測の修復（測り方の修正）を速度向上と扱わない。
 - 子 Issue: #5169（post-merge CI と strict=false）／#4821（Test のクリティカルパス）／#4135（テストバイナリの link fan-out）／#5105／#4174／#5171（Flake detection）／#5172（Windows 並列化）／#5173（Lint）／#5174（計測スクリプト）／#5175（quick-xml）。後続の子作業として #5566（Flake 総時間予算）、#5599（ジョブ棚卸し）、#6532（macOS runner 移行）と、本 Issue 自身の有限スライス群がぶら下がる。
@@ -96,12 +96,13 @@ v1 で未転記だった原典の有限スライス（原文のまま。文中�
 
 develop 向け PR の検査を絞り、残りを先行版の前に置く（本 Issue の有限スライス。実測は 2026-12-24 採取）:
 
-- **FR-023**: develop 向けの pull request では、次の検査だけを実行する。(1) `Clippy & Rustfmt`（Linux の Clippy、deny rule、リリース手順、仕様検査を含む）。(2) `Cargo Deny (advisories + sources)`。(3) `coverage / Rust Coverage`（workspace の全テストの実行と、行カバレッジの基準）。(4) `Test (Python runner)`。(5) `Test (Frontend + WebView E2E)`。依存部品の自動更新（dependabot）の PR では、`Check (Windows)` も実行する。残りの required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection、coverage の基準は変えない。main 向けの pull request と `merge_group` では、すべての検査を従来どおり実行する。この省略は、FR-002 の「全テスト棚卸しの保持」と Issue #4119 の契約に対する例外とする。Rust の全テストは (3) が実行するため、develop 向け PR でも棚卸しは欠けない。
+- **FR-023**: develop 向けの pull request では、次の検査だけを実行する。(1) `Clippy & Rustfmt`（Linux の Clippy、Windows 向けのコードの Clippy（FR-029）、deny rule、リリース手順、仕様検査を含む）。(2) `Cargo Deny (advisories + sources)`。(3) `coverage / Rust Coverage`（workspace の全テストの実行と、行カバレッジの基準）。(4) `Test (Python runner)`。(5) `Test (Frontend + WebView E2E)`。依存部品の自動更新（dependabot）の PR では、`Check (Windows)` も実行する。残りの required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection、coverage の基準は変えない。main 向けの pull request と `merge_group` では、すべての検査を従来どおり実行する。この省略は、FR-002 の「全テスト棚卸しの保持」と Issue #4119 の契約に対する例外とする。Rust の全テストは (3) が実行するため、develop 向け PR でも棚卸しは欠けない。
 - **FR-024**: Build・Test・Lint の各 workflow は、develop への push では Release workflow の中から、先行版ごとに 1 回、マージ後のツリーで実行する。Build と Test のすべてが成功するまで、先行版を公開しない。Lint の失敗は公開を止めず、Issue で知らせる。検査に落ちた push の変更は、次に合格した先行版にまとめて入る。coverage は develop への push で独立して実行する。
 - **FR-025**: `coverage / Rust Coverage` は、ビルド、workspace の全テストの実行、行カバレッジの 2 つの基準の判定を、1 つの job で行う。分割して集計用の job を別に持つ形にはしない。基準、対象の範囲、全テストの棚卸しは変えない。
 - **FR-026**: develop 向けの pull request では、変更ファイルから影響が及ばないと判定できる次の作業を省く。(1) Python の索引 runner、CI のスクリプト、workflow のどれも変えない変更では、`Test (Python runner)`。(2) 画面のファイルとその試験の道具を変えない変更では、`Test (Frontend + WebView E2E)` の中の画面付きブラウザー試験。同じ job の他のテストは実行する。画面付きブラウザー試験を実行する場合、develop 向けの pull request では全ケースを暗い配色で 1 回、2 分割で並行に実行する。明るい配色を含む両方の配色は、先行版の公開の前、main 向けの pull request、本文で証拠（`Headed Evidence: CI`）を求めた pull request で実行する。判定に失敗した場合と変更の一覧が空の場合は、省かない。
 - **FR-027**: Rust の整形、rustdoc の警告、Markdown の書式は検査しない。CI、pre-push hook、`verify.plan` が導く必須の検証のどこにも置かない。これらは動作の誤りも、安全の問題も見つけない。検査を一部だけに残すと、別の変更が残した書式で、関係のない変更が止まる。`Clippy & Rustfmt` は required context の名前なので変えず、Clippy、使われていない依存、deny rule、リリース手順、hook の契約、仕様の検査を続ける。変更した文書に対するローカルの Markdown の確認は、文書だけの変更の検証として残してよい。
 - **FR-028**: 画面の証拠（`Headed Evidence: CI`）を求めた pull request では、必須の検査 `Test (Frontend + WebView E2E)` を、画面の試験とは別の軽い job にする。この job は、画面の試験の job が成功し、合格の記録が、その実行、証拠を作った回、pull request の先頭のコミットの 3 つに一致する場合だけ成功する。記録は pull request の作成者のものだけを認める。記録を待つ時間は 1 時間とする。記録が後から付いた場合は、失敗した job の再実行で、画面の試験を回し直さずに確かめられる。
+- **FR-029**: develop 向けの pull request では、Windows だけで使うコードの Clippy を、必須の検査 `Clippy & Rustfmt` の job の最後の作業として実行する。Linux の runner の上で、Windows 向けの target（`x86_64-pc-windows-gnu`）を指定し、`Clippy (Windows)` と同じ対象と条件で検査する。指摘が 1 つでもあれば job は失敗し、マージを止める。Rust のファイル、Cargo の設定、この検査自身のどれも変えない変更では省く。変更の一覧が空の場合と、読めない場合は、省かない。`Clippy (Windows)` と `Clippy (macOS)` は、これまでどおり先行版ごとに 1 回と、main 向けの pull request で実行する。
 
 ## 受け入れ基準
 
@@ -145,6 +146,7 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - **AC-029**: 判定のテストが、画面だけ、Rust だけ、CI だけ、空の一覧のそれぞれで省く作業を固定し、契約テストが、省略の条件が develop 向けの pull request だけに当たり、判定の失敗では省かないことを固定する。（検証方法：`scripts/test_ci_changed_surface.py`、`ci_concurrency_contract_test`、`frontend_e2e_workflow_contract_test`）
 - **AC-030**: 契約テストが、`Clippy & Rustfmt` の job、pre-push hook、`verify.plan` の導出のいずれにも、整形・rustdoc・Markdown の書式の検査が無いことを固定する。（検証方法：`ci_concurrency_contract_test`、`scripts/verify-husky-hooks.sh`、`verify_derivation` のテスト）
 - **AC-031**: 契約テストが、必須の検査の job が画面の試験の成功を求めること、記録の照合が実行・証拠を作った回・先頭のコミット・作成者を見ること、画面の試験の job が記録を待たないことを固定する。（検証方法：`ci_concurrency_contract_test`）
+- **AC-032**: 契約テストが、Windows 向けのコードの Clippy が必須の job の最後にあり、`Clippy (Windows)` と同じ対象と条件で、失敗を見逃さないことを固定する。スクリプトのテストが、省く変更と省かない変更、指摘で失敗することを固定する。（検証方法：`ci_concurrency_contract_test`、`scripts/test_ci_clippy_windows.py`）
 
 ## 非機能要件
 
@@ -165,6 +167,7 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - 見送った候補の記録（2026-12-09、PR #8356 で PM 了承）: Test workflow の group から `run_id` を外す案は採らない。同じ PR の重複 run は実測 0 件で、外すと Issue #5059 の base 同期の保護が壊れる。
 - develop 向け PR の検査を絞る変更（FR-023・FR-024）の根拠と比較: 2026-12-24 13:25 UTC の時点で約 430 job が runner を待ち、同時に動いていたのは約 30 job（macOS は 1〜2）だった。コードを含む PR 1 本の job 実行時間は、中央値の合計で約 265 分（Linux 155、Windows 87、macOS 24）で、新しい構成では約 49 分になる。2026-12-04〜12-24 の PR の失敗では、workspace のテストが落ちた 21 の head のうち 20 で coverage の shard も落ち、残る 1 件は head とマージ結果の差による。macOS の job だけが落ちた head は無かった。Clippy (Windows) の失敗 11 件は、`Check (Windows)` でも落ちた依存更新 4 件を除くと、使われていないコードと非推奨の警告だった。`Check (Windows)` が止めたのは、その依存更新 4 件だけである。Windows core の 5 回の反復は、PR で落ちた 4 件とも 5 回すべてが落ちた。比較した案: (a) macOS の 2 job を 1 つにまとめる。macOS の待ちは減るが、全体の約 9 割を占める Linux と Windows が残る。(b) 全検査を nightly へ移す。先行版は push ごとに配られるため、壊れた版が先に配られる。(c) 採用: 先行版の公開の前に置く。1 回の Release の中で実行し、Release は同じブランチで 1 つずつ動くため、マージが続いても検査は積み上がらない。
 - coverage の 1 job 化と影響による省略（FR-025・FR-026）の根拠と比較: 2026-12-24 の実測（中央値）で、coverage は 2 つの shard が 10.3 分ずつ、集計が 1.1 分で、合計 21.7 分だった。shard の内訳は、準備が約 100 秒、コンパイルが約 277 秒、テストが約 182 秒、出力が約 26 秒で、準備とコンパイルを 2 回行っていた。1 つの job にまとめると合計は約 13.5 分の見込みで、待つ job も 3 から 1 に減る。画面付きブラウザー試験は 1 つの配色で約 11.5 分かかり、2 つの配色が同じケースを繰り返していた。直近の PR 224 本のうち 96 本は Rust だけの変更で、画面のファイルを変えていなかった。比較した案: (a) shard を増やして所要時間を縮める。job の数と合計が増え、runner の待ちが延びる。(b) 変更した crate と依存先だけをテストする。workspace 全体の行カバレッジを判定できなくなる。(c) 採用: 1 つの job で全件を実行し、影響が及ばない作業だけを省く。
+- Windows 向けのコードの Clippy をマージの前に行う定め（FR-029）の根拠と比較: 2026-12-26 18:49 UTC からの 15 時間で、`Clippy (Windows)` は最後まで走った先行版のうち 8 回落ちた。原因は 3 つで、どれもマージの後に見つかり、直しに別の pull request が要った（その 1 つは試験のコンパイルも止める誤りだった）。同じ期間の `Clippy (macOS)` は 1 回も落ちていないので、足さない。置き場所は次のように比べた。(a) 必須の `Clippy & Rustfmt` の最後に足す：採用。この job は 5〜6 分で終わり、同じ pull request の coverage は 11〜18 分かかるので、足した分は待ち時間の余りに入る。branch protection も runner の数も変えない。(b) `Clippy (Windows)` を develop 向けの pull request でも動かす：不採用。必須の検査ではないのでマージを止めず、止めるには設定の変更が要り、Windows の runner を 1 つ余分に待つ。(c) 影響するファイルで絞る：Rust の変更の有無だけで判定する。直近 117 本のうち 108 本が Rust を変え、そのうち 101 本は OS で分ける条件を含むファイルに触れていて、細かく分けても減らない。Windows 向けの標準ライブラリと、C を含む部品のための MinGW（Ubuntu の `gcc-mingw-w64-x86-64-win32`）を入れる。MSVC だけの違いは、先行版の `Clippy (Windows)` が見つける。
 
 ## 変更履歴
 
@@ -176,3 +179,4 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - v5 r1（2026-12-24、#5170）：意味変更。coverage を 1 つの job にまとめ、develop 向け PR で変更の影響が及ばない Python のテストと画面付きブラウザー試験を省く定めを追加した（FR-025・FR-026、AC-028・AC-029、振る舞い 1 行、設計 1 項）。根拠：オーナーの指示（PR 1 本を 30 分ぐらいにする）と、2026-12-24 の実測。
 - v6 r1（2026-12-24、#5170）：意味変更。整形・rustdoc・Markdown の書式の検査をやめる定めを追加し、FR-021・FR-022・AC-023・AC-024 と振る舞いの該当の語を合わせた（FR-027、AC-030）。根拠：オーナーの指示（「lintとか不要では？」「コード整形ってAIには不要と思ってるので」）。
 - v7 r1（2026-12-25、#5170）：意味変更。写真の判定を待つ所を、画面の試験から分けた（FR-028、AC-031）。待ち時間 12 分を過ぎると、判定の対象だった証拠ごと画面の試験をやり直すことになり、画面の pull request が何本も止まったためである。合格の条件は変えていない。
+- v8 r1（2026-12-27、#5170）：意味変更。develop 向け PR の必須の検査に、Windows 向けのコードの Clippy を足した（FR-029、AC-032、FR-023 と振る舞いの該当の語、設計 1 項）。根拠：1 日で 8 つの先行版が、マージの後に見つかる同じ種類の誤りで落ちた実測。

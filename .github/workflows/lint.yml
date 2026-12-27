@@ -304,6 +304,15 @@ jobs:
           else
             cargo run --quiet --release -p gwt-spec-links -- check --rev HEAD --base HEAD^1 --text-env SPEC_LINKS_PR_TEXT --annotate
           fi
+      # pr-ci-throughput FR-029: `Clippy (Windows)` does not run on a develop
+      # pull request. It stands last in this required job, which ends minutes
+      # before coverage does, so it holds a merge back without a new required
+      # check, a second runner or a longer wait. 30 minutes stay above the
+      # deadline scripts/ci-apt.sh sets itself.
+      - name: Check the Windows code with Clippy
+        if: ${{ github.base_ref == 'develop' && steps.specs.outputs.specs_only != 'true' }}
+        run: bash scripts/ci-clippy-windows.sh
+        timeout-minutes: 30
 
   lint-windows:
     name: Clippy (Windows)
