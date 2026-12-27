@@ -20,7 +20,7 @@ mod spec;
 mod statement;
 
 pub use links::{Dangling, Links, Place, Specs};
-pub use reference::{is_read, references, Reference, Subject};
+pub use reference::{is_read, named_in_prose, references, Reference, Subject};
 pub use similar::{Corpus, Similar, SIMILAR};
 pub use source::{role, test_lines, Role};
 pub use spec::{id_of_path, parse, Spec};
