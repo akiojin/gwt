@@ -8,7 +8,7 @@ export function ManualUpdateCheck({
       <button className="arrange-button" id="update-check-button" type="button"
         title="Check for updates now" disabled={checking} onClick={onCheck}>Check</button>
       <span className="update-check-status" id="update-check-status" role="status"
-        aria-live="polite" title={label} data-state={state}>{label}</span>
+        aria-live="polite" title={label} data-state={state}>{state === "failed" ? "Check failed" : label}</span>
       {detail && createPortal(
         <>
           <p id="update-check-reason" hidden={!reason}>{reason}</p>

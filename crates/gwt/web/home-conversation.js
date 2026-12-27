@@ -42,6 +42,7 @@ const COPY = {
   waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
   noneWaiting: "No decisions waiting",
   toCheck: count => `${count} merged task${count === 1 ? "" : "s"} to check`,
+  asking: count => `${count} agent${count === 1 ? "" : "s"} waiting in ${count === 1 ? "its" : "their"} terminal`,
   loading: "Checking what needs you…",
   greeting: {
     noProjects: "Hello. There are no projects yet. Open your first project and I will tell you here when something needs you.",
@@ -61,6 +62,8 @@ const COPY = {
   refused: "Not sent: The Project Manager did not accept the message. Open the project and check the conversation before trying again.",
   noManager: "Not sent: No Project Manager is running for this project. Open the project, then try again.",
   closed: "This decision is no longer open. Your answer was not recorded. Check the outcome in the project.",
+  replyClosed: "This question is no longer open. To send what you wrote as a message instead, close the reply.",
+  replyUnknown: "This question cannot be checked right now. What you wrote is kept.",
   answerRefused: "The project rejected the answer. The decision may still be waiting. Check it in the project before trying again.",
   reopening: "Putting the question back…",
   reopenRefused: "The question was not put back. Check it in the project before trying again.",
@@ -101,6 +104,7 @@ const OVERALL_COPY = {
     limit: until => `Its PM is at the usage limit. It reads this when the limit resets${until ? ` (${until})` : ""}.`,
     stopped: "Its PM is not running. It reads this once it runs.",
     busy: "Its PM finishes what it is on, then reads this.",
+    accessEnded: "Not sent. You ended the access of the phone it came from.",
   },
   passedOn: "passed on your message",
   unreadable: "The conversation with the overall Project Manager could not be read. It may be incomplete. Reload Home to try again.",
@@ -141,8 +145,8 @@ const EMPTY_STATE = Object.freeze({
   pm: null,
   catalogLoaded: false, hasProjects: false, loaded: false, appliedRequest: 0, projects: [],
   settled: [], sent: [], sentCount: 0,
-  // The decision being answered (`id`), or the message being replied to, with
-  // what the composer needs of it (`message`).
+  // The decision being answered, or the message being replied to, with what
+  // the composer needs of it (`question` or `message`).
   pending: null, failure: null, replyTo: null,
   // The overall PM's chat, once it answers.
   all: null,
@@ -162,6 +166,10 @@ const EMPTY_STATE = Object.freeze({
 });
 
 const sameOverallHold = (before, now) => JSON.stringify(before?.pm_hold ?? null) === JSON.stringify(now?.pm_hold ?? null);
+// Merged tasks to check and agents that ask in their terminal wait for the
+// person beside the decisions (decision-queue FR-019).
+const besides = projects => projects.reduce((sum, project) => sum + (project.checks?.length ?? 0) + (project.asking?.length ?? 0), 0);
+
 const sameHold = (before, now) => JSON.stringify(before?.pmHold ?? null) === JSON.stringify(now.pmHold);
 
 // What a decisions snapshot changes. It keeps each queue as delivered; the
@@ -175,7 +183,7 @@ function withDecisions(state, event, olderPage = false) {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
       pmAvailable: Boolean(project.pm_available), pmLimit: project.pm_limit ?? null, pmHold: project.pm_hold ?? null, pmPresent: project.pm_present ?? null,
       windowId: project.pm_window_id ?? null, held: project.held || [], newConversations: project.new_conversations || [], pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
-      decisions: project.decisions || [], checks: project.checks || [], waitingCount: project.waiting_count,
+      decisions: project.decisions || [], checks: project.checks || [], asking: project.asking || [], waitingCount: project.waiting_count,
       answered: project.answered || [], answeredCount: project.answered_count ?? project.answered?.length ?? 0, unrecorded: project.unrecorded_count ?? 0, withdrawn: project.withdrawn || [],
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
@@ -247,7 +255,7 @@ export function conversationHistory(previous, conversation) {
 function projectNotes(projects) {
   return projects.map(project => ({
     key: project.key,
-    waiting: project.error ? null : project.waitingCount ?? null,
+    waiting: project.error || project.waitingCount == null ? null : project.waitingCount + besides([project]),
     said: splitQuote(splitAttachments((project.history || []).at(-1)?.text).text).text.replace(/\s+/g, " ").trim().slice(0, 200),
     at: (project.history || []).at(-1)?.at ?? null,
   }));
@@ -258,8 +266,9 @@ function withProjects(state, projects) {
   // An answer that was taken back, here or on another screen, settles nothing.
   const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier));
   const { replyTo } = state;
-  const stands = replyTo?.message ? replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey)
-    : live.has(replyTo?.id);
+  // A question that ended keeps the reply: without it, the words meant for the
+  // question would go to the PM.
+  const stands = !replyTo?.message || replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey);
   return { ...state, projects, settled, replyTo: stands ? replyTo : null };
 }
 
@@ -409,6 +418,8 @@ function waitingIn(state, waiting) {
       id, issue, question: subject, createdAt, url: `${projectUrlPath(project.key)}?${new URLSearchParams({ view: "needs", decision: item.id })}`,
     })).concat((project.checks || []).map(({ issue_number: issue, title }) => ({
       id: `check:${project.key}:${issue}`, issue, question: `Check “${title}”`, createdAt: null, url: projectSessionUrlPath(project.key, { issue }),
+    }))).concat((project.asking || []).map(({ window_id: windowId, issue_number: issue, title }) => ({
+      id: `asking:${windowId}`, issue: issue ?? null, question: `“${title}” asks in its terminal`, createdAt: null, url: projectSessionUrlPath(project.key, { issue: issue ?? null, window: windowId }),
     }))),
   })).filter(project => project.items.length);
 }
@@ -463,7 +474,7 @@ function homeConversationView(state, route) {
     const id = heldTopicId(held.id);
     return { id, kind: "message", projectKey: project.key, project: project.title, createdAt: held.at, lines: [text].filter(Boolean),
       attachments: state.sent.find(sent => sent.messageId === held.id)?.attachments ?? attachments,
-      status: pmStates.get(project.key).held, held: held.id, error: state.failure?.topicId === id ? state.failure.message : "" };
+      status: held.access_ended ? OVERALL_COPY.held.accessEnded : pmStates.get(project.key).held, held: held.id, error: state.failure?.topicId === id ? state.failure.message : "" };
   }));
   const keptIds = new Set(kept.map(topic => topic.held));
   const messages = state.sent.filter(message => !message.nativeId && !keptIds.has(message.messageId)).map(message => ({
@@ -511,6 +522,7 @@ function homeConversationView(state, route) {
   const complete = state.loaded && state.projects.every(project =>
     !project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount >= 0);
   const toCheck = state.projects.reduce((sum, project) => sum + (project.checks?.length ?? 0), 0);
+  const asking = state.projects.reduce((sum, project) => sum + (project.asking?.length ?? 0), 0);
   const count = complete ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
   const notices = state.projects.filter(project => project.error)
     .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
@@ -528,7 +540,9 @@ function homeConversationView(state, route) {
         : count == null ? "Some decisions could not be checked."
           : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
   const replyTo = state.replyTo?.message ? { id: state.replyTo.id, ...state.replyTo.message, message: true }
-    : waiting.find(topic => topic.id === state.replyTo?.id) ?? null;
+    : state.replyTo && { id: state.replyTo.id, ...state.replyTo.question };
+  const replyProblem = !replyTo || replyTo.message || waiting.some(topic => topic.id === replyTo.id) ? ""
+    : state.projects.some(project => project.key === replyTo.projectKey && project.error) ? COPY.replyUnknown : COPY.replyClosed;
   return {
     pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar({ name: COPY.pmName }) },
     // The entries that add a project are offered while there is none.
@@ -537,7 +551,7 @@ function homeConversationView(state, route) {
     waiting: count,
     waitingAtLeast: atLeast,
     waitingLabel: !state.loaded ? "Loading decisions…" : count == null ? "Decision count unavailable"
-      : [count || !toCheck ? count ? COPY.waiting(count) : COPY.noneWaiting : "", toCheck ? COPY.toCheck(toCheck) : ""].filter(Boolean).join(" · "),
+      : [count ? COPY.waiting(count) : toCheck || asking ? "" : COPY.noneWaiting, asking ? COPY.asking(asking) : "", toCheck ? COPY.toCheck(toCheck) : ""].filter(Boolean).join(" · "),
     // The first decision down the timeline that has not been put off.
     firstWaitingId: (topics.find(topic => topic.kind === "decision" && !topic.deferred)
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
@@ -554,7 +568,7 @@ function homeConversationView(state, route) {
       status: pending?.reopen ? { [pending.topicId]: COPY.reopening } : {},
       errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
     }, state.answers.words) : null,
-    decisionsUrl: !route.decisions && (count > 0 || toCheck > 0) ? HUB_DECISIONS_URL_PATH : null,
+    decisionsUrl: !route.decisions && (count > 0 || toCheck > 0 || asking > 0) ? HUB_DECISIONS_URL_PATH : null,
     pmNote: state.sought?.is === "looking" ? COPY.soughtLooking : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
@@ -563,7 +577,7 @@ function homeConversationView(state, route) {
       projects,
       offline: state.offline, files: state.files, filesError: state.filesError,
       status: pending?.fromComposer ? COPY.sending : "",
-      error: state.failure && !state.failure.topicId ? state.failure.message : "",
+      error: replyProblem || (state.failure && !state.failure.topicId ? state.failure.message : ""),
       // Counts the composer messages confirmed delivered, so the surface
       // clears exactly the draft that was sent.
       sentCount: state.sentCount,
@@ -724,8 +738,8 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onAddProject = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
-  onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
+  onOpenProjects = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
+  onOpenTask = (key, issue, windowId = null) => win.location.assign(projectSessionUrlPath(key, { issue, window: windowId })), projectKey = null,
   // Reads one page of a saved Session of this project.
   sendToProject = () => "unavailable",
 }) {
@@ -918,7 +932,8 @@ export function createHomeConversation({
       findAnswers({ ...answers, limit: answers.limit + SHOWN_ANSWERS });
     },
     reply(id) {
-      if (decision(id)) return state.update(current => ({ ...current, replyTo: { id } }));
+      const found = decision(id);
+      if (found) return state.update(current => ({ ...current, replyTo: { id, question: { projectKey: found.project.key, project: found.project.title, subject: found.item.question } } }));
       const { topics, overall } = model.read();
       const said = topics.find(topic => topic.id === id && topic.kind === "pm-message");
       if (said) state.update(current => ({ ...current, replyTo: { id, message: {
@@ -929,7 +944,7 @@ export function createHomeConversation({
     },
     addFiles(chosen) {
       const { replyTo } = state.read();
-      const filesError = replyTo && decision(replyTo.id) ? COPY.answerTakesNoFiles : files.choose("box", chosen);
+      const filesError = replyTo && !replyTo.message ? COPY.answerTakesNoFiles : files.choose("box", chosen);
       state.update(current => ({ ...current, filesError }));
     },
     retryFile: id => files.retry("box", id),
@@ -944,7 +959,7 @@ export function createHomeConversation({
       const current = state.read(), attachments = current.files;
       if (current.pending) return false;
       const { replyTo } = current;
-      if (replyTo && decision(replyTo.id)) return Boolean(body) && answer(replyTo.id, body, null, true);
+      if (replyTo && !replyTo.message) return Boolean(body) && answer(replyTo.id, body, null, true);
       if ((!body && !attachments.length) || !attachments.every(file => file.state === "ready")) return false;
       const words = withQuote(replyTo?.message?.subject, body);
       const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: COPY.pmName }
@@ -964,7 +979,6 @@ export function createHomeConversation({
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),
-    openTasks: () => onOpenTasks(),
   };
 
   // A receive only commits state; everything that follows from it is below.
@@ -997,7 +1011,8 @@ export function createHomeConversation({
 
   state.subscribe(current => current, current => {
     const view = shownView(current);
-    const total = { waiting: view.waiting, atLeast: view.waitingAtLeast };
+    const more = besides(current.projects);
+    const total = { waiting: view.waiting == null ? null : view.waiting + more, atLeast: view.waitingAtLeast + more };
     const waitingChanged = total.waiting !== lastTotal.waiting || total.atLeast !== lastTotal.atLeast;
     model.update(() => view);
     if (waitingChanged) {

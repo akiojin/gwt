@@ -52,6 +52,12 @@ function plainReason(raw) {
   return plain ? `${raw}${/[.!?]$/.test(raw) ? "" : "."}` : "";
 }
 
+// What a closed window left behind, without the cause, by the rules of
+// `closed_window` in notices.rs.
+function closedWindow(raw) {
+  return raw.match(/^.*? was closed(?:, but gwt could not confirm that its program ended\. It may still be running on this computer\.| and its program ended, but the clean-up after it failed\.)/)?.[0] ?? "";
+}
+
 export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
   const raw = typeof message === "string" ? message.trim() : "";
   if (!raw) return null;
@@ -68,7 +74,9 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
   const reason = plainReason(raw);
   let problem = reason ? `Something gwt did for the tasks failed: ${reason}`
     : "Something gwt did for the tasks failed. Open the details to see what went wrong.";
-  if (stalled) problem = "gwt has not checked the tasks for a while. The task list may be out of date.";
+  const closed = closedWindow(raw);
+  if (closed) problem = closed;
+  else if (stalled) problem = "gwt has not checked the tasks for a while. The task list may be out of date.";
   else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.";
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
     message: source === "needs_human"

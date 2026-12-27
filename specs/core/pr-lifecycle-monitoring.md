@@ -3,7 +3,7 @@ id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
 version: 6
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -76,9 +76,9 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **AC-003**: CI は individual state の集計を返し、SKIPPED のみで summary が PENDING になる状態を全緑と区別できる（検証方法：原典 AC-3）。
 - **AC-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す（検証方法：原典 AC-4）。
 - **AC-005**: 衝突計測は CONFLICTING の PR にのみ実行され、GitHub API リクエストを消費しない（検証方法：原典 AC-5）。
-- **AC-006**: `lifecycle` に `READY_TO_PROMOTE`（Draft かつ FAILURE 0 かつ IN_PROGRESS 0 かつ CodeRabbit 完了 かつ unresolved thread 0）が追加される（検証方法：原典 AC-6）。
+- **AC-006**: `lifecycle` に `READY_TO_PROMOTE`（Draft かつ FAILURE 0 かつ IN_PROGRESS 0 かつ CodeRabbit 完了 かつ unresolved thread 0）が追加される（検証方法：原典 AC-6）。（一部置き換え、2026-12-27 に明記：CodeRabbit のレビューの完了は `READY_TO_PROMOTE` の条件に入れないが、ほかの条件は有効。#7810）
 - **AC-007**: 同じ全緑の Draft でも、停止中は PM が `pr.ready` を実行せず、明示解除後は最新の head が AC-006・AC-012 を満たす場合にのみ実行する（検証方法：`pm_guidance.rs` と parity テストで停止中、解除後の成功、解除後のチェック失敗を比較する）。停止中の PR の行は、`default_action_operation` を持たない。Ready にする条件が 1 つでも残る Draft の行も同じである（検証方法：`pr_status.rs` の自動テスト）。
-- **AC-008**: PM 契約に PR を close する operation を追加しない（検証方法：原典 AC-8）。
+- **AC-008**: PM 契約に PR を close する operation を追加しない（検証方法：原典 AC-8）。（一部置き換え、2026-12-27 に明記：許可を受けて PR を閉じる操作は用意したが、PM が自分の判断で PR を閉じないことは有効。#4249（specs/pm/pm-self-completion-operations.md AC-019）、FR-007）
 - **AC-009**: 提案フォーマット（PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨）が定義され parity テストで固定される（検証方法：原典 AC-9）。
 - **AC-010**: `pr.list` の毎周回リクエスト数が本修正の前後で増えていない（検証方法：原典 AC-10）。
 - **AC-011**: 実データの open PR 棚卸しで、PM が git コマンドを一切実行せずに分類できる（検証方法：原典 AC-11）。
@@ -128,3 +128,4 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - v4 r1（2026-12-25、#3835）：意味変更。FR-003 に、取り消された古い検査と、同じ名前の検査が複数あるときの扱いを加えた。場所ごとに扱いが違い、置き換えられた古い実行だけで CI の失敗と見ていたためである。
 - v5 r1（2026-12-26、#3835）：意味変更。PR の作成時に agent が auto-merge を有効化する決まりを外した。マージを各リポジトリの CI と保護規則に委ねる決まり（issue-monitor-autonomous-mode の FR-018）と逆だったためである。
 - v6 r1（2026-12-27、#3835）：意味変更。FR-006・AC-007 に、停止目的の Draft の見分け方と、`pr.list` の返し方を書いた。実装には見分ける手段が無く、人がマージを止めるために Draft へ戻した PR も、検査が通ると PM が Ready にしていた。条件が残る Draft の既定の動きが `pr.ready` だった所も直した。
+- v6 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または置き換えの印を付けた（AC-006、AC-008）。

@@ -85,7 +85,7 @@ export function ToolSettings({ environment }) {
   );
 }
 
-const RUNS_ON = [["", "Not set"], ["Host", "This computer"], ["Docker", "Docker"]];
+const PLACES = { Host: "this computer", Docker: "Docker" };
 const WINDOWS_SHELLS = [
   ["", "Not set"], ["command_prompt", "Command Prompt"],
   ["windows_power_shell", "Windows PowerShell"], ["power_shell_7", "PowerShell 7"],
@@ -106,15 +106,17 @@ export function WhereItRuns({ runtime, shellSupported, onSave }) {
       <h3>Where it runs</h3>
       <p className="exec-env__hint">
         For the tasks that gwt starts by itself. When you start one by hand, you choose there.
+        Whether they run on this computer or in Docker is chosen for each project, in its settings.
       </p>
-      {select("Runs on", "runtime_target", RUNS_ON, false)}
-      <p className="exec-env__hint">
-        A project without a Docker setup runs on this computer itself.
-        Not set keeps what each project saved earlier. Without a saved choice, tasks run on this computer in the default shell.
-      </p>
+      {runtime.runtime_target ? (
+        <>
+          <p className="exec-env__hint" data-runs-on-earlier="">{`Saved here earlier: runs on ${PLACES[runtime.runtime_target] || runtime.runtime_target}. It still applies in the projects that have not chosen.`}</p>
+          <button type="button" onClick={() => onSave({ runtime_target: null })}>Clear saved place</button>
+        </>
+      ) : null}
       {select("Windows shell", "windows_shell", WINDOWS_SHELLS, !shellSupported)}
       <p className="exec-env__hint">
-        {shellSupported ? "Windows shell is used when a task runs on this computer itself." : "Windows shell can be changed only on Windows."}
+        {shellSupported ? "Windows shell is used when a task runs on this computer itself. Not set keeps what each project saved earlier, or the default shell." : "Windows shell can be changed only on Windows."}
       </p>
     </section>
   );

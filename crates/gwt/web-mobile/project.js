@@ -77,7 +77,14 @@ export class Asks {
 }
 
 /// What is typed and not yet sent. It outlives a lost connection.
-export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map() });
+export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map(), terminal: null, lines: new Map() });
+
+/// What was typed for this project of this computer, or nothing yet: a new
+/// pairing can lead to another project of the same computer.
+export function wordsFor(kept, { hostId, project }) {
+  const place = JSON.stringify([hostId, project]);
+  return kept?.place === place ? kept : { place, words: keptWords() };
+}
 
 export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
@@ -86,6 +93,8 @@ export class ProjectScreen {
     Object.assign(this, { element, ask, openTerminal, kept, now });
     this.view = null;
     this.busy = new Set();
+    this.composing = false;
+    this.missed = false;
     this.build();
     // Until the PC sends the rest, and with a PC that never does.
     this.open("terminal");
@@ -105,6 +114,13 @@ export class ProjectScreen {
       this.tell();
     };
     this.questions = element("div", { className: "list" });
+    this.questions.addEventListener("compositionstart", () => (this.composing = true));
+    this.questions.addEventListener("compositionend", () => {
+      this.composing = false;
+      // Not at once: a tap on a button can end the conversion, and that button
+      // must still be there for it.
+      setTimeout(() => this.missed && this.drawQuestions());
+    });
     this.tasks = element("ul", { className: "tasks" });
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
@@ -171,8 +187,8 @@ export class ProjectScreen {
   drawTalk() {
     const { element, view } = this;
     const now = this.now();
-    const messages = view.messages.map(({ pm, text, at }) => {
-      const time = timeLabel(at, now);
+    const messages = view.messages.map(({ pm, text, at, waits }) => {
+      const time = [timeLabel(at, now), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
@@ -203,6 +219,8 @@ export class ProjectScreen {
   async run(name, ask, done) {
     if (this.busy.has(name)) return;
     this.busy.add(name);
+    // The person's own press shows at once.
+    this.composing = false;
     this.note(name);
     this.redraw();
     try {
@@ -233,8 +251,12 @@ export class ProjectScreen {
 
   drawQuestions() {
     const { element, view } = this;
+    // A field that is replaced loses the words being converted in it.
+    this.missed = this.composing;
+    if (this.missed) return;
     const open = new Set(view.questions.map(({ id }) => id));
-    for (const words of [this.kept.answers, this.kept.notes]) {
+    // A list that could not be read whole says nothing about what is missing.
+    for (const words of view.problem ? [] : [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
     }
     // Keep the caret where the person is writing.
@@ -291,6 +313,7 @@ export class ProjectScreen {
   }
 
   write(id) {
+    this.composing = false;
     this.kept.answers.set(id, "");
     this.drawQuestions();
     [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === id)?.focus();

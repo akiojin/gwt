@@ -112,6 +112,21 @@ fn a_cause_is_one_row_with_its_count_and_the_page_agrees_on_causes() {
     assert_eq!(list.rows()[0].count, 1, "another level is another row");
 }
 
+/// launch-flow-responsiveness AC-075: the row names the window, and its details
+/// hold only the cause.
+#[test]
+fn a_window_that_left_something_behind_is_named() {
+    for said in [CLOSED_PROGRAM_MAY_RUN, CLOSED_CLEANUP_FAILED] {
+        let mut list = NoticeList::default();
+        let text = format!("“Fix the login” {said} (no answer (os error 11))");
+        observe(&mut list, issues("error", &text, Some(42)), 1);
+        let row = &list.rows()[0];
+        assert_eq!(row.message, format!("“Fix the login” {said}"));
+        assert_eq!(row.details.as_deref(), Some("no answer (os error 11)"));
+        assert_eq!(row.issue_number, Some(42));
+    }
+}
+
 #[test]
 fn a_waiting_agent_is_a_decision_until_it_goes_on() {
     let mut list = NoticeList::default();
@@ -511,4 +526,76 @@ fn a_task_to_check_after_the_merge_is_told_once_until_it_is_checked() {
     assert_eq!(list.rows()[0].issue_number, Some(8));
     observe(&mut list, signal(&[]), 6);
     assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
+}
+
+/// A rehearsal of a whole task: an agent at its limit "waited for your input",
+/// though nobody can answer a limit, and one sign-in that had ended made three
+/// notices that did not name it.
+#[test]
+fn an_agent_that_waits_for_no_answer_says_what_it_waits_for() {
+    let waiting = |detail| window("a", WindowProcessStatus::Waiting, detail);
+    let state_alone = || NoticeSignal::Window {
+        project_key: PROJECT.into(),
+        window_id: "a".into(),
+        status: WindowProcessStatus::Waiting,
+        ended: None,
+    };
+    let limit = "claude usage limit reached — resumes after 2026-12-26T13:44:00Z";
+    let mut list = NoticeList::default();
+    observe(&mut list, state_alone(), 1);
+    observe(&mut list, waiting(Some(limit)), 1);
+    observe(&mut list, state_alone(), 2);
+    let row = &list.rows()[0];
+    assert_eq!((list.rows().len(), row.count), (1, 1));
+    assert_eq!(row.category, NotificationCategory::Info, "no decision");
+    assert_eq!(row.title.as_deref(), Some("At its usage limit"));
+    assert_eq!(
+        row.message,
+        "Fix the login waits until the usage limit ends."
+    );
+    assert_eq!(row.details.as_deref(), Some(limit));
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Running, None),
+        3,
+    );
+    assert!(list.rows()[0].resolved);
+
+    let reason =
+        "Claude Code reauthentication required; sign in to the provider CLI, then retry the Issue.";
+    let mut list = NoticeList::default();
+    observe(&mut list, state_alone(), 1);
+    observe(&mut list, waiting(Some(reason)), 1);
+    observe(
+        &mut list,
+        NoticeSignal::Issues {
+            project_key: Some(PROJECT.into()),
+            level: "error".into(),
+            transition: Some(MonitorNotificationTransition::NeedsHuman),
+            message: format!("Issue #42 needs human [provider_authentication_required]: {reason}"),
+            issue_number: Some(42),
+        },
+        1,
+    );
+    observe(
+        &mut list,
+        NoticeSignal::Standing {
+            project_key: PROJECT.into(),
+            last_error: Some(format!("issue #42: {reason}")),
+            blackout: None,
+        },
+        1,
+    );
+    let row = &list.rows()[0];
+    assert_eq!((list.rows().len(), row.count), (1, 1), "one happening");
+    assert_eq!(row.category, NotificationCategory::Decision);
+    assert_eq!(row.title.as_deref(), Some("Sign in again"));
+    assert!(row.message.contains("signed out"), "{}", row.message);
+    assert_eq!(row.details.as_deref(), Some(reason));
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Running, None),
+        2,
+    );
+    assert!(list.rows()[0].resolved);
 }

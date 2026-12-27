@@ -2,8 +2,8 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 20
-revision: 1
+version: 22
+revision: 2
 status: current
 depends_on:
   - agent-color-coding
@@ -219,6 +219,14 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-078**: シート（確認の窓や、入力の窓）は、どれも同じ形にする：幅は 720px まで、上に題（14px・600）と閉じるボタン（`Close`）、その下に線。中身が長い時も、題と閉じるボタンは上に残る。後ろの幕の濃さは1つにする。幅 860px 以下では、下の端から全幅で出て、高さは画面の88%まで。閉じるボタンは Escape と同じ働きをし、開いた時の焦点は受けない。取り消せない段のシートには、閉じるボタンを出さない。起動のウィザードと、右から出る引き出しは対象の外。
 - **FR-079**: ボタンは、どの画面でも同じ大きさにする：高さ 30px、文字は `--type-caption`・500、角は `--radius-sm`。小さいボタンは高さ 26px、文字は `--type-xs`。幅 600px 以下では、高さをそれぞれ 40px、34px 以上にする。44px 以上と決めてある所は、その決まりのまま。
 - **FR-080**: 止める、消すなどの確認で、最後に押すボタンは、赤（`--color-state-blocked`）で塗る。そこへ進むだけの小さいボタンは、薄い赤のまま。
+- **FR-081**: どのページでも、最初の Tab は `Skip to the page` に着く。ふだんは見えず、焦点がある間だけ見出しの上に出る。押すと、見出しと案内の並びを飛ばして本文（`main`）へ焦点が移る。本文は1つだけで、読み上げる名前は今の画面の名前にする。
+- **FR-082**: 画面が替わって、押した物が無くなった時は、新しい画面の本文が焦点を受ける。ほかに焦点を持つ物が残っていれば動かさない。窓を閉じた時は開いた物へ戻し、それが無いか使えない時も、焦点をページの先頭へは戻さない。
+- **FR-083**: メニュー（`role="menu"`）は、開くと最初の項目に焦点が入る。上下の矢印で項目を回り、`Home` と `End` で端へ行く。`Escape` は閉じて、開いたボタンへ戻る。`Tab` は閉じて、そのボタンの次へ進む。
+- **FR-084**: 見えない物、覆われている物に Tab は止まらない。覆われた画面は `inert` に、閉じている一覧は `visibility: hidden` にする。
+- **FR-085**: 文字の大きさは `rem` の段だけで決め、px で書かない。文字を入れるボタンと帯は、高さを px で固定せず、2行になっても大きい文字でも、文字を枠の中に収める。
+- **FR-086**: 窓の中身は縮めない。低い画面では窓が縦に動き、終わりのボタンが入力欄に重ならない。メニューと答えの選び方は、幅 320px から画面の中に収まる。右下の知らせのカードは、文字を書く欄と送るボタンのある画面では、その上に出る。スマホの幅で、同じ印に付く件数と失敗の印は、左右に分ける。
+- **FR-087**: 入力欄の見本の文字は `--color-text-muted` にする。使わない設定にした行も、不透明度で薄くせず `--color-text-disabled` にして、本文と同じ 4.5:1 を保つ。
+- **FR-088**: 本文の字は、`--type-base`（パソコンは 13px、幅 860px 以下は 14px）、行の間は `--leading-body`（1.5）にする。会話の言葉と、読み物の本文は 14px・1.7〜1.8 のまま。画面の題は 16px・600。文字の濃さは3つ：本文（`--color-text`）、添える言葉（`--color-text-muted`）、時刻・件数・説明の行などの控えめな言葉（`--color-text-faint`）。どれも、置く地の上で AA を満たす。文字を入れる欄の地は、どの画面でも `--color-field` にする。形を決めていない `b`・見出しは 600、`small` は 12px、`code` は等幅でまわりと同じ大きさ、`a` は `--color-link` にする。モック（`docs/design/issue-7007`）と同じ値で、AA に届かない所だけ、届くまで濃くする。
 
 ## 受け入れ基準
 
@@ -244,16 +252,16 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-018**: gwt の起動中に ⌘B を押すと、Board サーフェスがフォーカスされる（原典 US-4 シナリオ 2）。（廃止済み：掲示板の画面を外したため、⌘B は何も開かず、ホットキーの一覧にも出さない。2026-12-26）
 - **AC-019**: gwt の起動中に ⌘G を押すと、Git ビューがフォーカスされる（原典 US-4 シナリオ 3）。（廃止済み：⌘G は、ホームを開いて PM に話す操作になった。FR-074、AC-094。2026-12-26）
 - **AC-020**: gwt の起動中に ⌘L を押すと、Logs ビューがフォーカスされる（原典 US-4 シナリオ 4）。
-- **AC-021**: Branch Cleanup / Migration の従来モーダルは、起動条件を満たすと Drawer pattern (slide-over) として描画される（原典 US-4 シナリオ 5）。
+- **AC-021**: Branch Cleanup / Migration の従来モーダルは、起動条件を満たすと Drawer pattern (slide-over) として描画される（原典 US-4 シナリオ 5）。（廃止、2026-12-27 に明記：片付けとフォルダーの形の変更は、横から出る引き出しではなく、真ん中のシートで聞く。FR-012、specs/gui/gui-full-refresh.md の FR-014）
 - **AC-022**: gwt の起動中に ⌘? を押すと、Hotkey overlay が表示される（原典 US-4 シナリオ 6）。（一覧の中身と、開く組み合わせは、FR-074 と FR-076 に従う）
-- **AC-023**: Sidebar Layers で agents / git / hooks の各レイヤーをトグルすると、該当レイヤーの表示が切り替わる（原典 US-4 シナリオ 7）。
+- **AC-023**: Sidebar Layers で agents / git / hooks の各レイヤーをトグルすると、該当レイヤーの表示が切り替わる（原典 US-4 シナリオ 7）。（廃止、2026-12-27 に明記：左の帯（Layers）は無く、どの画面でも同じ左の案内を使う。FR-020、specs/gui/gui-full-refresh.md の FR-009・FR-011）
 - **AC-024**: Given Sidebar peek 帯（画面左端 4〜8px の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then `op-sidebar` が canvas の上に overlay として 240px 展開し、canvas は reflow しない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に sidebar は収納される。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない（原典 US-4 シナリオ 8）。（置き換え、2026-12-25 に明記：FR-021 の注記と同じ。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
 - **AC-025**: Given Bottom Window controls peek 帯（canvas 内 bottom-right の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then Tile / Stack / Windows / Add window が canvas の上に overlay として展開し、Tile / Stack / Windows / Add window は連続した hover 維持対象として扱われる。Palette と Zoom controls は元位置で常時表示されるが、その間を通らないと Add window に到達できない配置にはしない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納される。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` の永続化機構は提供しない（原典 US-4 シナリオ 9）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-022 の注記と同じ。削除せず明記して残す）
-- **AC-026**: Sidebar Layers で Active Work に複数 agent cards が表示されるとき、Quick セクションは Active Work より前に表示され、Start Work / Board / Git / Logs の導線が agent 一覧に押し下げられない（原典 US-4 シナリオ 10）。
-- **AC-027**: Sidebar Layers の各操作ボタン (`.op-layer`) を WebView2 / Chromium / WebKit のいずれかで描画しても、UA `<button>` の border / background chrome は出現せず、状態（hover / aria-pressed=true / focus-visible）は indicator dot と label 色および token 駆動の focus ring のみで表現される（原典 US-4 シナリオ 11）。
-- **AC-028**: Sidebar / Window controls の peek 帯を keyboard の Tab focus または touch tap、`@media (hover: none)` 環境で操作すると、hover と同等の reveal 動作が走り、focus を外すか tap-away または focus-out で 200〜400ms 後に収納される。これはクリック型 chip と hotkey に依存しない代替トリガとして必ず提供される（原典 US-4 シナリオ 12）。
-- **AC-029**: Sidebar / Window controls の peek 帯と展開アニメーションを `prefers-reduced-motion: reduce` 環境で描画すると、slide-in / slide-out は instant snap (transition: none) に縮退する（原典 US-4 シナリオ 13）。
-- **AC-030**: Bottom Window controls が reveal されている状態で peek 帯から Add window の `+` へ pointer を移動するとき、`+` へ到達するまでに Palette / Zoom controls や空白を横断したことを理由に window controls は収納されず、Add window をクリックできる（原典 US-4 シナリオ 14）。
+- **AC-026**: Sidebar Layers で Active Work に複数 agent cards が表示されるとき、Quick セクションは Active Work より前に表示され、Start Work / Board / Git / Logs の導線が agent 一覧に押し下げられない（原典 US-4 シナリオ 10）。（廃止、2026-12-27 に明記：左の帯の Quick と Active Work は無く、どの画面でも同じ左の案内を使う。FR-023、specs/gui/gui-full-refresh.md の FR-009・FR-011）
+- **AC-027**: Sidebar Layers の各操作ボタン (`.op-layer`) を WebView2 / Chromium / WebKit のいずれかで描画しても、UA `<button>` の border / background chrome は出現せず、状態（hover / aria-pressed=true / focus-visible）は indicator dot と label 色および token 駆動の focus ring のみで表現される（原典 US-4 シナリオ 11）。（廃止、2026-12-27 に明記：左の帯のボタン（`.op-layer`）は無く、どの画面でも同じ左の案内を使う。FR-030、specs/gui/gui-full-refresh.md の FR-009・FR-011）
+- **AC-028**: Sidebar / Window controls の peek 帯を keyboard の Tab focus または touch tap、`@media (hover: none)` 環境で操作すると、hover と同等の reveal 動作が走り、focus を外すか tap-away または focus-out で 200〜400ms 後に収納される。これはクリック型 chip と hotkey に依存しない代替トリガとして必ず提供される（原典 US-4 シナリオ 12）。（廃止、2026-12-27 に明記：端に触れて出す左の帯と窓の操作は無く、左の案内はいつも見える。FR-021・FR-022・FR-031、specs/gui/gui-full-refresh.md の FR-009）
+- **AC-029**: Sidebar / Window controls の peek 帯と展開アニメーションを `prefers-reduced-motion: reduce` 環境で描画すると、slide-in / slide-out は instant snap (transition: none) に縮退する（原典 US-4 シナリオ 13）。（廃止、2026-12-27 に明記：端に触れて出す左の帯と窓の操作は無く、左の案内はいつも見える。FR-021・FR-022・FR-031、specs/gui/gui-full-refresh.md の FR-009）
+- **AC-030**: Bottom Window controls が reveal されている状態で peek 帯から Add window の `+` へ pointer を移動するとき、`+` へ到達するまでに Palette / Zoom controls や空白を横断したことを理由に window controls は収納されず、Add window をクリックできる（原典 US-4 シナリオ 14）。（廃止、2026-12-27 に明記：右下の窓の操作（Tile、Stack、Windows、Add window）は無い。FR-022）
 - **AC-031**: gwt をビルドしてバイナリを配布すると、Mona Sans / Hubot Sans / JetBrains Mono の WOFF2 が `include_str!` で同梱され、Axum 経由で /assets/fonts/ から配信される（原典 US-5 シナリオ 1）。
 - **AC-032**: Given ディスプレイ見出しコンポーネント, when 描画する, then Hubot Sans wght=700 / wdth=72 で stretch 表現される（原典 US-5 シナリオ 2）。
 - **AC-033**: Given 本文テキスト, when 描画する, then Mona Sans wght=400/500 で表示される（原典 US-5 シナリオ 3）。
@@ -275,7 +283,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-049**: Light テーマの surface separation / border visibility / active tint regression が `crates/gwt/web/__tests__/contrast.test.mjs` で assert され、既存の Dark/Light WCAG ペアと同時に GREEN になる（原典 SC-009）。
 - **AC-050**: Developer readability defaults が frontend unit test で固定され、`typography.css` の minimum token と `app.js` の xterm font metrics が regression で検出できる（原典 SC-010）。
 - **AC-051**: `.surface-terminal .window-body` の Light テーマ background が xterm の Dark Operator background と連続することを `crates/gwt/web/__tests__/contrast.test.mjs` または同等の構造テストで固定し、`.op-layer` が UA `<button>` chrome を引き継がないことを `crates/gwt/web/__tests__/operator-chrome-structure.test.mjs` または同等の構造テストで固定する。両テストは Playwright snapshot による視覚回帰と組み合わせて二重に保証する（原典 SC-011）。
-- **AC-052**: Hover-reveal chrome (Sidebar / Window controls) の state machine 遷移 (idle → opening → open → closing → idle)、open delay = 0ms、close delay 200〜400ms、`@media (hover: none)` での tap/focus 代替トリガ、`prefers-reduced-motion: reduce` 環境での instant snap 縮退、起動時の旧 localStorage キー migration が、frontend unit test (state machine) と Playwright (`crates/gwt/playwright/tests/chrome.spec.ts`) の両方で固定される。Window controls は peek 帯から Add window へ pointer を移動しても収納されないことを regression test で固定する。`<<` / `>>` / `vv` / `^^` chip ボタンと `Cmd+\` hotkey、Hotkey overlay の "Toggle sidebar / ⌘\" 行が DOM から除去されていることを構造テストで assert する（原典 SC-012）。
+- **AC-052**: Hover-reveal chrome (Sidebar / Window controls) の state machine 遷移 (idle → opening → open → closing → idle)、open delay = 0ms、close delay 200〜400ms、`@media (hover: none)` での tap/focus 代替トリガ、`prefers-reduced-motion: reduce` 環境での instant snap 縮退、起動時の旧 localStorage キー migration が、frontend unit test (state machine) と Playwright (`crates/gwt/playwright/tests/chrome.spec.ts`) の両方で固定される。Window controls は peek 帯から Add window へ pointer を移動しても収納されないことを regression test で固定する。`<<` / `>>` / `vv` / `^^` chip ボタンと `Cmd+\` hotkey、Hotkey overlay の "Toggle sidebar / ⌘\" 行が DOM から除去されていることを構造テストで assert する（原典 SC-012）。（一部置き換え、2026-12-27 に明記：端に触れて出す仕組みは無くしたので、その動きの試験は当てはまらず、古い localStorage のキーを起動時に片付けることと、古いボタン、`Cmd+\`、一覧の「Toggle sidebar」の行が無いことは変わらない。FR-021・FR-022・FR-031・FR-032）
 Quiet Work UI Addendum の成功基準 4 項目を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-053〜AC-056）。
 
 - **AC-053**: Workspace has no Workspace-specific Kanban columns and presents a list/detail structure with clear selection and scroll ownership（原典 Quiet Work UI Addendum 成功基準 1）。
@@ -298,12 +306,12 @@ US-9〜US-12 の受け入れシナリオ（US-9: 2 件、US-10: 4 件、US-11: 1
 - **AC-066**: 稼働中エージェントが入力待ち（WaitingInput）に遷移すると、telemetry が idle と区別される loud な独立表示（色＋pulse）になり、status strip の WAITING 件数が増え、Fleet Minimap セルが loud pulse する（原典 US-9 シナリオ 1）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap のセルは当てはまらない。入力待ちを目立つ独立の表示にすることは有効。削除せず明記して残す）
 - **AC-067**: 入力待ち/blocked/error/done への遷移では、在席中でも控えめな in-app トースト「<agent> が入力待ち」が出て、クリックすると当該エージェントへ frame で移動する（原典 US-9 シナリオ 2）。
 - **AC-068**: 稼働中エージェントで「停止（閉じない）」を実行すると、PTY は停止するが window と出力は残り、状態は stopped、再実行可能（原典 US-10 シナリオ 1）。
-- **AC-069**: 複数エージェントで「全停止」を実行すると、全エージェントが 1 つの到達可能なコントロールから停止する（確認付き）（原典 US-10 シナリオ 2）。
+- **AC-069**: 複数エージェントで「全停止」を実行すると、全エージェントが 1 つの到達可能なコントロールから停止する（確認付き）（原典 US-10 シナリオ 2）。（廃止、2026-12-27 に明記：全部のエージェントを一度に止める操作は作らない。FR-042、#7007 項目259・179）
 - **AC-070**: 選択中エージェントへ 1 行メッセージを送信すると、`pane_send_input` 経由で stdin に注入される（原典 US-10 シナリオ 3）。
 - **AC-071**: error 状態の window で「再実行」すると、同 preset/config で relaunch される（出力保持オプション）（原典 US-10 シナリオ 4）。
 - **AC-072**: 稼働中の複数エージェントについて Fleet Minimap セル hover / switcher 行を見ると、`dynamic_title` と最終活動（last line）が表示され、開かずに「誰が何をしているか」を走査できる（原典 US-11 シナリオ 1）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap と switcher は当てはまらない。端末を開かずに、だれが何をしているか分かることは有効。削除せず明記して残す）
 - **AC-073**: 複数エージェントがある状態で Agent Kanban を見ると、カードが `data-agent-state` で自動的にレーン（Plan/Active/Blocked/Done）へ移動し（手動 drag は override 可）、blocked/needs_input は注意レーンに自動で上がる（原典 US-12 シナリオ 1）。※ 対象の FR-046 は 2026-06-21 の Phase 2 で drop された（差異注記参照）。
-- **AC-074**: 進行中のミッションで status strip / Kanban ヘッダを見ると、done/total と in-flight 時間の収束インジケータが見える（原典 US-12 シナリオ 2）。
+- **AC-074**: 進行中のミッションで status strip / Kanban ヘッダを見ると、done/total と in-flight 時間の収束インジケータが見える（原典 US-12 シナリオ 2）。（廃止、2026-12-27 に明記：ミッションの進み具合の欄は無く、下の帯にもカンバンの見出しにも出さない。FR-047、specs/core/agent-interruption-lifecycle.md の FR-015）
 Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示と気づき、全停止、1 行指示、Kanban 自動配置、last activity 表示等）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-075〜AC-080）。
 
 - **AC-075**: 入力待ちエージェントは idle と区別される loud 表示になり、WAITING 件数・minimap pulse・in-app トースト（click-to-frame）で必ず気づける（原典 Operator 安心 Addendum 成功基準 1）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。minimap pulse は当てはまらない。入力待ちに必ず気づけることは有効。削除せず明記して残す）
@@ -335,6 +343,14 @@ Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示�
 - **AC-096**: Given 一覧が開いている, when `3` の組み合わせを押す, then 一覧が閉じてタスクの画面が開く。幅 1440、1024、390、360 で、一覧が横にあふれない。（FR-076）
 - **AC-097**: Given 案内の並びを隠した, when 同じタブでページを開き直す, then 隠れたままで、`Show navigation` か同じ組み合わせで戻る。画面の領域は横にあふれない。（FR-077）
 - **AC-098**: Given 確認のシートが開いた, when 右上の `Close` を押す, then `Cancel` と同じく、何も変えずに閉じる。開いた直後の焦点は `Close` に無い。（FR-078）
+- **AC-099**: Given どれかのページを開いた, when Tab を1回押して Enter を押す, then 見えている `Skip to the page` を通って本文に焦点が移り、次の Tab は本文の中の物に着く。（FR-081）
+- **AC-100**: Given タスクの会話, when `‹ Tasks` か、タスクの画面の `Up to N at once` を押す, then 焦点は新しい画面の中にある。Given 片付けの窓, when `Escape` を押す, then `Clean up` に戻る。（FR-082）
+- **AC-101**: Given `Other views` を Enter で開いた, when 下矢印、`Escape` の順に押す, then 2番目の項目、`Other views` の順に焦点が移り、メニューは閉じる。（FR-083）
+- **AC-102**: Given プロジェクトの画面, when Tab を押し続ける, then 着いた物はどれも画面の中に見えている。（FR-084）
+- **AC-103**: Given PM、対応待ち、タスク、担当の履歴、仕様、ブランチ、設定の画面, when 幅 1280、390、320 と、1280 を 200% に拡大した大きさ（640×430）と、文字を2倍にした 1280 で見る, then 名前の無い操作、ほかの物に覆われた操作、枠から出た文字、差が足りない文字、ページの横あふれが 0 件である。（FR-084〜FR-087）
+- **AC-104**: Given `Add a task` の窓, when AC-103 の大きさで開く, then `Cancel` と `Add` が入力欄に重ならない。（FR-086）
+- **AC-105**: Given PM かタスクの会話で知らせのカードが出ている, when AC-103 の大きさで見る, then カードは入力欄と `Send` に重ならない。スマホの下の並びで、件数と失敗の印が両方出ていても重ならない。（FR-086）
+- **AC-106**: Given ライトとダークのそれぞれ, when 本文・左の案内・カード・選んだ行・浮く物の上に控えめな言葉を置く, then 4.5:1 以上で読める。文字を入れる欄の地は、どの画面でも同じ色になる。（FR-088）
 
 ## 非機能要件
 
@@ -392,3 +408,6 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v18 r1（2026-12-26、#7007）：意味変更。キーボードの組み合わせの一覧（FR-076）に、言葉を送るキーと改行のキーの組を足した。
 - v19 r1（2026-12-26、#7007）：意味変更。右から出る引き出し（FR-012）を、真ん中のシートに置き換えたことを明記した。
 - v20 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。片付けとフォルダーの形の変更を、引き出しから真ん中のシートへ替えたことを FR-012 に書いた。
+- v21 r1（2026-12-27、#7007、全画面の確かめ）：意味変更。キーボードだけ、画面読み上げ、狭い幅、大きい文字で使うための決まりを、FR-081〜FR-087・AC-099〜AC-105 に書いた。
+- v22 r1（2026-12-27、#7007）：意味変更。本文の字と行の間、画面の題、控えめな文字の色、入力欄の地を、モックの値にそろえた（FR-088・AC-106）。
+- v22 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 10 件に、置き換えの印を付けた（AC-021、AC-023、AC-026〜AC-030、AC-052、AC-069、AC-074）。

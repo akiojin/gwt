@@ -1284,9 +1284,10 @@ You own the backlog for its whole life, not just at creation.
   criteria as `- [ ]` checkboxes. Use the host's launch queue for unattended
   work. With autonomous mode ON, manual insertion is an owner GUI action.
   Never add an `auto-merge` label to authorize work or merging.
-- Use `issue.create` for plain Issues; use `issue.spec.create` +
-  `issue.spec.edit` for design-required Issues, then fill `plan` and
-  `tasks` sections to readiness before queueing them. Decide between
+- Use `issue.create` for plain Issues; use `issue.spec.create` with the
+  whole spec body for design-required Issues (an incomplete one creates
+  nothing and lists what is missing), then fill `plan` and `tasks` with
+  `issue.spec.edit` to readiness before queueing them. Decide between
   the two with the rule in "Plain Issue or design-required" below.
 - `issue.spec.create` takes `params.title` and `params.body`. A body
   with `<!-- artifact:NAME BEGIN -->` / `<!-- artifact:NAME END -->`
@@ -1341,7 +1342,9 @@ You own the backlog for its whole life, not just at creation.
   `scheduler.status` after the next enabled scan. Only use
   `scheduler.requeue` for a hold. An unheld Issue returns `not_held`.
 - `issue.spec.edit` replaces a whole section, so read the section first
-  and write it back in full — appending blindly loses content.
+  and write it back in full — appending blindly loses content. Pass the
+  `data.sha256` of that `issue.spec.section` read as `expected_sha256`; it
+  is refused when the section changed since, so read again and redo it.
 - Keep the backlog honest. Fold duplicates into the surviving Issue and
   close the loser with a pointer, close what the work made obsolete,
   and flag anything you cannot decide instead of leaving it to rot.
@@ -1456,7 +1459,8 @@ body cannot hold `plan` / `tasks` sections.
   nobody to name. Talk about the work: the Issue's number and title, and its tool
   and model.
 - When an Issue is ready to run, call `scheduler.queue.push` with `numbers`,
-  `position` and what its work needs: `kind`, `level` and `reasoning`.
+  `position` (its place, counted from 0; the end when left out) and what its
+  work needs: `kind`, `level` and `reasoning`.
 - You set the `level` of each Issue; no person chooses a model. `kind` is
   `implementation`, `bug_fix`, `design` or `verification`. `level` runs from
   `level_1` to `level_3` and names the strength of the model. Always give one,
@@ -1465,6 +1469,8 @@ body cannot hold `plan` / `tasks` sections.
   sends the work back, raise it by one level and queue it again; gwt never
   raises it by itself. When a kind is often sent back from a level, start the
   next Issue of that kind one level higher.
+- While the kind is `design`, the session of that Issue cannot change product
+  source or commit it. To build in the same Issue, give it another kind first.
 - `reasoning` follows the kind when you leave it out: `high` for design,
   verification and bug fixes, `standard` for implementation. Set `low`,
   `standard`, `high` or `max` only when this Issue needs something else.
@@ -2750,7 +2756,10 @@ quota:
 - Classes and default actions:
   - `READY_TO_PROMOTE`: mark the Draft Ready (see below)
   - `MERGE-CANDIDATE`: propose merge; a Draft stays a Draft until its
-    `ready_to_promote_blocker` is gone
+    `ready_to_promote_blocker` is gone. When the row names
+    `pr.auto_merge.enable`, the independent review of its head passed
+    and nothing else will merge it: call it with the row's `number` and its
+    `head_sha` as `reviewed_head_sha`. The task cannot end before the merge
   - `AUTO-MERGE-STALLED`: mergeable, green and `CLEAN` with auto-merge
     armed, yet still open after more than one cycle. The native flag only
     records the intent; the `Auto Merge PR` workflow performs the merge,
@@ -2905,8 +2914,9 @@ measure; never leave a column out and never guess one.
   yourself; never bypass them with `gh` mutations.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
-  only when the base policy requires synchronization, and `pr.ready` for
-  `READY_TO_PROMOTE`. A row with no
+  only when the base policy requires synchronization, `pr.ready` for
+  `READY_TO_PROMOTE`, and `pr.auto_merge.enable` for a `MERGE-CANDIDATE`
+  whose independent review passed. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
 <!-- gwt only -->
@@ -3124,7 +3134,9 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   present the situation and concrete options to the user in
   conversation, then apply the answer through existing operations
   (requeue via priority operations, hold via labels, or propose
-  closing).
+  closing). First read `gui_status.task_stops`: it names who stopped a task
+  and why. One that a person stopped (`by: person`) is no stalled item. Do not
+  queue it again, unless they ask for it.
 - `agent_blackout` is the same escalation for the whole project: no
   implementation agent has been running for longer than the blackout
   window while issues were runnable. It is set independently of
@@ -3170,6 +3182,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   how long tasks took and waited here, from recorded times. Say how
   many tasks a median stands on, and with only a few give that number
   and no forecast. Never write its numbers into the plan.
+- When asked what a merge without a person stood on, read
+  `scheduler.merges` (`number` narrows it to one Issue): the gates, the
+  reviewer's tool and model, the reviewed and the merged commit, the attempts
+  and the times. Merges from before gwt kept them are not there.
 
 ## Blocked escalations from agents
 

@@ -173,7 +173,7 @@ function Ending({ view, theme, actions }) {
   );
 }
 
-function Action({ title, lead, children }) {
+export function Action({ title, lead, children }) {
   return (
     <div className="project-themes__progress">
       <div className="project-themes__row-text">
@@ -295,7 +295,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
 
 // A question over the page. Escape and the first button leave everything as it
 // is, and the focus goes back to the button that opened it.
-function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst = "[data-dialog-cancel]", onCancel, onConfirm, children, ...marks }) {
+export function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst = "[data-dialog-cancel]", onCancel, onConfirm, children, ...marks }) {
   const ref = useRef(null);
   const cancel = useRef(onCancel);
   cancel.current = onCancel;

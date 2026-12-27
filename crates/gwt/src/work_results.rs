@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_names::{PresetKind, Proficiency};
 
+pub mod merges;
 pub mod timing;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,24 @@ enum Event {
     },
     PrOpened,
     Landed,
+    /// An independent review of the work started.
+    ReviewStarted {
+        tool: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// Every gate of a merge without a person stood open.
+    GatesPassed {
+        pr_number: u64,
+        reviewed_sha: String,
+        checks: Vec<String>,
+        attempts: u32,
+    },
+    /// GitHub merged a pull request that had passed the gates.
+    Merged {
+        pr_number: u64,
+        merged_sha: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,7 +191,7 @@ pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
         .filter(|line| line.issue_number == issue_number)
         .find_map(|line| match line.event {
             Event::Started { tool, .. } => Some(tool),
-            Event::Created | Event::PrOpened | Event::Landed => None,
+            _ => None,
         })
 }
 
@@ -238,7 +257,11 @@ fn finished(lines: &[Line]) -> Vec<FinishedTask> {
                     .map_or(line.at.as_str(), |(_, _, since)| since);
                 running.insert(line.issue_number, (tool, model.as_deref(), since));
             }
-            Event::Created | Event::PrOpened => {}
+            Event::Created
+            | Event::PrOpened
+            | Event::ReviewStarted { .. }
+            | Event::GatesPassed { .. }
+            | Event::Merged { .. } => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some((tool, model, since)) = running.remove(&line.issue_number) else {
@@ -374,7 +397,11 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                     },
                 );
             }
-            Event::Created | Event::PrOpened => {}
+            Event::Created
+            | Event::PrOpened
+            | Event::ReviewStarted { .. }
+            | Event::GatesPassed { .. }
+            | Event::Merged { .. } => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some(run) = runs.get_mut(&line.issue_number).filter(|run| !run.landed) else {

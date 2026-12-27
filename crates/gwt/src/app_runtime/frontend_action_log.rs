@@ -685,6 +685,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             },
             "execution_environments",
         ),
+        FrontendEvent::SetProjectRunsOn { .. } => {
+            FrontendUserActionLog::new("choose_where_tasks_run", "execution_environments")
+        }
         FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
             FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
                 .target(environment_id.clone())
