@@ -2763,7 +2763,8 @@ button.op-status-strip__cell {
    but not before a state that is wrong itself. */
 @container status-strip (min-width: 500px) and (max-width: 700px) {
   .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert):has(#op-strip-needs-human:not([hidden])) { min-width: 10.5em; }
-  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert):has(#op-strip-needs-human:not([hidden])) .op-status-strip__value { display: none; }
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert, [data-state="disabled"]):has(#op-strip-needs-human:not([hidden])) .op-status-strip__value { display: none; }
+  .op-status-strip__cell--issue-monitor[data-state="disabled"]:has(#op-strip-needs-human:not([hidden])) { min-width: 13em; }
   .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert) > #op-strip-needs-human:not([hidden]) { display: inline; margin-left: 0; }
   .op-status-strip__cell--runtime-health { flex-shrink: 0; min-width: max-content; }
 }
