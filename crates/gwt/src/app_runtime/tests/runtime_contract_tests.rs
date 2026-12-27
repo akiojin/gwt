@@ -843,14 +843,14 @@ fn a_task_put_back_after_a_sign_in_tells_its_open_agent_to_go_on() {
     let state = runtime.project_state_mut(&context).unwrap();
     state.pm_sessions.clear();
     state.saved_pm_session = None;
-    let told = |runtime: &mut AppRuntime, issue| {
+    let told = |runtime: &mut AppRuntime, issues: [u64; 2]| {
         let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
             panic!("queued fixture workers");
         };
         let tasks = Arc::clone(tasks);
         let before = tasks.lock().unwrap().len();
         assert!(runtime
-            .go_on_after_sign_in_events(&context, issue)
+            .go_on_after_sign_in_events(&context, &issues.into())
             .is_empty());
         let after = tasks.lock().unwrap().len();
         after - before
@@ -859,13 +859,13 @@ fn a_task_put_back_after_a_sign_in_tells_its_open_agent_to_go_on() {
         id.clone(),
         "claude usage limit reached — reset time unknown".into(),
     );
-    assert_eq!(told(&mut runtime, 42), 0, "a limit ends by itself");
+    assert_eq!(told(&mut runtime, [42, 43]), 0, "a limit ends by itself");
     runtime.window_details.insert(
         id,
         gwt::scheduler::provider_reauthentication_required_message("claude"),
     );
-    assert_eq!(told(&mut runtime, 7), 0, "another task");
-    assert_eq!(told(&mut runtime, 42), 1);
+    assert_eq!(told(&mut runtime, [7, 8]), 0, "other tasks");
+    assert_eq!(told(&mut runtime, [42, 43]), 1);
     let failures = drain_browser_owner_input(&mut runtime);
     assert!(failures.is_empty(), "the agent took it: {failures:?}");
     // The Project Manager was signed out as well, and no round reaches it.
@@ -873,7 +873,7 @@ fn a_task_put_back_after_a_sign_in_tells_its_open_agent_to_go_on() {
     let root = context.project_root.clone();
     let state = runtime.project_state_mut(&context).unwrap();
     state.pm_sessions.insert(root, session);
-    assert_eq!(told(&mut runtime, 7), 1);
+    assert_eq!(told(&mut runtime, [7, 8]), 1, "once for all of them");
 }
 
 /// FR-180: whoever ends the wait, the open agent hears it once.

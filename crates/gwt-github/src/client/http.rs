@@ -850,6 +850,7 @@ pub struct HttpIssueClient<T: HttpTransport = ReqwestTransport> {
     )>,
     /// Listings' worth of pages that a theme read covers beyond the first.
     further_theme_reads: std::sync::atomic::AtomicUsize,
+    fewer_themes: std::sync::atomic::AtomicBool,
 }
 
 /// How GitHub starts the token of an App's installation.
@@ -969,6 +970,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             graphql_url: "https://api.github.com/graphql".to_string(),
             budget: None,
             further_theme_reads: Default::default(),
+            fewer_themes: Default::default(),
         }
     }
 
@@ -4139,6 +4141,11 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         parse_rest_issue(&value)
     }
 
+    fn accept_fewer_themes(&self) {
+        self.fewer_themes
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn read_themes_further(&self, times: usize) {
         self.further_theme_reads
             .store(times, std::sync::atomic::Ordering::Relaxed);
@@ -4151,8 +4158,9 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         let repository = format!("{}/{}", self.owner, self.repo);
         let mut listing = ThemeListing::default();
         let mut after = Value::Null;
-        for _ in 0..THEME_LISTING_MAX_PAGES * (1 + further) {
-            let value = self.graphql(
+        let fewer = self.fewer_themes.load(std::sync::atomic::Ordering::Relaxed);
+        for page in 0..THEME_LISTING_MAX_PAGES * (1 + further) {
+            let answer = self.graphql(
                 LIST_THEMES_QUERY,
                 json!({
                     "owner": self.owner,
@@ -4162,7 +4170,11 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                     // The closed ones come with the first page only.
                     "ended": after.is_null(),
                 }),
-            )?;
+            );
+            let value = match answer {
+                Err(_) if fewer && page >= THEME_LISTING_MAX_PAGES => break,
+                answer => answer?,
+            };
             let themes = |issues: &Value| -> Vec<ThemeIssue> {
                 let nodes = issues["nodes"].as_array().into_iter().flatten();
                 nodes

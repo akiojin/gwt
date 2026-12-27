@@ -2359,6 +2359,7 @@ fn issue_7772_owner_status_carries_the_hook_state_that_arms_the_idle_wake() {
             &running,
             OwnerEvent::Status {
                 hook_status: Some(WindowProcessStatus::Running),
+                stopped_by: None,
                 ..
             }
         ),

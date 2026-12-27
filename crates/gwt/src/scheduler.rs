@@ -4069,6 +4069,8 @@ pub struct SchedulerExecutionObservation {
     /// Exact predecessor whose child exited while its GUI host may still live.
     pub exited_holder_session_id: Option<String>,
     pub person_pause: PersonPauseReading,
+    /// The last sign of the running agent is that somebody interrupted it.
+    pub interrupted: bool,
 }
 
 /// Issue #4084 AC-1: one idle window and its classification.
@@ -6351,6 +6353,9 @@ pub struct SchedulerState {
     /// Live worktree Sessions (including uncertain inventory); never persisted.
     #[serde(skip)]
     process_held_issues: BTreeSet<u64>,
+    /// Tasks whose agent somebody interrupted in its terminal, as the last scan
+    /// read them. It waits for that person, however long it takes.
+    interrupted_issues: BTreeSet<u64>,
     /// The held Issues whose hold no live Session proves; never persisted.
     #[serde(skip)]
     process_hold_unproven_issues: BTreeSet<u64>,
@@ -10296,6 +10301,7 @@ impl SchedulerState {
             monitor_runtime_stop_requests: Vec::new(),
             retired_completed_sessions: BTreeSet::new(),
             process_held_issues: BTreeSet::new(),
+            interrupted_issues: BTreeSet::new(),
             process_hold_unproven_issues: BTreeSet::new(),
             terminal_queues: BTreeMap::new(),
             urgent_queue: SchedulerUrgentQueue::default(),
@@ -12410,6 +12416,7 @@ impl SchedulerState {
             .filter(|record| !autonomous_wait_in_force(record, now))
             // The person knows that a paused agent does nothing.
             .filter(|record| record.person_pause.is_none())
+            .filter(|record| !self.interrupted_issues.contains(&record.issue_number))
             // Issue #3944 AC-2: a steering request re-arms the window, so a live
             // but silent agent is flagged once per timeout, not on every scan.
             .filter(|record| {
@@ -14033,6 +14040,10 @@ impl SchedulerState {
     pub(crate) fn set_process_holds(&mut self, held: BTreeSet<u64>, unproven: BTreeSet<u64>) {
         self.process_hold_unproven_issues = unproven.intersection(&held).copied().collect();
         self.process_held_issues = held;
+    }
+
+    pub(crate) fn set_interrupted_issues(&mut self, issues: BTreeSet<u64>) {
+        self.interrupted_issues = issues;
     }
 
     pub(crate) fn process_hold_unproven_issues(&self) -> &BTreeSet<u64> {
@@ -64938,6 +64949,7 @@ mod tests {
                     held_holder_session_id: None,
                     exited_holder_session_id: None,
                     person_pause: Default::default(),
+                    interrupted: false,
                 },
             )]);
             for now in [IDLE_NOW, "2026-09-07T04:01:00Z"] {
@@ -65007,6 +65019,7 @@ mod tests {
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
                         person_pause: Default::default(),
+                        interrupted: false,
                     },
                 )
             })
@@ -65171,6 +65184,7 @@ mod tests {
                 held_holder_session_id: None,
                 exited_holder_session_id: None,
                 person_pause: Default::default(),
+                interrupted: false,
             },
         )]);
         monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, Vec::new()));

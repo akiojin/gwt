@@ -88,7 +88,7 @@ test("Issue #7492 PM execution log starts when its delayed layout becomes availa
   expect(errors, "console and page errors").toEqual([]);
 });
 
-// mobile-remote-access FR-030, AC-040
+// mobile-remote-access FR-030, AC-041
 test("a terminal that a phone uses keeps the phone's size here until it is pressed", async ({ page }, info) => {
   const errors: string[] = [];
   const theme = info.project.name.includes("light") ? "light" : "dark";

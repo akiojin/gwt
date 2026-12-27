@@ -144,16 +144,17 @@ export class TerminalScreen {
   /// The columns and rows this screen has room for, or nothing while it is
   /// not shown.
   measure() {
-    const { clientWidth, clientHeight } = this.view;
-    if (!clientWidth || !clientHeight) return null;
+    // With the room of scroll bars, which a terminal that fits does not have.
+    const { offsetWidth, offsetHeight } = this.view;
+    if (!offsetWidth || !offsetHeight) return null;
     const probe = this.element("span", { className: "terminal-probe", ariaHidden: "true" }, "W".repeat(50));
     probe.style.fontSize = `${FITTED_FONT}px`;
     this.view.append(probe);
     const { width, height } = probe.getBoundingClientRect();
     probe.remove();
     const { paddingLeft, paddingRight, paddingTop, paddingBottom } = getComputedStyle(this.view);
-    const cols = Math.floor((clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)) / (width / 50));
-    const rows = Math.floor((clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom)) / Math.ceil(height));
+    const cols = Math.floor((offsetWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)) / (width / 50));
+    const rows = Math.floor((offsetHeight - parseFloat(paddingTop) - parseFloat(paddingBottom)) / Math.ceil(height));
     if (!Number.isFinite(cols) || !Number.isFinite(rows)) return null;
     return { cols: Math.max(cols, SMALLEST_GRID.cols), rows: Math.max(rows, SMALLEST_GRID.rows) };
   }

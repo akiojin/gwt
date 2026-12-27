@@ -580,7 +580,7 @@ async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
     assert_eq!(stage.github.lock().mailboxes.len(), 1, "no new mailbox");
 }
 
-// mobile-remote-access FR-030, AC-040
+// mobile-remote-access FR-030, AC-041
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_has_the_size_of_the_screen_that_used_it_last() {
     let stage = stage(unix_now).await;
@@ -1347,6 +1347,136 @@ async fn the_person_can_have_github_asked_again_but_not_before_github_allows_it(
             (link["github_problem"].is_null() && link["looking_again"] == false).then_some(())
         })
         .await;
+}
+
+/// How often the PC called with its own sign-in or asked for a phone's key.
+fn calls_held_back(stage: &Stage) -> usize {
+    let state = stage.github.lock();
+    let calls = state.calls.iter();
+    calls
+        .filter(|call| !call.contains("/credentials/revoke"))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_qr_code_waits_as_long_as_github_asked() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let stage = stage(now).await;
+    let pair = json!({"action": "pair", "project": PROJECT, "create_repository": true});
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    // No phone yet, so that nothing but the press itself asks GitHub.
+    stage.github.lock().limited = Some(1800);
+    stage.pc.panel(pair.clone()).unwrap();
+    let view = stage
+        .view(|view| (view["pairing"]["stage"] == "failed").then(|| view.clone()))
+        .await;
+    let until = view["link"]["pairing_wait_until"].as_u64().unwrap();
+    assert!(until > unix_now() + 1700 && until <= unix_now() + 1800);
+
+    // Turned off and on, the wait is still known.
+    let calls = calls_held_back(&stage);
+    stage.pc.turn_off_and_on().await;
+    let refused = stage.pc.panel(pair.clone()).unwrap_err();
+    assert!(refused.contains("in 30 min"), "{refused}");
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["pairing"]["stage"], "none");
+    assert_eq!(view["link"]["pairing_wait_until"], until);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(calls_held_back(&stage), calls);
+
+    AHEAD.store(1800, Ordering::Release);
+    stage.github.lock().limited = None;
+    let view = stage.pc.panel(pair).unwrap();
+    assert!(view["link"]["pairing_wait_until"].is_null());
+    stage
+        .view(|view| (view["pairing"]["stage"] == "scan").then_some(()))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_access_is_cut_off_at_once_and_settled_after_the_wait() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    stage.github.lock().limited = Some(6);
+    stage
+        .view(|view| view["link"]["github_wait_until"].as_u64())
+        .await;
+    let calls = calls_held_back(&stage);
+    let end = json!({"action": "revoke", "device_id": phone.device_id});
+    stage.pc.panel(end).unwrap();
+    // Its key is gone at once: GitHub asked nothing about that call.
+    wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
+    let view = stage
+        .view(|view| (view["link"]["keys_left"] == 0).then(|| view.clone()))
+        .await;
+    assert_eq!(view["link"]["revocations_left"], 1);
+    assert!(view["link"]["withdrawal_wait_until"].is_u64(), "{view}");
+    assert!(stage.github.lock().mailboxes[0].open);
+    assert_eq!(calls_held_back(&stage), calls);
+
+    // Nobody presses anything: the rest follows by itself.
+    stage.github.lock().limited = None;
+    line.ended().await;
+    wait_for(|| !stage.github.lock().mailboxes[0].open).await;
+    stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_is_withdrawn_once_github_takes_it_again() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    stage.github.lock().withdrawals_limited = Some(6);
+    let end = json!({"action": "revoke", "device_id": phone.device_id});
+    stage.pc.panel(end).unwrap();
+    let tries = || {
+        let state = stage.github.lock();
+        let calls = state.calls.iter();
+        calls
+            .filter(|call| call.contains("/credentials/revoke"))
+            .count()
+    };
+    let view = stage
+        .view(|view| {
+            view["link"]["withdrawal_wait_until"]
+                .is_u64()
+                .then(|| view.clone())
+        })
+        .await;
+    assert_eq!(view["link"]["keys_left"], 1);
+    // Neither turning it off and on nor looking again asks sooner.
+    let tried = tries();
+    stage.pc.turn_off_and_on().await;
+    stage.pc.panel(json!({"action": "look_again"})).unwrap();
+    assert_eq!(tries(), tried);
+    stage.github.lock().withdrawals_limited = None;
+    line.ended().await;
+    wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_does_not_wait_for_what_github_counts_apart() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, _line) = stage.paired().await;
+    {
+        let mut state = stage.github.lock();
+        state.limited = Some(1800);
+        state.withdrawals_limited = Some(2);
+    }
+    let end = json!({"action": "revoke", "device_id": phone.device_id});
+    stage.pc.panel(end).unwrap();
+    stage
+        .view(|view| (view["link"]["withdrawal_wait_until"].is_u64()).then_some(()))
+        .await;
+    stage.github.lock().withdrawals_limited = None;
+    wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

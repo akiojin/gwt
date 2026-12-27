@@ -351,7 +351,7 @@ export function createPmWindowModel() {
   }
   function requestPmTaskMutation(windowId, reason, action, evidence = null) {
     const previous = model.read().windows[windowId], selected = previous?.taskDetail;
-    const statuses = action === 'reopen' ? ['completed'] : ['pending', 'in_progress', 'waiting', 'completed'];
+    const statuses = action === 'reopen' ? ['completed', 'cancelled'] : ['pending', 'in_progress', 'waiting', 'completed'];
     if (!previous?.sessionId || previous.taskMutation?.status === 'pending' || selected?.status !== 'ready'
       || selected.stale || !statuses.includes(selected.data?.status)
       || selected.revision < (previous.requestTasks?.revision || 0) || !String(reason ?? '').trim()) return null;

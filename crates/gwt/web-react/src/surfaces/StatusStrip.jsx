@@ -26,14 +26,14 @@ function Counts({ store, onOpen }) {
   return (
     <button type="button" className="op-status-strip__tasks" id="op-strip-tasks" aria-label={counts.label} title={counts.label} onClick={onOpen}>
       <FootCount kind="running" mark="running" label="Running" count={counts.running} title={counts.runningNote}
-        valueProps={{ id: "op-strip-running", "aria-label": "Running agents" }} />
-      <FootCount kind="waiting" mark="waiting" label="Blocked" count={counts.waiting} alert={counts.waiting > 0} title={stuck}
-        valueProps={{ id: "op-strip-waiting", "aria-label": "Agents that need you, including stopped and errored agents" }} />
-      <FootCount kind="error" mark="error" label="Agent errors" count={counts.error} alert={counts.error > 0}
-        title="Agents with runtime errors. Error notifications are counted on the notification bell."
-        valueProps={{ id: "op-strip-error", "aria-label": "Agents with runtime errors" }} />
-      <FootCount kind="idle" mark="idle" label="Idle" count={counts.idle} className=" op-status-strip__cell--secondary" title="Idle agents"
-        valueProps={{ id: "op-strip-idle", "aria-label": "Idle agents" }} />
+        valueProps={{ id: "op-strip-running", "aria-label": "Running tasks" }} />
+      <FootCount kind="waiting" mark="waiting" label="Needs you" count={counts.waiting} alert={counts.waiting > 0} title={stuck}
+        valueProps={{ id: "op-strip-waiting", "aria-label": "Tasks that need you" }} />
+      <FootCount kind="error" mark="error" label="Error" count={counts.error} alert={counts.error > 0}
+        title="Tasks with an error. Error notifications are counted on the notification bell."
+        valueProps={{ id: "op-strip-error", "aria-label": "Tasks with an error" }} />
+      <FootCount kind="idle" mark="idle" label="Idle" count={counts.idle} className=" op-status-strip__cell--secondary" title="Idle tasks"
+        valueProps={{ id: "op-strip-idle", "aria-label": "Idle tasks" }} />
     </button>
   );
 }

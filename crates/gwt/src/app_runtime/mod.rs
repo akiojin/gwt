@@ -2856,6 +2856,8 @@ pub struct AppRuntime {
     /// output has genuinely stopped — which is exactly the state being
     /// reported.
     pub(crate) provider_api_error_holds: HashMap<String, gwt_core::usage::ProviderApiError>,
+    /// Why the turn of an agent ended before its end, as its owner says.
+    pub(crate) window_early_stops: HashMap<String, String>,
     /// Issue #3616: the newest account-level usage snapshot, used only to
     /// corroborate a screen notice. Never a trigger on its own: the poller is
     /// silent while no client is connected and Claude's account read is opt-in.
@@ -5926,6 +5928,7 @@ impl AppRuntime {
             provider_quota_holds: HashMap::new(),
             provider_quota_candidates: HashMap::new(),
             provider_api_error_holds: HashMap::new(),
+            window_early_stops: HashMap::new(),
             released_provider_quota_notices: HashMap::new(),
             provider_usage_accounts: Vec::new(),
             last_agent_activity: HashMap::new(),
@@ -15437,7 +15440,10 @@ impl AppRuntime {
             return Some("Tasks need a Git project.".to_string());
         }
         if tab.is_some_and(|tab| tab.migration_pending) {
-            return Some("Finish the project migration first, then turn this on.".to_string());
+            let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+            return Some(format!(
+                "{name} did not start. Its folder must be laid out for gwt first. Open the project, choose Change the layout, and then press Start again."
+            ));
         }
         match fill_scheduler_launch_profiles(root) {
             Ok(true) => None,
@@ -17394,6 +17400,7 @@ impl AppRuntime {
                 exit_confirmed,
                 exit_code,
                 hook_status,
+                stopped_by,
             } => {
                 let Some(id) = self.window_id_for_owner_pane(context, identity, &id, incarnation)
                 else {
@@ -17412,6 +17419,7 @@ impl AppRuntime {
                     Some(hook_status) => self.window_hook_states.insert(id.clone(), hook_status),
                     None => self.window_hook_states.remove(&id),
                 };
+                self.observe_early_stop(&id, stopped_by);
                 let mut events = self.flush_runtime_output_batch(&id);
                 events.extend(self.apply_owner_status_projection(&id, status, detail));
                 events

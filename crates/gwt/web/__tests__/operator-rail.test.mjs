@@ -144,8 +144,8 @@ test("FR-039 (安心): applyTelemetryCounts が waiting を WAITING cell に反�
   assert.ok(value, "expected #op-strip-waiting value in the strip");
   assert.ok(cell, "expected .op-status-strip__cell--waiting cell in the strip");
   // SPEC #5016 AC-HS1: the cell shows the server BLOCK count under the same pulse contract.
-  assert.equal(cell.querySelector(".op-status-strip__label").textContent, "Blocked");
-  assert.equal(value.getAttribute("aria-label"), "Agents that need you, including stopped and errored agents");
+  assert.equal(cell.querySelector(".op-status-strip__label").textContent, "Needs you");
+  assert.equal(value.getAttribute("aria-label"), "Tasks that need you");
 
   applyTelemetryCounts(document, { waiting: 2 });
   assert.equal(value.textContent, "2");

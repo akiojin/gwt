@@ -270,7 +270,7 @@ test("the PM says what it is on under its name, and how old that is", async () =
 
 test("a message further back than what was read is looked for page by page", async () => {
   const shown = page(), { chat, sent, chatHost } = shown;
-  const said = n => ({ id: `m${n}`, role: "user", text: `Said ${n}`, timestamp: `2026-12-26T0${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}:00Z` });
+  const said = n => ({ id: `m${n}`, role: "user", text: `Said ${n}`, timestamp: `2026-12-26T0${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}:00Z`, source_key: `source-of-${n}` });
   const pageOf = (from, to) => Array.from({ length: to - from }, (_, index) => said(from + index));
   const latest = { availability: "ready", conversation_id: "c", messages: pageOf(100, 150), has_older: true };
   chat.setHost("chat", chatHost);
@@ -287,6 +287,15 @@ test("a message further back than what was read is looked for page by page", asy
   await settle();
   assert.match(chatHost.textContent, /Said 30(?!\d)/);
   assert.doesNotMatch(chatHost.textContent, /Looking for that message/);
+
+  // A request to the PM knows its message by its source alone (#9173).
+  chat.openSource("source-of-40");
+  await settle();
+  assert.match(chatHost.querySelector(".gwt-home__msg.is-highlighted").textContent, /Said 40(?!\d)/);
+
+  chat.openSource("source-of-nothing");
+  await settle();
+  assert.match(chatHost.querySelector("[role=alert]").textContent, /not in the present conversation/);
 
   // A message that is nowhere says so, once everything was read.
   chat.openMessage("gone");

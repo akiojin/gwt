@@ -1615,6 +1615,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .project-screens__menu button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-height: 32px;
   padding: 0 var(--space-3);
   border: 0;
@@ -1625,6 +1628,11 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   font-size: var(--type-caption);
   text-align: start;
   cursor: pointer;
+}
+
+.project-screens__menu .app-head__icon {
+  width: 16px;
+  height: 16px;
 }
 
 .project-screens__menu button:hover {
@@ -1905,6 +1913,41 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   font-weight: 500;
 }
 
+/* The screen of a page without a project: its name, and what it is for. */
+.app-head__page {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  white-space: nowrap;
+}
+
+.app-head__page > b {
+  flex: none;
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+.app-head__page > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The header says it, so the screen's own heading stays for a screen reader. */
+body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .gwt-updates__page > header, .logs-heading, .settings-toolbar, .gwt-open__heading) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .app-head__device,
 .app-head__project-name {
   overflow: hidden;
@@ -2113,6 +2156,14 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 @media (max-width: 860px) {
+  .app-head > .app-head__brand:has(~ .app-head__page),
+  .app-head__page > span {
+    display: none;
+  }
+
+  /* In line with what stands below it. */
+  .app-head__page { padding-inline-start: var(--space-2); }
+
   /* The tabs at the bottom already carry this entry. */
   .app-head [data-destination="notifications"] {
     display: none;
@@ -2623,7 +2674,7 @@ button.op-status-strip__cell {
 
 .op-status-strip__cell--runtime-health .op-status-strip__value {
   min-width: 6ch;
-  text-align: right;
+  text-align: left;
   white-space: nowrap;
 }
 
@@ -2689,10 +2740,17 @@ button.op-status-strip__cell {
    measured itself: the navigation and the version stand beside it. */
 @container status-strip (max-width: 1300px) {
   .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden]), #op-strip-decision-waits) + .op-status-strip__cell--runtime-health .op-status-strip__usage { display: none; }
-  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) .op-status-strip__label { display: none; }
+  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])):not([data-state="disabled"]) .op-status-strip__label { display: none; }
 }
 
+/* "Off" alone says nothing, and is short: it keeps its label. */
 @container status-strip (max-width: 1000px) {
+  .op-status-strip__cell--issue-monitor:not([data-state="disabled"]) .op-status-strip__label { display: none; }
+}
+
+.op-status-strip__cell--issue-monitor[data-state="disabled"] { flex-shrink: 0; }
+
+@container status-strip (max-width: 700px) {
   .op-status-strip__cell--issue-monitor .op-status-strip__label { display: none; }
 }
 
@@ -2708,6 +2766,17 @@ button.op-status-strip__cell {
   .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) { min-width: 7em; }
   .op-status-strip__cell--runtime-health { flex-shrink: 1; min-width: 5.5em; }
   .op-status-strip__cell--runtime-health .op-status-strip__value { min-width: 0; }
+}
+
+/* What needs a person, and how loaded the computer is, come before the state,
+   but not before a state that is wrong itself. */
+@container status-strip (min-width: 500px) and (max-width: 700px) {
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert):has(#op-strip-needs-human:not([hidden])) { min-width: 10.5em; }
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert, [data-state="disabled"]):has(#op-strip-needs-human:not([hidden])) .op-status-strip__value { display: none; }
+  .op-status-strip__cell--issue-monitor[data-state="disabled"]:has(#op-strip-needs-human:not([hidden])) { min-width: 13.5em; }
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert) > #op-strip-needs-human:not([hidden]) { display: inline; margin-left: 0; }
+  .op-status-strip__cell--issue-monitor[data-state="disabled"] > #op-strip-needs-human:not([hidden]) { margin-left: var(--space-2); }
+  .op-status-strip__cell--runtime-health { flex-shrink: 0; min-width: max-content; }
 }
 
 /* The label and the numbers stay readable: a connection that works says nothing. */

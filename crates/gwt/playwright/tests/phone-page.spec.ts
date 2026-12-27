@@ -154,7 +154,7 @@ test("a phone that is let in shows the terminal", async ({ page }, info) => {
   await info.attach("phone-terminal-466", { path: shot, contentType: "image/png" });
 });
 
-// mobile-remote-access FR-030, AC-040
+// mobile-remote-access FR-030, AC-041
 test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await serveKnown(page);
   await page.addInitScript(() => {
@@ -209,7 +209,8 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   expect(await sizes()).toHaveLength(2);
 
   // The computer took it back, until it is used here again.
-  await receive({ type: "pane_grid", id: "w1", ...(await sizes()).at(-1) });
+  const { cols: wide, rows: low } = (await sizes()).at(-1)!;
+  await receive({ type: "pane_grid", id: "w1", cols: wide, rows: low });
   await receive({ type: "pane_grid", id: "w1", cols: 160, rows: 40 });
   await page.setViewportSize({ width: 466, height: 678 });
   await page.waitForTimeout(400);
@@ -218,7 +219,7 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await expect.poll(async () => (await sizes()).length).toBe(3);
 });
 
-// mobile-remote-access FR-041, AC-041
+// mobile-remote-access FR-042, AC-042
 test("the last screen stays while a lost connection comes back", async ({ page }, info) => {
   await serveKnown(page);
   await page.setViewportSize({ width: 466, height: 678 });

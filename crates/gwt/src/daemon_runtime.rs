@@ -514,6 +514,10 @@ pub struct RuntimeHookEvent {
     /// Internal native turn identity. Public browser events omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_prompt_id: Option<String>,
+    /// Internal cause of a turn that an error ended. Public browser events
+    /// omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_failure: Option<Box<HookTurnFailure>>,
     #[serde(default)]
     pub agent_session_id: Option<String>,
     #[serde(default)]
@@ -527,6 +531,16 @@ pub struct RuntimeHookEvent {
     #[serde(default)]
     pub message: Option<String>,
     pub occurred_at: String,
+}
+
+/// What a CLI said about the error that ended its turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookTurnFailure {
+    /// Its own name for the cause.
+    pub cause: String,
+    /// The words it shows the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1735,10 +1749,12 @@ pub fn handle_forward_for_event(event: &str, input: &str) -> Result<(), HookErro
     forward_with_diagnostic_event(Some(event), input)
 }
 
-/// Tell the Host that the usage limit ended this turn. It carries no status:
-/// what the pane shows follows from the refusal on its screen.
+/// Tell the Host that an error ended this turn, and which one. It carries no
+/// status: what the pane shows follows from the cause.
 pub(crate) fn handle_turn_refused(input: &str) {
-    let notice = RuntimeHookEvent::from_hook(
+    let failure =
+        parse_hook_event_best_effort(input).and_then(|event| event.turn_failure().cloned());
+    let mut notice = RuntimeHookEvent::from_hook(
         RuntimeHookEventKind::Forward,
         Some(TURN_REFUSED_SOURCE_EVENT),
         None,
@@ -1746,6 +1762,7 @@ pub(crate) fn handle_turn_refused(input: &str) {
         current_session_from_env(),
         parse_hook_event_best_effort(input),
     );
+    notice.turn_failure = failure.map(Box::new);
     emit_live_event_fail_open(Some(TURN_REFUSED_SOURCE_EVENT), notice);
 }
 
@@ -1799,6 +1816,7 @@ impl RuntimeHookEvent {
                 .as_ref()
                 .and_then(RawHookEvent::native_prompt_id)
                 .map(str::to_string),
+            turn_failure: None,
             project_root,
             branch,
             status,
@@ -2407,6 +2425,7 @@ mod tests {
             gwt_session_id: Some("gwt-session-test".to_string()),
             continuation_readiness_nonce: readiness_nonce.map(str::to_string),
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-session-test".to_string()),
             project_root: Some("/tmp/project".to_string()),
             branch: Some("work/issue-3480".to_string()),
