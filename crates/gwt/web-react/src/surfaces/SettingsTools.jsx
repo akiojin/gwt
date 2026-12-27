@@ -31,7 +31,7 @@ export function CustomAgents({ stores, actions }) {
   return <>
     {/* SPEC-1921 Phase 63H / T326: Backend Override has a place of its own, so
         its profiles are never taken for External CLI rows. */}
-    <button type="button" className="wizard-button" style={{ margin: "8px 0" }} onClick={actions.openAgentBackends}>＋ Add Claude Code backend (moved to Agent Backends)</button>
+    <button type="button" className="wizard-button" style={{ margin: "8px 0" }} onClick={actions.openAgentBackends}>Add another provider for Claude Code in Agent Backends</button>
     {statusMessage ? <Section label="Status" labelStyle={{ color: STATUS_COLOR[statusKind] || "var(--color-text-muted)" }} data-role="custom-agent-status">
       <div className="mock-row"><span>{statusMessage}</span></div></Section> : null}
     {catalog.agents.length ? catalog.agents.map(agent => <CustomAgent key={agent.id} agent={agent} editing={agent.id === editing} actions={actions} />)
@@ -40,8 +40,8 @@ export function CustomAgents({ stores, actions }) {
 }
 
 const BACKEND_AGENTS = [
-  ["claudeCode", "Claude Code", "No Claude Code backend profiles saved. Default Anthropic upstream is used."],
-  ["codex", "Codex", "No Codex backend profiles saved. Default OpenAI upstream is used."],
+  ["claudeCode", "Claude Code", "None is added, so Claude Code uses Anthropic itself."],
+  ["codex", "Codex", "None is added, so Codex uses OpenAI itself."],
 ];
 
 // SPEC-1921 FR-099: the saved backends of each built-in agent. The API key is

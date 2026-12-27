@@ -67,11 +67,11 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
   const auto = monitorPresentation(monitor ?? {});
   const effective = execution?.effective_state;
   let { state, label } = auto;
-  let patrol = "Patrol active";
+  let patrol = "Run automatically is on";
   if (paused || effective === "stopped" || effective === "stopping") {
     state = effective === "stopping" ? "project_stopping" : "project_stopped";
     label = effective === "stopping" ? "Project stopping" : "Project stopped";
-    patrol = "Patrol stopped with the project";
+    patrol = "Stopped with the project";
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
     patrol = "Run automatically is off";
   } else if (pm.kind === "starting") {

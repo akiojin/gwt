@@ -72,7 +72,7 @@ function measured({ tokens, verification } = {}) {
   const used = [["in", tokens?.input], ["cached", tokens?.cached], ["out", tokens?.output]].filter(([, value]) => Number.isFinite(value))
     .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
   return [used && `Tokens used today: ${used}`,
-    Number.isInteger(verification?.capacity) && `Verification runs on this machine: ${verification.running} of ${verification.capacity}`].filter(Boolean);
+    Number.isInteger(verification?.capacity) && `Checks running on this computer: ${verification.running} of ${verification.capacity}`].filter(Boolean);
 }
 
 // How the work of each kind and level ended, by kind and the highest level

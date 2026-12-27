@@ -105,7 +105,7 @@ test("the backends of Claude Code and Codex have a section each", () => {
   const { surface, body, another, sent, flush, list } = openAgents();
   const second = another("second"), views = [body, second].map(host => panel(host, "agent-backends"));
   for (const agent of ["claudeCode", "codex"]) assert.ok(sent.some(message => message.kind === "list_agent_backends" && message.agent === agent), agent);
-  assert.match(views[0].textContent, /No Claude Code backend profiles saved\..*No Codex backend profiles saved\./);
+  assert.match(views[0].textContent, /Claude Code uses Anthropic itself\..*Codex uses OpenAI itself\./);
   surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_list", agent: "claudeCode", backends: [PROFILE] });
   surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_list", agent: "codex", backends: [{ id: "codex-fixture" }] });
   surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_saved", agent: "claudeCode", profile: { ...PROFILE, display_name: "Updated backend" } });
@@ -119,10 +119,10 @@ test("the backends of Claude Code and Codex have a section each", () => {
   surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_deleted", agent: "claudeCode", id: "fixture" });
   surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_error", message: "Backend unavailable" });
   flush();
-  assert.match(views[0].textContent, /No Claude Code backend profiles.*codex-fixture/);
+  assert.match(views[0].textContent, /Claude Code uses Anthropic itself.*codex-fixture/);
   assert.match(list.textContent, /Backend unavailable/);
   openTab(body, "custom-agents");
-  [...list.querySelectorAll("button")].find(button => /Add Claude Code backend/.test(button.textContent)).click();
+  [...list.querySelectorAll("button")].find(button => /Add another provider for Claude Code/.test(button.textContent)).click();
   assert.equal(views[0].classList.contains("hidden"), false);
 });
 

@@ -2,6 +2,7 @@ import { knownToolName, reasoningName } from "./agent-avatar.js";
 import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
+import { waitInWords } from "./time-format.js";
 
 // One task as its screen needs it, from what the page already holds: the
 // windows and agents of the project, the roster's records and the issue's own
@@ -15,6 +16,7 @@ const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
 const FAILED = new Set(["launch_failed", "agent_failed"]);
 
 const text = value => typeof value === "string" ? value.trim() : "";
+const inWords = detail => waitInWords(detail) || text(detail);
 export const toolName = id => knownToolName(id) || text(id);
 // Agents are told apart by the tool they run on, and a reviewer says so.
 const toolOf = (id, review, nameOf) => {
@@ -192,7 +194,7 @@ function openOf(sessionId, works, automatic, check) {
 
 // How far a stop of this task is, or who stopped it, when and why
 // (issue-monitor-autonomous-mode FR-175, FR-176).
-function stopOf(status, number) {
+export function stopOf(status, number) {
   const stop = (status?.task_stops || []).find(item => item?.issue_number === number);
   if (!stop) return null;
   const at = clockTime(stop.at), reason = text(stop.reason), detail = text(stop.detail);
@@ -262,7 +264,7 @@ export const OUT_OF_QUEUE = { place: { title: "Not in the queue", position: 0, l
 
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
-export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedAtOf = () => null, toolName, status }) {
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedAtOf = () => null, askedOf = () => null, toolName, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -286,7 +288,9 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review", check = checkOf(agent?.verification);
     return [{ launch, running, startedAt: Number(window.runtime_started_at_ms) || 0, session: sessionId && {
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
-      reason: (!running && notResumed(left.get(sessionId))) || text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
+      reason: (!running && notResumed(left.get(sessionId))) || (status === "waiting" ? inWords(catalog.waitingDetails?.[window.id])
+        // One that ended does not go on when its limit resets.
+        : waitInWords(catalog.haltDetails?.[window.id]) ? "" : text(catalog.haltDetails?.[window.id])),
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
       standsIn: running && !launch ? standInOf(telemetry?.by_window?.[window.id]) : null,
       unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
@@ -339,7 +343,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   // A stop, a failure and a task that was given up say so themselves.
   const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
-    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedAtOf(number)) : "", position, place, ownChecks: item?.own_checks > 0, stop,
+    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedAtOf(number)) : "", position, place, ownChecks: item?.own_checks > 0, stop, asked: number === null ? null : askedOf(number),
     question: null, notes: [] };
 }
 
