@@ -457,6 +457,24 @@ impl SchedulerState {
                         .or_else(|| record.last_failure_message.clone()),
                 ),
             );
+        } else if self.refused_start_waits(number) {
+            // FR-102: the start would only be refused again.
+            let update = record
+                .last_failure_message
+                .as_deref()
+                .is_some_and(|refusal| refusal.starts_with(UPDATE_DRAIN_REFUSAL));
+            let wait = if update {
+                IssueStartWait::new(
+                    Code::UpdatePending,
+                    "gwt is about to update. Tasks start again after it.",
+                )
+            } else {
+                IssueStartWait::new(
+                    Code::RetryLater,
+                    "What held the last try still holds. It starts by itself when that ends.",
+                )
+            };
+            waits.push(wait.detail(record.last_failure_message.clone()));
         }
     }
 
