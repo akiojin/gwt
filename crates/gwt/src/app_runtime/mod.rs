@@ -18546,6 +18546,13 @@ impl AppRuntime {
                 self.record_pm_launch_failure(&context, &window_id, detail);
             }
         }
+        // A review says that it started only once it did: a computer without
+        // room refuses its window, and it is tried again later.
+        let started_review = matches!(result, Ok(RemoteOwnerLaunchOutcome::Runtime(..)))
+            .then(|| self.pending_launch_feedback_contexts.get(&window_id))
+            .flatten()
+            .and_then(|feedback| feedback.pending_review_dispatch.as_ref())
+            .map(|dispatch| dispatch.issue_number);
         let owner_events = (|| {
             match result {
                 Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => self
@@ -18564,7 +18571,11 @@ impl AppRuntime {
                         .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
                         .filter(|_| gwt::machine_agent_admission::is_capacity_hold(&detail));
                     let mut events = if let Some(dispatch) = deferred_review {
-                        self.defer_scheduler_review_dispatch_events(&context, dispatch)
+                        self.defer_scheduler_review_dispatch_events(
+                            &context,
+                            dispatch,
+                            Some(&detail),
+                        )
                     } else {
                         self.owner_launch_failure_feedback_events(&context, &window_id, &detail)
                     };
@@ -18990,6 +19001,19 @@ impl AppRuntime {
             }
         })();
         wizard_events.extend(owner_events);
+        if let Some(issue_number) = started_review {
+            wizard_events.push(OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::SchedulerToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "info".to_string(),
+                    message: gwt::notices::REVIEW_LAUNCHED.to_string(),
+                    issue_number: Some(issue_number),
+                },
+            ));
+        }
         if let Some(reason) = pm_restart_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(
                 &context.tab_id,
