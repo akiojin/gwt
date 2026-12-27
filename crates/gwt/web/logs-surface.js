@@ -305,7 +305,8 @@ export function createLogsSurface({
         // An answer from 0 empties the list first.
         const changes = !state.outputRead || state.error || news.after === 0 || news.lines.length || news.cut.length;
         state.outputAskedAt = 0;
-        state.error = "";
+        // The error may be of the list that was chosen since.
+        if (state.scope === "commands") state.error = "";
         state.outputRead = true;
         state.output.apply(news);
         if (state.scope === "commands" && changes) scheduleLiveLogRender(news.windowId);

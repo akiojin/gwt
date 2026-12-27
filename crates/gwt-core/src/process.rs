@@ -245,7 +245,7 @@ fn finish_logged_git(
             )
         }
         Err(error) => {
-            running.say(&format!("process launch failed: {error}"));
+            running.say(&format!("git did not finish: {error}"));
             (None, false, 0, 0)
         }
     };

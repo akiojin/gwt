@@ -9989,7 +9989,7 @@ const severityLabel = (entry) => String(entry.severity || "info").toUpperCase();
 const isMessage = (entry) => entry.fields?.kind === "messages";
 const hasFields = (entry) => !isMessage(entry) && Object.keys(entry.fields || {}).length > 0;
 const exitCode = (entry) => Number(entry.fields?.exit_code) || null;
-const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker, and shows at most 1 MB at a time.";
+const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker, and only the newest 1 MB of them reaches this list.";
 function logRecordText(entry) {
   return [
     `${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(),

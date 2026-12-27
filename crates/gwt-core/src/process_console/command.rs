@@ -58,7 +58,7 @@ impl RunningCommand {
 
     /// Say something about the command among the lines it printed.
     pub fn say(&self, text: &str) {
-        let text = super::redact_line(text);
+        let text = super::redact_line(&super::strip_ansi(text));
         let line = ProcessLine::new(self.kind, self.spawn_id, ProcessStream::Stderr, text);
         self.hub.push(line);
     }

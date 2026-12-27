@@ -1260,7 +1260,7 @@ fn run_coordinated_issue_index(
 ) {
     let (spawn_id, label) = (running.spawn_id(), running.label().to_string());
     let end = issue_index_run(repo_hash, project_root, cmd, spawn_id, coordinator_root);
-    for line in end.said.lines() {
+    for line in end.said.lines().filter(|line| !line.is_empty()) {
         running.say(line);
     }
     running.end(end.exit_code);
@@ -1284,6 +1284,17 @@ struct IssueRunEnd {
 }
 
 impl IssueRunEnd {
+    /// The runner writes its progress to stderr and then its answer, with the
+    /// reason of a failure, to stdout.
+    fn ran(output: &std::process::Output) -> Self {
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        Self {
+            success: output.status.success(),
+            exit_code: output.status.code(),
+            said: text(&output.stderr) + "\n" + &text(&output.stdout),
+        }
+    }
+
     fn done(said: impl Into<String>) -> Self {
         Self {
             success: true,
@@ -1421,11 +1432,7 @@ fn issue_index_run(
             }) {
                 Ok(output) if output.status.success() => {
                     tracing::info!(target: "gwt::index", result = %String::from_utf8_lossy(&output.stdout), "issue index runner completed");
-                    let end = IssueRunEnd {
-                        success: true,
-                        exit_code: output.status.code(),
-                        said: String::new(),
-                    };
+                    let end = IssueRunEnd::ran(&output);
                     (JobOutcome::Completed, end)
                 }
                 Ok(output) => {
@@ -1438,11 +1445,7 @@ fn issue_index_run(
                         "issue index runner failed"
                     );
                     let message = format!("issue index runner exited with {}", output.status);
-                    let end = IssueRunEnd {
-                        success: false,
-                        exit_code: output.status.code(),
-                        said: String::from_utf8_lossy(&output.stderr).into_owned(),
-                    };
+                    let end = IssueRunEnd::ran(&output);
                     (JobOutcome::Failed { message }, end)
                 }
                 Err(err) => {
@@ -1453,7 +1456,7 @@ fn issue_index_run(
                         "issue index runner spawn failed"
                     );
                     let message = err.to_string();
-                    let end = IssueRunEnd::failed(format!("process launch failed: {message}"));
+                    let end = IssueRunEnd::failed(format!("the runner did not finish: {message}"));
                     (JobOutcome::Failed { message }, end)
                 }
             };

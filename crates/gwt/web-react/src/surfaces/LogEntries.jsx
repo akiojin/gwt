@@ -22,7 +22,7 @@ const hasFields = entry => !isMessage(entry) && Object.keys(entry.fields || {}).
 const exitCode = entry => Number(entry.fields?.exit_code) || null;
 
 // FR-029.
-const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker, and shows at most 1 MB at a time.";
+const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker, and only the newest 1 MB of them reaches this list.";
 
 // FR-018: only what this screen already shows.
 function logRecordText(entry) {
