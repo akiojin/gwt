@@ -20084,23 +20084,49 @@ __export(WorkspaceStateNotice_exports, {
 });
 module.exports = __toCommonJS(WorkspaceStateNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectNotice = (notice) => notice;
-function WorkspaceStateNotice({ store, send }) {
-  const notice = (0, import_useStoreSelector.useStoreSelector)(store, selectNotice, { frame: true });
-  if (!notice) return null;
+const moment = (unix) => new Date(unix * 1e3).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const Press = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
+function Notice({ notice, send }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  if (asking && notice.copy_from) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
+        "Go back to the copy from ",
+        moment(notice.copy_from),
+        "?"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What gwt noted about this project after that will be missing. The record it cannot read is kept next to the copy." })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(false), children: "Not now" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { autoFocus: true, onClick: () => {
+      setAsking(false);
+      send({ kind: "restore_workspace_state_copy" });
+    }, children: "Go back" })
+  ] });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt could not read its record of this project" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
+      notice.restore_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        "Going back to the copy did not work: ",
+        notice.restore_problem
+      ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What went wrong" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: notice.message }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: notice.path })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => send({ kind: "retry_workspace_state_load" }), children: "Try again" })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => send({ kind: "retry_workspace_state_load" }), children: "Try again" }),
+    notice.copy_from && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(true), children: "Go back to a copy…" })
   ] });
+}
+function WorkspaceStateNotice({ store, send }) {
+  const notice = (0, import_useStoreSelector.useStoreSelector)(store, selectNotice, { frame: true });
+  return notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { notice, send }) : null;
 }
 });
 

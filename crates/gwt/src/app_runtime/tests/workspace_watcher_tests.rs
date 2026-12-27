@@ -2047,3 +2047,63 @@ fn workspace_state_load_failure_keeps_rail_and_replays_until_recovery() {
         .expect("clear the pending load notice");
     assert!(serde_json::to_value(&notice.event).unwrap()["notice"].is_null());
 }
+
+#[test]
+fn a_person_can_go_back_to_the_copy_of_an_unreadable_workspace_state() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    let (mut runtime, _, _) = active_work_off_loop_setup(temp.path(), &repo);
+    let notice_of = |events: &[OutboundEvent]| {
+        let event = events
+            .iter()
+            .find(|event| event.event.event_kind() == "workspace_state_notice")
+            .expect("a notice");
+        serde_json::to_value(&event.event).unwrap()["notice"].clone()
+    };
+    let path = gwt_core::paths::gwt_workspace_projection_path_for_repo_path(&repo);
+    let fail = |runtime: &mut AppRuntime| {
+        fs::write(&path, b"{broken workspace").unwrap();
+        let Some(UserEvent::WorkspaceStateLoadFailed { error, .. }) =
+            crate::load_workspace_projection_user_event(&repo)
+        else {
+            panic!("the record must be unreadable");
+        };
+        notice_of(&runtime.handle_workspace_state_load_failed(&repo, error))
+    };
+
+    // Broken before gwt ever read it: there is nothing to go back to.
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(fail(&mut runtime)["copy_from"].is_null());
+    let events = runtime.handle_workspace_state_restore_failed(&repo, "no copy".into());
+    assert_eq!(notice_of(&events)["restore_problem"], "no copy");
+
+    fs::remove_file(&path).unwrap();
+    gwt_core::workspace_projection::save_workspace_projection(
+        &repo,
+        &gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&repo),
+    )
+    .unwrap();
+    let loaded = crate::load_workspace_projection_user_event(&repo);
+    assert!(matches!(
+        loaded,
+        Some(UserEvent::WorkspaceProjectionLoaded { .. })
+    ));
+    let notice = fail(&mut runtime);
+    assert!(notice["copy_from"].is_u64(), "{notice}");
+    assert!(notice["restore_problem"].is_null());
+
+    let kept = gwt_core::workspace_projection::readable_copy::restore_readable_copy(&repo)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(kept).unwrap(), b"{broken workspace");
+    let loaded = crate::load_workspace_projection_user_event(&repo);
+    assert!(matches!(
+        loaded,
+        Some(UserEvent::WorkspaceProjectionLoaded { .. })
+    ));
+    assert!(notice_of(&runtime.handle_workspace_state_loaded(&repo)).is_null());
+}

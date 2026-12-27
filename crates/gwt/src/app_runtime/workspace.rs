@@ -503,6 +503,11 @@ impl AppRuntime {
         };
         tracing::warn!(path = %error.path.display(), error = %error.message, "workspace state load failed");
         let notice = gwt::WorkspaceStateNoticeView {
+            copy_from: gwt_core::workspace_projection::readable_copy::readable_copy_for(
+                project_root,
+                &error,
+            ),
+            restore_problem: None,
             path: error.path.display().to_string(),
             message: error.message,
             kind: gwt::WorkspaceStateNoticeKind::LoadError,
@@ -510,6 +515,32 @@ impl AppRuntime {
         self.project_state_mut(&context)
             .expect("current project")
             .workspace_state_notice = Some(notice.clone());
+        vec![OutboundEvent::project(
+            context.project_key,
+            BackendEvent::WorkspaceStateNotice {
+                notice: Some(notice),
+            },
+        )]
+    }
+
+    /// The record is as unreadable as before; the person sees why.
+    pub(crate) fn handle_workspace_state_restore_failed(
+        &mut self,
+        project_root: &Path,
+        cause: String,
+    ) -> Vec<OutboundEvent> {
+        tracing::warn!(%cause, "going back to the copy of the workspace state failed");
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        let Some(notice) = self
+            .project_state_mut(&context)
+            .and_then(|state| state.workspace_state_notice.as_mut())
+        else {
+            return Vec::new();
+        };
+        notice.restore_problem = Some(cause);
+        let notice = notice.clone();
         vec![OutboundEvent::project(
             context.project_key,
             BackendEvent::WorkspaceStateNotice {

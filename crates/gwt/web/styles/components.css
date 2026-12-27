@@ -6105,7 +6105,9 @@ button.workspace-board-ref:focus-visible {
 }
 .workspace-state-notice button:focus-visible { outline: 2px solid var(--color-focus-ring); }
 @media (max-width: 600px) {
+  .workspace-state-notice { flex-wrap: wrap; }
   .workspace-state-notice > div {
+    flex-basis: 100%;
     max-height: 25vh;
     max-height: min(25vh, 4lh);
     overflow-y: auto;

@@ -542,6 +542,9 @@ pub enum FrontendEvent {
         action: crate::notices::NoticeAction,
     },
     RetryWorkspaceStateLoad,
+    /// The person goes back to gwt's copy of a record it cannot read. The
+    /// unreadable record is kept beside it.
+    RestoreWorkspaceStateCopy,
     ProjectAggregateAck {
         revision: u64,
         visible: bool,
@@ -3545,6 +3548,10 @@ pub struct WorkspaceStateNoticeView {
     pub path: String,
     pub message: String,
     pub kind: WorkspaceStateNoticeKind,
+    /// Unix time of the copy the person can go back to, if there is one.
+    pub copy_from: Option<u64>,
+    /// Why going back to it did not work.
+    pub restore_problem: Option<String>,
 }
 
 /// Project-scoped, receiver-observed identity used for one fleet plan/apply cycle.

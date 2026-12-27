@@ -35,6 +35,33 @@ test("load errors preserve file and cause as text and Retry requests a real relo
   assert.equal(document.querySelector(".workspace-state-notice"), null);
 });
 
+test("goes back to the copy only after a second press, and says when that did not work", async () => {
+  const { document } = parseHTML('<html><body><div id="app"></div></body></html>');
+  const sent = [];
+  let draw;
+  const surface = createWorkspaceStateNotice({ document, send: message => sent.push(message),
+    scheduleFrame: callback => { draw = callback; return () => {}; },
+  });
+  const notice = { kind: "load_error", path: "/state/current.json", message: "EOF", copy_from: null, restore_problem: null };
+  const show = change => { surface.receive({ ...notice, ...change }); draw(); };
+  const press = async label => {
+    [...document.querySelectorAll("button")].find(button => button.textContent === label).click();
+    await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  show();
+  assert.deepEqual([...document.querySelectorAll("button")].map(button => button.textContent), ["Try again"]);
+  show({ copy_from: Date.parse("2026-12-27T03:10:00") / 1000 });
+  await press("Go back to a copy…");
+  assert.match(document.querySelector("[role=alert]").textContent, /copy from Dec 27, 3:10 AM\?.*is kept next to the copy/);
+  await press("Not now");
+  await press("Go back to a copy…");
+  assert.deepEqual(sent, []);
+  await press("Go back");
+  assert.deepEqual(sent, [{ kind: "restore_workspace_state_copy" }]);
+  show({ copy_from: 1, restore_problem: "No space left on device" });
+  assert.match(document.querySelector("[role=alert]").textContent, /did not work: No space left on device/);
+});
+
 test("notice is embedded, dispatched, and styled with Operator tokens in the existing shell", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const manifest = readFileSync(new URL('../../src/embedded_web.rs', import.meta.url), 'utf8');
