@@ -1276,6 +1276,7 @@ mod team;
 use first_run_setup::{PutUnderGit, SetupSave};
 mod gui_slice;
 mod home_conversation;
+mod home_start;
 mod launch_errors;
 mod loaders;
 mod merged_checks;
@@ -2680,6 +2681,7 @@ pub struct AppRuntime {
     /// it evaluates their Project admission off the GUI thread.
     pub(crate) startup_admission_session_ids: HashSet<String>,
     pub(crate) startup_auto_resume_ready_pending: bool,
+    pub(crate) home_start: home_start::HomeStart,
     /// The startup restore drain phase, closed by the drain's tail.
     pub(crate) startup_restore_drain_phase: Option<gwt::perf::startup::PhaseTimer>,
     pub(crate) active_agent_sessions: HashMap<String, ActiveAgentSession>,
@@ -5852,6 +5854,7 @@ impl AppRuntime {
             pending_startup_auto_resume_sessions: Vec::new(),
             startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
+            home_start: Default::default(),
             startup_restore_drain_phase: None,
             active_agent_sessions: HashMap::new(),
             pool_account_logins: HashMap::new(),
@@ -5942,6 +5945,7 @@ impl AppRuntime {
             agent_backend_latest_probe_generations: HashMap::new(),
         };
         app.rebuild_window_lookup();
+        app.remember_restored_projects();
         for context in app.project_contexts() {
             if let Err(error) = app.persist_actual_project_views(&context) {
                 tracing::warn!(%error, "Restored Project observation could not be published");
@@ -13159,6 +13163,7 @@ impl AppRuntime {
                     return Vec::new();
                 }
             }
+            self.look_again_at_restored_project(&context.tab_id);
             if !matches!(event, FrontendEvent::GetSchedulerProfiles) {
                 self.invalidate_scheduler_list(&context.project_root);
             }
@@ -15316,12 +15321,17 @@ impl AppRuntime {
         force_stop: Option<gwt::scheduler::ProjectForceStop>,
     ) -> Vec<OutboundEvent> {
         let mut events = Vec::new();
+        if !running {
+            // At once, before anything that still waits its turn to start.
+            events.extend(self.stop_from_home(context));
+        }
         if let Some(force) = force_stop {
             if running {
                 return events;
             }
             self.invalidate_scheduler_list(&context.project_root);
-            return self.project_force_stop_worker(context, client_id, Some(force));
+            events.extend(self.project_force_stop_worker(context, client_id, Some(force)));
+            return events;
         }
         if running {
             // Nothing starts by halves: without an account the project stays

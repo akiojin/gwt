@@ -1478,6 +1478,15 @@ impl ClientHub {
             .collect()
     }
 
+    /// Whether any page of gwt is open. Each page also connects without a project.
+    pub fn has_browser_clients(&self) -> bool {
+        self.clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|client| client.browser)
+    }
+
     pub fn has_project_browser_clients(&self, key: &gwt_core::repo_hash::ProjectKey) -> bool {
         self.clients
             .lock()
