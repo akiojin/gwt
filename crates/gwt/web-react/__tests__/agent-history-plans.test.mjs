@@ -52,7 +52,7 @@ test("AC-1: every agent's sessions are listed newest first with issue, environme
   assert.deepEqual([...document.querySelectorAll('table[aria-label="Agent history"] thead th')].map(cell => cell.textContent),
     ["Agent", "Task", "Tool and account", "Model", "Reasoning", "Result", "Started"]);
   assert.deepEqual(cells(), [
-    ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 19:00"],
+    ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "High", "Waiting for input", "2026-11-20 19:00"],
     // The Project Manager's row is part of the history. Issue #4777 AC-HIST1:
     // a model saved on the environment is never shown as the session's own.
     ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 18:00"],

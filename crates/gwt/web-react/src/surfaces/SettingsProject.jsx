@@ -2,10 +2,12 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { SettingsButton, SettingsCopy, SettingsLink, SettingsNumber, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
+import { SwitchWait, waitingProps } from "../components/SwitchWait.jsx";
 import { explainedProps } from "../components/explained.js";
 import { takeFile } from "../hosts/file-input.js";
 import { focusElement } from "../hosts/focus.js";
 import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
+import { useAwaitedAnswer } from "../hosts/useAwaitedAnswer.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { mergeWaitChoices, mergeWaitText, projectCapacityNote } from "./settings-texts.js";
 
@@ -166,6 +168,7 @@ function BaseBranch({ store, root, actions }) {
 function HowWorkRuns({ active, project, base, state, pmPaused, pmStatus, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = useMemo(() => ({ status, pmPaused }), [status, pmPaused]);
+  const [, waiting, press] = useAwaitedAnswer(status);
   return <div data-settings-issues-controls="">
     {project.root ? null : <Help>Open a project first.</Help>}
     <h3 className="settings-card-title">How work runs</h3>
@@ -176,7 +179,9 @@ function HowWorkRuns({ active, project, base, state, pmPaused, pmStatus, reports
       </SettingsRow> : null}
       <SettingsRow title="Work without asking" help="Agents go on without waiting for your approval." data-settings-launch-action="monitor-autonomous">
         {/* It shows what the server confirmed, not what was pressed. */}
-        <SettingsSwitch data-action="monitor-autonomous" aria-label="Work without asking" disabled={!status} checked={status?.autonomous_mode === true} onSwitch={actions.setAutonomous}
+        <SwitchWait waiting={waiting} />
+        <SettingsSwitch data-action="monitor-autonomous" aria-label="Work without asking" disabled={!status} checked={status?.autonomous_mode === true}
+          {...waitingProps(waiting)} onSwitch={enabled => { if (!waiting) press(actions.setAutonomous(enabled)); }}
           {...explainedProps({ key: "settings-monitor-autonomous",
             text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
       </SettingsRow>

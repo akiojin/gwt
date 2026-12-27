@@ -1,4 +1,4 @@
-import { knownToolName } from "./agent-avatar.js";
+import { knownToolName, reasoningName } from "./agent-avatar.js";
 import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
@@ -89,7 +89,7 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, 
   const at = [measured.branch ?? branch, measured.ahead_of_base > 0 && `${measured.ahead_of_base} ahead of ${measured.base_branch}`].filter(Boolean).join(" · ");
   // A model that stands in is named with the one that was asked for.
   const model = measured.substituted_for ? `${measured.model || "Tool default"} (instead of ${measured.substituted_for})` : measured.model ?? record?.model ?? member?.model;
-  return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", starting(measured.reasoning ?? record?.reasoning)],
+  return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", reasoningName(measured.reasoning ?? record?.reasoning)],
     ["Model", model], ["Tool and account", measured.environment ?? record?.environment],
     ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
     ["Branch", at], ["Verification", check || measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
@@ -99,7 +99,6 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, 
 
 // How a task runs, and who decided it: "How it runs" of its details. Only the
 // Project Manager changes it, so nothing here is a control.
-const REASONINGS = { low: "Low", standard: "Standard", high: "High", max: "Highest" };
 const DECIDERS = { pm: "The PM decided it", person: "You decided it" };
 export function howItRuns(work, { open = false, agents = [], toolName, formatTime = value => ({ text: value }) } = {}) {
   if (!work || !(open || work.decided_by)) return null;
@@ -111,7 +110,7 @@ export function howItRuns(work, { open = false, agents = [], toolName, formatTim
     { id: "kind", title: "Kind", value: KINDS[work.kind] ?? "Not decided", note: work.kind ? "" : "The PM decides it before the task starts." },
     { id: "level", title: "Level", value: LEVELS[work.level] ?? "Not decided",
       note: work.level_decided ? decided : "The first level of this kind of task. The PM raises it when the work is returned." },
-    { id: "reasoning", title: "Reasoning", value: REASONINGS[work.reasoning] ?? starting(work.reasoning),
+    { id: "reasoning", title: "Reasoning", value: reasoningName(work.reasoning),
       note: work.reasoning_decided ? decided : "Decided by the kind of task." },
     ...(running.length ? running.map(agent => ({ id: `account:${agent.id}`, title: running.length > 1 ? `Account (${agent.name})` : "Account", value: agent.account, note: "" }))
       : open ? [{ id: "account", title: "Account", value: "", note: tool ? `The PM picked ${tool}. At its limit, gwt uses another one.`

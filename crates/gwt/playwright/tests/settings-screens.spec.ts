@@ -505,6 +505,38 @@ test.describe("Machine settings", () => {
     await expect(rounds).toHaveValue("2");
   });
 
+  // issue-monitor-autonomous-mode AC-079 to AC-081, AC-123.
+  test("a pressed switch keeps the confirmed state and waits for gwt", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const status = (change = {}) => page.evaluate(change => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: false, autonomous_mode: false, active_count: 0, max_active_agents: 3, ...change } }), change);
+    await status();
+    const asking = page.getByRole("switch", { name: "Work without asking", exact: true });
+    const row = page.locator('[data-settings-launch-action="monitor-autonomous"]');
+    await asking.click();
+    expect(await sent(page, "set_issue_monitor_autonomous_mode")).toHaveLength(1);
+    await expect(asking).not.toBeChecked();
+    await expect(asking).toBeDisabled();
+    await expect(row.locator(".switch-wait")).toHaveText("Changing…");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await asking.scrollIntoViewIfNeeded();
+      await expect(row.locator(".switch-wait")).toBeVisible();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-switch-waits-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-switch-waits-${width}`, { path: shot, contentType: "image/png" });
+    }
+    // A refusal is the same state said again.
+    await status();
+    await expect(asking).toBeEnabled();
+    await expect(asking).not.toBeChecked();
+    await asking.click();
+    await status({ autonomous_mode: true });
+    await expect(asking).toBeChecked();
+    await expect(row.locator(".switch-wait")).toHaveText("");
+  });
+
   // settings-and-profiles FR-039, FR-040.
   test("the PM tab lists every Project Manager and what they always follow", async ({ page }, info) => {
     await openSettingsTab(page, "pm");

@@ -194,7 +194,7 @@ test("where gwt picks the model nobody is asked for one", async () => {
   const page = await launchWizardHarness();
   page.show(settings({ model_is_chosen: true, selected_model: "opus", selected_reasoning: "medium", model_options: [{ value: "opus", label: "Opus" }] }));
   assert.equal(page.find('[aria-label="Model"], .launch-range__input'), null);
-  assert.match(page.body(), /opus · medium.*gwt picks the model and reasoning for new work\./);
+  assert.match(page.body(), /opus · Standard.*gwt picks the model and reasoning for new work\./);
 });
 
 test("Codex has a speed and Claude a Fast mode; Ultrafast is offered only when Codex reports it", async () => {

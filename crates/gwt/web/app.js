@@ -4047,7 +4047,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           autonomy: statusObserved ? {
             monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
             active_agents: status.active_count ?? 0, drain: status.drain,
-            start_notice: status.automatic_start_notice === true,
+            start_notice: status.automatic_start_notice === true, snapshot: status,
           } : null,
         };
       }

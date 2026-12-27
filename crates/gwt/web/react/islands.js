@@ -96,7 +96,8 @@ define("../web/agent-avatar.js", (module, require) => {
 var agent_avatar_exports = {};
 __export(agent_avatar_exports, {
   agentAvatar: () => agentAvatar,
-  knownToolName: () => knownToolName
+  knownToolName: () => knownToolName,
+  reasoningName: () => reasoningName
 });
 module.exports = __toCommonJS(agent_avatar_exports);
 const AVATAR_PRESETS = Object.freeze([
@@ -166,6 +167,13 @@ const TOOL_NAMES = Object.freeze({
   "z code": "ZCode"
 });
 const knownToolName = (id) => TOOL_NAMES[String(id || "").trim().toLowerCase()] || "";
+const REASONINGS = { low: ["none", "minimal", "low"], standard: ["medium", "standard"], high: ["high"], max: ["xhigh", "max", "ultra", "ultracode"] };
+const REASONING_NAMES = { low: "Low", standard: "Standard", high: "High", max: "Highest" };
+function reasoningName(step) {
+  const said = String(step || "").trim();
+  const level = Object.keys(REASONINGS).find((name) => REASONINGS[name].includes(said.toLowerCase()));
+  return level ? REASONING_NAMES[level] : said && said[0].toUpperCase() + said.slice(1);
+}
 });
 
 define("../web/setup-python.js", (module, require) => {
@@ -1218,6 +1226,18 @@ const SHAPES = {
 function StateIcon({ name }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "state-icon", viewBox: "0 0 16 16", width: "16", height: "16", "aria-hidden": "true", focusable: "false", children: SHAPES[name] });
 }
+});
+
+define("src/components/SwitchWait.jsx", (module, require) => {
+var SwitchWait_exports = {};
+__export(SwitchWait_exports, {
+  SwitchWait: () => SwitchWait,
+  waitingProps: () => waitingProps
+});
+module.exports = __toCommonJS(SwitchWait_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+const waitingProps = (waiting) => waiting ? { "aria-disabled": true, "aria-busy": true } : {};
+const SwitchWait = ({ waiting, quiet = false }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: quiet ? "switch-wait switch-wait--quiet" : "switch-wait", role: "status", children: waiting ? "Changing…" : "" });
 });
 
 define("src/components/TaskMark.jsx", (module, require) => {
@@ -2491,6 +2511,33 @@ function removeLegacyUpdateSurfaces(document) {
 }
 function setUpdateDetailVisibility(detail, visible) {
   if (detail) detail.hidden = !visible;
+}
+});
+
+define("src/hosts/useAwaitedAnswer.js", (module, require) => {
+var useAwaitedAnswer_exports = {};
+__export(useAwaitedAnswer_exports, {
+  useAwaitedAnswer: () => useAwaitedAnswer
+});
+module.exports = __toCommonJS(useAwaitedAnswer_exports);
+var import_react = require("react");
+const GIVE_UP_MS = 1e4;
+function useAwaitedAnswer(state, snapshot = state) {
+  const [asked, setAsked] = (0, import_react.useState)(null);
+  const waiting = asked !== null && (asked.snapshot === snapshot || Boolean(asked.halfway?.(state)));
+  (0, import_react.useEffect)(() => {
+    if (!asked) return void 0;
+    if (!waiting) {
+      setAsked(null);
+      return void 0;
+    }
+    const timer = setTimeout(() => setAsked(null), GIVE_UP_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, asked]);
+  const press = (sent, halfway) => {
+    if (sent !== "unavailable") setAsked({ state, snapshot, halfway });
+  };
+  return [waiting ? asked.state : state, waiting, press];
 }
 });
 
@@ -3802,7 +3849,7 @@ function historyRows(members = []) {
     issueNumber: item.other_repository ? null : item.issue_number || null,
     environment: item.environment || (item.provider ? `${(0, import_agent_avatar.knownToolName)(item.provider) || item.provider} (not one of this project's tools)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
-    reasoning: item.reasoning || TOOL_DEFAULT,
+    reasoning: (0, import_agent_avatar.reasoningName)(item.reasoning) || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
     startedAt: item.started_at
   }))).sort((left, right) => (Date.parse(right.startedAt) || 0) - (Date.parse(left.startedAt) || 0));
@@ -9302,6 +9349,7 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_useModalDialog = require("src/hosts/useModalDialog.js");
 var import_focus = require("src/hosts/focus.js");
 var import_LaunchControls = require("src/components/LaunchControls.jsx");
+var import_agent_avatar = require("../web/agent-avatar.js");
 const selectView = (view) => view;
 const Section = ({ title, copy, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "launch-section", children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-section-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
@@ -9531,7 +9579,7 @@ function Model({ wizard: w, send }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Help, { children: "The model you chose for this account." })
   ] });
   if (w.model_is_chosen) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_LaunchControls.LaunchField, { label: "Model", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { children: [w.selected_model || "Tool default", w.selected_reasoning].filter(Boolean).join(" · ") }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { children: [w.selected_model || "Tool default", (0, import_agent_avatar.reasoningName)(w.selected_reasoning)].filter(Boolean).join(" · ") }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Help, { children: "gwt picks the model and reasoning for new work." })
   ] });
   if (MODEL_HINTS[w.selected_agent_id]) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchText, { label: "Model", value: w.selected_model, placeholder: MODEL_HINTS[w.selected_agent_id], onChange: change });
@@ -12719,7 +12767,8 @@ var ProjectAutonomy_exports = {};
 __export(ProjectAutonomy_exports, {
   KeepRunning: () => KeepRunning,
   ProjectAutonomy: () => ProjectAutonomy,
-  projectAutonomyState: () => projectAutonomyState
+  projectAutonomyState: () => projectAutonomyState,
+  useProjectRun: () => useProjectRun
 });
 module.exports = __toCommonJS(ProjectAutonomy_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -12728,6 +12777,8 @@ var import_react = require("react");
 var import_react_dom = require("react-dom");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
+var import_useAwaitedAnswer = require("src/hosts/useAwaitedAnswer.js");
+var import_SwitchWait = require("src/components/SwitchWait.jsx");
 var import_ProjectExecutionStatus = require("src/surfaces/ProjectExecutionStatus.jsx");
 const COPY = {
   unknown: "Unknown",
@@ -12763,11 +12814,32 @@ function projectAutonomyState(autonomy) {
   return { state: "stopped", label: COPY.stopped };
 }
 const SWITCHES = { running: "stop", stop_pending: "resume" };
-function KeepRunning({ autonomy, onSetRunning }) {
-  if (projectAutonomyState(autonomy).state !== "stop_pending") return null;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "keep-running", onClick: () => onSetRunning?.(true), children: COPY.resume });
+function useProjectRun({ autonomy, onSetRunning }) {
+  const [shown, waiting, press] = (0, import_useAwaitedAnswer.useAwaitedAnswer)(autonomy, autonomy?.snapshot ?? autonomy);
+  return { autonomy: shown, waiting, setRunning(running, ...how) {
+    const pmMoves = autonomy?.pm_paused === running;
+    press(onSetRunning?.(running, ...how), pmMoves ? (next) => next?.pm_paused === !running && next.monitor_enabled === !running : void 0);
+  } };
 }
-function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", showState = false, execution = null }) {
+function KeepRunning({ run: { autonomy, waiting, setRunning } }) {
+  if (projectAutonomyState(autonomy).state !== "stop_pending") return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    "button",
+    {
+      type: "button",
+      className: "task-link",
+      "data-action": "keep-running",
+      ...(0, import_SwitchWait.waitingProps)(waiting),
+      onClick: () => {
+        if (!waiting) setRunning(true);
+      },
+      children: COPY.resume
+    }
+  );
+}
+function ProjectAutonomy({ run, projectTitle = "", switchLabel = "", showState = false, execution = null, ...inputs }) {
+  const own = useProjectRun(inputs);
+  const shared = run ?? own, { autonomy, waiting, setRunning } = shared;
   const view = projectAutonomyState(autonomy);
   const rootRef = (0, import_react.useRef)(null);
   const actionRef = (0, import_react.useRef)(null);
@@ -12829,7 +12901,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
   if (startable) {
     actions.push({ kind: "start", label: COPY.start, run: (event) => {
       if (autonomy.start_notice !== true) {
-        onSetRunning?.(true);
+        setRunning(true);
         return;
       }
       actionRef.current = event.currentTarget;
@@ -12837,7 +12909,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
     } });
   }
   if (view.state === "stop_pending") {
-    actions.push({ kind: "resume", label: COPY.resume, run: () => onSetRunning?.(true) });
+    actions.push({ kind: "resume", label: COPY.resume, run: () => setRunning(true) });
   }
   if (stoppable) {
     actions.push({ kind: "stop", label: COPY.stop, run: (event) => {
@@ -12863,8 +12935,9 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
     switchLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       showState && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-autonomy__state", role: "status", "data-project-autonomy-state": true, "data-state": view.state, children: view.label }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeepRunning, { autonomy, onSetRunning })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeepRunning, { run: shared })
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SwitchWait.SwitchWait, { waiting, quiet: !showState }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
         {
@@ -12877,13 +12950,19 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
           title: view.label,
           "data-project-autonomy-action": main?.kind,
           "data-state": view.state,
-          onClick: main?.run
+          ...(0, import_SwitchWait.waitingProps)(waiting),
+          onClick: (event) => {
+            if (!waiting) main?.run(event);
+          }
         }
       ),
       overdueWork && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-autonomy__state", role: "status", children: overdueWork })
-    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "project-autonomy__state", role: "status", "data-project-autonomy-state": true, "data-state": view.state, children: [
-      view.label,
-      overdueWork && ` · ${overdueWork}`
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "project-autonomy__state", role: "status", "data-project-autonomy-state": true, "data-state": view.state, children: [
+        view.label,
+        overdueWork && ` · ${overdueWork}`
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SwitchWait.SwitchWait, { waiting })
     ] }),
     buttons.map((action) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "button",
@@ -12891,7 +12970,10 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
         type: "button",
         className: "text-button",
         "data-project-autonomy-action": action.kind,
-        onClick: action.run,
+        ...(0, import_SwitchWait.waitingProps)(waiting),
+        onClick: (event) => {
+          if (!waiting) action.run(event);
+        },
         children: action.label
       },
       action.kind
@@ -12932,7 +13014,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
                   "data-project-start-confirm": true,
                   onClick: () => {
                     close();
-                    onSetRunning?.(true, void 0, true);
+                    setRunning(true, void 0, true);
                   },
                   children: COPY.noticeConfirm
                 }
@@ -12944,7 +13026,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
                   "data-project-stop-confirm": true,
                   onClick: () => {
                     close();
-                    onSetRunning?.(false, force ? confirming : void 0, void 0, !force && way === "now");
+                    setRunning(false, force ? confirming : void 0, void 0, !force && way === "now");
                   },
                   children: force ? "Force stop" : COPY.confirm
                 }
@@ -16765,10 +16847,12 @@ var import_react = require("react");
 var import_ProjectIcon = require("src/components/ProjectIcon.jsx");
 var import_SettingsControls = require("src/components/SettingsControls.jsx");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
+var import_SwitchWait = require("src/components/SwitchWait.jsx");
 var import_explained = require("src/components/explained.js");
 var import_file_input = require("src/hosts/file-input.js");
 var import_focus = require("src/hosts/focus.js");
 var import_MountPoint = require("src/hosts/MountPoint.jsx");
+var import_useAwaitedAnswer = require("src/hosts/useAwaitedAnswer.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_settings_texts = require("src/surfaces/settings-texts.js");
 const selectState = (state) => state;
@@ -16966,26 +17050,33 @@ function BaseBranch({ store, root, actions }) {
 function HowWorkRuns({ active, project, base, state, pmPaused, pmStatus, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = (0, import_react.useMemo)(() => ({ status, pmPaused }), [status, pmPaused]);
+  const [, waiting, press] = (0, import_useAwaitedAnswer.useAwaitedAnswer)(status);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-settings-issues-controls": "", children: [
     project.root ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Open a project first." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "How work runs" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "settings-card settings-project-work", "aria-label": "How work runs", disabled: !status, children: [
       project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectManager, { store: pmStatus, actions }) : null,
       mounts.autonomy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Run automatically", help: "Tasks start in the PM's order as places open. Turned off, nothing new starts, and agents already working finish first.", "data-settings-launch-action": "project-autonomy", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.DrawnBy, { className: "react-island", start: mounts.autonomy, value: autonomy, ...(0, import_explained.explainedProps)(PROJECT) }) }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Work without asking", help: "Agents go on without waiting for your approval.", "data-settings-launch-action": "monitor-autonomous", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        import_SettingsControls.SettingsSwitch,
-        {
-          "data-action": "monitor-autonomous",
-          "aria-label": "Work without asking",
-          disabled: !status,
-          checked: status?.autonomous_mode === true,
-          onSwitch: actions.setAutonomous,
-          ...(0, import_explained.explainedProps)({
-            key: "settings-monitor-autonomous",
-            text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.`
-          })
-        }
-      ) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "Work without asking", help: "Agents go on without waiting for your approval.", "data-settings-launch-action": "monitor-autonomous", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SwitchWait.SwitchWait, { waiting }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          import_SettingsControls.SettingsSwitch,
+          {
+            "data-action": "monitor-autonomous",
+            "aria-label": "Work without asking",
+            disabled: !status,
+            checked: status?.autonomous_mode === true,
+            ...(0, import_SwitchWait.waitingProps)(waiting),
+            onSwitch: (enabled) => {
+              if (!waiting) press(actions.setAutonomous(enabled));
+            },
+            ...(0, import_explained.explainedProps)({
+              key: "settings-monitor-autonomous",
+              text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.`
+            })
+          }
+        )
+      ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "At the same time", help: (0, import_settings_texts.projectCapacityNote)(status), "data-project-capacity": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-work-settings", onClick: actions.openWork, children: "Change the limit" }) }),
       status?.delivery_limits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DeliveryLimits, { limits: status.delivery_limits, actions }) : null,
       project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BaseBranch, { store: base, root: project.root, actions }) : null,
@@ -18605,13 +18696,14 @@ const COPY = {
 };
 const Chevron = ({ open }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "task-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4" }) });
 function RunBar({ run, autonomy, actions }) {
+  const project = (0, import_ProjectAutonomy.useProjectRun)(autonomy);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-run", "data-tasks-run": true, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.ProjectAutonomy, { ...autonomy, switchLabel: COPY.run }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.ProjectAutonomy, { ...autonomy, run: project, switchLabel: COPY.run }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__text", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: COPY.run }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__note", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", "data-role": "run-note", "data-held": run.held || void 0, children: run.note }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.KeepRunning, { ...autonomy })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.KeepRunning, { run: project })
       ] }),
       run.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__waits", role: "status", "data-role": "decision-waits", "data-stopped": run.waits.stopped || void 0, children: run.waits.text }) : null
     ] }),

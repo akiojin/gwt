@@ -4,13 +4,13 @@
  * AC-1: one confirmation and one operation for every entry point.
  * AC-2: monitoring has no switch of its own; it is part of the project stop.
  */
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
-import { KeepRunning, ProjectAutonomy } from "../src/surfaces/ProjectAutonomy.jsx";
+import { KeepRunning, ProjectAutonomy, useProjectRun } from "../src/surfaces/ProjectAutonomy.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,7 +28,7 @@ function mount(autonomy, more = {}, surface = ProjectAutonomy) {
   const action = () => document.querySelector("[data-project-autonomy-action]");
   const force = () => document.querySelector("[data-project-autonomy-action^=force-stop]");
   const click = node => act(() => node.click());
-  return { document, sent, render, state, action, force, click };
+  return { document, root, sent, render, state, action, force, click };
 }
 
 test("a running project stops only after the shared confirmation", () => {
@@ -85,7 +85,8 @@ test("on the Tasks screen the switch and the link beside its note both take the 
   page.click(control);
   assert.deepEqual(page.sent, [true]);
 
-  const link = mount(pending, {}, KeepRunning);
+  const Link = props => React.createElement(KeepRunning, { run: useProjectRun(props) });
+  const link = mount(pending, {}, Link);
   link.click(link.document.querySelector("[data-action=keep-running]"));
   assert.deepEqual(link.sent, [true]);
   for (const autonomy of [{ ...pending, active_agents: 0 }, { ...pending, monitor_enabled: true, pm_paused: false }, null]) {
@@ -155,4 +156,56 @@ test("an observed slot without launch identity is explained and never targeted",
     drain: { deadline_ms: 1, targets: [], unbound_issues: [43] } });
   assert.match(page.state().textContent, /#43.*unverified/i);
   assert.equal(page.force(), null);
+});
+
+// issue-monitor-autonomous-mode AC-079 to AC-081, AC-121.
+test("a press keeps the confirmed state and takes no second one until gwt answers", () => {
+  const stopped = { monitor_enabled: false, pm_paused: true, active_agents: 0 }, snapshot = {};
+  const page = mount({ ...stopped, snapshot }, { switchLabel: "Run automatically", showState: true });
+  const control = () => page.document.querySelector("[role=switch]");
+  const seen = () => [control().getAttribute("aria-checked"), control().getAttribute("aria-disabled"), page.document.querySelector(".switch-wait").textContent];
+  page.click(control());
+  assert.deepEqual(seen(), ["false", "true", "Changing…"]);
+  assert.equal(page.state().textContent, "Stopped");
+  page.click(control());
+  assert.deepEqual(page.sent, [true]);
+  // Drawn again for another reason: gwt has not answered.
+  page.render({ ...stopped, snapshot });
+  assert.deepEqual(seen(), ["false", "true", "Changing…"]);
+  page.render({ monitor_enabled: true, pm_paused: false, active_agents: 0, snapshot: {} });
+  assert.deepEqual(seen(), ["true", null, ""]);
+  // A refusal comes as the same state in a new message.
+  page.render({ ...stopped, snapshot });
+  page.click(control());
+  page.render({ ...stopped, snapshot: {} });
+  assert.deepEqual(seen(), ["false", null, ""]);
+
+  // The Project Manager stops first: a half is neither drawn nor the answer.
+  const started = { monitor_enabled: true, pm_paused: false, active_agents: 0 };
+  page.render({ ...started, snapshot });
+  page.click(control());
+  page.click(page.document.querySelector("[data-project-stop-confirm]"));
+  page.render({ ...started, pm_paused: true, snapshot: {} });
+  assert.deepEqual([...seen(), page.state().textContent], ["true", "true", "Changing…", "Running"]);
+  page.render({ ...stopped, snapshot: {} });
+  assert.deepEqual([...seen(), page.state().textContent], ["false", null, "", "Stopped"]);
+  page.render({ ...started, pm_paused: true, snapshot: {} });
+  assert.deepEqual(seen(), ["false", null, ""], "an answer ends the wait for good");
+
+  const lost = React.createElement(ProjectAutonomy, { autonomy: stopped, onSetRunning: () => "unavailable" });
+  act(() => page.root.render(lost));
+  page.click(page.action());
+  assert.equal(page.action().hasAttribute("aria-disabled"), false, "nothing was sent, so nothing is waited for");
+});
+
+test("a press gwt never answers can be made again", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const page = mount({ monitor_enabled: false, pm_paused: true, active_agents: 0 });
+    page.click(page.action());
+    assert.equal(page.action().getAttribute("aria-disabled"), "true");
+    act(() => mock.timers.tick(10_000));
+    page.click(page.action());
+    assert.deepEqual(page.sent, [true, true]);
+  } finally { mock.timers.reset(); }
 });
