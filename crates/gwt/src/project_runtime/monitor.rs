@@ -1115,6 +1115,20 @@ impl MonitorLaunch {
             })
     }
 
+    /// The scheduler gave the task of this window up: a person or the PM
+    /// stopped it, or it goes on in another window. Turning the project off
+    /// alone leaves its windows at work, and keeps what binds them.
+    pub fn is_over(&self) -> Result<bool, String> {
+        let Some(SchedulerAgentFailureSource::Bound { issue_number, .. }) = self.source else {
+            return Ok(false);
+        };
+        let monitor = self.read_monitor()?;
+        if monitor.launch_identity(issue_number).active {
+            return Ok(monitor.launched_window_issue(&self.id) != Some(issue_number));
+        }
+        Ok(monitor.prefs().launch_bindings.get(&self.id) != Some(&issue_number))
+    }
+
     /// Session/tree cleanup has already committed. Settle only this owner's
     /// captured source; a lost reply is resolved by a fresh exact readback.
     pub fn closed(

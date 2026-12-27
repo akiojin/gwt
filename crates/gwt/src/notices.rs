@@ -419,6 +419,10 @@ fn closed_window(text: &str) -> Option<(&str, &str)> {
 enum WaitReason {
     Limit,
     SignIn,
+    /// gwt takes the work on with another account by itself.
+    NextAccount,
+    /// No account can take the work on until a person does something.
+    NoAccount,
 }
 
 impl WaitReason {
@@ -426,23 +430,33 @@ impl WaitReason {
         if sign_in_reason(detail).is_some() {
             return Some(Self::SignIn);
         }
+        if detail.contains(" usage limit reached")
+            || detail.starts_with(crate::pm_limit::ACCOUNT_RESETS_AT)
+            || detail == crate::pm_limit::ACCOUNT_RESET_UNKNOWN
+        {
+            return Some(Self::Limit);
+        }
+        if detail == crate::pm_limit::RESUMING_ELSEWHERE {
+            return Some(Self::NextAccount);
+        }
         detail
-            .contains(" usage limit reached")
-            .then_some(Self::Limit)
+            .starts_with(crate::pm_limit::WAITING_TO_RESUME)
+            .then_some(Self::NoAccount)
     }
 
     /// Nobody can answer a limit, so it is no decision.
     fn category(self) -> NotificationCategory {
         match self {
-            Self::Limit => NotificationCategory::Info,
-            Self::SignIn => NotificationCategory::Decision,
+            Self::Limit | Self::NextAccount => NotificationCategory::Info,
+            Self::SignIn | Self::NoAccount => NotificationCategory::Decision,
         }
     }
 
     fn level(self) -> &'static str {
         match self {
+            Self::NextAccount => "info",
             Self::Limit => "warn",
-            Self::SignIn => "error",
+            Self::SignIn | Self::NoAccount => "error",
         }
     }
 
@@ -450,6 +464,8 @@ impl WaitReason {
         match self {
             Self::Limit => "At its usage limit",
             Self::SignIn => "Sign in again",
+            Self::NextAccount => "Changing its account",
+            Self::NoAccount => "No account to go on with",
         }
     }
 
@@ -465,6 +481,10 @@ impl WaitReason {
             Self::Limit => format!("{name} waits until the usage limit ends."),
             Self::SignIn => {
                 format!("{name} stopped because its tool is signed out. Sign in again, {next}.")
+            }
+            Self::NextAccount => format!("{name} goes on with another account."),
+            Self::NoAccount => {
+                format!("{name} stopped because none of its accounts can take the work on. Open it to see what it needs.")
             }
         }
     }

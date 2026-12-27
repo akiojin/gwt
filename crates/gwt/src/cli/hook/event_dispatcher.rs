@@ -135,7 +135,8 @@ fn handle_with_observation(
                     HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. },
                     IntentBoundaryEvent::SessionStart | IntentBoundaryEvent::UserPromptSubmit
                 )
-            ) {
+            ) && has_room_for_kept_messages(&output, intent_event)
+            {
                 let kept = crate::pm_held_messages::hand_over(worktree_root, event);
                 append_additional_context(output, intent_event, kept)
             } else {
@@ -153,11 +154,11 @@ fn handle_with_observation(
         {
             let output =
                 append_boundary_advisory(output, event, gate_remediation_context(worktree_root));
-            append_boundary_advisory(
-                output,
-                event,
-                crate::pm_held_messages::hand_over(worktree_root, event),
-            )
+            // A sub-agent shares the session, and what it is told stays with it.
+            let kept = (!is_a_sub_agents_call(input))
+                .then(|| crate::pm_held_messages::hand_over(worktree_root, event))
+                .flatten();
+            append_boundary_advisory(output, event, kept)
         } else {
             output
         }
@@ -1234,6 +1235,28 @@ fn append_pm_standing_context(
     )
 }
 
+/// Whether the messages the PM left still fit behind what the start of a
+/// session says. An agent cuts off what is longer than 10,000 characters from
+/// all hooks together, and a message that was cut counts as delivered. The
+/// first prompt follows and brings little of its own.
+fn has_room_for_kept_messages(output: &HookOutput, event: IntentBoundaryEvent) -> bool {
+    const SHOWN: usize = 10_000;
+    // The words around the messages.
+    const FRAME: usize = 600;
+    let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
+        return true;
+    };
+    !matches!(event, IntentBoundaryEvent::SessionStart)
+        || text.chars().count() + FRAME + crate::pm_registry::messages::PM_HELD_MESSAGE_CHARS
+            <= SHOWN
+}
+
+/// Claude Code names the sub-agent in the input of a hook that runs for one.
+fn is_a_sub_agents_call(input: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input)
+        .is_ok_and(|input| input["agent_id"].as_str().is_some_and(|id| !id.is_empty()))
+}
+
 fn append_additional_context(
     output: HookOutput,
     event: IntentBoundaryEvent,
@@ -2033,6 +2056,23 @@ mod tests {
         assert_eq!(times(), (false, false));
     }
 
+    /// Issue #9163: an agent cuts off a long start, and the message was its end.
+    #[test]
+    fn a_long_start_leaves_a_kept_message_to_the_first_prompt() {
+        use IntentBoundaryEvent::{SessionStart, UserPromptSubmit};
+        let says = |characters: usize| {
+            HookOutput::hook_specific_additional_context(SessionStart, "x".repeat(characters))
+        };
+        for (output, event, fits) in [
+            (HookOutput::Silent, SessionStart, true),
+            (says(3_400), SessionStart, true),
+            (says(3_401), SessionStart, false),
+            (says(3_401), UserPromptSubmit, true),
+        ] {
+            assert_eq!(has_room_for_kept_messages(&output, event), fits);
+        }
+    }
+
     /// Issue #9163: what the PM left for an Issue comes with the first input of
     /// the session that leads it, once.
     #[test]
@@ -2106,6 +2146,9 @@ mod tests {
             "Then run the tests",
         );
         let read = r#"{"tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
+        // Its helper is no reader: the agent itself would never see the message.
+        let helper = r#"{"agent_id":"a1","agent_type":"Explore","tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
+        assert!(!text("PreToolUse", helper).contains("Then run the tests"));
         assert!(text("PreToolUse", read).contains("Then run the tests"));
         assert!(!text("PreToolUse", read).contains("Then run the tests"));
 
