@@ -227,6 +227,10 @@ function chromeView(shown, handlers) {
     if (destination.id === "tab-projects" && state.project && PROJECT_SURFACES.has(state.surface)) view.current = true;
     return view;
   });
+  // On a phone a sheet lies over the page, so its tab alone is marked.
+  if (state.navigationOpen) for (const view of entries) {
+    if (view.place === "tabs" && !(view.kind === "sheet" && view.expanded)) Object.assign(view, { current: false, expanded: view.kind === "sheet" ? false : undefined });
+  }
   const updates = entries.find(({ id }) => id === "updates");
   return {
     brand: COPY.brand,

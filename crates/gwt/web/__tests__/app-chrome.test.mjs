@@ -102,11 +102,19 @@ test("the settings of this computer and of the project are marked apart (setting
 });
 
 test("a phone opens the tasks alone or the whole navigation, and choosing a screen or Escape closes it", async () => {
-  const { document, calls, item } = projectPage();
+  const { document, chrome, calls, item } = projectPage();
   const side = document.getElementById("workspace-tools");
   const open = id => item(id).getAttribute("aria-expanded");
+  // One tab is marked at a time: the open sheet lies over the page.
+  const marked = () => [...document.querySelectorAll(".app-tabs [data-destination]")]
+    .filter(node => node.getAttribute("aria-current") === "page" || node.getAttribute("aria-expanded") === "true").map(node => node.dataset.destination);
+  chrome.setActiveSurface("notifications");
+  chrome.setNotifications({ open: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(marked(), ["tab-notifications"]);
   await click(item("tab-tasks"));
   assert.deepEqual([side.dataset.sheet, open("tab-tasks"), open("tab-more")], ["tasks", "true", "false"]);
+  assert.deepEqual(marked(), ["tab-tasks"]);
   await click(item("tab-more"));
   assert.deepEqual([side.dataset.sheet, open("tab-tasks"), open("tab-more")], ["more", "false", "true"]);
   await click(item("projects"));

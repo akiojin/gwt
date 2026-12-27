@@ -6532,7 +6532,7 @@ module.exports = __toCommonJS(FooterInfo_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectState = (state) => state;
-const PM_STATES = { starting: "Starting", running: "Running", stopped: "Stopped", absent: "Not running" };
+const PM_STATES = { starting: "Starting", running: "Running", limit: "At its limit", stopped: "Stopped", absent: "Not running" };
 function FooterInfo({ store, onVersion }) {
   const { version, pm } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -17849,7 +17849,7 @@ function Counts({ store, onOpen }) {
         label: "Running",
         count: counts.running,
         title: counts.runningNote,
-        valueProps: { id: "op-strip-running", "aria-label": "Running agents" }
+        valueProps: { id: "op-strip-running", "aria-label": "Running tasks" }
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -17857,11 +17857,11 @@ function Counts({ store, onOpen }) {
       {
         kind: "waiting",
         mark: "waiting",
-        label: "Blocked",
+        label: "Needs you",
         count: counts.waiting,
         alert: counts.waiting > 0,
         title: stuck,
-        valueProps: { id: "op-strip-waiting", "aria-label": "Agents that need you, including stopped and errored agents" }
+        valueProps: { id: "op-strip-waiting", "aria-label": "Tasks that need you" }
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -17869,11 +17869,11 @@ function Counts({ store, onOpen }) {
       {
         kind: "error",
         mark: "error",
-        label: "Agent errors",
+        label: "Error",
         count: counts.error,
         alert: counts.error > 0,
-        title: "Agents with runtime errors. Error notifications are counted on the notification bell.",
-        valueProps: { id: "op-strip-error", "aria-label": "Agents with runtime errors" }
+        title: "Tasks with an error. Error notifications are counted on the notification bell.",
+        valueProps: { id: "op-strip-error", "aria-label": "Tasks with an error" }
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -17884,8 +17884,8 @@ function Counts({ store, onOpen }) {
         label: "Idle",
         count: counts.idle,
         className: " op-status-strip__cell--secondary",
-        title: "Idle agents",
-        valueProps: { id: "op-strip-idle", "aria-label": "Idle agents" }
+        title: "Idle tasks",
+        valueProps: { id: "op-strip-idle", "aria-label": "Idle tasks" }
       }
     )
   ] });

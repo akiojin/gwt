@@ -1840,7 +1840,7 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.equal(document.querySelector(".op-status-strip__cell--running .op-status-strip__label").textContent, "Running");
   // Issue #8516: the strip counts agent runtime errors, not error notifications.
   const errors = document.querySelector(".op-status-strip__cell--error .op-status-strip__label");
-  assert.deepEqual([errors.textContent, errors.parentElement.title], ["Agent errors", "Agents with runtime errors. Error notifications are counted on the notification bell."]);
+  assert.deepEqual([errors.textContent, errors.parentElement.title], ["Error", "Tasks with an error. Error notifications are counted on the notification bell."]);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--runtime-health/);
   assert.match(css, /\.op-status-strip__cell--runtime-health\[data-state="warn"\]/);
 });

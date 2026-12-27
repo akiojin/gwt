@@ -55,6 +55,10 @@ test("the foot counts what waits for the person where every badge does, and an a
   side.setWaiting({ [A]: 0, [B]: 2, c: null });
   const { counts } = side.store.read();
   assert.deepEqual([counts.waiting, counts.url, counts.label], [2, "/?view=decisions", "Open Needs you. In all projects: 1 running, 2 need you, 1 error"], "two questions, and no task of theirs");
+  assert.deepEqual([side.store.read().own.running, side.store.read().own.waiting, side.store.read().own.error, side.store.read().own.paused], [1, 0, 1, 1], "the bar of the project's page counts its own");
+  side.setWaiting({ [A]: 1, [B]: 2, c: null });
+  assert.equal(side.store.read().own.waiting, 1);
+  side.setWaiting({ [A]: 0, [B]: 2, c: null });
   side.receive({ kind: "side_list", full: false, projects: [], removed: [], tasks: [task("asks", "waiting", { project_key: B })] });
   assert.deepEqual([side.store.read().counts.waiting, side.store.read().counts.url], [2, `/p/${B}?view=issues`]);
 });

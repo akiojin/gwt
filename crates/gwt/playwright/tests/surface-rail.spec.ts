@@ -179,7 +179,7 @@ test.describe("Surface rail", () => {
       await expect(page.locator("#op-strip-idle")).toBeHidden();
     }
     await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /tasks start in the PM's order as places open/);
-    await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
+    await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Error");
     await page.setViewportSize({ width: 1278, height: 900 });
     // What needs a person is read whole, and no wait is cut to a letter.
     const needs = page.locator("#op-strip-needs-human"), cell = page.locator("#op-strip-issue-monitor");

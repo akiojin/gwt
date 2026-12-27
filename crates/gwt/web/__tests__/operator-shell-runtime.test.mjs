@@ -1058,7 +1058,7 @@ test("AC-HS2: the strip and tab title never disagree on one input", async () => 
     metadata.applyStuck(stuck);
     flush(); strip(); await new Promise(resolve => setTimeout(resolve, 100)); flush();
     const derived = metadata.summary.read();
-    const [, titleRunning, titleBlock] = document.title.match(/(\d+) running · (\d+) blocked/);
+    const [, titleRunning, titleBlock] = document.title.match(/(\d+) running · (\d+) needs? you/);
     const shown = {
       running: [titleRunning, document.getElementById("op-strip-running").textContent],
       block: [titleBlock, document.getElementById("op-strip-waiting").textContent],

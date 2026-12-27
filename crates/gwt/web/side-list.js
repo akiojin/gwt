@@ -146,7 +146,11 @@ function sideView({ list, waiting, currentKey, open }) {
   // to the tasks of the project whose task presses most, or to the questions.
   const counts = list.loaded ? { running, waiting: asking, error, url: !inTasks ? HUB_DECISIONS_URL_PATH : rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
     label: `Open ${inTasks ? "Tasks" : "Needs you"}. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
-  return { loaded: list.loaded, counts, projects, tasks: shown, more, next, pm: list.pm };
+  // The same for the project of this page, for its own bar.
+  const ownIn = state => list.tasks.reduce((count, task) => count + (task.project_key === currentKey && task.state === state), 0);
+  const own = list.loaded && currentKey ? { ...Object.fromEntries(ORDER.map(state => [state, ownIn(state)])),
+    ...(Number.isSafeInteger(waiting[currentKey]) && { waiting: Math.max(0, waiting[currentKey]) }) } : null;
+  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {

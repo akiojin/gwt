@@ -2722,8 +2722,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function recomputeOperatorTelemetry() {
         if (!window.__operatorShell?.applyTelemetryCounts) return;
-        // RUNNING / BLOCK / IDLE / ERROR come only from the server aggregate
-        // summary, also used by the tab title, Works and Agents.
+        // The counts come only from the derived summary, also used by the tab
+        // title, Works and Agents.
         const summary = projectAgentSummaryModel?.read() ?? projectAgentSummary();
         const counts = {
           running: summary.running,
@@ -4770,6 +4770,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         readImage: address => readImage(window, address),
       });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      // It answers and waits for its limit at the same time; the header says so too.
+      appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.pm === "limit",
+        limited => footerInfo.setProjectManager({ limited }));
+      appChrome.side.subscribe(({ own }) => JSON.stringify(own), own => projectPageMetadata.applyTasks(JSON.parse(own)));
+      projectPageMetadata.applyTasks(appChrome.side.read().own);
       appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.picture ?? null,
         picture => projectPageMetadata.setPicture(picture));
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed

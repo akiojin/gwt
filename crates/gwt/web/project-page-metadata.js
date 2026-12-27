@@ -120,17 +120,27 @@ export function decisionWaitsView(waits, pmKind, options) {
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
 const text = (value) => (typeof value === "string" ? value : "");
 
-// SPEC 5016 AC-HS1: the one derived state for operator attention. Agent
-// counts come from the server aggregate; the waiting queue, the combined
+// What the navigation counts as the tasks of this project is what the bar, the
+// title and the icon of the tab say as well (gui-full-refresh FR-009).
+// `null` until the list has arrived.
+function taskCounts(tasks) {
+  return tasks ? { running: count(tasks.running), block: count(tasks.waiting), waiting: count(tasks.waiting), stopped: count(tasks.stopped),
+    idle: count(tasks.idle), error: count(tasks.error) } : null;
+}
+
+// SPEC 5016 AC-HS1: the one derived state for operator attention. The counts
+// are those of the navigation, and of the server aggregate until it has
+// arrived; the waiting queue, the combined
 // judgment-waiting value and the "Run automatically" status come from the Issues model;
 // stuck work and its reasons come from the Work projection. The status strip,
 // the tab title and the Works heading read only this value.
-function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, stuck = "" } = {}) {
+function deriveOperatorSummary({ aggregate = {}, tasks = null, monitor = null, projectStatus, stuck = "" } = {}) {
   const counts = monitor?.counts ?? DEFAULT_MONITOR_COUNTS;
   const status = monitor?.status ?? {};
   const decision = monitor?.decisionAttention;
   return Object.freeze({
     ...projectAgentSummary(aggregate),
+    ...taskCounts(tasks),
     ...(projectStatus && { projectStatus }),
     queued: count(counts.queue),
     active: count(counts.active),
@@ -184,11 +194,20 @@ export function createProjectPageMetadata({
     const monitor = value ?? null;
     if (inputs.monitor !== monitor || inputs.projectStatus !== projectStatus) publishSummary({ monitor, projectStatus });
   }
+  function applyTasks(tasks) {
+    const before = shown();
+    publishSummary({ tasks });
+    if (shown() !== before) render();
+  }
   function applyStuck(value) { publishSummary({ stuck: value }); }
   // The image a person chose for the project, as a `data:` address.
   let picture = null, pictureAsked = null;
   let latestRevision = -1;
   let attentionSyncPending = false;
+  function shown() {
+    const { running, block, error } = summary.read();
+    return JSON.stringify([Boolean(model.read().unread), running, block, error > 0]);
+  }
   function render() {
     if (!project) {
       documentRef.title = "gwt — Home";
@@ -197,7 +216,7 @@ export function createProjectPageMetadata({
     }
     const { unread = false } = model.read();
     const { running, block: blocked, error: errors } = summary.read();
-    documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} blocked — gwt`;
+    documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you — gwt`;
     try {
       const state = errors > 0 ? "error" : blocked > 0 ? "blocked" : running > 0 ? "running" : "idle";
       const token = { error: "--color-state-blocked", blocked: "--color-state-needs-input", running: "--color-state-active", idle: "--color-state-idle" }[state];
@@ -274,10 +293,7 @@ export function createProjectPageMetadata({
     });
   }
   // The title reads the derived summary; only `unread` comes from the aggregate.
-  model.subscribeFrame(aggregate => {
-    const { running, block, error } = summary.read();
-    return JSON.stringify([Boolean(aggregate.unread), running, block, error > 0]);
-  }, render);
+  model.subscribeFrame(shown, render);
   model.subscribe(aggregate => aggregate, () => {
     if (attentionSyncPending) {
       attentionSyncPending = false;
@@ -285,5 +301,5 @@ export function createProjectPageMetadata({
     }
     acknowledge();
   });
-  return { setProjectName, setPicture, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
+  return { setProjectName, setPicture, update, resetConnection, reportAttention, summary, applyMonitor, applyTasks, applyStuck };
 }
