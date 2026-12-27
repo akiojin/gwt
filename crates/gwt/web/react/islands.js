@@ -19722,10 +19722,11 @@ function UpdateModal(props) {
   const dialog = (0, import_react.useRef)(null);
   const busy = (0, import_update_impact.interruption)(impact).stopsWork;
   const confirming = state === "restart-preview" || state === "restart-confirm";
+  const closable = confirming || state === "restarting";
   (0, import_react.useLayoutEffect)(() => {
     const panel = dialog.current;
     const release = (0, import_createFocusTrap.createFocusTrap)(panel, { document: panel.ownerDocument });
-    (0, import_focus.focusWithoutScroll)(panel.querySelector(busy && confirming ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])") ?? panel);
+    (0, import_focus.focusWithoutScroll)(panel.querySelector(busy && confirming ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])"));
     return release;
   }, [state, version, anyway, busy]);
   let title, body, actions;
@@ -19785,6 +19786,7 @@ function UpdateModal(props) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__version", role: "status", children: props.lost ? `gwt v${version} is starting. This page connects again by itself.` : `Restarting gwt to use v${version}. This page connects again by itself.` }),
       props.lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: "If it does not come back in a few minutes, open gwt again on the computer it runs on." }) : null
     ] });
+    actions = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "close", onClick: onCancelRestart, children: "Close" });
   } else if (confirming) {
     title = busy ? "Restart gwt and stop active work?" : "Restart gwt?";
     body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -19810,7 +19812,7 @@ function UpdateModal(props) {
       "data-version": version,
       "data-variant": state === "ready" ? anyway ? "anyway" : "ready" : void 0,
       onClick: (event) => {
-        if (confirming && event.target === event.currentTarget) onCancelRestart();
+        if (closable && event.target === event.currentTarget) onCancelRestart();
       },
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "div",
@@ -19823,7 +19825,7 @@ function UpdateModal(props) {
           tabIndex: -1,
           ref: dialog,
           onKeyDown: (event) => {
-            if (confirming && event.key === "Escape") {
+            if (closable && event.key === "Escape") {
               event.preventDefault();
               onCancelRestart();
             }
@@ -19834,7 +19836,7 @@ function UpdateModal(props) {
               confirming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SheetClose.SheetClose, { onClose: onCancelRestart }) : null
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-body", children: body }),
-            actions ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "update-modal__actions modal-footer", children: actions }) : null
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "update-modal__actions modal-footer", children: actions })
           ]
         },
         `${state}:${version}:${anyway}`

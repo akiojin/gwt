@@ -379,9 +379,15 @@ test("the screen says what updating now would stop, before it is pressed", (t) =
   assert.equal(asks().length, before + 1, "an answer lost with the connection is asked for again");
   answer([], { error: "unreadable" });
   assert.match(said(), /running agents stop/, "what could not be read is not told as nothing");
+  t.mock.timers.tick(30_000);
   controller.setVisible(false);
   t.mock.timers.tick(120_000);
-  assert.equal(asks().length, before + 1, "a closed screen asks nothing");
+  assert.equal(asks().length, before + 2, "a closed screen asks nothing");
+  // The last question was lost with the connection while the screen was closed.
+  cta.connectionLost();
+  controller.reconnect();
+  controller.setVisible(true);
+  assert.equal(asks().length, before + 3);
 });
 
 test("an update dismissed from the corner is still offered on the screen", () => {

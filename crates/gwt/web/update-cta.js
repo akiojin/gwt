@@ -176,6 +176,9 @@ export function createUpdateCtaController({
   errorModel.subscribe(value => value, error => {
     if (!error) return;
     nextStartVersion = null;
+    restarting = null;
+    // What was complete and failed its check is not checked again on the next try.
+    progressModel.update(progress => progress && progress.downloaded >= progress.total ? null : progress);
     lastError = {
       stage: error.stage || "", reason: updateFailureDetail(error), logPath: error.log_path || "",
     };
@@ -196,6 +199,9 @@ export function createUpdateCtaController({
   // release-notes-window), and the question that is not answered yet.
   let impact = null;
   let impactRequest = null;
+  // The restart that was confirmed on this page, until the new gwt answers. It
+  // outlives its dialog, which can be closed.
+  let restarting = null;
   let modalReturnFocus = null;
   const checkHost = document.getElementById("update-check");
   const detail = document.getElementById("update-check-detail");
@@ -880,7 +886,7 @@ export function createUpdateCtaController({
   function readImpact({ again = false } = {}) {
     if (impactRequest && !again) return;
     impactRequest = `update-impact-${++restartRequestSequence}`;
-    send({ kind: "get_update_restart_impact", request_id: impactRequest });
+    if (send({ kind: "get_update_restart_impact", request_id: impactRequest }) === "unavailable") impactRequest = null;
   }
 
   function handleUpdateRestartImpact(event) {
@@ -909,10 +915,10 @@ export function createUpdateCtaController({
   }
 
   function renderRestartConfirmation() {
-    const { version, impact, submitted, lost } = restartPreview;
+    const { version, impact, submitted } = restartPreview;
     paintModal({
       state: submitted ? "restarting" : impact ? "restart-confirm" : "restart-preview",
-      version, impact, lost, onCancelRestart,
+      version, impact, lost: Boolean(restarting?.lost), onCancelRestart,
       onWait: () => submitRestart("apply_update_when_idle"),
       onConfirm: () => submitRestart("apply_update_restart_now"),
     });
@@ -928,33 +934,44 @@ export function createUpdateCtaController({
       showReadyPending(version);
       return;
     }
+    restarting = { version, lost: false, answered: false };
     renderRestartConfirmation();
     send({ kind });
   }
 
-  // gwt closes to restart, and this page waits for the new one.
+  // gwt closes to restart, and this page waits for the new one. An answer that
+  // was on its way is lost with the connection.
   function connectionLost() {
-    if (!restartPreview?.submitted) return;
-    restartPreview.lost = true;
-    renderRestartConfirmation();
+    impactRequest = null;
+    impact = null;
+    publishOverview();
+    if (!restarting) return;
+    restarting.lost = true;
+    availabilityModel.update(() => null);
+    if (restartPreview?.submitted) renderRestartConfirmation();
   }
 
-  // The first word of the gwt that runs now ends the wait. The version that
-  // was asked for has nothing left to install. Another one still has.
+  // The first word of the gwt that runs now ends the wait. After a confirmed
+  // restart nothing is staged any more, so what this page knew is dropped:
+  // gwt's own settings say whether it failed, waits for Windows or is still
+  // staged, and gwt offers the update again where it can be tried again.
   function gwtAnswered(running) {
-    if (!running || !restartPreview?.lost) return;
-    const { version } = restartPreview;
+    if (!running || !restarting?.lost) return;
+    restarting.lost = false;
+    if (running === restarting.version) restarting = null;
+    // The old gwt also answers when only the connection was short of a moment.
+    else if (restarting.answered) return;
+    else restarting.answered = true;
     closeModal();
-    if (running !== version) {
-      showReadyPending(version);
-      return;
-    }
     latestVersion = null;
     pendingVersion = null;
+    pendingReadyReason = null;
     status = "idle";
     removeShell();
     setVersionState(running, null);
     announceUpdateDismissed();
+    const offered = availabilityModel.read();
+    if (offered?.state === "available" && offered.latest !== running) renderUpdateState(offered);
     readUpdateSettings();
   }
 

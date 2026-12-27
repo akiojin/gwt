@@ -933,8 +933,7 @@ test("a confirmed restart is the last step, and ends when the new gwt answers", 
   assert.equal(modal().dataset.state, "restarting");
   assert.deepEqual(updateSteps(document), ["done", "done", "current"]);
   assert.match(modal().textContent, /Restarting gwt to use v9\.26\.0\. This page connects again by itself\./);
-  assert.equal(modal().querySelector("button"), null);
-  modal().querySelector("[role=dialog]").dispatchEvent(Object.assign(new document.defaultView.Event("keydown", { bubbles: true }), { key: "Escape" }));
+  assert.deepEqual([...modal().querySelectorAll("button")].map((button) => button.textContent), ["Close"], "nothing here can stop or repeat it");
   // What the gwt that is about to close still says does not end the wait.
   controller.gwtAnswered("9.25.0");
   assert.equal(modal().dataset.state, "restarting");
@@ -947,19 +946,66 @@ test("a confirmed restart is the last step, and ends when the new gwt answers", 
   assert.deepEqual(versionUpdates.at(-1), { current: "9.26.0", latest: null });
 });
 
-test("a gwt that came back with another version still offers the update, and a refusal is told", () => {
-  const back = restartingFixture();
-  back.confirm();
-  back.controller.connectionLost();
-  back.controller.gwtAnswered("9.25.0");
-  assert.equal(back.document.getElementById("update-modal"), null);
-  assert.equal(back.controller.overviewModel.read().phase, "ready");
-  assert.equal(back.controller.overviewModel.read().version, "9.26.0");
+test("a gwt that came back with the old version promises no staged update, and asks gwt what happened", () => {
+  const { document, controller, confirm, sent } = restartingFixture();
+  confirm();
+  controller.connectionLost();
+  const before = sent.length;
+  controller.gwtAnswered("9.25.0");
+  assert.equal(document.getElementById("update-modal"), null);
+  assert.equal(document.getElementById("update-cta"), null, "a restart that failed left nothing staged");
+  assert.deepEqual(sent.slice(before), [{ kind: "get_update_settings" }]);
+  controller.handleUpdateSettings({ last_apply_result: { outcome: "failure", to_version: "9.26.0", observed_version: "9.25.0", message: "msiexec 1603" } });
+  assert.match(controller.overviewModel.read().failure.text, /expected v9\.26\.0, observed v9\.25\.0 after restart\. msiexec 1603/);
+  // Only the connection was short of a moment: the restart goes on, and the new gwt ends it.
+  controller.handleUpdateState({ state: "available", current: "9.25.0", latest: "9.26.0" });
+  controller.connectionLost();
+  controller.gwtAnswered("9.26.0");
+  assert.equal(document.getElementById("update-cta"), null);
+  assert.equal(controller.overviewModel.read().phase, "idle");
+});
+
+test("what gwt offers while the page waits is offered after it, except the version that runs", () => {
+  for (const [running, phase] of [["9.25.0", "available"], ["9.26.0", "idle"]]) {
+    const { controller, confirm } = restartingFixture();
+    confirm();
+    controller.connectionLost();
+    controller.handleUpdateState({ state: "available", current: running, latest: "9.26.0" });
+    controller.gwtAnswered(running);
+    assert.equal(controller.overviewModel.read().phase, phase, running);
+  }
+});
+
+test("a restart that is put off or refused leaves a way on", () => {
+  const putOff = restartingFixture();
+  putOff.confirm();
+  putOff.document.querySelector("[data-update-modal-close]").click();
+  assert.equal(putOff.document.getElementById("update-modal"), null);
+  assert.equal(putOff.controller.overviewModel.read().phase, "ready");
+  // The dialog was closed, and the restart came after all.
+  putOff.controller.connectionLost();
+  putOff.controller.gwtAnswered("9.26.0");
+  assert.equal(putOff.controller.overviewModel.read().phase, "idle");
 
   const refused = restartingFixture();
   refused.confirm();
   refused.controller.handleUpdateApplyError({ stage: "Restart now", reason: "The helper did not start." });
   assert.equal(refused.document.getElementById("update-modal").dataset.state, "failed");
+  refused.controller.connectionLost();
+  refused.controller.gwtAnswered("9.25.0");
+  assert.equal(refused.document.getElementById("update-modal").dataset.state, "failed", "a later reconnect keeps the reason");
+});
+
+test("a try after a failed check starts from the first step", () => {
+  const { document, options } = createFixture();
+  const controller = createUpdateCtaController(options);
+  controller.showAvailable("9.26.0");
+  document.getElementById("update-cta").click();
+  controller.handleUpdateProgress({ downloaded: 400, total: 400, version: "9.26.0" });
+  controller.handleUpdateApplyError({ stage: "Download asset", reason: "checksum mismatch" });
+  document.querySelector("[data-update-modal-close]").click();
+  document.getElementById("update-cta").click();
+  assert.deepEqual(updateSteps(document), ["current", "next", "next"]);
 });
 
 test("the pages tell the update when the connection is lost and which gwt answers", () => {

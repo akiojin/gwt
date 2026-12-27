@@ -68,10 +68,11 @@ export function UpdateModal(props) {
   const dialog = useRef(null);
   const busy = interruption(impact).stopsWork;
   const confirming = state === "restart-preview" || state === "restart-confirm";
+  const closable = confirming || state === "restarting";
   useLayoutEffect(() => {
     const panel = dialog.current;
     const release = createFocusTrap(panel, { document: panel.ownerDocument });
-    focusWithoutScroll(panel.querySelector(busy && confirming ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])") ?? panel);
+    focusWithoutScroll(panel.querySelector(busy && confirming ? "[data-update-modal-wait-for-idle]" : "button:not([disabled])"));
     return release;
   }, [state, version, anyway, busy]);
 
@@ -122,6 +123,8 @@ export function UpdateModal(props) {
         : `Restarting gwt to use v${version}. This page connects again by itself.`}</p>
       {props.lost ? <p className="update-modal__hint">If it does not come back in a few minutes, open gwt again on the computer it runs on.</p> : null}
     </>;
+    // gwt can put the restart off, and says why outside this dialog.
+    actions = <Action name="close" onClick={onCancelRestart}>Close</Action>;
   } else if (confirming) {
     title = busy ? "Restart gwt and stop active work?" : "Restart gwt?";
     body = <>
@@ -136,18 +139,18 @@ export function UpdateModal(props) {
   }
   return <div id="update-modal" className="modal-backdrop open update-modal" data-state={state}
     data-version={version} data-variant={state === "ready" ? (anyway ? "anyway" : "ready") : undefined}
-    onClick={event => { if (confirming && event.target === event.currentTarget) onCancelRestart(); }}>
+    onClick={event => { if (closable && event.target === event.currentTarget) onCancelRestart(); }}>
     <div key={`${state}:${version}:${anyway}`} className="update-modal__panel modal-shell" data-state={confirming ? undefined : state}
       role="dialog" aria-modal="true" aria-labelledby="update-modal-title" tabIndex={-1} ref={dialog}
       onKeyDown={event => {
-        if (confirming && event.key === "Escape") {
+        if (closable && event.key === "Escape") {
           event.preventDefault();
           onCancelRestart();
         }
       }}>
       <div className="modal-header"><h2 id="update-modal-title">{title}</h2>{confirming ? <SheetClose onClose={onCancelRestart} /> : null}</div>
       <div className="modal-body">{body}</div>
-      {actions ? <div className="update-modal__actions modal-footer">{actions}</div> : null}
+      <div className="update-modal__actions modal-footer">{actions}</div>
     </div>
   </div>;
 }
