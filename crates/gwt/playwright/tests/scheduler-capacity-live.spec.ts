@@ -233,7 +233,8 @@ test.describe("Issues machine capacity (live backend)", () => {
       await expect(summary).toHaveAttribute("data-tone", "info");
       await expect(surface).not.toContainText(/inventory_complete|own_pm|\/Users\//);
       await expect(surface.locator(".knowledge-monitor-capacity-warning, .knowledge-monitor-capacity")).toHaveCount(0);
-      await expect(notice).toHaveCount(1);
+      // A limit that stays while gwt measures needs nobody.
+      await expect(notice).toHaveCount(0);
       await expect(drawer).toBeHidden();
       await expect(failure).toBeHidden();
       const metrics = await summary.evaluate(element => {

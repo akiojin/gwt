@@ -5361,6 +5361,24 @@ fn scheduler_prefs_need_local_claim_cleanup(prefs: &gwt::SchedulerPrefs) -> bool
     })
 }
 
+/// The tasks of a project that wait to start, as the bar at the bottom counts
+/// them: the queue of this computer counts too, and a task that started is not
+/// in line.
+fn tasks_in_line(state: &ProjectRuntimeState, status: &gwt::SchedulerStatusView) -> usize {
+    let inbox = state.scheduler_inbox_cache.borrow();
+    let started: HashSet<u64> = (inbox.iter().flatten())
+        .filter(|item| {
+            use gwt::MonitorInboxState::{Launched, Launching};
+            matches!(item.state, Launching | Launched)
+        })
+        .map(|item| item.issue.number)
+        .chain(status.active_issue_number)
+        .collect();
+    let line = status.terminal_queue.iter();
+    let waiting = line.filter(|entry| !started.contains(&entry.number));
+    status.queue_len.max(waiting.count())
+}
+
 impl AppRuntime {
     pub(crate) fn accept_project_completion(&self, mut event: UserEvent) -> Option<UserEvent> {
         while let UserEvent::ProjectCompletion {
@@ -10546,7 +10564,7 @@ impl AppRuntime {
             if let Some(last) = state.last_hub_autonomy.borrow().as_ref() {
                 return last.monitor_enabled != status.enabled
                     || last.drain != status.drain
-                    || last.queued_tasks.unwrap_or(0) as usize != status.queue_len
+                    || last.queued_tasks.unwrap_or(0) as usize != tasks_in_line(state, &status)
                     || last.active_agents as usize != status.active_count;
             }
             let cached = state.scheduler_status_cache.borrow();
@@ -10823,6 +10841,18 @@ impl AppRuntime {
                     state.context.project_key.clone(),
                     BackendEvent::SchedulerInbox { items },
                 ));
+                // Which tasks are in line depends on this list as well.
+                let status = state.scheduler_status_cache.borrow();
+                let told = state.last_hub_autonomy.borrow();
+                let queued = told.as_ref().and_then(|told| told.queued_tasks);
+                let stale = match (queued, status.as_ref()) {
+                    (Some(told), Some(status)) => told as usize != tasks_in_line(state, status),
+                    _ => false,
+                };
+                drop((status, told));
+                if stale {
+                    events.push(self.hub_state_broadcast());
+                }
             }
         }
         events
@@ -10956,6 +10986,21 @@ impl AppRuntime {
         Self::read_update_quiescence_snapshot(panes, worktrees, monitor)
     }
 
+    fn window_launch_is_in_flight(&self, window_id: &str) -> bool {
+        let pending = self.pending_launch_completions.get(window_id);
+        pending.is_some_and(|pending| {
+            pending.launch_in_flight && pending.current.load(std::sync::atomic::Ordering::Acquire)
+        })
+    }
+
+    /// A saved GUI alias is not proof of a physical pane: a failed launch can
+    /// leave a Starting row without an owner runtime. The launch itself counts
+    /// before its runtime arrives.
+    pub(super) fn window_has_a_process(&self, window_id: &str) -> bool {
+        let live = |runtime: &WindowRuntime| runtime.child_pid.is_some() && !runtime.exit_confirmed;
+        self.runtimes.get(window_id).is_some_and(live) || self.window_launch_is_in_flight(window_id)
+    }
+
     /// Capture GUI-owned observations without reading durable execution or host state.
     pub(super) fn capture_update_quiescence_inputs(
         &self,
@@ -10971,21 +11016,8 @@ impl AppRuntime {
                 if !gwt::window_state::uses_agent_hook_state(window.preset) {
                     return None;
                 }
-                // A saved GUI alias is not proof of a physical pane. Failed
-                // launches can leave Starting rows without an owner runtime.
-                // Protect the actual launch interval before its runtime arrives.
-                let live_runtime = self
-                    .runtimes
-                    .get(window_id)
-                    .is_some_and(|runtime| runtime.child_pid.is_some() && !runtime.exit_confirmed);
-                let pending_launch =
-                    self.pending_launch_completions
-                        .get(window_id)
-                        .is_some_and(|pending| {
-                            pending.launch_in_flight
-                                && pending.current.load(std::sync::atomic::Ordering::Acquire)
-                        });
-                if !live_runtime && !pending_launch {
+                let pending_launch = self.window_launch_is_in_flight(window_id);
+                if !self.window_has_a_process(window_id) {
                     return None;
                 }
                 let resident_pm =
@@ -15630,7 +15662,7 @@ impl AppRuntime {
                 (
                     status.enabled,
                     status.active_count,
-                    Some(status.queue_len),
+                    Some(tasks_in_line(state, status)),
                     status.automatic_start_notice,
                     status.drain.clone(),
                 )
@@ -18550,6 +18582,13 @@ impl AppRuntime {
                 self.record_pm_launch_failure(&context, &window_id, detail);
             }
         }
+        // A review says that it started only once it did: a computer without
+        // room refuses its window, and it is tried again later.
+        let started_review = matches!(result, Ok(RemoteOwnerLaunchOutcome::Runtime(..)))
+            .then(|| self.pending_launch_feedback_contexts.get(&window_id))
+            .flatten()
+            .and_then(|feedback| feedback.pending_review_dispatch.as_ref())
+            .map(|dispatch| dispatch.issue_number);
         let owner_events = (|| {
             match result {
                 Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => self
@@ -18568,7 +18607,11 @@ impl AppRuntime {
                         .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
                         .filter(|_| gwt::machine_agent_admission::is_capacity_hold(&detail));
                     let mut events = if let Some(dispatch) = deferred_review {
-                        self.defer_scheduler_review_dispatch_events(&context, dispatch)
+                        self.defer_scheduler_review_dispatch_events(
+                            &context,
+                            dispatch,
+                            Some(&detail),
+                        )
                     } else {
                         self.owner_launch_failure_feedback_events(&context, &window_id, &detail)
                     };
@@ -18994,6 +19037,19 @@ impl AppRuntime {
             }
         })();
         wizard_events.extend(owner_events);
+        if let Some(issue_number) = started_review {
+            wizard_events.push(OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::SchedulerToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "info".to_string(),
+                    message: gwt::notices::REVIEW_LAUNCHED.to_string(),
+                    issue_number: Some(issue_number),
+                },
+            ));
+        }
         if let Some(reason) = pm_restart_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(
                 &context.tab_id,

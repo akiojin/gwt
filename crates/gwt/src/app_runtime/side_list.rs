@@ -359,6 +359,7 @@ impl AppRuntime {
             }
             let decided = self.waiting_decisions.tasks.get(&tab.project_root);
             let mut rows = HashMap::new();
+            let mut places = 0;
             for window in &tab.workspace.persisted().windows {
                 if !crate::runtime_support::window_is_agent_pane(window) {
                     continue;
@@ -369,9 +370,27 @@ impl AppRuntime {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }
+                // The scheduler gives the place of a reviewer that is done to
+                // the next one, although its window stays. A review that only
+                // starts may be put off again, and the number would jump.
+                let works = !matches!(
+                    status,
+                    WindowProcessStatus::Idle | WindowProcessStatus::Starting
+                ) || !self.scheduler_review_dispatch_windows.contains(&id);
+                places += usize::from(works && self.window_has_a_process(&id));
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;
+                let issue = number.and_then(|number| issues.get(&number));
+                // The agent of a task that landed ended; nothing was stopped.
+                if state == SideTaskState::Stopped
+                    && issue.is_some_and(|item| {
+                        use MonitorInboxState::{Merged, Released};
+                        matches!(item.state, Merged | Released)
+                    })
+                {
+                    continue;
+                }
                 if let Some(row) = number.and_then(|number| rows.get(&number)) {
                     let task: &mut SideTaskView = &mut list.tasks[*row];
                     // Two agents at rest: the later one says how the task
@@ -393,7 +412,6 @@ impl AppRuntime {
                 if let Some(number) = number {
                     rows.insert(number, list.tasks.len());
                 }
-                let issue = number.and_then(|number| issues.get(&number));
                 list.tasks.push(SideTaskView {
                     id: match number {
                         Some(number) => format!("{key}:{number}"),
@@ -464,6 +482,7 @@ impl AppRuntime {
                     .iter()
                     .filter(|task| task.state == SideTaskState::Running)
                     .count(),
+                places,
                 error: tasks.iter().any(|task| task.state == SideTaskState::Error),
                 pm_error,
                 pm: self.pm_row(tab).map(|(row, _)| row.state),

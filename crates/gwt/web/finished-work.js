@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { toolName } from "./task-sessions.js";
+import { clockOf } from "./time-format.js";
 
 // The project's finished tasks and how its work ended
 // (issue-window-sole-work-surface FR-065, FR-066). They are read when the
@@ -35,11 +36,6 @@ const startOfDay = value => new Date(value).setHours(0, 0, 0, 0);
 
 const workTime = minutes => minutes == null ? "" : minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 
-const clock = value => {
-  const at = new Date(value);
-  return Number.isNaN(at.getTime()) ? "" : at.toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit", hour12: false });
-};
-
 // The finished tasks by day, the latest first.
 function finishedDays(finished = [], { query = "", now = Date.now() } = {}) {
   const text = query.trim().toLowerCase(), number = text.replace(/^#/, "");
@@ -51,7 +47,7 @@ function finishedDays(finished = [], { query = "", now = Date.now() } = {}) {
     const day = startOfDay(task.landed_at);
     const label = day === today ? "Today" : day === yesterday ? "Yesterday" : Number.isNaN(day) ? "Earlier" : DAY.format(day);
     if (!days.has(label)) days.set(label, []);
-    days.get(label).push({ number: task.issue_number, title, at: clock(task.landed_at),
+    days.get(label).push({ number: task.issue_number, title, at: clockOf(task.landed_at),
       work: [toolName(task.tool), task.model].filter(Boolean).join(" · "), time: workTime(task.minutes) });
   }
   return [...days].map(([label, rows]) => ({ label, rows }));

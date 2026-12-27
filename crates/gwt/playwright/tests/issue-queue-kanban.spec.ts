@@ -761,8 +761,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(controls.getByLabel("Work without asking", { exact: true })).toBeVisible();
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await expect(controls.locator('[data-settings-launch-action="project-autonomy"]')).toBeVisible();
-  await expect(settings.locator('[data-settings-panel="general"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
-  await expect(settings.locator('[data-settings-panel="issues"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(0);
+  await expect(settings.locator('[data-settings-panel="general"]').getByLabel("Update automatically", { exact: true })).toHaveCount(1);
+  await expect(settings.locator('[data-settings-panel="issues"]').getByLabel("Update automatically", { exact: true })).toHaveCount(0);
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
   await expect(executionSettings).toBeFocused();
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);

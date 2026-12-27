@@ -14,6 +14,7 @@ const CLOSED = Object.freeze({ open: false,
   placed: false, form: EMPTY_FORM, tasks: [], room: null, choices: NO_CHOICES, advisory: NO_ADVISORY,
   // "" while the person writes; "sent" once Start was pressed; "seen" after gwt began it;
   // "lost" when the connection broke before gwt answered.
+  // "waits": Start was pressed before gwt said where the queue's work runs.
   start: "", cancellable: false, message: "", error: "",
   // gwt keeps the start open until it runs or is called off.
   session: false, holder: null, asked: "" });
@@ -29,6 +30,11 @@ const isLocked = state => Boolean(state.asked || state.start && !state.cancellab
 // another kind of start on the sheet leaves the queue out of it.
 const fromQueue = ({ form, queued }) => (queued !== null && form.target === "task" && form.issue === queued);
 
+// The queue's work runs where gwt would run it, unless the person chose the
+// place. Until gwt has said where, it must not start on this computer.
+const placeUnknown = state => fromQueue(state) && !state.placed
+  && (state.choices.loading || Boolean(state.choices.error) && !state.choices.tools.length);
+
 // What the sheet says it cannot start yet, or "" when it can.
 function startByHandHold(state) {
   const { form, tasks, room, choices } = state;
@@ -37,6 +43,7 @@ function startByHandHold(state) {
   if (room && !fromQueue(state) && room.active >= room.max) return `${room.max === 1 ? "One task already runs, and only one runs" : `${room.max} tasks already run, and no more than ${room.max} run`} at once. Start it when one finishes, or change the number in Settings.`;
   if (form.target === "task" && !form.issue) return tasks.length ? "Choose a task." : "No task is waiting to start.";
   if (form.target === "one_off" && !form.request.trim()) return "Write what the agent should do.";
+  if (placeUnknown(state) && !choices.loading) return "gwt does not know yet where this task runs. Try again.";
   const tool = choices.tools.find(item => (item.tool ?? "") === form.tool);
   return tool?.unavailable || "";
 }
@@ -122,6 +129,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     start() {
       const current = state.read(), { form } = current;
       if (current.start || current.holder || startByHandHold(current)) return;
+      if (placeUnknown(current)) return patch({ start: "waits", cancellable: true, message: "Looking up where this task runs\u2026", error: "" });
       patch({ start: "sent", cancellable: false, message: "", error: "" });
       const sent = send({ kind: "start_by_hand", target: form.target, issue_number: form.target === "task" ? form.issue : null,
         request: form.target === "one_off" ? form.request.trim() : "", tool: form.target === "terminal" ? null : form.tool || null,
@@ -173,7 +181,9 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const choices = { loading: false, error: event.error || "", tools: event.tools || [], local: event.local_branches || [], remote: event.remote_branches || [], docker: event.docker === true, dockerFirst: event.docker_first === true };
       const place = !current.placed && fromQueue(current) ? event.docker_first === true : current.form.docker;
       const form = { ...current.form, docker: place && choices.docker, tool: choices.tools.some(tool => (tool.tool ?? "") === current.form.tool) ? current.form.tool : "" };
-      patch({ choices, form });
+      const waited = current.start === "waits";
+      patch({ choices, form, ...(waited ? { start: "", cancellable: false, message: "" } : {}) });
+      if (waited) actions.start();
     },
     // True when the state belongs to a start of this sheet.
     applyWizard(wizard) {

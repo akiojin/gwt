@@ -2252,6 +2252,9 @@ body {
 
 :root[data-theme] .settings-tabs .settings-label {
   align-self: center;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  font-weight: 400;
   flex: 0 0 auto;
   max-width: 260px;
   margin: 0;
@@ -6019,6 +6022,10 @@ body.route-body {
 .gwt-hub__places i[data-on] {
   border-color: var(--color-accent);
   background: var(--color-accent);
+}
+
+.gwt-hub__places i[data-held] {
+  border-color: var(--color-accent);
 }
 
 /* One task in line: its title, and where it stands. */

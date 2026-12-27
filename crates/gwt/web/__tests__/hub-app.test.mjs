@@ -1009,7 +1009,7 @@ test("unnamed projects keep their links without displaying their keys", () => {
 });
 
 test("the list of projects says what today brought, how many tasks run and what starts next", async () => {
-  const { app, document, sockets } = fixture();
+  const { app, assigned, document, sockets } = fixture();
   const settle = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
   const [socket] = sockets;
   socket.open();
@@ -1035,9 +1035,15 @@ test("the list of projects says what today brought, how many tasks run and what 
   assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today1.5K tokens3 tasks finished2 pull requests landed");
   assert.match(document.querySelector("[data-at-once]").textContent, /2 of 3.*1 more can start/);
   assert.equal(document.querySelectorAll(".gwt-hub__places [data-on]").length, 2);
+  assert.equal(document.querySelector("[data-held-places]"), null);
   const next = document.querySelector('[data-hub-list="next"] a');
   assert.equal(next.getAttribute("href"), `/p/${projectA.project_key}?issue=7`);
   assert.equal(next.textContent, "#7 Faster startAlpha · No. 1 in line");
+  socket.deliver({ kind: "side_list", full: false, tasks: [], removed: [], pm: "running", projects: [row(projectA, { running: 1, places: 3 })] });
+  await settle();
+  assert.match(document.querySelector("[data-at-once]").textContent, /1 of 3.*2 more places are kept by agents that wait or review.*No more can start now/);
+  document.querySelector('[data-hub-action="change-at-once"]').click();
+  assert.match(assigned.at(-1), /view=task-settings$/);
 });
 
 test("a newer gwt is marked on this page too, and a failed check changes nothing", async () => {
