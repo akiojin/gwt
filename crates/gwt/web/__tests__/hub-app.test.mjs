@@ -672,6 +672,28 @@ test("a lost connection is told in Home's chat and marked on Home, only after a 
   assert.equal(home().getAttribute("aria-label"), null);
 });
 
+// pm-conversation-home AC-067.
+test("Home names a project whose Run automatically is off, and leads to its switch", async () => {
+  const { document, sockets } = fixture();
+  const notice = () => document.querySelector('[data-chat-notice="automatic-off"]');
+  const state = (monitor_enabled, pm_paused) => ({ monitor_enabled, pm_paused, active_agents: 0 });
+  sockets[0].open();
+  sockets[0].deliver(hubState([{ ...projectA, autonomy: state(false, true) }, { ...projectB, autonomy: state(true, false) }]));
+  await settled();
+  assert.match(notice().textContent, /off in Alpha/);
+  assert.doesNotMatch(notice().textContent, /Beta/);
+  sockets[0].deliver(hubState([{ ...projectA, title: "", autonomy: state(false, true) }, projectB]));
+  await settled();
+  assert.match(notice().textContent, /off in Untitled project/);
+  assert.equal(document.querySelector('[data-destination="home"]').getAttribute("aria-label"), null, "no mark");
+  notice().querySelector('[data-notice-action="open-projects"]').click();
+  await settled();
+  assert.equal(document.querySelector('[data-destination="projects"]').getAttribute("aria-current"), "page");
+  sockets[0].deliver(hubState([{ ...projectA, autonomy: state(true, false) }, projectB]));
+  await settled();
+  assert.ok(!notice(), "what cannot be read is not called off");
+});
+
 test("Hub retries Close after its preview connection is lost", () => {
   const { document, sockets, timers } = fixture();
   sockets[0].open();

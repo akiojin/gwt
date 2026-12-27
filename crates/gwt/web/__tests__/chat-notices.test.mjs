@@ -296,3 +296,31 @@ test("the project's chat puts a PM right that does not answer, and says why a st
   await settle();
   assert.equal(notice(), null);
 });
+
+// pm-conversation-home AC-067.
+test("Home says which projects do not run by themselves, and goes quiet when they do", () => {
+  const { store, setAutomaticOff } = createChatNotices(clock().options);
+  const live = () => store.read().live;
+  setAutomaticOff([], 3);
+  assert.deepEqual(live(), []);
+  setAutomaticOff(["Alpha"], 3);
+  assert.equal(live().length, 1);
+  assert.equal(live()[0].title, "Run automatically is off in Alpha");
+  assert.match(live()[0].text, /^No task starts there by itself/);
+  assert.equal(noticeMark(live()), null, "the person chose it, so nothing is wrong");
+  const before = store.read();
+  setAutomaticOff(["Alpha"], 3);
+  assert.equal(store.read(), before, "the same news draws nothing again");
+  setAutomaticOff(["Alpha", "Beta"], 3);
+  assert.equal(live()[0].title, "Run automatically is off in Alpha and Beta");
+  setAutomaticOff(["Alpha", "Beta", "Gamma"], 4);
+  assert.equal(live()[0].title, "Run automatically is off in 3 projects");
+  assert.deepEqual(live()[0].steps, ["Alpha", "Beta", "Gamma"]);
+  setAutomaticOff(["Alpha", "Beta", "Gamma"], 3);
+  assert.equal(live()[0].title, "Run automatically is off in every project");
+  assert.match(live()[0].text, /^No task starts by itself/);
+  setAutomaticOff(["Alpha"], 1);
+  assert.equal(live()[0].title, "Run automatically is off in Alpha", "the only project has a name");
+  setAutomaticOff([], 1);
+  assert.deepEqual(store.read(), { live: [], past: [] });
+});

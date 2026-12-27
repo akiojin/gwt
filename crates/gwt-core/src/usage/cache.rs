@@ -11,6 +11,7 @@ use std::{
 use time::Duration as SignedDuration;
 
 use crate::timestamp::UtcTimestamp;
+use memchr::memmem;
 use serde_json::Value;
 
 use super::{
@@ -53,6 +54,12 @@ impl CodexTranscript {
 
     fn apply(&mut self, line: &str) {
         self.span.take();
+        // Only a line with one of these keys says anything below, and each
+        // start of the host reads every line (Issue #8631).
+        let says = |key: &[u8]| memmem::find(line.as_bytes(), key).is_some();
+        if !says(b"\"token_count\"") && !says(b"\"model\"") {
+            return;
+        }
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             return;
         };
@@ -145,13 +152,18 @@ impl ClaudeTranscript {
 
     fn apply(&mut self, line: &str) {
         self.span.take();
-        let next = claude::parse_claude_transcript("", line);
-        if next.state != UsageState::Ok {
+        // Most of a transcript is prompts and tool results, and each start of
+        // the host reads all of it (Issue #8631).
+        if memmem::find(line.as_bytes(), b"\"usage\"").is_none() {
             return;
         }
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        let next = claude::usage_of_records("", [&obj]);
+        if next.state != UsageState::Ok {
+            return;
+        }
         let answer = claude::answer_key(&obj);
         let counted = answer.and_then(|answer| self.recent_answers.get(answer));
         let session = &mut self.session;
