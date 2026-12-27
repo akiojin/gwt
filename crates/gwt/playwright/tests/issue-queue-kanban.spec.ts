@@ -1119,7 +1119,7 @@ async function pictures(page: Page, name: string, shown: Locator) {
   }
 }
 
-// issue-window-sole-work-surface FR-073.
+// issue-window-sole-work-surface FR-074.
 test("stopping a task from its Issue asks how, as its conversation does", async ({ page }) => {
   await openTaskIssue(page.locator(".surface-knowledge"), 5);
   const detail = page.locator(".knowledge-detail-pane");
@@ -1134,7 +1134,7 @@ test("stopping a task from its Issue asks how, as its conversation does", async 
   await expect.poll(stops).toEqual([{ kind: "stop_task", request_id: expect.any(Number), issue_number: 5, how: "after_save", next: "hold" }]);
 });
 
-// issue-window-sole-work-surface FR-075.
+// issue-window-sole-work-surface FR-076.
 test("a task nobody worked on yet shows its question and what is on record", async ({ page }) => {
   await confirm(page, [3]);
   const detail = await openTask(page, 3);
@@ -1156,7 +1156,7 @@ test("a task nobody worked on yet shows its question and what is on record", asy
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "answer_decision").map((message: any) => message.decision_id))).toEqual(["d1"]);
 });
 
-// issue-window-sole-work-surface FR-074, FR-077.
+// issue-window-sole-work-surface FR-075, FR-078.
 test("a task says what came of a queue change and leads to what removes each reason", async ({ page }) => {
   await confirm(page, [3]);
   await page.evaluate(() => (window as any).__queueInbox([{ issue: { number: 3 }, state: "queued", start_waits: [
@@ -1175,7 +1175,7 @@ test("a task says what came of a queue change and leads to what removes each rea
   await pictures(page, "task-issue-ways-out", help);
 });
 
-// issue-window-sole-work-surface FR-076.
+// issue-window-sole-work-surface FR-077.
 test("the tasks that did not go on after gwt was opened again stand first", async ({ page }) => {
   await page.evaluate(() => {
     const fixture = window as any, tab = fixture.__queueWorkspace.tabs[0].workspace;
@@ -1194,7 +1194,7 @@ test("the tasks that did not go on after gwt was opened again stand first", asyn
   await pictures(page, "tasks-not-resumed", left);
 });
 
-// issue-window-sole-work-surface FR-079.
+// issue-window-sole-work-surface FR-080.
 test("while the tasks are read their shape stands there, and a failed read can be tried again", async ({ page }) => {
   const status = page.locator('.tasks-screen > .task-note[role="status"]');
   await expect(status).toHaveText("Reading the tasks…");
