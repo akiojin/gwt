@@ -321,7 +321,7 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   chrome.setActiveSurface("projects");
   assert.equal(title().textContent, "ProjectsThe projects on this computer");
   chrome.setActiveSurface("projects", "open");
-  assert.equal(title().textContent, "Open a project");
+  assert.equal(title().querySelector("b").textContent, "Open a project");
   chrome.setActiveSurface("setup");
   assert.equal(title(), null);
 });

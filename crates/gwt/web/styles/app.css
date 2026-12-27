@@ -7230,6 +7230,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   .gwt-home__head { min-height: 44px; padding: 0; }
   .gwt-home__head > .gwt-home__face,
   .gwt-home__role { display: none; }
+  .gwt-home__sub > :is(button, a) { display: inline-flex; align-items: center; min-height: 44px; }
   .gwt-home__name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 

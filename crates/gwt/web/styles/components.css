@@ -1939,7 +1939,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 /* The header says it, so the screen's own heading stays for a screen reader. */
-body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .gwt-updates__page > header, .logs-heading, .settings-toolbar) {
+body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .gwt-updates__page > header, .logs-heading, .settings-toolbar, .gwt-open__heading) {
   position: absolute;
   width: 1px;
   height: 1px;
