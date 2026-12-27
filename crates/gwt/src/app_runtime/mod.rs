@@ -12966,6 +12966,15 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
+            FrontendEvent::LoadLogs { id, scope, .. } => {
+                self.load_logs_scoped_events(&client_id, &id, scope, None)
+            }
+            FrontendEvent::ExportLogs {
+                id,
+                request_id,
+                scope,
+                ..
+            } => self.export_logs_events(&client_id, &id, request_id, scope, None),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
             FrontendEvent::LookAtProjectsFolder { folder } => {
                 self.projects_folder_look_events(client_id, folder)

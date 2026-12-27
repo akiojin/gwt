@@ -43,7 +43,7 @@ import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates"]);
+const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates", "logs"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 // What was asked for with no project open: a project's page shows it.
@@ -279,6 +279,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     openHome: () => openHome(),
     showSettings: () => showView("settings"),
     showUpdates: () => showView("updates"),
+    showLogs: () => showView("logs"),
     onVersion: latest => setUpdate(latest),
     sideChanges: listener => sideListEvents.subscribe(event => event, listener),
   });
@@ -380,7 +381,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   machine.mountNotificationOffer(noticesView);
   const VIEWS = Object.entries({ home: homeView, projects: projectsView, setup: setupView,
     environments: environmentsView, open: openView, notifications: allNotices.element,
-    settings: machine.settings, updates: machine.updates });
+    settings: machine.settings, updates: machine.updates, logs: machine.logs });
 
   function showTools() {
     showView("environments");

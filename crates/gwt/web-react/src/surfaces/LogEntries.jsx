@@ -120,7 +120,7 @@ const unreadText = ({ errors, warnings }) => `Next unread: ${[counted(errors, "e
 
 export function LogsWindow({
   entries, total, loading, error, unread, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
-  onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
+  onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError, machineOnly = false,
 }) {
   const [more, setMore] = useState(false);
   // On a phone the rest of the controls is folded away, but never a filter that hides records.
@@ -128,8 +128,12 @@ export function LogsWindow({
   const moreOpen = more || filtering;
   return (
     <div className="logs-root" onMouseDown={onFocusWindow}>
+      {machineOnly ? <header className="logs-heading">
+        <h1 tabIndex={-1}>gwt logs</h1>
+        <p>What gwt itself did, with its updates. The log of a project is on the project's page.</p>
+      </header> : null}
       <div className="logs-filter-bar" data-more={moreOpen}>
-        <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />
+        {machineOnly ? null : <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />}
         {scope === "project" && projects.length > 1 ? (
           <select className="logs-project-select logs-extra settings-select" aria-label="Project" value={otherProject}
             onChange={event => onProject(event.target.value)}>
@@ -172,7 +176,7 @@ export function LogsWindow({
         {!error && <span className={loading ? "logs-status info" : "logs-status"} role="status">
           {loading ? "Loading logs..." : `${entries.length} visible / ${total} total`}
         </span>}
-        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.{otherProject ? " Press ↻ to read newer records of this project." : ""}</span>
+        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.{otherProject ? " Press ↻ to read newer records of this project." : machineOnly ? " Press ↻ to read newer records." : ""}</span>
       </footer>
     </div>
   );

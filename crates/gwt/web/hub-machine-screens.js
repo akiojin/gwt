@@ -2,11 +2,12 @@
 // settings, its updates and the report about it. None needs a project, so they
 // open with none open too. The screens are those of a project's page; this
 // host gives them what they need where there is no project, and leaves out what
-// only a project can answer, such as its Logs and terminals.
+// only a project can answer, such as its terminals. The logs here are gwt's own.
 
 import { createBugReport } from "./bug-report.js";
 import { createDeveloperMode } from "./developer-mode.js";
 import { createGuide } from "./guide.js";
+import { createLogsSurface } from "./logs-surface.js";
 import { createNotificationSettings } from "./notification-settings.js";
 import { createPhoneConnection } from "./phone-connection.js";
 import { createPmOverview, createStandingInstructions } from "./pm-overview.js";
@@ -17,10 +18,12 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createUpdateCtaController, updateCheckLabel } from "./update-cta.js";
 
 const WINDOW = Object.freeze({ id: "hub-settings", title: "Settings" });
+// What gwt calls this page's list in its answers (`MACHINE_LOGS_ID`).
+const LOGS_ID = "machine-logs";
 
 export function createHubMachineScreens({
   // `events` holds what gwt said last, whatever it is about.
-  document, window, send, events, side, themeManager, projectsFolder, githubApps, openEnvironments, openHome, showSettings, showUpdates,
+  document, window, send, events, side, themeManager, projectsFolder, githubApps, openEnvironments, openHome, showSettings, showUpdates, showLogs,
   onVersion = () => {}, sideChanges = () => () => {},
 }) {
   const version = { current: null, latest: null };
@@ -39,6 +42,7 @@ export function createHubMachineScreens({
     document, send, setVersionState,
     // Home says it on the navigation; the screen itself has the buttons.
     showNotice: false,
+    showLog: () => showLogs(),
     openReleaseNotes: focus => notes.open(focus || null),
     onStagedChange: () => notes.refreshStaged(),
   });
@@ -56,8 +60,7 @@ export function createHubMachineScreens({
     focusOrSpawnPreset: () => showSettings(),
     onOpenTools: () => openEnvironments("tools"),
     onOpenAccounts: () => openEnvironments("environments"),
-    // The Logs are a project's.
-    onOpenLogs: null,
+    onOpenLogs: () => showLogs(),
     commands: { "open-guide": guide.open, "report-bug": () => bug.open() },
     mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
     mountGithubApps: host => githubApps.mountApps(host),
@@ -68,6 +71,16 @@ export function createHubMachineScreens({
     pmOverview,
     standingInstructions: createStandingInstructions({ send, replies: standingReplies }),
     phoneConnection: createPhoneConnection({ window, project: () => null }),
+  });
+
+  const logsBody = createDetachedIslandContainer(document);
+  const logs = createLogsSurface({
+    send, machineOnly: true, windowMap: new Map([[LOGS_ID, logsBody]]),
+    focusWindowLocally: () => {}, sendWindowFocus: () => {}, focusOrSpawnPreset: () => showLogs(), projectWindowContextById: () => null,
+    reportBug: () => bug.open(),
+    copyText: async text => {
+      try { await window.navigator.clipboard.writeText(text); return true; } catch { return false; }
+    },
   });
 
   // Each answer goes to the screen that asked for it.
@@ -109,6 +122,7 @@ export function createHubMachineScreens({
     pm_overview: event => pmReplies.update(() => event),
     overall_pm_start: event => pmStarts.update(() => event),
     standing_instructions: event => standingReplies.update(() => event),
+    ...Object.fromEntries(["log_entries", "log_entry_appended", "log_error", "logs_export"].map(kind => [kind, logs.applyLogsReceiveEvent])),
   };
   events.subscribe(event => event, event => { if (Object.hasOwn(HANDLERS, event?.kind)) HANDLERS[event.kind](event); });
 
@@ -116,6 +130,7 @@ export function createHubMachineScreens({
   return Object.freeze({
     settings: settingsBody,
     updates: notes.element,
+    logs: logsBody,
     openBugReport: () => bug.open(),
     openGuide: () => guide.open(),
     // Whether this browser may notify is asked once, when a decision waits.
@@ -129,11 +144,18 @@ export function createHubMachineScreens({
       if (view === "settings" && before !== view) settings.renderSettingsWindow(settingsBody, WINDOW);
       if (before === "settings" && before !== view) settings.disposeSettingsBody(settingsBody);
       notes.setVisible(view === "updates");
+      if (view === "logs" && before !== view) {
+        // Newer records are not sent to this page, so each visit reads them.
+        logs.mountLogsWindow({ id: LOGS_ID }, logsBody);
+        logs.requestLogs(LOGS_ID);
+        logs.renderLogs(LOGS_ID);
+      }
     },
     connectionLost: updateController.connectionLost,
     connected() {
       bug.reconnect();
       notes.reconnect();
+      logs.resyncLogs([LOGS_ID]);
       if (shown === "settings") settings.resyncSettings();
     },
   });

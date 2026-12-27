@@ -2266,6 +2266,10 @@ pub struct WorkspaceView {
     pub not_resumed: Vec<crate::session_history::SessionNotResumedView>,
 }
 
+/// The `id` of a page without a project in `load_logs` and `export_logs`. It
+/// has no Logs window, and reads gwt's own log only.
+pub const MACHINE_LOGS_ID: &str = "machine-logs";
+
 /// Select the owning project's log or process-wide diagnostics.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

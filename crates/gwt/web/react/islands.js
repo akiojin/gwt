@@ -10089,14 +10089,19 @@ function LogsWindow({
   onCopy,
   onOpenIssue,
   onReportBug,
-  messagesError
+  messagesError,
+  machineOnly = false
 }) {
   const [more, setMore] = (0, import_react.useState)(false);
   const filtering = Boolean(processKind || query || otherProject);
   const moreOpen = more || filtering;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-root", onMouseDown: onFocusWindow, children: [
+    machineOnly ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "logs-heading", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { tabIndex: -1, children: "gwt logs" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What gwt itself did, with its updates. The log of a project is on the project's page." })
+    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", "data-more": moreOpen, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "scope", label: "Log source", options: SCOPES, value: scope, onChange: onScope }),
+      machineOnly ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "scope", label: "Log source", options: SCOPES, value: scope, onChange: onScope }),
       scope === "project" && projects.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "select",
         {
@@ -10184,7 +10189,7 @@ function LogsWindow({
       !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: loading ? "logs-status info" : "logs-status", role: "status", children: loading ? "Loading logs..." : `${entries.length} visible / ${total} total` }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
         "Newest 1,000 of today (UTC). Records are deleted after 30 days.",
-        otherProject ? " Press ↻ to read newer records of this project." : ""
+        otherProject ? " Press ↻ to read newer records of this project." : machineOnly ? " Press ↻ to read newer records." : ""
       ] })
     ] })
   ] });
