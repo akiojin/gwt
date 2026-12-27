@@ -318,19 +318,43 @@ fn account_for_launch(
     let by_hand = started_by_hand(config);
     // Opened again without anybody's press, it stays where it ran.
     let whole_tool = store.tool_waits_for_a_yes(tool) && !config.automatic_restore;
-    let had_one = store.accounts.iter().any(|account| account.tool == tool);
+    let ones_of_tool = |store: &Store| {
+        store
+            .accounts
+            .iter()
+            .filter(|item| item.tool == tool)
+            .count()
+    };
+    let had = ones_of_tool(&store);
     store.accounts.retain(|account| {
         !waiting.contains(&account.id)
             || (by_hand && (whole_tool || [preferred, ran_on].contains(&Some(account.id.as_str()))))
     });
     let gone = |id: &str| waiting.contains(id) && store.account(id).is_none();
-    if preferred.is_some_and(gone)
-        || (had_one && !store.accounts.iter().any(|account| account.tool == tool))
-    {
+    if preferred.is_some_and(gone) || (had > 0 && ones_of_tool(&store) == 0) {
         return Err(format!(
             "{}.",
             execution_environments::paid_use_reason(tool)
         ));
+    }
+    let left_out_paid = ones_of_tool(&store) < had;
+    // A sign-in its maker refused starts nothing while another one is there
+    // (scheduler FR-103). Alone it stays, so that the tool says what is wrong.
+    let refused: Vec<String> = store
+        .accounts
+        .iter()
+        .filter(|account| account.tool == tool && account_homes::sign_in_was_refused(account))
+        .map(|account| account.id.clone())
+        .collect();
+    let another = |account: &Account| {
+        account.tool == tool
+            && !refused.contains(&account.id)
+            && account_homes::pool_sign_in(account).is_some()
+    };
+    if preferred.is_none() && !refused.is_empty() && store.accounts.iter().any(another) {
+        store
+            .accounts
+            .retain(|account| !refused.contains(&account.id));
     }
     // New work starts with the first account that has room. An agent's leaves
     // the Project Manager its share, and the Project Manager itself would go
@@ -392,6 +416,11 @@ fn account_for_launch(
             };
         }
         account_homes::sign_in_state(tool, home).map(|_| Credentials::default())
+    })
+    .map_err(|error| match left_out_paid {
+        // Signing in again is one way on, and allowing the other is one.
+        true => format!("{error} {}.", execution_environments::paid_use_reason(tool)),
+        false => error,
     })?;
     let Some((account, credentials)) = selected else {
         return Ok(None);
@@ -757,7 +786,7 @@ mod tests {
         let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
         std::fs::write(codex.join("auth.json"), by_key).unwrap();
         execution_environments::mutate(|store| {
-            store.register_account("claude");
+            store.was_signed_in("claude");
             store.register_account("codex");
             Ok(())
         })
@@ -869,6 +898,149 @@ mod tests {
         execution_environments::set_account_used("codex", true).unwrap();
         assert_eq!(start(Autonomous, Host, Some("codex")), own);
         assert!(start(Autonomous, Host, None).is_ok());
+    }
+
+    /// Scheduler FR-103, AC-067: with two plans of one tool, the one its maker
+    /// refused starts nothing while the other is there.
+    #[test]
+    fn new_work_leaves_out_the_account_whose_sign_in_was_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let sign_in = |home: &Path| {
+            let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+            std::fs::write(home.join("auth.json"), plan).unwrap();
+        };
+        sign_in(&codex);
+        let (store, second) = execution_environments::mutate(|store| {
+            store.register_account("codex");
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        let start = |account: Option<&str>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+                .launch_route(gwt_agent::LaunchRoute::Autonomous)
+                .build();
+            config.execution_account_id = account.map(str::to_owned);
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        let first = Ok(Some("codex".to_string()));
+        assert_eq!(start(None), first);
+
+        let later = UtcTimestamp::now()
+            .checked_add(time::Duration::seconds(60))
+            .unwrap();
+        let refused = crate::sign_in_losses::LostSignIn {
+            tool: "codex".into(),
+            home: codex.clone(),
+            since: later.to_rfc3339(),
+        };
+        crate::sign_in_losses::record(&refused, later);
+        assert!(account_homes::sign_in_was_refused(&store.accounts[0]));
+        assert_eq!(start(None), first, "the other one is not signed in");
+        let pm = || crate::pm_registry::project_manager_place(home.path(), "codex", None).account;
+        assert_eq!(pm().as_deref(), Some("codex"), "it says what is wrong");
+        sign_in(Path::new(second.credential_home.as_deref().unwrap()));
+        assert_eq!(start(None), Ok(Some(second.id.clone())));
+        // Its room is that of the account that starts.
+        let (roomy, _) = crate::usage_reading::account_with_room(
+            &[],
+            &store,
+            "codex",
+            "",
+            0.0,
+            UtcTimestamp::now(),
+        );
+        assert_eq!(roomy, second.id);
+        assert_eq!(pm().as_deref(), Some(second.id.as_str()));
+        assert_eq!(start(Some("codex")), first, "chosen by name");
+
+        // Put back by a person: it counts as signed in again.
+        crate::sign_in_losses::give_back(&refused, &later.to_rfc3339());
+        assert_eq!(start(None), first);
+    }
+
+    /// tools-and-accounts FR-008, AC-008: signing out of the plan is no word
+    /// about the sign-in that is billed by use beside it.
+    #[test]
+    fn signing_out_of_a_plan_does_not_hand_the_work_to_what_is_billed_by_use() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        std::fs::write(codex.join("auth.json"), by_key).unwrap();
+        let start = || {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+                .launch_route(gwt_agent::LaunchRoute::Autonomous)
+                .build();
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        let own = Ok(Some("codex".to_string()));
+        // Nobody ever signed in to Claude Code here: it is no plan to wait for.
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(start(), own);
+
+        // A plan that was begun and given up is none either.
+        let (_, plan) =
+            execution_environments::mutate(|store| store.add_pool_account("codex")).unwrap();
+        assert_eq!(start(), own);
+        let signed_in = Path::new(plan.credential_home.as_deref().unwrap()).join("auth.json");
+        std::fs::write(&signed_in, r#"{"tokens":{"refresh_token":"fixture"}}"#).unwrap();
+        assert_eq!(start(), Ok(Some(plan.id.clone())));
+
+        std::fs::remove_file(&signed_in).unwrap();
+        for _ in 0..2 {
+            let refused = start().unwrap_err();
+            assert!(
+                refused.contains("Codex is billed for each use"),
+                "{refused}"
+            );
+        }
+        execution_environments::set_account_used("codex", true).unwrap();
+        assert_eq!(start(), own);
+    }
+
+    /// The same account, signed in on a plan first and by an API key later,
+    /// keeps its place in the order but not the choice.
+    #[test]
+    fn a_plan_that_becomes_billed_by_use_waits_for_a_yes() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let sign_in = |auth: &str| std::fs::write(codex.join("auth.json"), auth).unwrap();
+        sign_in(r#"{"tokens":{"refresh_token":"fixture"}}"#);
+        execution_environments::mutate(|store| {
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let start = || {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+                .launch_route(gwt_agent::LaunchRoute::Autonomous)
+                .build();
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        let own = Ok(Some("codex".to_string()));
+        assert_eq!(start(), own);
+        sign_in(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#);
+        let refused = start().unwrap_err();
+        assert!(
+            refused.contains("Codex is billed for each use"),
+            "{refused}"
+        );
+        execution_environments::set_account_used("codex", true).unwrap();
+        assert_eq!(start(), own);
     }
 
     #[test]

@@ -182,9 +182,22 @@ pub fn is_lost(tool: &str, home: Option<&Path>) -> bool {
     let Some(home) = home.map(Path::to_path_buf).or_else(|| own_home(tool)) else {
         return false;
     };
-    read()
-        .iter()
-        .any(|loss| loss.is_of(tool, &home) && stands(loss))
+    let losses = read();
+    let Some(loss) = losses.iter().find(|loss| loss.is_of(tool, &home)) else {
+        return false;
+    };
+    let lost = stands(loss);
+    if !lost && loss.given_back_at.is_none() && is_back(&loss.sign_in) {
+        // It is over for good. Asking when a sign-in was written can take a
+        // while on macOS, so nobody asks for this one again.
+        let over = loss.clone();
+        let _ = change(|losses| {
+            let before = losses.len();
+            losses.retain(|loss| *loss != over);
+            losses.len() != before
+        });
+    }
+    lost
 }
 
 /// Whether the sign-in an agent stopped on is there again.
