@@ -31,6 +31,8 @@ pub struct PersonOrder {
     before: Vec<u64>,
     /// The whole queue, with what has started.
     queue: Vec<u64>,
+    /// What waits only under another computer name.
+    elsewhere: BTreeSet<u64>,
     placed: BTreeMap<u64, String>,
 }
 
@@ -42,6 +44,11 @@ fn whole_queue(prefs: &SchedulerPrefs) -> Vec<u64> {
         .flat_map(|queue| &queue.entries)
         .map(|entry| entry.number)
         .collect()
+}
+
+fn queued_anywhere(queues: &BTreeMap<String, SchedulerTerminalQueue>) -> BTreeSet<u64> {
+    let entries = queues.values().flat_map(|queue| &queue.entries);
+    entries.map(|entry| entry.number).collect()
 }
 
 fn queue_of_this_computer(prefs: &SchedulerPrefs) -> Vec<u64> {
@@ -58,9 +65,13 @@ fn queue_of_this_computer(prefs: &SchedulerPrefs) -> Vec<u64> {
 
 impl PersonOrder {
     pub fn of(prefs: &SchedulerPrefs) -> Self {
+        let queue = whole_queue(prefs);
+        let mut elsewhere = queued_anywhere(&prefs.terminal_queues);
+        elsewhere.retain(|number| !queue.contains(number));
         Self {
             before: queue_of_this_computer(prefs),
-            queue: whole_queue(prefs),
+            queue,
+            elsewhere,
             placed: prefs.person_placed.clone(),
         }
     }
@@ -70,18 +81,22 @@ impl PersonOrder {
     pub fn changed_in(&self, prefs: &SchedulerPrefs) -> Vec<PersonOrderChange> {
         let after = queue_of_this_computer(prefs);
         let place = |order: &[u64], number: u64| order.iter().position(|item| *item == number);
+        let still_queued = queued_anywhere(&prefs.terminal_queues);
         let mut changes = Vec::new();
         for (&placed, placed_at) in &self.placed {
-            let Some(was) = place(&self.before, placed) else {
-                continue;
-            };
-            let Some(is) = place(&after, placed) else {
+            let was = place(&self.before, placed);
+            if (was.is_some() || self.elsewhere.contains(&placed))
+                && !still_queued.contains(&placed)
+            {
                 changes.push(PersonOrderChange {
                     placed,
                     placed_at: placed_at.clone(),
                     other: None,
                     other_first: false,
                 });
+                continue;
+            }
+            let (Some(was), Some(is)) = (was, place(&after, placed)) else {
                 continue;
             };
             for (at, &other) in after.iter().enumerate() {
@@ -225,19 +240,22 @@ pub fn ask_about_order(
 impl SchedulerState {
     /// A person put this queued task where it is.
     pub(crate) fn mark_person_placed(&mut self, issue_numbers: &[u64], now: &str) {
-        let queued: BTreeSet<u64> = self
-            .terminal_queues
-            .get(&crate::process::current_hostname())
-            .map(|queue| queue.entries.iter().map(|entry| entry.number).collect())
-            .unwrap_or_default();
-        self.person_placed
-            .retain(|number, _| queued.contains(number));
+        self.forget_places_of_what_left();
+        let queued = whole_queue(&self.prefs());
         for number in issue_numbers
             .iter()
             .filter(|number| queued.contains(number))
         {
             self.person_placed.insert(*number, now.to_string());
         }
+    }
+
+    /// A place a person chose ends where the task leaves the queue. One that
+    /// waits under another computer name has not left.
+    pub(crate) fn forget_places_of_what_left(&mut self) {
+        let queued = queued_anywhere(&self.terminal_queues);
+        self.person_placed
+            .retain(|number, _| queued.contains(number));
     }
 
     /// Put the queue back in the order it had, with what joined it at the end.
@@ -415,6 +433,35 @@ mod tests {
         }
         monitor.terminal_queue_push(&[3], "pm", LATER);
         assert!(monitor.prefs().person_placed.is_empty());
+    }
+
+    /// A computer that was renamed left its queue under the old name. What a
+    /// person placed there is still theirs.
+    #[test]
+    fn a_placed_task_under_another_computer_name_keeps_its_place() {
+        let mut monitor = queued(&[3]);
+        monitor.person_moves_in_queue(3, 0, NOW);
+        let old = std::mem::take(&mut monitor.terminal_queues);
+        monitor.terminal_queues = old
+            .into_values()
+            .map(|queue| ("old-name".to_string(), queue))
+            .collect();
+        monitor.terminal_queue_push(&[1], "pm", NOW);
+        monitor.terminal_queue_remove(&[3], NOW);
+        monitor.person_moves_in_queue(1, 0, NOW);
+        let mut prefs = monitor.prefs();
+        assert!(prefs.person_placed.contains_key(&3));
+
+        let changes = AgreedOrders::default()
+            .keep(&mut prefs, |prefs| {
+                let mut monitor =
+                    SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone());
+                monitor.terminal_queue_remove_all_terminals(&[3], NOW);
+                *prefs = monitor.prefs();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((changes.len(), changes[0].placed), (1, 3));
     }
 
     /// A new order of the whole list marks the tasks that came forward.

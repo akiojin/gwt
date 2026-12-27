@@ -1593,7 +1593,9 @@ body cannot hold `plan` / `tasks` sections.
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
   `scheduler.queue.remove` answers per `host` under `results`: `removed`, and
-  `not_queued` for numbers that did not wait there.
+  `not_queued` for numbers that did not wait there. With `"changed": false`
+  nothing was taken out, because a person put one of them in its place: it
+  answers `asked` or `kept` like a change to the order.
 - `scheduler.status` names in `queued_under_other_names` the Issues that wait
   under another computer name; they never start here. A renamed computer leaves
   its queue under the old name. Ask the user whether that name was this

@@ -2598,6 +2598,8 @@ mod tests {
             window_id: Some(source.window_id.clone()),
         };
         let mut front = SchedulerState::with_prefs(Default::default(), prefs.clone());
+        front.terminal_queue_push(&[41], "pm", "2026-12-26T04:00:00Z");
+        front.person_moves_in_queue(41, 0, "2026-12-26T04:00:00Z");
         front.stop_saved_task(&target, &renewal, "abc", "2026-12-26T05:00:00Z");
         assert_eq!(front.status_view().terminal_queue[0].number, 41);
         assert!(front.prefs().person_placed.is_empty(), "gwt put it there");
