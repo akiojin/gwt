@@ -636,7 +636,7 @@ fn monitor_reorders_queued_issues_without_preempting_active_launches() {
         .expect("active launch");
     assert_eq!(active.issue_number, 42);
 
-    monitor.reorder_queued_issues(&[44, 43, 42]);
+    monitor.set_priority_order(vec![44, 43, 42]);
 
     let next = monitor.next_launch_request("2026-07-02T00:00:00Z");
     assert!(next.is_none(), "active launch should not be preempted");
@@ -670,7 +670,7 @@ fn monitor_reorders_visible_inbox_to_match_queue_priority() {
     monitor.terminal_queue_push(&[44], "test", "2026-08-01T00:00:00Z");
     monitor.record_candidate(issue(44, &["question"]));
 
-    monitor.reorder_queued_issues(&[44, 42, 43]);
+    monitor.set_priority_order(vec![44, 42, 43]);
 
     let visible_numbers: Vec<u64> = monitor.inbox.iter().map(|item| item.issue.number).collect();
     assert_eq!(visible_numbers, vec![44, 42, 43]);
