@@ -1038,13 +1038,17 @@ impl IndexCoordinator {
         fs::create_dir_all(coordinator.root.join("slots"))?;
         let allocator = open_lock_file(&coordinator.root.join(VERIFICATION_ALLOCATOR_LOCK))?;
         fs2::FileExt::lock_exclusive(&allocator)?;
-        write_json_atomic(
-            &coordinator.root.join(VERIFICATION_CAPACITY_FILE),
-            &VerificationCapacity {
-                schema_version: COORDINATOR_SCHEMA_VERSION,
-                capacity,
-            },
-        )?;
+        // The process of every open project looks here every few seconds, and
+        // the capacity follows a setting that hardly ever changes.
+        if read_verification_capacity(&coordinator.root).ok() != Some(capacity) {
+            write_json_atomic(
+                &coordinator.root.join(VERIFICATION_CAPACITY_FILE),
+                &VerificationCapacity {
+                    schema_version: COORDINATOR_SCHEMA_VERSION,
+                    capacity,
+                },
+            )?;
+        }
         coordinator.verification_pool = true;
         Ok(coordinator)
     }

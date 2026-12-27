@@ -697,24 +697,18 @@ fn project_capacity_at(
     let root = normalized(project_root);
     let repo_hash = gwt_core::repo_hash::detect_repo_identity(&root)
         .map(|identity| identity.hash.as_str().to_string());
-    let is_own = |row: &crate::session_inventory::MachineSessionObservation| {
-        normalized(&row.project_root) == root
-            || repo_hash
-                .as_ref()
-                .is_some_and(|hash| row.repo_hash.as_ref() == Some(hash))
-    };
-    let own = snapshot
-        .inventory
-        .sessions
-        .iter()
-        .filter(|row| is_own(row))
-        .collect::<Vec<_>>();
-    let other = snapshot
-        .inventory
-        .sessions
-        .iter()
-        .filter(|row| !is_own(row))
-        .collect::<Vec<_>>();
+    // The sessions of one project name the same root: resolve it once.
+    let mut same_root = BTreeMap::new();
+    let (own, other): (Vec<_>, Vec<_>) = snapshot.inventory.sessions.iter().partition(|row| {
+        repo_hash
+            .as_ref()
+            .is_some_and(|hash| row.repo_hash.as_ref() == Some(hash))
+            || *same_root
+                .entry(row.project_root.as_path())
+                .or_insert_with(|| {
+                    row.project_root == root || normalized(&row.project_root) == root
+                })
+    });
     let tracked = |row: &crate::session_inventory::MachineSessionObservation| {
         row.monitor_owned || monitored.contains(&row.session.session_id)
     };

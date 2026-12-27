@@ -161,6 +161,18 @@ impl Screen {
         })
     }
 
+    /// Returns the text contents of one row, like the item of
+    /// [`rows`](Self::rows) at that place, without going through the others.
+    /// (gwt addition)
+    #[must_use]
+    pub fn row_contents(&self, row: u16) -> Option<String> {
+        self.grid().visible_row(row).map(|row| {
+            let mut contents = String::new();
+            row.write_contents(&mut contents, 0, self.size().1, false);
+            contents
+        })
+    }
+
     /// Returns the text contents of the terminal logically between two cells.
     /// This will include the remainder of the starting row after `start_col`,
     /// followed by the entire contents of the rows between `start_row` and

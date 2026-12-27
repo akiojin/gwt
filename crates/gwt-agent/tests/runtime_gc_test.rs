@@ -6,7 +6,8 @@ use std::{
 
 use gwt_agent::{
     runtime_gc::{
-        collect_stale_runtime_namespaces, RUNTIME_NAMESPACE_GC_INTERVAL, RUNTIME_NAMESPACE_MIN_AGE,
+        collect_stale_runtime_namespaces, collect_stale_runtime_namespaces_in_turn,
+        RUNTIME_NAMESPACE_GC_INTERVAL, RUNTIME_NAMESPACE_MIN_AGE,
     },
     AgentId, AgentStatus, Session, SessionRuntimeState,
 };
@@ -28,6 +29,31 @@ fn runtime_gc_reclaims_five_minute_dead_namespaces_on_minute_schedule() {
     assert!(!gwt_agent::runtime_state_dir_for_pid(root.path(), 1).exists());
     assert!(gwt_agent::runtime_state_dir_for_pid(root.path(), 2).exists());
     assert!(RUNTIME_NAMESPACE_GC_INTERVAL <= Duration::from_secs(60));
+}
+
+/// Each gwt process of a computer asks for the look once a minute, and one of
+/// them does it. A clock that was set back does not hold it up.
+#[test]
+fn runtime_gc_looks_once_for_all_processes_of_an_interval() {
+    let root = tempfile::tempdir().unwrap();
+    let interval = Duration::from_secs(50);
+    let look = |now| {
+        collect_stale_runtime_namespaces_in_turn(root.path(), now, AGE, interval, |_| Some(false))
+            .unwrap()
+            .map(|report| report.reclaimed)
+    };
+    let now = SystemTime::now();
+    namespace(root.path(), 1, "one", now - AGE);
+    assert_eq!(look(now), Some(1));
+    namespace(root.path(), 2, "two", now - AGE);
+    let done = fs::metadata(root.path().join(".runtime-gc.done")).unwrap();
+    let done = done.modified().unwrap();
+    assert_eq!(look(done + interval / 2), None);
+    // Another process finished after this one read its clock.
+    assert_eq!(look(done - Duration::from_secs(1)), None);
+    assert_eq!(look(done - Duration::from_secs(3600)), Some(0));
+    set_mtime(root.path().join(".runtime-gc.done"), done);
+    assert_eq!(look(done + interval), Some(1));
 }
 
 /// Every hook-driven Session leaves a bridge receipt and its lock beside the

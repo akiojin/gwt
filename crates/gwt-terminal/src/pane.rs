@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, OnceLock,
     },
     time::SystemTime,
@@ -63,6 +63,13 @@ fn is_owner_query_prefix(prefix: &[u8]) -> bool {
     OWNER_QUERIES.iter().any(|query| query.starts_with(prefix))
 }
 
+/// Whether `data` starts with an owner query or ends within one.
+fn may_start_owner_query(data: &[u8]) -> bool {
+    OWNER_QUERIES
+        .iter()
+        .any(|query| query.starts_with(&data[..data.len().min(query.len())]))
+}
+
 /// The selected row of Claude Code's active screen: its composer (`❯ text`) or
 /// a numbered choice (`❯ 1. Yes`). The last such row takes the keyboard.
 fn selected_row_is_choice<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
@@ -95,14 +102,20 @@ fn grok_prompt_readiness(screen: &vt100::Screen) -> GrokPromptReadiness {
     use GrokPromptReadiness::{HiddenSubmit, Unknown, Visible};
 
     let (cursor_row, cursor_col) = screen.cursor_position();
-    let lines: Vec<_> = screen.rows(0, screen.size().1).collect();
-    let Some(footer_row) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+    // Every read of every pane comes here, and only Grok has this footer: look
+    // from the bottom, and at the whole screen only below it.
+    let (rows, cols) = screen.size();
+    let Some((footer_row, footer)) = (0..rows).rev().find_map(|row| {
+        let line = screen.row_contents(row)?;
+        (!line.trim().is_empty()).then_some((usize::from(row), line))
+    }) else {
         return Unknown;
     };
-    let footer: Vec<_> = lines[footer_row].split_whitespace().collect();
+    let footer: Vec<_> = footer.split_whitespace().collect();
     if !footer.windows(2).any(|pair| pair == ["Shift+Tab", "mode"]) {
         return Unknown;
     }
+    let lines: Vec<_> = screen.rows(0, cols).collect();
     let prefix_column = |row: usize| {
         let prompt = lines[row].trim_start();
         (prompt == "❯" || prompt.starts_with("❯ ") || prompt == ">" || prompt.starts_with("> "))
@@ -336,6 +349,12 @@ pub struct Pane {
     choice_open: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
+    /// Parsed output that was not reported yet, oldest first. Each part ends at
+    /// the stream position beside it.
+    held_output: Vec<(u64, Vec<u8>)>,
+    /// Someone learned the current position. A snapshot at that position holds
+    /// everything up to it, so the next output must not join the same part.
+    position_read: AtomicBool,
     /// Reconnects frequently request the same idle screen. Serialize it once
     /// until output or a successful resize changes the parser state.
     snapshot_cache: OnceLock<Vec<u8>>,
@@ -494,6 +513,8 @@ impl Pane {
             incomplete_output_tail: Vec::new(),
             choice_open: false,
             query_prefix: Vec::new(),
+            held_output: Vec::new(),
+            position_read: AtomicBool::new(false),
             snapshot_cache: OnceLock::new(),
             has_completed_resize: false,
         }
@@ -592,10 +613,12 @@ impl Pane {
         let mut offset = 0;
         while offset < data.len() {
             if prefix.is_empty() {
-                let plain = data[offset..]
-                    .iter()
-                    .position(|byte| *byte == 0x1b)
-                    .unwrap_or(data.len() - offset);
+                // Up to the next escape sequence that may be a query. An agent
+                // redraws in hundreds of small sequences, none of them one.
+                let rest = &data[offset..];
+                let plain = (0..rest.len())
+                    .find(|&index| rest[index] == 0x1b && may_start_owner_query(&rest[index..]))
+                    .unwrap_or(rest.len());
                 if plain != 0 {
                     let bytes = &data[offset..offset + plain];
                     self.parser.process(bytes);
@@ -611,6 +634,11 @@ impl Pane {
             let byte = data[offset];
             offset += 1;
             self.parser.process(std::slice::from_ref(&byte));
+            if prefix.is_empty() {
+                // This ESC may have ended an OSC in the plain bytes before it,
+                // whose reply is not for the query that starts here.
+                self.parser.callbacks_mut().reply.take();
+            }
             prefix.push(byte);
             if OWNER_QUERIES.contains(&prefix.as_slice()) {
                 // vt100 dispatches an OSC at ESC, before the backslash of
@@ -745,7 +773,37 @@ impl Pane {
     /// pane of the process. Read it under the same lock as the chunk or
     /// snapshot it describes (Issue #4095).
     pub fn output_seq(&self) -> u64 {
+        self.position_read.store(true, Ordering::Relaxed);
         self.output_seq
+    }
+
+    /// The same position for the log of the reader itself, which hands no
+    /// snapshot to anyone.
+    pub fn parsed_position(&self) -> u64 {
+        self.output_seq
+    }
+
+    /// Keep output that [`Self::process_owner_output`] or
+    /// [`Self::finish_owner_output`] just returned until
+    /// [`Self::take_held_output`]. It joins the part before it, unless that
+    /// would exceed `max_bytes` or a reader of [`Self::output_seq`] already
+    /// knows where that part ends. Returns the bytes that are held now.
+    pub fn hold_output(&mut self, data: Vec<u8>, max_bytes: usize) -> usize {
+        let split = std::mem::take(self.position_read.get_mut());
+        match self.held_output.last_mut() {
+            Some((seq, held)) if !split && held.len() + data.len() <= max_bytes => {
+                held.extend_from_slice(&data);
+                *seq = self.output_seq;
+            }
+            _ => self.held_output.push((self.output_seq, data)),
+        }
+        self.held_output.iter().map(|(_, held)| held.len()).sum()
+    }
+
+    /// The held output, oldest first, each part with the stream position it
+    /// ends at. The last one ends at the parsed screen.
+    pub fn take_held_output(&mut self) -> Vec<(u64, Vec<u8>)> {
+        std::mem::take(&mut self.held_output)
     }
 
     /// Build a replayable terminal snapshot for frontend reconnect.
@@ -2328,6 +2386,67 @@ mod tests {
             assert_eq!(replay.screen().contents(), pane.screen().contents());
         }
         let _ = pane.kill();
+    }
+
+    /// Held output joins into one report, but never across a position that
+    /// somebody took a snapshot at: the client skips what the snapshot holds by
+    /// the position a report ends at.
+    #[test]
+    fn held_output_splits_where_a_snapshot_was_taken() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("held-output", 4, sleep_command("60"));
+        let hold = |pane: &mut Pane, bytes: &[u8]| {
+            let data = pane.process_owner_output(bytes).data;
+            pane.hold_output(data, 8)
+        };
+        assert_eq!(hold(&mut pane, b"ab"), 2);
+        assert_eq!(hold(&mut pane, b"cd"), 4);
+        let shown = pane.output_seq();
+        assert_eq!(hold(&mut pane, b"ef"), 6);
+        assert_eq!(hold(&mut pane, b"gh"), 8);
+        // A part stays within the limit.
+        assert_eq!(hold(&mut pane, b"0123456"), 15);
+        let held = pane.take_held_output();
+        let bytes: Vec<_> = held.iter().map(|(_, data)| data.as_slice()).collect();
+        assert_eq!(bytes, [&b"abcd"[..], b"efgh", b"0123456"]);
+        assert_eq!(held[0].0, shown);
+        assert!(held.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(held[2].0, pane.output_seq());
+        assert!(pane.take_held_output().is_empty());
+        let _ = pane.kill();
+    }
+
+    /// Escape sequences that are no query pass in one piece. What the page gets
+    /// and what the terminal answers does not depend on how the PTY cuts them.
+    #[test]
+    fn owner_output_is_the_same_however_it_is_cut() {
+        let _pty_guard = lock_pty_test();
+        let stream: &[u8] =
+            b"\x1b[?2026h\x1b[2;1H\x1b[1m\x1b[38;2;9;9;9mWork\x1b[6nin\x1b[0m\x1b[K\
+            \x1b]0;title\x07\x1b]10;?\x1b\\x\x1b]10;?\x1b[5n\x1b[?2026$p\x1b[?2026$q\x1b\x1b[c\
+            \x1b[>0c\x1b]11;red\x1b\\\x1b]11;?\x07end\
+            \x1b]10;?\x1b]11;?\x07\x1b[?2026l\x1b[";
+        let run = |size: usize| {
+            let mut pane = test_pane_with_rows("owner-output-cut", 4, sleep_command("60"));
+            let (mut data, mut replies) = (Vec::new(), Vec::new());
+            for chunk in stream.chunks(size) {
+                let output = pane.process_owner_output(chunk);
+                data.extend(output.data);
+                replies.extend(output.replies);
+            }
+            data.extend(pane.finish_owner_output());
+            let screen = pane.screen().contents_formatted();
+            let _ = pane.kill();
+            let replies: Vec<_> = replies.iter().map(|reply| format!("{reply:?}")).collect();
+            (data, screen, replies)
+        };
+        let whole = run(stream.len());
+        // Each whole query is answered, except for the background once the
+        // program has set it. Nothing else is.
+        assert_eq!(whole.2.len(), 6, "{:?}", whole.2);
+        for size in [1, 2, 3, 5, 11] {
+            assert_eq!(run(size), whole, "cut every {size} bytes");
+        }
     }
 
     /// Issue #4095: a restarted window reuses its id but gets a fresh pane.

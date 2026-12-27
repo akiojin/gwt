@@ -43,6 +43,7 @@ use gwt::launch_runtime;
 mod project_index_bootstrap;
 mod project_lane_watch;
 mod repo_browser;
+mod roster_watch;
 mod runtime_health_poller;
 mod runtime_support;
 mod session_ledger_cache;
@@ -1634,6 +1635,8 @@ impl Drop for WorkspaceProjectionWatcher {
 #[derive(Default)]
 struct WorkspaceProjectionWatcherRegistry {
     watchers: HashMap<PathBuf, WorkspaceProjectionWatcher>,
+    /// The records that all rosters share, watched once for every project.
+    rosters: Option<roster_watch::RosterWatch>,
 }
 
 impl WorkspaceProjectionWatcherRegistry {
@@ -1665,10 +1668,24 @@ impl WorkspaceProjectionWatcherRegistry {
 
         self.watchers
             .retain(|project_root, _| active_roots.contains(project_root));
+        if active_roots.is_empty() {
+            self.rosters = None;
+        } else if self.rosters.is_none() {
+            self.rosters = roster_watch::RosterWatch::start(
+                &gwt_core::paths::gwt_sessions_dir(),
+                &gwt::agent_registry::path(),
+                move || {
+                    let _ = proxy.send_event(UserEvent::AgentRostersChanged);
+                },
+            )
+            .map_err(|error| tracing::warn!(%error, "the roster records are not watched"))
+            .ok();
+        }
     }
 
     fn shutdown(&mut self) {
         self.watchers.clear();
+        self.rosters = None;
     }
 }
 
@@ -1802,17 +1819,6 @@ fn spawn_workspace_projection_watcher(
         {
             watch_dirs.push(status_dir.to_path_buf());
         }
-        for shared_dir in [
-            gwt::agent_registry::path().parent().map(Path::to_path_buf),
-            Some(gwt_core::paths::gwt_sessions_dir()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !watch_dirs.iter().any(|path| same_worktree_path(path, &shared_dir)) {
-                watch_dirs.push(shared_dir);
-            }
-        }
         // The workspace dir is created lazily by `save_workspace_projection`;
         // the watcher needs the directory to exist before `notify` can attach.
         // Best-effort create — if it fails, the watcher just won't fire until
@@ -1914,13 +1920,11 @@ fn debounced_change_paths(
     }
 }
 
-/// One path per refresh in [`workspace_projection_watch_events`]. Any session
-/// file or the registry refreshes the roster, so the registry stands for both.
+/// One path per refresh in [`workspace_projection_watch_events`].
 fn workspace_projection_watch_targets(project_root: &Path) -> Vec<PathBuf> {
     vec![
         gwt_core::paths::gwt_workspace_projection_path_for_repo_path(project_root),
         gwt::pm_current::status_path(project_root),
-        gwt::agent_registry::path(),
     ]
 }
 
@@ -1929,7 +1933,6 @@ fn workspace_projection_debounce_config() -> notify_debouncer_mini::Config {
 }
 
 fn workspace_projection_watch_events(project_root: &Path, paths: &[PathBuf]) -> Vec<UserEvent> {
-    // Issue #8121: working seats report their session files here all the time.
     // Finding a project's own files reads its Git configuration, and comparing
     // two paths asks the file system about each of their folders. Do neither
     // unless a changed path carries the name in question.
@@ -1954,25 +1957,6 @@ fn workspace_projection_watch_events(project_root: &Path, paths: &[PathBuf]) -> 
         gwt::pm_current::status_path(project_root)
     }) {
         events.push(UserEvent::PmStatusFileChanged {
-            project_root: project_root.to_path_buf(),
-        });
-    }
-    let sessions = gwt_core::paths::gwt_sessions_dir();
-    // A batch names many files of one folder: resolve the folder once.
-    let session_folders = paths
-        .iter()
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "toml")
-        })
-        .filter_map(|path| path.parent())
-        .collect::<HashSet<_>>();
-    if session_folders
-        .into_iter()
-        .any(|folder| same_worktree_path(folder, &sessions))
-        || changed("roster.json", &gwt::agent_registry::path)
-    {
-        events.push(UserEvent::AgentRosterChanged {
             project_root: project_root.to_path_buf(),
         });
     }
@@ -2165,15 +2149,20 @@ const PROJECT_AGGREGATE_OUTPUT_INTERVAL: std::time::Duration = std::time::Durati
 struct ProjectAggregateRefreshPacer {
     refreshed: Option<std::time::Instant>,
     deferred: Option<std::time::Instant>,
-    /// Something other than terminal output came since the last refresh.
+    /// Something came since the last refresh that is neither terminal output
+    /// nor one more tool of an agent that runs anyway.
     moved: bool,
 }
 
 impl ProjectAggregateRefreshPacer {
     /// Take note of one event the loop is about to handle.
-    fn observe(&mut self, event: &Event<'_, UserEvent>) {
+    fn observe(&mut self, event: &Event<'_, UserEvent>, app: Option<&AppRuntime>) {
         if let Event::UserEvent(event) = event {
-            self.moved |= !app_runtime::only_writes_to_a_terminal(event);
+            self.moved = self.moved
+                || !(app_runtime::only_writes_to_a_terminal(event)
+                    // Starts a look at the rosters, which answers with an event.
+                    || matches!(event, UserEvent::AgentRostersChanged)
+                    || app.is_some_and(|app| app.already_shown_as_running(event)));
         }
     }
 
@@ -2986,6 +2975,8 @@ enum UserEvent {
     AgentRosterChanged {
         project_root: PathBuf,
     },
+    /// The records that every project's roster is made from changed.
+    AgentRostersChanged,
     AgentRosterRefreshed {
         context: app_runtime::ProjectContext,
         foreground: Arc<()>,
@@ -5044,33 +5035,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_projection_shared_roster_changes_refresh_the_project() {
-        let temp = tempdir().unwrap();
-        let _home = ScopedGwtHome::set(temp.path());
-        let root = temp.path().join("repo");
-        let registry = gwt::agent_registry::path();
-        let session = gwt_core::paths::gwt_sessions_dir().join("session.toml");
-        for paths in [
-            vec![registry.clone()],
-            vec![session.clone()],
-            vec![registry, session],
-        ] {
-            let events = super::workspace_projection_watch_events(&root, &paths);
-            assert!(matches!(events.as_slice(),
-                [UserEvent::AgentRosterChanged { project_root }] if project_root == &root));
-        }
-        let unrelated = [
-            gwt_core::paths::gwt_home().join("machine-state/agent-settings.json"),
-            gwt_core::paths::gwt_home().join("machine-state/current.json"),
-            gwt_core::paths::gwt_sessions_dir().join("runtime/session.toml"),
-            gwt_core::paths::gwt_sessions_dir().join("current.json"),
-            gwt_core::paths::gwt_sessions_dir().join("session.toml.tmp"),
-            temp.path().join("elsewhere/session.toml"),
-        ];
-        assert!(super::workspace_projection_watch_events(&root, &unrelated).is_empty());
-    }
-
-    #[test]
     fn workspace_projection_ten_notifications_trigger_one_reload() {
         struct BurstWatcher(Box<dyn notify::EventHandler>);
         impl notify::Watcher for BurstWatcher {
@@ -5229,8 +5193,7 @@ mod tests {
                 events.as_slice(),
                 [
                     UserEvent::WorkspaceProjectionLoaded { .. },
-                    UserEvent::PmStatusFileChanged { .. },
-                    UserEvent::AgentRosterChanged { .. }
+                    UserEvent::PmStatusFileChanged { .. }
                 ]
             ),
             "a rescan must refresh every watched target, got {events:?}"
@@ -5862,7 +5825,7 @@ mod tests {
         assert_eq!(settled, ControlFlow::Wait, "nothing is owed yet");
 
         // A burst inside the interval is deferred to one wake-up at its end.
-        pacer.observe(&tao::event::Event::UserEvent(UserEvent::StartupReady));
+        pacer.observe(&tao::event::Event::UserEvent(UserEvent::StartupReady), None);
         assert!(!pacer.admit(start + interval / 4));
         assert!(!pacer.admit(start + interval / 2));
 
@@ -5906,7 +5869,7 @@ mod tests {
         let mut pacer = crate::ProjectAggregateRefreshPacer::default();
         let mut refreshes = 0;
         for turn in 0..100 {
-            pacer.observe(&output);
+            pacer.observe(&output, None);
             refreshes += u32::from(pacer.admit(start + step * turn));
         }
         assert_eq!(refreshes, 5, "five seconds of output");
@@ -5914,7 +5877,7 @@ mod tests {
         // What the output changed is still shown without another event.
         let last = start + crate::PROJECT_AGGREGATE_OUTPUT_INTERVAL * 5;
         assert!(pacer.admit(last));
-        pacer.observe(&output);
+        pacer.observe(&output, None);
         assert!(!pacer.admit(last + step));
         let mut wake = ControlFlow::Wait;
         pacer.bound_wait(&mut wake);
@@ -5924,8 +5887,8 @@ mod tests {
         );
 
         // Anything else is shown as fast as before, also after output.
-        pacer.observe(&Event::UserEvent(UserEvent::StartupReady));
-        pacer.observe(&output);
+        pacer.observe(&Event::UserEvent(UserEvent::StartupReady), None);
+        pacer.observe(&output, None);
         assert!(pacer.admit(last + step));
     }
 
@@ -12441,12 +12404,16 @@ fn main() -> std::io::Result<()> {
                     .iter()
                     .map(|(context, _, _)| context.project_root.clone())
                     .collect::<Vec<_>>();
-                if let Err(error) =
-                    gwt::agent_capacity::refresh_machine_capacity_for_projects(&roots)
-                {
-                    tracing::warn!(%error, "agent capacity observation failed");
-                }
-                memory_guard.tick(&roots);
+                // Each step names the same few folders many times over.
+                use gwt_core::repo_hash::with_repo_identity_memo;
+                with_repo_identity_memo(|_| {
+                    if let Err(error) =
+                        gwt::agent_capacity::refresh_machine_capacity_for_projects(&roots)
+                    {
+                        tracing::warn!(%error, "agent capacity observation failed");
+                    }
+                    memory_guard.tick(&roots);
+                });
                 previous.retain(|root, _| roots.contains(root));
                 let census = gwt::agent_capacity::CapacityCensus::read();
                 for (context, revision, accepted) in projects {
@@ -12462,11 +12429,13 @@ fn main() -> std::io::Result<()> {
                     let prior = previous
                         .get(&root)
                         .filter(|(old_context, _, _)| old_context == &context);
-                    let update = gwt::agent_capacity::CapacityUpdate::read_from(
-                        &census,
-                        &root,
-                        Some(&accepted),
-                    );
+                    let update = with_repo_identity_memo(|_| {
+                        gwt::agent_capacity::CapacityUpdate::read_from(
+                            &census,
+                            &root,
+                            Some(&accepted),
+                        )
+                    });
                     let changed = prior
                         .is_none_or(|(_, (control_revision, _), _)| *control_revision != revision.0)
                         || update.changed_from(prior.map(|(_, _, update)| update))
@@ -12684,7 +12653,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
-        project_aggregate_refresh_pacer.observe(&event);
+        project_aggregate_refresh_pacer.observe(&event, app.as_ref());
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         let event = match event {
@@ -12890,7 +12859,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
-        project_aggregate_refresh_pacer.observe(&event);
+        project_aggregate_refresh_pacer.observe(&event, Some(app));
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         // Keep the tray icon handle alive for the lifetime of the
@@ -13157,33 +13126,41 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::PmStatusFileChanged { project_root }) => {
                 app.refresh_active_work_projection_for_pm_status_file(&project_root);
             }
-            Event::UserEvent(UserEvent::AgentRosterChanged { project_root }) => {
-                let watched = app
-                    .project_context_for_root(&project_root)
-                    .is_none_or(|context| clients.has_project_browser_clients(&context.project_key));
-                let admission = if unwatched_rosters.hold(&project_root, watched) {
-                    AgentRosterRefreshAdmission::Covered
-                } else {
-                    let seats = app.open_seat_session_ids();
-                    agent_roster_refresh_pacer.admit(&project_root, seats, std::time::Instant::now())
+            Event::UserEvent(
+                event @ (UserEvent::AgentRosterChanged { .. } | UserEvent::AgentRostersChanged),
+            ) => {
+                let project_roots = match event {
+                    UserEvent::AgentRosterChanged { project_root } => vec![project_root],
+                    _ => app.listed_tabs().map(|tab| tab.project_root.clone()).collect(),
                 };
-                match admission {
-                    AgentRosterRefreshAdmission::Now => {
-                        if let Some(context) = app.project_context_for_root(&project_root)
-                            .filter(|context| app.project_state(context).is_some()) {
-                            if agent_roster_refresh_queue.begin(&context).is_some() {
-                                app.refresh_agent_roster_for_project(&context);
+                for project_root in project_roots {
+                    let watched = app
+                        .project_context_for_root(&project_root)
+                        .is_none_or(|context| clients.has_project_browser_clients(&context.project_key));
+                    let admission = if unwatched_rosters.hold(&project_root, watched) {
+                        AgentRosterRefreshAdmission::Covered
+                    } else {
+                        let seats = app.open_seat_session_ids();
+                        agent_roster_refresh_pacer.admit(&project_root, seats, std::time::Instant::now())
+                    };
+                    match admission {
+                        AgentRosterRefreshAdmission::Now => {
+                            if let Some(context) = app.project_context_for_root(&project_root)
+                                .filter(|context| app.project_state(context).is_some()) {
+                                if agent_roster_refresh_queue.begin(&context).is_some() {
+                                    app.refresh_agent_roster_for_project(&context);
+                                }
                             }
                         }
+                        AgentRosterRefreshAdmission::Defer(wait) => {
+                            let proxy = proxy.clone();
+                            drop(runtime.handle().spawn(async move {
+                                tokio::time::sleep(wait).await;
+                                let _ = proxy.send_event(UserEvent::AgentRosterChanged { project_root });
+                            }));
+                        }
+                        AgentRosterRefreshAdmission::Covered => {}
                     }
-                    AgentRosterRefreshAdmission::Defer(wait) => {
-                        let proxy = proxy.clone();
-                        drop(runtime.handle().spawn(async move {
-                            tokio::time::sleep(wait).await;
-                            let _ = proxy.send_event(UserEvent::AgentRosterChanged { project_root });
-                        }));
-                    }
-                    AgentRosterRefreshAdmission::Covered => {}
                 }
             }
             Event::UserEvent(UserEvent::AgentRosterRefreshed { context, foreground, event, took }) => {

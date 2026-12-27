@@ -16307,6 +16307,42 @@ impl AppRuntime {
         .find_map(window_for_session_id)
     }
 
+    /// Whether `event` is one more tool of an agent that is shown as running
+    /// already, or a hook that says nothing about a status: the owner of the
+    /// project tells a changed one by itself. An agent at work sends two of
+    /// these for every tool it uses.
+    pub(crate) fn already_shown_as_running(&self, event: &UserEvent) -> bool {
+        use gwt::project_runtime::events::OwnerEvent;
+        let hook = match event {
+            UserEvent::ProjectCompletion { event, .. } => {
+                return self.already_shown_as_running(event)
+            }
+            UserEvent::ProjectOwnerEvent {
+                event: OwnerEvent::Hook { event },
+                ..
+            }
+            | UserEvent::DaemonRuntimeHook(event)
+            | UserEvent::RuntimeHook(event) => event,
+            _ => return false,
+        };
+        let running = WindowProcessStatus::Running;
+        let of_a_tool = matches!(
+            hook.source_event.as_deref(),
+            Some("PreToolUse" | "PostToolUse")
+        );
+        of_a_tool
+            && match gwt::window_state::runtime_hook_window_state(hook) {
+                None => true,
+                Some(state) if state != running => false,
+                Some(_) => self
+                    .active_window_for_runtime_event(hook)
+                    .is_some_and(|id| {
+                        self.window_hook_states.get(&id) == Some(&running)
+                            && self.runtimes.get(&id).map(|runtime| runtime.status) == Some(running)
+                    }),
+            }
+    }
+
     fn recompute_window_state(&mut self, window_id: &str) -> Option<WindowProcessStatus> {
         let preset = self.window_preset(window_id)?;
         let pty_state = if preset.requires_process() {

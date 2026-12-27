@@ -2044,6 +2044,7 @@ fn process_test_owner_output(runtime: &mut AppRuntime, window_id: &str, bytes: &
             seq,
             screen: Some(screen.clone()),
             screen_ansi: Some(screen_ansi.clone()),
+            screen_seq: seq,
         }),
     )
     .expect("production owner consumes fixture output");

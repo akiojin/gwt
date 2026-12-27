@@ -248,7 +248,9 @@ pub struct RepoIdentityMemo {
     environment: [Option<OsString>; 4],
 }
 
-type IdentityStamp = Option<(fs::FileType, SystemTime, u64)>;
+/// Kind, time, size, and on Unix which file it is, wherever a link leads, and
+/// when anything about it last changed, which no program can set back.
+type IdentityStamp = Option<(fs::FileType, SystemTime, u64, (u64, u64, i64, i64))>;
 
 thread_local! {
     static IDENTITY_MEMO: RefCell<Option<Rc<RepoIdentityMemo>>> = const { RefCell::new(None) };
@@ -272,6 +274,23 @@ pub fn with_repo_identity_memo<T>(operation: impl FnOnce(&RepoIdentityMemo) -> T
 }
 
 impl RepoIdentityMemo {
+    /// Record the inputs of a candidate that was just judged to stand, so that
+    /// this scope judges them again like its own.
+    fn take_over(&self, shared: &SharedCandidate) {
+        let mut stamps = self.stamps.borrow_mut();
+        for (path, stamp) in &shared.stamps {
+            if !stamps.contains_key(path) {
+                stamps.insert(path.clone(), Ok(*stamp));
+            }
+        }
+        let mut paths = self.canonical_paths.borrow_mut();
+        for (path, canonical) in &shared.canonical_paths {
+            if !paths.contains_key(path) {
+                paths.insert(path.clone(), canonical.clone());
+            }
+        }
+    }
+
     /// Check the observed inputs without rereading or parsing Git configuration.
     #[doc(hidden)]
     pub fn dependencies_unchanged(&self) -> bool {
@@ -301,7 +320,16 @@ fn identity_environment() -> [Option<OsString>; 4] {
 
 fn identity_stamp(path: &Path) -> io::Result<IdentityStamp> {
     match fs::metadata(path) {
-        Ok(meta) => Ok(Some((meta.file_type(), meta.modified()?, meta.len()))),
+        Ok(meta) => {
+            #[cfg(unix)]
+            let file = {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            };
+            #[cfg(not(unix))]
+            let file = (0, 0, 0, 0);
+            Ok(Some((meta.file_type(), meta.modified()?, meta.len(), file)))
+        }
         Err(error)
             if matches!(
                 error.kind(),
@@ -334,7 +362,7 @@ fn observed_file_type(path: &Path) -> Option<fs::FileType> {
     observe_identity_path(path);
     let stamps = memo.stamps.borrow();
     let stamp = stamps.get(path)?.as_ref().ok()?;
-    stamp.map(|(file_type, _, _)| file_type)
+    stamp.map(|(file_type, ..)| file_type)
 }
 
 fn identity_canonical_path(path: &Path) -> PathBuf {
@@ -487,7 +515,13 @@ fn repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandida
     let Some(memo) = memo else {
         return shared_repository_identity_candidate(repo_root);
     };
-    let candidate = repository_identity_candidate_uncached(repo_root);
+    let candidate = match standing_candidate(repo_root) {
+        Some(shared) => {
+            memo.take_over(&shared);
+            shared.candidate.clone()
+        }
+        None => repository_identity_candidate_uncached(repo_root),
+    };
     memo.candidates
         .borrow_mut()
         .insert(repo_root.to_path_buf(), candidate.clone());
@@ -521,24 +555,11 @@ impl SharedCandidate {
     }
 }
 
-/// Issue #8121: outside a [`with_repo_identity_memo`] scope, periodic callers
-/// resolved the same paths again and again, reading and parsing the Git
+/// Issue #8121: periodic callers resolved the same paths again and again, reading and parsing the Git
 /// configuration chain each time. A resolved path is kept while its inputs
 /// stand; judging that costs their metadata only.
 fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandidate> {
-    static SHARED: std::sync::Mutex<Option<HashMap<PathBuf, std::sync::Arc<SharedCandidate>>>> =
-        std::sync::Mutex::new(None);
-    let lock = || {
-        SHARED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    // Judged without the lock: the folder of one project may not answer, and
-    // the others must not wait for it (Issue #9051).
-    let known = lock()
-        .as_ref()
-        .and_then(|shared| shared.get(repo_root).cloned());
-    if let Some(shared) = known.filter(|shared| shared.stands()) {
+    if let Some(shared) = standing_candidate(repo_root) {
         return shared.candidate.clone();
     }
     let (candidate, shared) = with_repo_identity_memo(|memo| {
@@ -563,8 +584,7 @@ fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentity
         });
         (candidate, shared)
     });
-    let mut guard = lock();
-    let kept = guard.get_or_insert_with(HashMap::new);
+    let mut kept = shared_candidates();
     match shared {
         Some(shared) => {
             if kept.len() >= SHARED_CANDIDATE_LIMIT && !kept.contains_key(repo_root) {
@@ -577,6 +597,24 @@ fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentity
         }
     }
     candidate
+}
+
+fn shared_candidates(
+) -> std::sync::MutexGuard<'static, HashMap<PathBuf, std::sync::Arc<SharedCandidate>>> {
+    static SHARED: std::sync::LazyLock<
+        std::sync::Mutex<HashMap<PathBuf, std::sync::Arc<SharedCandidate>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    SHARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What this process resolved for `repo_root` before, if its inputs stand.
+fn standing_candidate(repo_root: &Path) -> Option<std::sync::Arc<SharedCandidate>> {
+    // Judged without the lock: the folder of one project may not answer, and
+    // the others must not wait for it (Issue #9051).
+    let known = shared_candidates().get(repo_root).cloned();
+    known.filter(|shared| shared.stands())
 }
 
 #[cfg(test)]
@@ -920,7 +958,13 @@ fn read_git_config_chain(
         return Vec::new();
     }
     observe_identity_path(path);
-    let key = identity_canonical_path(path);
+    // Only tells one file from another. Where the stamp does that too, a later
+    // judgement needs no resolved path, which costs several times a stamp.
+    let key = if cfg!(unix) {
+        canonical_or_owned(path)
+    } else {
+        identity_canonical_path(path)
+    };
     if !visited.insert(key) {
         return Vec::new();
     }
@@ -1718,11 +1762,28 @@ mod tests {
             Some(compute_repo_hash("git@github.com:example/third.git"))
         );
 
-        // An enclosing scope keeps its own record of what it read.
+        // An edit of the same length whose time was set back is one as well.
+        #[cfg(unix)]
+        {
+            let config = repo.join(".git/config");
+            let modified = fs::metadata(&config).unwrap().modified().unwrap();
+            origin("git@github.com:example/second-two.git");
+            fs::File::options()
+                .write(true)
+                .open(&config)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            let edited = compute_repo_hash("git@github.com:example/second-two.git");
+            assert_eq!(detect_repo_hash(&repo), Some(edited));
+        }
+
+        // An enclosing scope reads nothing again either, and still knows the
+        // inputs its answer depends on.
         with_repo_identity_memo(|memo| {
             let before = resolutions();
             assert!(detect_repo_hash(&repo).is_some());
-            assert_eq!(resolutions() - before, 1);
+            assert_eq!(resolutions(), before);
             assert!(memo.dependencies_unchanged());
             origin("git@github.com:example/fourth.git");
             assert!(!memo.dependencies_unchanged());

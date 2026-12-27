@@ -400,7 +400,20 @@ impl AppRuntime {
         clients: &gwt::project_transport::ClientHub,
     ) -> Vec<OutboundEvent> {
         let mut events = self.follow_home(clients.has_browser_clients(), Instant::now());
-        for context in self.project_contexts() {
+        // The event loop asks before every event. A project without a view has
+        // nothing to compare.
+        let viewed: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                self.project_state_for_tab(&tab.id).is_some_and(|state| {
+                    !state.project_views.views.is_empty()
+                        || !state.project_views.challenges.is_empty()
+                })
+            })
+            .filter_map(|tab| self.project_context(&tab.id))
+            .collect();
+        for context in viewed {
             let active = clients.project_browser_client_ids(&context.project_key);
             let Some(state) = self.project_state_mut(&context) else {
                 continue;
