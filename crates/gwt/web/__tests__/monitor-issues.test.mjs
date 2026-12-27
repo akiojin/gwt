@@ -41,5 +41,6 @@ test("a reason that a person can lift names the way to do it, and the others nam
   assert.deepEqual(["auto_start_stopped", "first_order", "tool_sign_in", "github_sign_in", "slots_full"].map(code => help({ code }).to), ["tasks", "needs", "accounts", "github", "limit"]);
   assert.equal(help({ code: "branch_protection", link: "https://github.com/example/repo/settings/branches" }).href, "https://github.com/example/repo/settings/branches");
   assert.equal(help({ code: "branch_protection" }), null);
+  assert.deepEqual(help({ code: "pull_request_open", link: "https://github.com/example/repo/pull/7" }), { kind: "link", label: "Open the pull request", href: "https://github.com/example/repo/pull/7" });
   for (const code of ["github_limit", "update_pending", "memory_low", "retry_later", "already_working", "something_new", undefined]) assert.equal(help({ code }), null);
 });

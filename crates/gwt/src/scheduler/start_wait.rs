@@ -31,6 +31,8 @@ pub enum IssueStartWaitCode {
     Dependency,
     /// The agent of another Issue works on this one too.
     BundledWith,
+    /// Its pull request is open, and what it needs next is no agent's work.
+    PullRequestOpen,
     /// Nobody has decided that it starts, or its work failed after that.
     Unassigned,
     /// Starting by itself is off for the project.
@@ -395,6 +397,20 @@ impl SchedulerState {
             wait.blocked_by = blocked_by;
             waits.push(wait);
         }
+        let observed = self.open_pr_observations.get(&number);
+        if let Some(hold) = observed.and_then(|observation| observation.hold.as_ref()) {
+            let mut wait = IssueStartWait::new(
+                Code::PullRequestOpen,
+                format!(
+                    "Its pull request #{} is open, so no new agent starts. One starts when the pull request needs a fix, or when it is closed.",
+                    hold.pr_number
+                ),
+            );
+            let slug = self.repository_slug.as_deref();
+            wait.link =
+                slug.map(|slug| format!("https://github.com/{slug}/pull/{}", hold.pr_number));
+            waits.push(wait);
+        }
         if let Some(wait) = self.assignment_wait(number) {
             let message = match wait.cause {
                 AgentAssignmentWaitCause::Undecided => "Waiting for the PM to decide to start it.",
@@ -616,6 +632,37 @@ mod tests {
         monitor.set_gui_connected(true);
         monitor.terminal_queue_push(numbers, "pm", NOW);
         monitor
+    }
+
+    /// A task that was stopped and put back while its pull request waited to
+    /// be merged said for good that it starts as soon as a place is free.
+    #[test]
+    fn an_open_pull_request_is_a_reason_that_is_told() {
+        let mut monitor = monitor(&[42]);
+        let issue = issue(42, "## Acceptance criteria\n\n- [ ] AC-1: It works.\n");
+        scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&issue), NOW);
+        let told = |monitor: &SchedulerState| {
+            let waits = monitor.start_waits_at(42, NOW).into_iter();
+            waits.find(|wait| wait.code == IssueStartWaitCode::PullRequestOpen)
+        };
+        assert_eq!(told(&monitor), None);
+        let hold = SchedulerOpenPrHold {
+            pr_number: 7,
+            lifecycle: "MERGE-CANDIDATE".into(),
+            auto_merge_enabled: None,
+        };
+        monitor.reconcile_open_pr_holds(&BTreeMap::from([(42, Some(hold))]), NOW);
+        assert!(monitor.open_pr_launch_held(42));
+        let wait = told(&monitor).expect("what holds the start is told");
+        assert!(wait.message.starts_with("Its pull request #7 is open"));
+        assert_eq!(
+            wait.link.as_deref(),
+            Some("https://github.com/example/project/pull/7")
+        );
+        // It needs a fix now, which is an agent's work.
+        let later = "2026-12-24T00:01:00Z";
+        monitor.reconcile_open_pr_holds(&BTreeMap::from([(42, None)]), later);
+        assert_eq!(told(&monitor), None);
     }
 
     fn codes(monitor: &SchedulerState, number: u64) -> Vec<IssueStartWaitCode> {

@@ -61,6 +61,7 @@ export function startWaitHelp({ code, link, detail, blocked_by: numbers = [] }) 
   // No screen here can repair the file.
   if (unreadTools({ code, detail })) return null;
   if (code === "branch_protection") return link ? { kind: "link", label: "Open the branch settings on GitHub", href: link } : null;
+  if (code === "pull_request_open") return link ? { kind: "link", label: "Open the pull request", href: link } : null;
   if (["dependency", "bundled_with"].includes(code)) return numbers.length === 1 ? { kind: "task", label: `Open #${numbers[0]}`, number: numbers[0] } : null;
   // The gate names the computer whose queue holds the task.
   if (code === "queued_under_other_name" && text(detail)) return { ...START_WAIT_HELP[code],
