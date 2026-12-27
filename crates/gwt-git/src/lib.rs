@@ -28,8 +28,8 @@ mod worktree_inventory;
 pub use branch::{
     delete_local_branch_at, detect_cleanable_target, detect_cleanable_target_with_remote_names,
     detect_cleanable_targets, git_divergence, is_branch_merged_into, is_protected_branch,
-    list_gone_branches, list_remote_names, Branch, BranchDeletion, DivergenceInfo, MergeTarget,
-    MergeTargetRef,
+    list_gone_branches, list_remote_names, missing_upstreams, Branch, BranchDeletion,
+    DivergenceInfo, MergeTarget, MergeTargetRef, MissingUpstreams,
 };
 pub use commit::CommitEntry;
 pub use diff::{FileEntry, FileStatus};

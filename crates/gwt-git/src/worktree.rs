@@ -320,6 +320,7 @@ impl WorktreeManager {
 
     /// Fetch latest refs from `origin`.
     pub fn fetch_origin(&self) -> Result<()> {
+        crate::branch::note_published_branches(&self.repo_path);
         self.fetch_origin_with(run_remote_tracking_fetch_command)
     }
 
@@ -1200,7 +1201,8 @@ impl WorktreeManager {
         let merge_ref = format!("refs/heads/{new_branch}");
         let remote_key = format!("branch.{new_branch}.remote");
         let merge_key = format!("branch.{new_branch}.merge");
-        let steps: [(&str, Vec<&str>); 3] = [
+        let not_published_key = crate::branch::not_published_key(new_branch);
+        let steps: [(&str, Vec<&str>); 4] = [
             (
                 "worktree add --no-track -b",
                 vec![
@@ -1212,6 +1214,11 @@ impl WorktreeManager {
                     path_arg.as_str(),
                     &base_ref,
                 ],
+            ),
+            // Before the upstream, so that no reader finds it gone.
+            (
+                "config branch not published",
+                vec!["config", &not_published_key, "true"],
             ),
             (
                 "config branch remote",
@@ -1256,6 +1263,10 @@ impl WorktreeManager {
                 let fetch_ms = fetch_started.elapsed().as_secs_f64() * 1000.0;
                 match result {
                     Ok(()) => {
+                        crate::branch::remember_published(
+                            &manager.repo_path,
+                            std::slice::from_ref(&branch),
+                        );
                         tracing::info!(target: "gwt.launch.timing", branch = %branch,
                             base = %base_remote_ref, push_ms, fetch_ms,
                             "remote work branch published after launch");
@@ -1362,6 +1373,7 @@ impl WorktreeManager {
             return Err(GwtError::Git(stderr));
         }
 
+        crate::branch::remember_published(&self.repo_path, &[local_branch.to_string()]);
         Ok(RemoteDeleteOutcome::Deleted)
     }
 
@@ -4444,6 +4456,75 @@ prunable gitdir file points to non-existent location
             "Issue #5694: ref reads must wait for shared Git config writers"
         );
         assert!(exists);
+    }
+
+    /// local-git-backend-domain AC-028: a branch gwt started that never got to
+    /// GitHub is not a finished one, and it is again like any other as soon
+    /// as it has been there, whoever pushed it.
+    #[test]
+    fn a_branch_that_never_got_to_github_is_not_a_finished_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        let remote_path = tmp.path().join("origin.git");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        init_bare_git_repo(&remote_path);
+        git_add_remote(&repo_path, "origin", &remote_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+        git_checkout_new_branch(&repo_path, "develop");
+        git_push_branch(&repo_path, "develop");
+        let manager = WorktreeManager::new(&repo_path);
+        let start = |branch: &str| {
+            let path = tmp.path().join(branch.replace('/', "-"));
+            manager
+                .create_from_base_tracking_unpublished_remote("origin/develop", branch, &path)
+                .unwrap();
+            git_commit_file(&path, "work.txt", branch, "only here");
+            path
+        };
+        let target = |branch: &str| {
+            let gone = crate::list_gone_branches(&repo_path).unwrap();
+            let upstream = format!("origin/{branch}");
+            crate::branch::detect_cleanable_target(&repo_path, branch, Some(&upstream), &gone)
+                .unwrap()
+                .map(|target| target.kind)
+        };
+        let delete_on_github = |branch: &str| {
+            let name = format!("refs/heads/{branch}");
+            let deleted =
+                gwt_core::process::run_git_logged(&["update-ref", "-d", &name], Some(&remote_path))
+                    .unwrap();
+            assert!(deleted.status.success());
+            manager.fetch_origin().unwrap();
+        };
+
+        for branch in ["work/one", "work/dotted.name", "work/日本語"] {
+            let path = start(branch);
+            for _ in 0..2 {
+                let missing = crate::missing_upstreams(&repo_path).unwrap();
+                assert!(missing.unpublished.contains(branch), "{missing:?}");
+                assert!(!missing.gone.contains(branch), "{missing:?}");
+                assert_eq!(target(branch), None);
+                manager.fetch_origin().unwrap();
+            }
+
+            // The agent pushes it itself, and GitHub deletes it after a merge
+            // with nobody looking at the list in between.
+            git_push_branch(&path, branch);
+            delete_on_github(branch);
+            let missing = crate::missing_upstreams(&repo_path).unwrap();
+            assert!(missing.gone.contains(branch), "{missing:?}");
+            assert_eq!(target(branch), Some(crate::MergeTarget::Gone));
+        }
+
+        // The same when gwt published it.
+        start("work/published");
+        manager.publish_remote_branch_in_background("origin/develop", "work/published");
+        manager
+            .wait_for_remote_branch_publication("work/published")
+            .unwrap();
+        delete_on_github("work/published");
+        assert_eq!(target("work/published"), Some(crate::MergeTarget::Gone));
     }
 
     #[test]

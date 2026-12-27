@@ -511,14 +511,39 @@ fn git_diff_quiet(repo_path: &Path, left: &str, right: Option<&str>) -> Result<b
     Err(GwtError::Git(format!("diff {range}: {stderr}")))
 }
 
-/// Returns the set of local branch names whose upstream tracking ref is
-/// `[gone]` (FR-018a). Used to flag branches whose remote was deleted but
-/// which still exist locally.
+/// Local branches whose upstream is not on GitHub.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MissingUpstreams {
+    /// It was there and somebody deleted it.
+    pub gone: HashSet<String>,
+    /// gwt started the branch here and it never got there.
+    pub unpublished: HashSet<String>,
+}
+
+/// Returns the set of local branch names whose upstream was deleted on GitHub.
+/// Used to flag branches whose remote was deleted but which still exist
+/// locally. One that never got to GitHub is not among them: its commits are
+/// nowhere else.
 pub fn list_gone_branches(repo_path: &Path) -> Result<HashSet<String>> {
+    Ok(missing_upstreams(repo_path)?.gone)
+}
+
+const NOT_PUBLISHED: &str = "gwtNotPublished";
+
+/// Where the configuration says that `branch` never got to GitHub. Git tells
+/// that apart from a deleted upstream in no way, and drops this together with
+/// the branch.
+pub(crate) fn not_published_key(branch: &str) -> String {
+    format!("branch.{branch}.{NOT_PUBLISHED}")
+}
+
+/// Git calls an upstream `[gone]` when its tracking ref is missing, whether it
+/// was deleted or never pushed. [`not_published_key`] tells which.
+pub fn missing_upstreams(repo_path: &Path) -> Result<MissingUpstreams> {
     let output = gwt_core::process::run_git_logged(
         &[
             "for-each-ref",
-            "--format=%(refname:short)\t%(upstream:track)",
+            "--format=%(refname:lstrip=2)\t%(upstream)\t%(upstream:track)",
             "refs/heads/",
         ],
         Some(repo_path),
@@ -530,21 +555,115 @@ pub fn list_gone_branches(repo_path: &Path) -> Result<HashSet<String>> {
         return Err(GwtError::Git(format!("for-each-ref gone: {stderr}")));
     }
 
-    let mut gone = HashSet::new();
+    let not_published = not_published_branches(repo_path)?;
+    let mut missing = MissingUpstreams::default();
+    let mut published = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        let Some(name) = parts.first().map(|s| s.trim()) else {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(name), Some(upstream)) = (parts.next(), parts.next()) else {
             continue;
         };
-        if name.is_empty() {
+        if upstream.is_empty() {
             continue;
         }
-        let track = parts.get(1).copied().unwrap_or("");
-        if track.contains("gone") {
-            gone.insert(name.to_string());
-        }
+        let marked = not_published.contains(name);
+        match (parts.next().unwrap_or("").contains("gone"), marked) {
+            (true, true) => missing.unpublished.insert(name.to_string()),
+            (true, false) => missing.gone.insert(name.to_string()),
+            (false, true) => {
+                published.push(name.to_string());
+                true
+            }
+            (false, false) => false,
+        };
     }
-    Ok(gone)
+    remember_published(repo_path, &published);
+    Ok(missing)
+}
+
+/// Call it before a fetch that prunes: the tracking refs it drops are all that
+/// shows that those branches were on GitHub. Missing it keeps a branch.
+pub(crate) fn note_published_branches(repo_path: &Path) {
+    if !may_hold_unpublished(repo_path) {
+        return;
+    }
+    if let Err(error) = missing_upstreams(repo_path) {
+        tracing::warn!(%error, "could not note which branches are on GitHub");
+    }
+}
+
+/// Whether the configuration can name a branch that never got to GitHub, read
+/// without starting Git: a launch counts how often it does.
+fn may_hold_unpublished(repo_path: &Path) -> bool {
+    gwt_core::repo_hash::resolve_repository_common_dir(repo_path)
+        .and_then(|common| std::fs::read(common.join("config")).ok())
+        .is_none_or(|config| {
+            String::from_utf8_lossy(&config)
+                .to_ascii_lowercase()
+                .contains(&NOT_PUBLISHED.to_ascii_lowercase())
+        })
+}
+
+fn not_published_branches(repo_path: &Path) -> Result<HashSet<String>> {
+    if !may_hold_unpublished(repo_path) {
+        return Ok(HashSet::new());
+    }
+    let pattern = format!(r"^branch\..*\.{}$", NOT_PUBLISHED.to_ascii_lowercase());
+    let output = gwt_core::process::run_git_logged(
+        &[
+            "config",
+            "--local",
+            "--name-only",
+            "-z",
+            "--get-regexp",
+            &pattern,
+        ],
+        Some(repo_path),
+    )
+    .map_err(|e| GwtError::Git(format!("config not published: {e}")))?;
+    // Git answers 1 when nothing matches.
+    if !output.status.success() && output.status.code() != Some(1) {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        return Err(GwtError::Git(format!("config not published: {stderr}")));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter_map(|key| {
+            let (branch, _) = key.strip_prefix("branch.")?.rsplit_once('.')?;
+            Some(branch.to_string())
+        })
+        .collect())
+}
+
+/// Forget that `branches` never got to GitHub, once they have. A branch that
+/// GitHub deletes later is then gone, not unpublished.
+pub(crate) fn remember_published(repo_path: &Path, branches: &[String]) {
+    if branches.is_empty() {
+        return;
+    }
+    let result = crate::repository::lock_repository_config_write(repo_path).and_then(|_lock| {
+        for branch in branches {
+            let output = gwt_core::process::run_git_logged(
+                &[
+                    "config",
+                    "--local",
+                    "--unset-all",
+                    &not_published_key(branch),
+                ],
+                Some(repo_path),
+            )
+            .map_err(|e| GwtError::Git(e.to_string()))?;
+            // Another gwt may have been first, which git answers with 5.
+            if !output.status.success() && output.status.code() != Some(5) {
+                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                return Err(GwtError::Git(stderr));
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        tracing::warn!(?branches, %error, "could not note that branches are on GitHub");
+    }
 }
 
 /// What became of a branch that was to be deleted at one exact commit.
