@@ -1826,29 +1826,26 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
             &ClientScope::Hub,
         )
     };
-    let loaded = on_hub(
-        serde_json::json!({"kind": "load_logs", "id": gwt::MACHINE_LOGS_ID, "scope": "global"}),
-    );
-    let [OutboundEvent {
-        event: BackendEvent::LogEntries { id, entries },
-        ..
-    }] = &loaded[..]
-    else {
-        panic!("one list for the page, got {loaded:?}");
-    };
-    assert_eq!(id, gwt::MACHINE_LOGS_ID);
-    for wanted in ["snapshot-global", "Update fail: no space left"] {
-        assert!(entries.iter().any(|entry| entry.message == wanted));
-    }
-    assert!(entries
-        .iter()
-        .all(|entry| entry.project_scope.is_none() && !entry.message.contains("-project")));
-    for (id, scope) in [
-        (gwt::MACHINE_LOGS_ID, "project"),
-        ("another-window", "global"),
-    ] {
+    // Naming the window of a project changes nothing.
+    for asked in [gwt::MACHINE_LOGS_ID, logs_a_id.as_str()] {
+        let loaded =
+            on_hub(serde_json::json!({"kind": "load_logs", "id": asked, "scope": "global"}));
+        let [OutboundEvent {
+            event: BackendEvent::LogEntries { id, entries },
+            ..
+        }] = &loaded[..]
+        else {
+            panic!("one list for the page, got {loaded:?}");
+        };
+        assert_eq!(id, gwt::MACHINE_LOGS_ID);
+        for wanted in ["snapshot-global", "Update fail: no space left"] {
+            assert!(entries.iter().any(|entry| entry.message == wanted));
+        }
+        assert!(entries
+            .iter()
+            .all(|entry| entry.project_scope.is_none() && !entry.message.contains("-project")));
         assert!(matches!(
-            &on_hub(serde_json::json!({"kind": "load_logs", "id": id, "scope": scope}))[..],
+            &on_hub(serde_json::json!({"kind": "load_logs", "id": asked, "scope": "project"}))[..],
             [OutboundEvent {
                 event: BackendEvent::LogError { .. },
                 ..

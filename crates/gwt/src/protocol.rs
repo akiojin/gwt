@@ -1928,8 +1928,9 @@ pub enum FrontendEvent {
     /// update stays on disk for the manual button, and the tick never
     /// reschedules that version.
     CancelUpdateAutoApply,
-    /// SPEC-2041 Phase 19 (FR-065): user pressed `Open log` on the failed
-    /// modal. Backend opens the log file in the OS default application.
+    /// Opens the update log in the OS default application, on the computer gwt
+    /// runs on. The screens show gwt's log in the page instead (SPEC-2041
+    /// FR-065).
     OpenUpdateLog {
         log_path: Option<String>,
     },

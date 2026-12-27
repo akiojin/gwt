@@ -11,7 +11,7 @@ import { createLogsSurface } from "./logs-surface.js";
 import { createNotificationSettings } from "./notification-settings.js";
 import { createPhoneConnection } from "./phone-connection.js";
 import { createPmOverview, createStandingInstructions } from "./pm-overview.js";
-import { createDetachedIslandContainer } from "./react/islands.js";
+import { copyText, createDetachedIslandContainer } from "./react/islands.js";
 import { createReleaseNotesWindow } from "./release-notes-window.js";
 import { createSettingsSurface } from "./settings-surface.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -42,7 +42,7 @@ export function createHubMachineScreens({
     document, send, setVersionState,
     // Home says it on the navigation; the screen itself has the buttons.
     showNotice: false,
-    showLog: () => showLogs(),
+    showLog: () => openLogs(),
     openReleaseNotes: focus => notes.open(focus || null),
     onStagedChange: () => notes.refreshStaged(),
   });
@@ -60,7 +60,7 @@ export function createHubMachineScreens({
     focusOrSpawnPreset: () => showSettings(),
     onOpenTools: () => openEnvironments("tools"),
     onOpenAccounts: () => openEnvironments("environments"),
-    onOpenLogs: () => showLogs(),
+    onOpenLogs: () => openLogs(),
     commands: { "open-guide": guide.open, "report-bug": () => bug.open() },
     mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
     mountGithubApps: host => githubApps.mountApps(host),
@@ -76,12 +76,21 @@ export function createHubMachineScreens({
   const logsBody = createDetachedIslandContainer(document);
   const logs = createLogsSurface({
     send, machineOnly: true, windowMap: new Map([[LOGS_ID, logsBody]]),
-    focusWindowLocally: () => {}, sendWindowFocus: () => {}, focusOrSpawnPreset: () => showLogs(), projectWindowContextById: () => null,
+    focusWindowLocally: () => {}, sendWindowFocus: () => {}, focusOrSpawnPreset: () => openLogs(), projectWindowContextById: () => null,
     reportBug: () => bug.open(),
-    copyText: async text => {
-      try { await window.navigator.clipboard.writeText(text); return true; } catch { return false; }
-    },
+    copyText: text => copyText(document, text),
   });
+
+  // Newer records are not sent to this page, so opening the list reads them.
+  function readLogs() {
+    logs.mountLogsWindow({ id: LOGS_ID }, logsBody);
+    logs.requestLogs(LOGS_ID);
+    logs.renderLogs(LOGS_ID);
+  }
+  function openLogs() {
+    if (shown === "logs") readLogs();
+    else showLogs();
+  }
 
   // Each answer goes to the screen that asked for it.
   const HANDLERS = {
@@ -144,18 +153,13 @@ export function createHubMachineScreens({
       if (view === "settings" && before !== view) settings.renderSettingsWindow(settingsBody, WINDOW);
       if (before === "settings" && before !== view) settings.disposeSettingsBody(settingsBody);
       notes.setVisible(view === "updates");
-      if (view === "logs" && before !== view) {
-        // Newer records are not sent to this page, so each visit reads them.
-        logs.mountLogsWindow({ id: LOGS_ID }, logsBody);
-        logs.requestLogs(LOGS_ID);
-        logs.renderLogs(LOGS_ID);
-      }
+      if (view === "logs" && before !== view) readLogs();
     },
     connectionLost: updateController.connectionLost,
     connected() {
       bug.reconnect();
       notes.reconnect();
-      logs.resyncLogs([LOGS_ID]);
+      if (shown === "logs") logs.resyncLogs([LOGS_ID]);
       if (shown === "settings") settings.resyncSettings();
     },
   });

@@ -223,7 +223,6 @@ test("gwt's settings, its updates and a report about it open with no project", a
   assert.match(settings.querySelector("h2").textContent, /gwt settings/);
   assert.deepEqual([...settings.querySelectorAll("[data-settings-tab]")].map(tab => tab.dataset.settingsTab),
     ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"], "nothing of a project");
-  assert.equal(settings.querySelector('[data-action="open-logs"]'), null, "Logs belong to a project");
   sockets[0].deliver({ kind: "machine_settings", open_screen: "home", settings_directory: "/home/me/.gwt", worktree_cleanup: "off" });
   await settle();
   assert.match(settings.textContent, /\/home\/me\/\.gwt/);
@@ -588,6 +587,61 @@ test("the Hub reconnects after its socket closes", () => {
   timers.at(-1)();
   assert.equal(sockets.length, 2);
   assert.equal(new URL(sockets[1].url).search, "");
+});
+
+// SPEC logs-window FR-028 (AC-023).
+test("the log of an update that failed is read on the page, with no project open", async () => {
+  const { app, document, sockets } = fixture();
+  const sent = kind => sockets[0].sent.filter(message => message.kind === kind);
+  const failed = () => {
+    sockets[0].deliver({ kind: "update_state", state: "available", current: "9.9.9", latest: "99.0.0", asset_url: "https://example.test/a" });
+    sockets[0].deliver({ kind: "update_ready", version: "99.0.0", asset_path: "/x" });
+    sockets[0].deliver({ kind: "update_apply_pending_persisted", version: "99.0.0" });
+    sockets[0].deliver({ kind: "update_apply_error", stage: "Restart now", reason: "The helper did not start.", log_path: "/l" });
+  };
+  const record = message => ({ id: message, severity: "Error", source: "update", timestamp: new Date().toISOString(), message, detail: null, fields: {}, project_scope: null });
+  const list = () => document.querySelector("[data-hub] .logs-root");
+  sockets[0].open();
+  sockets[0].deliver(hubState([]));
+  app.showView("updates");
+  failed();
+  document.querySelector("[data-update-modal-open-log]").click();
+  await settle();
+  assert.equal(document.getElementById("update-modal"), null);
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "logs");
+  assert.deepEqual(sent("open_update_log"), [], "no file opens on the computer gwt runs on");
+  assert.deepEqual(sent("load_logs"), [{ kind: "load_logs", id: "machine-logs", scope: "global" }]);
+  sockets[0].deliver({ kind: "log_entries", id: "machine-logs", entries: [record("fail: helper did not start")] });
+  await settle();
+  assert.match(list().textContent, /gwt logs.*fail: helper did not start.*Press ↻ to read newer records\./s);
+  assert.equal(list().querySelector(".logs-scope"), null, "a project's log is on its page");
+
+  failed();
+  document.querySelector("[data-update-modal-open-log]").click();
+  assert.equal(sent("load_logs").length, 2, "the list that already shows reads the new failure");
+  sockets[0].deliver({ kind: "log_entries", id: "machine-logs", entries: [record("fail: helper did not start"), record("fail: again")] });
+  await settle();
+  assert.match(list().textContent, /fail: again/);
+
+  // A page over http has no clipboard, as on a phone: a selection is copied.
+  const copied = [], create = document.createElement.bind(document);
+  document.createElement = (name, ...rest) => Object.assign(create(name, ...rest), name === "textarea" && { select() { copied.push(this.value); } });
+  document.execCommand = () => true;
+  list().querySelector(".logs-copy-button").click();
+  await settle();
+  document.createElement = create;
+  assert.match(copied[0], /fail:/);
+
+  app.showView("home");
+  app.showView("settings");
+  await settle();
+  document.querySelector('.settings-root [data-action="open-logs"]').click();
+  await settle();
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "logs", "gwt settings lead to it too");
+  assert.equal(sent("load_logs").length, 3, "each visit reads what was written meanwhile");
+  sockets[0].deliver({ kind: "log_error", id: "machine-logs", message: "The log could not be read." });
+  await settle();
+  assert.match(list().textContent, /could not be read/);
 });
 
 test("an update on the page at / ends its last step when the new gwt answers", () => {

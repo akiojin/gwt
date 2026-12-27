@@ -107,10 +107,10 @@ function Exported({ exported: { busy, error, fileName, text, records }, onClose 
   </div>;
 }
 
-function Empty({ filtered, onClearFilters }) {
+function Empty({ filtered, machineOnly, onClearFilters }) {
   return <div className="logs-empty">
     <h3>{filtered ? "No matching records" : "No records yet"}</h3>
-    <p>{filtered ? "No record fits the chosen level, process and text." : "What gwt and the agents do appears here."}</p>
+    <p>{filtered ? "No record fits the chosen level, process and text." : machineOnly ? "What gwt does appears here." : "What gwt and the agents do appears here."}</p>
     {filtered && <button type="button" className="wizard-button" onClick={onClearFilters}>Clear filters</button>}
   </div>;
 }
@@ -165,7 +165,7 @@ export function LogsWindow({
       {error && <div className="logs-status error" role="alert">{error}</div>}
       {messagesError && <div className="logs-status error" role="alert">{`The messages between agents could not be read: ${messagesError}`}</div>}
       <section className="logs-timeline" aria-label="Log records">
-        {!loading && !error && entries.length === 0 && <Empty filtered={total > 0} onClearFilters={onClearFilters} />}
+        {!loading && !error && entries.length === 0 && <Empty machineOnly={machineOnly} filtered={total > 0} onClearFilters={onClearFilters} />}
         {entries.map(entry => (
           <LogRow key={entry.id} entry={entry} open={selectedEntryId === entry.id}
             severity={normalizeSeverity(entry.severity)}
