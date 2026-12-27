@@ -71,6 +71,7 @@ pub fn tail_signal(tail: &str) -> TailSignal {
     if tail.contains("trust the files in this folder")
         || tail.contains("trust this directory")
         || tail.contains("do you trust the contents of this directory?")
+        || (tail.contains("trust this folder?") && tail.contains("trust and continue"))
     {
         return TailSignal::Approval(PromptKind::DirectoryTrust);
     }
@@ -265,6 +266,13 @@ mod tests {
             tail_signal("Do you trust the contents of this directory?"),
             TailSignal::Approval(PromptKind::DirectoryTrust)
         );
+        assert_eq!(
+            tail_signal(
+                "Folder access\n/w\nTrust this folder?\n› 1. Trust and continue\n  2. Quit"
+            ),
+            TailSignal::Approval(PromptKind::DirectoryTrust)
+        );
+        assert_eq!(tail_signal("Can I trust this folder?"), TailSignal::None);
         let tail = "Do you trust the files in this folder? /secret/token-123\ncommand: rm /private/file --api-key=token-123";
         let signal = tail_signal(tail);
         assert_eq!(signal, TailSignal::Approval(PromptKind::DirectoryTrust));
