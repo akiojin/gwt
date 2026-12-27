@@ -2231,7 +2231,7 @@ mod tests {
         let codex = home.path().join(".codex");
         let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex);
         execution_environments::mutate(|store| {
-            store.register_account("claude").unwrap();
+            store.was_signed_in("claude");
             store.register_via("claude", "hermes", None)?;
             store.register_account("codex").unwrap();
             Ok(())
