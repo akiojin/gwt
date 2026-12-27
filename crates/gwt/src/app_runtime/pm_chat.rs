@@ -513,7 +513,7 @@ impl AppRuntime {
         let mut events = self.handle_frontend_event_for_project(
             &context,
             client_id,
-            FrontendEvent::SetSchedulerEnabled { enabled: true },
+            gwt::FrontendEvent::SetSchedulerEnabled { enabled: true },
         );
         events.push(self.hub_state_broadcast());
         events

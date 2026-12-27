@@ -1772,8 +1772,17 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     gwt::overall_pm::set_enabled(true).unwrap();
-    let (mut runtime, _, window_id) = owner_browser_input_fixture(temp.path());
-    let repo = temp.path().join("browser-input-project");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let open = || {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+        runtime
+    };
+    let mut runtime = open();
+    let project = runtime.test_context().project_key.as_str().to_string();
     let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     gwt::mutate_scheduler_prefs(&path, |prefs| {
         prefs.set_launch_profile_pool(vec![claude_scheduler_launch_profile()]);
@@ -1796,18 +1805,22 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
         runtime.handle_frontend_event(
             "origin".into(),
             FrontendEvent::AnswerDecision {
-                id: window_id.clone(),
+                id: project.clone(),
                 request_id: 5,
                 decision_id: card.id,
                 answer: card.options[option].clone(),
             },
         );
         let told = drain_decision_queue(&mut runtime);
-        let told = told.iter().any(|event| {
-            matches!(&event.event, BackendEvent::SchedulerToast { message, .. }
-                if message.contains("did not start the project"))
-        });
-        (card.question, told)
+        let told: Vec<String> = told
+            .iter()
+            .filter_map(|event| match &event.event {
+                BackendEvent::SchedulerToast { message, .. }
+                | BackendEvent::ProjectStartRefused { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .collect();
+        (card.question, told.join("\n"))
     };
     let (said, _) = answer(1, &|| {});
     assert!(
@@ -1830,11 +1843,26 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
     let (_, told) = answer(0, &|| {
         gwt::scheduler::stop_project_for_person(&repo).unwrap()
     });
-    assert!(!enabled() && told, "it says why nothing starts");
+    assert!(!enabled());
+    assert!(told.contains("did not start the project"), "{told}");
 
     again();
     let (_, told) = answer(0, &|| {});
-    assert!(enabled() && !told, "no press of Start is needed");
+    assert!(enabled(), "no press of Start is needed: {told}");
+    assert_eq!(told, "");
+
+    // gwt closed between the yes and the start: it starts when gwt is back.
+    again();
+    let card = gwt::scheduler::propose_first_order(&repo, "#41, then #42").unwrap();
+    let yes = card.options[0].as_str();
+    let user = gwt_core::decision_queue::AnsweredBy::User;
+    gwt_core::decision_queue::answer(&repo, &card.id, yes, user).unwrap();
+    gwt::take_start_answers(&repo).unwrap();
+    assert!(!enabled());
+    let mut runtime = open();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(enabled());
 }
 
 /// The session that waits was restarted since: its conversation runs in another
