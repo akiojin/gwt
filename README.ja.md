@@ -38,6 +38,10 @@ gwt はブラウザで使います。動くのは自分のコンピューター�
   - Apple Silicon: `gwt-macos-arm64.dmg`
   - Intel Mac: `gwt-macos-x86_64.dmg`
 - マウントした DMG から `GWT.app` を開くとネイティブ GUI をそのまま起動できます
+- v9.186.0 以前から更新する時は、その 1 回だけ、管理者の許可を求める窓に gwt ではなく
+  `osascript` と出ることがあります。窓を出すのが、更新前の版だからです。避けたい時は、
+  gwt を終わらせ、上の DMG を取得して `GWT.app` を手で入れ替えてください。
+  その後の更新では `GWT Update Helper` と出ます
 - `PATH` に `gwt` / `gwtd` CLI を入れたい場合は install script を使います
 
 ```bash
@@ -77,6 +81,15 @@ download marker、Windows Installer の `msiexec` verbose log、インストー�
   - `gwt-linux-x86_64.tar.gz`
   - `gwt-linux-aarch64.tar.gz`
 - 展開した `gwt` / `gwtd` を `PATH` 上のディレクトリへ配置します
+- アプリの一覧からも gwt を始めたい時は、展開したフォルダーで次を実行します。
+  `gwt` と `gwtd` は `~/.local/bin` に入ります。
+
+```bash
+install -Dm755 -t ~/.local/bin gwt gwtd
+install -Dm644 gwt.png ~/.local/share/icons/hicolor/512x512/apps/gwt.png
+mkdir -p ~/.local/share/applications
+sed "s|^Exec=gwt$|Exec=$HOME/.local/bin/gwt|" gwt.desktop > ~/.local/share/applications/gwt.desktop
+```
 
 ### アンインストール（macOS）
 
