@@ -100,60 +100,53 @@ pub(super) fn only_checks_remain(
     }
 }
 
+/// A repository at `root` whose delivered Issues #7 to #10 were settled to wait
+/// for the person. Only #7 still does: #8 is closed, #9 is checked, and #10 is
+/// not saved on this computer.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
+pub(crate) fn delivered_tasks_for_test(root: &Path) -> Vec<MergedIssueSettlement> {
+    use gwt_github::IssueState::{Closed, Open};
+    std::fs::create_dir_all(root).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    ] {
+        assert!(gwt_core::process::hidden_command("git")
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let cache =
+        gwt_github::Cache::new(crate::issue_cache::issue_cache_root_for_repo_path(root).unwrap());
     const BODY: &str =
         "## Acceptance Criteria\n- [x] AC-1: saves\n- [ ] AC-2: The list reads well (visual)\n";
-
-    /// AC-024: a stopped project still shows, after a restart, what waits for
-    /// the person's check, whichever switch is off.
-    #[test]
-    fn a_stopped_project_keeps_what_the_person_has_to_check_after_a_restart() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let root = home.path().join("repo");
-        std::fs::create_dir(&root).unwrap();
-        for args in [
-            &["init", "-q"][..],
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/example/project.git",
-            ],
-        ] {
-            assert!(gwt_core::process::hidden_command("git")
-                .args(args)
-                .current_dir(&root)
-                .status()
-                .unwrap()
-                .success());
-        }
-        let cache = gwt_github::Cache::new(
-            crate::issue_cache::issue_cache_root_for_repo_path(&root).unwrap(),
-        );
-        let save = |number: u64, body: &str, state| {
-            cache
-                .write_snapshot(&gwt_github::IssueSnapshot {
-                    number: gwt_github::IssueNumber(number),
-                    title: format!("Task {number}"),
-                    body: body.to_string(),
-                    labels: Vec::new(),
-                    state,
-                    updated_at: gwt_github::UpdatedAt::new("2026-12-26T00:00:00Z"),
-                    comments: Vec::new(),
-                    author_login: None,
-                })
-                .unwrap();
-        };
-        use gwt_github::IssueState::{Closed, Open};
-        save(7, BODY, Open);
-        // Closed, or checked meanwhile: nothing waits for the person.
-        save(8, BODY, Closed);
-        save(9, &BODY.replace("[ ]", "[x]"), Open);
-        let settled = |issue_number| MergedIssueSettlement {
+    for (number, body, state) in [
+        (7, BODY.to_string(), Open),
+        (8, BODY.to_string(), Closed),
+        (9, BODY.replace("[ ]", "[x]"), Open),
+    ] {
+        cache
+            .write_snapshot(&gwt_github::IssueSnapshot {
+                number: IssueNumber(number),
+                title: format!("Task {number}"),
+                body,
+                labels: Vec::new(),
+                state,
+                updated_at: gwt_github::UpdatedAt::new("2026-12-26T00:00:00Z"),
+                comments: Vec::new(),
+                author_login: None,
+            })
+            .unwrap();
+    }
+    (7..=10)
+        .map(|issue_number| MergedIssueSettlement {
             issue_number,
             pr_number: 31,
             merge_sha: Some("aaa".into()),
@@ -162,7 +155,22 @@ mod tests {
             },
             settled_at: "2026-12-26T00:00:00Z".into(),
             verification_declaration: None,
-        };
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AC-027: a stopped project still shows, after a restart, what waits for
+    /// the person's check, whichever switch is off.
+    #[test]
+    fn a_stopped_project_keeps_what_the_person_has_to_check_after_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        let settled = delivered_tasks_for_test(&root);
         for (enabled, autonomous_mode) in
             [(false, true), (false, false), (true, false), (true, true)]
         {
@@ -171,8 +179,7 @@ mod tests {
                 SchedulerPrefs {
                     enabled,
                     autonomous_mode,
-                    merged_issue_settlements: vec![settled(7), settled(8), settled(9), settled(10)]
-                        .into(),
+                    merged_issue_settlements: settled.clone().into(),
                     ..SchedulerPrefs::default()
                 },
             );

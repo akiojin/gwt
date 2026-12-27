@@ -89,7 +89,7 @@ fn saved_switch_resume(
 mod urgent;
 pub use urgent::{SchedulerUrgentGrant, SchedulerUrgentQueue, SchedulerUrgentQueueProjection};
 
-mod recall;
+pub(crate) mod recall;
 mod restore_wait;
 pub(crate) use restore_wait::admit_issue_restore;
 pub use restore_wait::{

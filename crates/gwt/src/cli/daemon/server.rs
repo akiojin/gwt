@@ -832,6 +832,79 @@ async fn disabled_empty_monitor_skips_periodic_scans_but_keeps_explicit_scan_now
     );
 }
 
+/// issue-completion-settlement AC-027: a stopped project reads no list, and
+/// still says after a restart what waits for the person's check.
+#[cfg(test)]
+#[tokio::test]
+async fn a_stopped_project_names_its_delivered_tasks_without_a_scan() {
+    let _prefs_budget = pin_prefs_hang_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("project");
+    let merged_issue_settlements = crate::scheduler::recall::delivered_tasks_for_test(&root).into();
+    crate::save_scheduler_prefs(
+        &crate::scheduler_prefs_path_for_repo_path(&root),
+        &crate::SchedulerPrefs {
+            enabled: false,
+            merged_issue_settlements,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let scope = RuntimeScope::new(
+        "abcdef0123456789",
+        "feedfacecafebeef",
+        root,
+        gwt_core::daemon::RuntimeTarget::Host,
+    )
+    .unwrap();
+    let hub = BroadcastHub::new();
+    let shutdown = Arc::new(DaemonShutdown::new());
+    let scans = Arc::new(AtomicUsize::new(0));
+    let scan_count = scans.clone();
+    let (observed, mut observations) = mpsc::unbounded_channel();
+    let worker = spawn_scheduler_worker_with_lease(
+        scope,
+        hub.clone(),
+        shutdown.clone(),
+        crate::SchedulerConfig {
+            poll_interval_secs: 1,
+            ..Default::default()
+        },
+        gwt_core::deadline_budget::HANG_GUARD,
+        SchedulerWorkerTestHooks {
+            scan_override: Some(Arc::new(move |monitor| {
+                scan_count.fetch_add(1, Ordering::SeqCst);
+                Ok(monitor)
+            })),
+            admission_override: Some(Arc::new(Ok)),
+            scan_idle_observer: Some(Arc::new(move |idle| {
+                let _ = observed.send(idle);
+            })),
+            hold_effects: true,
+            ..Default::default()
+        },
+        None,
+    );
+    // test-hygiene: allow-wall-clock-deadline Bounds the wait for two idle passes of the real driver.
+    let idle = tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+        let mut passes = 0;
+        while passes < 2 {
+            passes += usize::from(observations.recv().await == Some(true));
+        }
+    })
+    .await;
+    let status = hub.scheduler_status().expect("the start says its status");
+    shutdown.request();
+    worker.await.unwrap();
+    idle.unwrap();
+    let rows = status["inbox"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["issue_number"], 7);
+    assert_eq!(rows[0]["own_checks"], 1);
+    assert_eq!(scans.load(Ordering::SeqCst), 0);
+}
+
 /// Automatic retries reuse successful reads even when the previous proposal
 /// lost its revision fence. A new explicit request still bypasses the cache.
 #[cfg(test)]
