@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from "react";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
-const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
+const SCOPES = [["project", "Project logs"], ["global", "gwt logs"], ["commands", "Commands"]];
 const KINDS = [["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"]];
 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -18,12 +18,16 @@ function logTimeLabel(value, now = new Date()) {
 const severityLabel = entry => String(entry.severity || "info").toUpperCase();
 // A message between agents carries its kind and nothing else of a record.
 const isMessage = entry => entry.fields?.kind === "messages";
-const hasFields = entry => !isMessage(entry) && Object.keys(entry.fields || {}).length > 0;
+const hasFields = entry => !isMessage(entry) && !entry.command && Object.keys(entry.fields || {}).length > 0;
 const exitCode = entry => Number(entry.fields?.exit_code) || null;
+
+// FR-028.
+const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker.";
 
 // FR-018: only what this screen already shows.
 function logRecordText(entry) {
-  return [`${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(), entry.message, entry.detail,
+  return [`${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(), entry.message,
+    entry.command && exitCode(entry) !== null && `Exit code ${exitCode(entry)}`, entry.partial && PARTIAL, entry.detail,
     hasFields(entry) && JSON.stringify(entry.fields, null, 2)].filter(Boolean).join("\n");
 }
 
@@ -43,8 +47,10 @@ function LogDetail({ entry }) {
   const date = new Date(entry.timestamp || NaN);
   return <div className="logs-entry-more">
     {!Number.isNaN(date.getTime()) && <time className="logs-detail-meta" dateTime={entry.timestamp}>{full.format(date)}</time>}
-    <span className="logs-detail-meta">{entry.source || "gwt"}</span>
-    {entry.detail && <pre className="logs-detail-block">{entry.detail}</pre>}
+    <span className="logs-detail-meta">{entry.place ? `${entry.source} in ${entry.place}` : entry.source || "gwt"}</span>
+    {entry.partial && <p className="logs-partial">{PARTIAL}</p>}
+    {entry.command && !entry.note && !entry.partial && !entry.detail && <p className="logs-partial">{entry.running ? "It has printed nothing yet." : "It printed nothing."}</p>}
+    {entry.detail && <pre className={`logs-detail-block${entry.command ? " logs-output" : ""}`} tabIndex={entry.command ? 0 : undefined}>{entry.detail}</pre>}
     {hasFields(entry) && <pre className="logs-detail-block">{JSON.stringify(entry.fields, null, 2)}</pre>}
   </div>;
 }
@@ -62,7 +68,9 @@ const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, o
         <span className="logs-entry-text">
           <span className="logs-entry-message">{entry.message || "(empty log event)"}</span>
           {command && <span className="logs-entry-command">{command}</span>}
+          {entry.running && <span className="logs-entry-command">Running</span>}
           {severity !== "error" && exit}
+          {entry.partial && <span className="logs-entry-command">Partial output</span>}
         </span>
       </button>
       {open && <LogDetail entry={entry} />}
@@ -107,10 +115,10 @@ function Exported({ exported: { busy, error, fileName, text, records }, onClose 
   </div>;
 }
 
-function Empty({ filtered, onClearFilters }) {
+function Empty({ filtered, commands, onClearFilters }) {
   return <div className="logs-empty">
-    <h3>{filtered ? "No matching records" : "No records yet"}</h3>
-    <p>{filtered ? "No record fits the chosen level, process and text." : "What gwt and the agents do appears here."}</p>
+    <h3>{filtered ? "No matching records" : commands ? "No commands yet" : "No records yet"}</h3>
+    <p>{filtered ? "No record fits the chosen level, process and text." : commands ? "Each command that gwt runs appears here with what it printed." : "What gwt and the agents do appears here."}</p>
     {filtered && <button type="button" className="wizard-button" onClick={onClearFilters}>Clear filters</button>}
   </div>;
 }
@@ -125,6 +133,7 @@ export function LogsWindow({
   const [more, setMore] = useState(false);
   // On a phone the rest of the controls is folded away, but never a filter that hides records.
   const filtering = Boolean(processKind || query || otherProject);
+  const commands = scope === "commands";
   const moreOpen = more || filtering;
   return (
     <div className="logs-root" onMouseDown={onFocusWindow}>
@@ -143,7 +152,7 @@ export function LogsWindow({
         <select className="logs-process-kind-select logs-extra settings-select" aria-label="Process" value={processKind}
           onChange={event => onProcessKind(event.target.value)}>
           <option value="">All processes</option>
-          {KINDS.map(([kind, label]) => scope === "global" && kind === "messages" ? null : <option key={kind} value={kind}>{label}</option>)}
+          {KINDS.map(([kind, label]) => scope !== "project" && kind === "messages" ? null : <option key={kind} value={kind}>{label}</option>)}
         </select>
         <input className="logs-search-input logs-extra" type="search" value={query} aria-label="Filter by text"
           onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
@@ -153,7 +162,7 @@ export function LogsWindow({
             {unreadText(unread)}
           </button>
           <button className="icon-button logs-extra" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
-          <button type="button" className="wizard-button is-compact logs-extra" data-action="export-logs" disabled={loading || exported?.busy} onClick={onExport}>Export diagnostics</button>
+          {commands ? null : <button type="button" className="wizard-button is-compact logs-extra" data-action="export-logs" disabled={loading || exported?.busy} onClick={onExport}>Export diagnostics</button>}
           {onReportBug ? <button type="button" className="wizard-button is-compact logs-extra" data-action="report-bug" onClick={onReportBug}>Report a gwt bug</button> : null}
         </div>
       </div>
@@ -161,7 +170,7 @@ export function LogsWindow({
       {error && <div className="logs-status error" role="alert">{error}</div>}
       {messagesError && <div className="logs-status error" role="alert">{`The messages between agents could not be read: ${messagesError}`}</div>}
       <section className="logs-timeline" aria-label="Log records">
-        {!loading && !error && entries.length === 0 && <Empty filtered={total > 0} onClearFilters={onClearFilters} />}
+        {!loading && !error && entries.length === 0 && <Empty filtered={total > 0} commands={commands} onClearFilters={onClearFilters} />}
         {entries.map(entry => (
           <LogRow key={entry.id} entry={entry} open={selectedEntryId === entry.id}
             severity={normalizeSeverity(entry.severity)}
@@ -172,7 +181,9 @@ export function LogsWindow({
         {!error && <span className={loading ? "logs-status info" : "logs-status"} role="status">
           {loading ? "Loading logs..." : `${entries.length} visible / ${total} total`}
         </span>}
-        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.{otherProject ? " Press ↻ to read newer records of this project." : ""}</span>
+        <span>{commands
+          ? "The newest 1,000 commands that gwt itself ran since it started, for all projects. Commands that agents ran are in their terminals."
+          : `Newest 1,000 of today (UTC). Records are deleted after 30 days.${otherProject ? " Press ↻ to read newer records of this project." : ""}`}</span>
       </footer>
     </div>
   );

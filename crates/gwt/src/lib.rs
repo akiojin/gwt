@@ -34,6 +34,7 @@ pub mod cli;
 pub use cli::issue::validate_monitor_profiles_set;
 pub mod account_homes;
 mod account_switch;
+pub mod command_output;
 pub mod containers;
 pub mod conversation_move;
 pub(crate) mod conversation_renewal;
@@ -313,10 +314,10 @@ pub use protocol::{
     ActiveWorkProjectionView, ActiveWorkspaceWorkView, AgentAssignmentHistoryView,
     AgentPastContributorView, AgentRosterMemberView, AgentRosterView, AgentWorkFactsView,
     AppStateView, AskingAgentView, AttachmentProgressPhase, BackendEvent, BranchEntriesPhase,
-    ContentLimits, ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView,
-    FileAttachment, FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
-    HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
-    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
+    CommandOutputLine, CommandOutputPart, ContentLimits, ContinueWorkOutcomeKind,
+    CustomAgentErrorCode, DecisionCountView, FileAttachment, FocusCycleDirection, FrontendEvent,
+    GitHubRepositorySearchResultView, HomeProjectConversationView, HubProjectView, HubStateView,
+    IndexSearchMatchMode, IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
     LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
     ManagedHookSlowHandlerView, OwnChecksView, PausedAgent, PmAgentOption, ProfileEntryView,

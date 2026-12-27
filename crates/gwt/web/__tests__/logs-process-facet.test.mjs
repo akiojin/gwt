@@ -23,7 +23,8 @@ const indexSource = readFileSync(resolve(here, "../index.html"), "utf8");
 
 
 async function importLogsSurface() {
-  const source = logsSurfaceSource.replace('from "/ui-state-store.js"',
+  const source = logsSurfaceSource.replace('from "/command-output.js"',
+    `from "${pathToFileURL(resolve(here, "../command-output.js")).href}"`).replace('from "/ui-state-store.js"',
     `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
     `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
   return import(

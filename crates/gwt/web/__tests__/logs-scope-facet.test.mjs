@@ -23,7 +23,8 @@ const appCssSource = readFileSync(
 );
 
 async function importLogsSurface() {
-  const source = logsSurfaceSource.replace('from "/ui-state-store.js"',
+  const source = logsSurfaceSource.replace('from "/command-output.js"',
+    `from "${pathToFileURL(resolve(here, "../command-output.js")).href}"`).replace('from "/ui-state-store.js"',
     `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
     `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
   return import(
@@ -131,6 +132,7 @@ test("Logs scope selector exposes Project and Global and sends its state in load
     [
       ["project", "Project logs", "true"],
       ["global", "gwt logs", "false"],
+      ["commands", "Commands", "false"],
     ],
   );
 
@@ -967,4 +969,67 @@ test("an export that the lost connection took says so and can be asked again", a
   surface.resyncLogs(["logs-1"]);
   press();
   assert.equal(asked(), 3, "one that waited for the connection is on its way now");
+});
+
+// logs-window FR-028, AC-005: what gwt's own commands printed.
+const line = (part, command, text, extra = {}) => ({ kind: "git", command, part, text, at: "2026-12-27T01:00:00Z", ...extra });
+const answer = (after, last, lines, cut = []) => ({ kind: "command_output", id: "logs-1", after, last, lines, cut });
+
+test("Command output lists each command with what it printed, while it is open", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const ticks = [];
+  const { body, sent, surface, window } = createFixture(createLogsSurface, { later: run => ticks.push(run), scheduleFrame: run => { run(); return () => {}; } });
+  const asked = () => sent.filter(message => message.kind === "load_command_output").map(message => message.after);
+  const rows = () => Array.from(body.querySelectorAll(".logs-entry"), row => row.querySelector(".logs-entry-text").textContent);
+  const open = index => body.querySelectorAll(".logs-entry-main")[index].dispatchEvent(new window.Event("click", { bubbles: true }));
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  assert.deepEqual(asked(), [], "nothing is asked for until the list is chosen");
+  chooseScope(body, window, "commands");
+  assert.deepEqual(asked(), [0]);
+  assert.match(body.querySelector(".logs-foot").textContent, /Loading/);
+  // One question at a time.
+  ticks.shift()();
+  assert.deepEqual(asked(), [0]);
+
+  surface.applyLogsReceiveEvent(answer(0, 4, [
+    line("start", 1, "$ git status (cwd=/work/app)"), line("output", 1, " M a.txt"), line("output", 1, " M b.txt"),
+    line("end", 1, "", { exit_code: 0, duration_ms: 40 }), line("start", 2, "$ git fetch origin"),
+  ]));
+  assert.deepEqual(rows(), ["git fetch originRunning", "git status0.0 s"]);
+  open(1);
+  assert.match(body.querySelector(".logs-entry-more").textContent, /Git in \/work\/app/);
+  assert.equal(body.querySelector(".logs-output").textContent, " M a.txt\n M b.txt");
+
+  ticks.shift()();
+  assert.deepEqual(asked(), [0, 4], "only what is new is asked for");
+  surface.applyLogsReceiveEvent(answer(4, 6, [line("output", 2, "no route to host"), line("end", 2, "", { exit_code: 128, duration_ms: 2500 })]));
+  assert.deepEqual(rows(), ["git fetch origin2.5 sExit code 128", "git status0.0 s"]);
+  assert.equal(body.querySelector(".logs-output").textContent, " M a.txt\n M b.txt", "the open command stays open");
+  body.querySelector('[data-log-level="warn"]').dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.equal(rows().length, 1);
+  assert.equal(body.querySelector('[data-action="export-logs"]'), null, "the file holds log records, not these");
+
+  // Nobody looks: nothing is asked for.
+  const count = asked().length;
+  chooseScope(body, window, "global");
+  ticks.splice(0).forEach(run => run());
+  assert.equal(asked().length, count);
+  assert.equal(ticks.length, 0);
+});
+
+test("Command output says when only a part is left", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, surface, window } = createFixture(createLogsSurface, { later: () => {}, scheduleFrame: run => { run(); return () => {}; } });
+  const rows = () => Array.from(body.querySelectorAll(".logs-entry"), row => row.querySelector(".logs-entry-text").textContent);
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  chooseScope(body, window, "commands");
+  // The start went before the page asked, and a running one lost lines later.
+  surface.applyLogsReceiveEvent(answer(0, 9000, [line("output", 1, "the end"), line("end", 1, "", { exit_code: 0, duration_ms: 1000 }), line("start", 2, "$ git log")], ["git"]));
+  surface.applyLogsReceiveEvent(answer(9000, 15000, [line("output", 2, "last line"), line("end", 2, "", { exit_code: 0, duration_ms: 3000 })], ["git"]));
+  assert.deepEqual(rows(), ["git log3.0 sPartial output", "The start of this command is gone1.0 sPartial output"]);
+  body.querySelector(".logs-entry-main").dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.match(body.querySelector(".logs-partial").textContent, /Only part of this output is left: gwt keeps at most the last 5,000 lines/);
+  // gwt started again: the list of the earlier run goes.
+  surface.applyLogsReceiveEvent(answer(0, 1, [line("start", 1, "$ git status")]));
+  assert.deepEqual(rows(), ["git statusRunning"]);
 });

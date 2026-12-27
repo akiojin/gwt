@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
-import { installBoardLogsBackend, logEntries } from "./_helpers/board-logs-backend";
+import { commandOutput, installBoardLogsBackend, logEntries } from "./_helpers/board-logs-backend";
 
 // SPEC logs-window FR-014..FR-022.
 const errors = new WeakMap<Page, string[]>();
@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }, info) => {
   page.on("console", message => { if (message.type() === "error") captured.push(message.text()); });
   await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), info.project.name.includes("light") ? "light" : "dark");
   await installEmbeddedRoutes(page);
-  await installBoardLogsBackend(page, { surface: "logs", entries: [], logs: logEntries, otherLogs: [{ ...logEntries[0], id: 90, message: "The other project opened" }] });
+  await installBoardLogsBackend(page, { surface: "logs", entries: [], logs: logEntries, output: commandOutput, otherLogs: [{ ...logEntries[0], id: 90, message: "The other project opened" }] });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(APP_URL);
   await expect(logs(page).locator(".logs-entry")).toHaveCount(7);
@@ -165,4 +165,31 @@ test("the log of another open project, and the diagnostics as a file", async ({ 
   expect((await download).suggestedFilename()).toBe("gwt-diagnostics-2026-12-25T02-00-00Z.jsonl");
   await logs(page).locator(".logs-export").getByRole("button", { name: "Close" }).click();
   await expect(logs(page).locator(".logs-export")).toHaveCount(0);
+});
+
+// FR-028: what gwt's own commands printed, one row for each command.
+test("the output of gwt's own commands, and what is gone from it", async ({ page }, info) => {
+  await logs(page).locator('[data-log-scope="commands"]').click();
+  const rows = logs(page).locator(".logs-entry");
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(0)).toContainText("docker compose up --detach");
+  await expect(rows.nth(0)).toContainText("Running");
+  await expect(rows.nth(1)).toContainText("Exit code 1");
+  await expect(rows.nth(4)).toContainText("Partial output");
+  await expect(logs(page).getByRole("button", { name: "Export diagnostics" })).toHaveCount(0);
+  for (const [width, height] of [[1440, 900], [1024, 768], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    for (const [name, index, part] of [["output", 1, "failed to push some refs"], ["partial", 4, "Only part of this output is left"]] as const) {
+      await rows.nth(index).locator(".logs-entry-main").click();
+      await expect(rows.nth(index).locator(".logs-entry-more")).toContainText(part);
+      expect(await page.evaluate(() => [document.documentElement, document.querySelector(".logs-root")!, document.querySelector(".logs-timeline")!]
+        .map(node => node.scrollWidth <= node.clientWidth)), `nothing scrolls sideways at ${width}px`).toEqual([true, true, true]);
+      const path = info.outputPath(`logs-commands-${name}-${width}.png`);
+      await page.screenshot({ path });
+      await info.attach(`logs-commands-${name}-${width}`, { path, contentType: "image/png" });
+    }
+    await rows.nth(4).locator(".logs-entry-main").click();
+  }
+  await logs(page).locator('[data-log-level="warn"]').click();
+  await expect(rows).toHaveCount(1);
 });

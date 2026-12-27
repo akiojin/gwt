@@ -12,6 +12,7 @@
 // - projects: a store of the open projects, `{ projects: [{ key, name, current }] }`.
 // - reportBug(): open the report about gwt itself.
 // - copyText(text): put text on the clipboard; resolves to whether it did.
+import { createCommandOutput } from "/command-output.js";
 import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
 import { focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter } from "/react/islands.js";
 
@@ -35,6 +36,7 @@ export function createLogsSurface({
   copyText,
   projects,
   scheduleFrame = defaultScheduleFrame,
+  later = (run, ms) => setTimeout(run, ms),
 }) {
       const logStateMap = new Map();
       const maxLogEntries = 1000;
@@ -46,6 +48,10 @@ export function createLogsSurface({
         if (!response) return;
         if (response.kind === "log_messages") {
           applyLogMessages(response);
+          return;
+        }
+        if (response.kind === "command_output") {
+          applyCommandOutput(response);
           return;
         }
         if (response.kind === "logs_export") {
@@ -106,6 +112,10 @@ export function createLogsSurface({
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
             // Another open project whose log is shown; "" for the page's own.
             otherProject: "",
+            // What gwt's own commands printed, asked for while it is shown.
+            output: createCommandOutput(),
+            outputAskedAt: 0,
+            outputTimer: false,
             // The file with the shown records: being made, ready, or failed.
             exported: null,
             severity: "debug",
@@ -155,6 +165,7 @@ export function createLogsSurface({
           if (!logs) continue;
           logs.loading = false;
           logs.pendingScope = null;
+          logs.outputAskedAt = 0;
           // One that waited for the connection goes out now; one that was on
           // its way is never answered.
           if (logs.exported?.queued) logs.exported = { busy: true, requestId: logs.exported.requestId };
@@ -234,6 +245,10 @@ export function createLogsSurface({
 
       function requestLogs(windowId, recoversGap = false) {
         const state = ensureLogState(windowId);
+        if (state.scope === "commands") {
+          requestCommandOutput(windowId);
+          return;
+        }
         // Also applies to a read already in flight: it answers this request.
         if (!recoversGap) state.readsAlerts = true;
         if (state.scope === "project") {
@@ -253,6 +268,37 @@ export function createLogsSurface({
           id: windowId,
           ...shownList(state),
         });
+      }
+
+      // FR-028: one question at a time, and only while the list is on screen.
+      // An answer that got lost is asked for again.
+      const outputEvery = 1000, outputLostAfter = 10_000;
+      function requestCommandOutput(windowId) {
+        const state = logStateMap.get(windowId);
+        if (state?.scope !== "commands") return;
+        const waits = state.outputAskedAt && Date.now() - state.outputAskedAt < outputLostAfter;
+        const element = windowMap.get(windowId);
+        if (!waits && element?.isConnected && !element.ownerDocument.hidden) {
+          const sent = send({ kind: "load_command_output", id: windowId, after: state.output.last() });
+          state.outputAskedAt = sent === "unavailable" ? 0 : Date.now();
+        }
+        if (state.outputTimer) return;
+        state.outputTimer = true;
+        later(() => {
+          state.outputTimer = false;
+          requestCommandOutput(windowId);
+        }, outputEvery);
+      }
+
+      function applyCommandOutput(news) {
+        const state = logStateMap.get(news.windowId);
+        if (!state) return;
+        state.outputAskedAt = 0;
+        state.error = "";
+        const first = !state.outputRead;
+        state.outputRead = true;
+        state.output.apply(news);
+        if (state.scope === "commands" && (first || news.lines.length)) scheduleLiveLogRender(news.windowId);
       }
 
       const shownList = (state) => ({
@@ -399,6 +445,7 @@ export function createLogsSurface({
       // The records with the messages in their place in time. A message is no
       // log record: it is never unread and is not part of gwt's own logs.
       function listedLogEntries(state) {
+        if (state.scope === "commands") return state.output.records();
         if (state.scope === "global" || !state.messages.size) return state.entries || [];
         const time = (entry) => Date.parse(entry.timestamp) || 0;
         return [...state.entries, ...state.messages.values()].sort((left, right) => time(left) - time(right));
@@ -411,7 +458,7 @@ export function createLogsSurface({
         return listedLogEntries(state)
           .filter(
             (entry) =>
-              logMatchesScope(entry, state) &&
+              (state.scope === "commands" || logMatchesScope(entry, state)) &&
               logMatchesQuery(entry, query) &&
               logMatchesProcessKind(entry, processKind),
           )
@@ -420,6 +467,7 @@ export function createLogsSurface({
       }
 
       function logMatchesScope(entry, state) {
+        if (state.scope === "commands") return false;
         const entryScope = String(entry?.project_scope || "");
         if (state.scope === "global") {
           return !entryScope;
@@ -522,7 +570,7 @@ export function createLogsSurface({
           entries,
           selectedEntryId: state.selectedEntryId,
           copyResult: state.copyResult,
-          loading: state.loading,
+          loading: state.scope === "commands" ? !state.outputRead && !state.error : state.loading,
           projects: projects?.read().projects ?? [],
           otherProject: state.scope === "project" ? state.otherProject : "",
           exported: state.exported,
@@ -602,7 +650,7 @@ export function createLogsSurface({
             renderLogs(id);
           },
         };
-        if (state.entries.length === 0 && !state.loading && !state.error) {
+        if (state.scope === "commands" || (state.entries.length === 0 && !state.loading && !state.error)) {
           requestLogs(id);
         }
         renderLogs(id, body);
@@ -615,6 +663,10 @@ export function createLogsSurface({
               projectKey: event.project_key || "", messages: event.messages || [], error: event.error || "" }));
             break;
           }
+          case "command_output":
+            logResponseModel.update(() => ({ kind: event.kind, windowId: event.id, after: event.after, last: event.last,
+              lines: event.lines || [], cut: event.cut || [] }));
+            break;
           case "log_entries": {
             logResponseModel.update(() => ({ kind: event.kind, windowId: event.id,
               entries: (event.entries || []).slice(-maxLogEntries) }));

@@ -1045,7 +1045,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         // Attention and acknowledgements describe this connection; never replay
         // stale focus, permission, or revisions after reconnect.
-        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention" || message.kind === "native_notification_permission" || message.kind === "load_landed_metric") return "unavailable";
+        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention" || message.kind === "native_notification_permission" || message.kind === "load_landed_metric" || message.kind === "load_command_output") return "unavailable";
         // Retain the origin across reconnects: switching projects must never
         // replay input or actions through another project's connection.
         pendingMessages.push({ projectKey: activeProjectKey(), message });
@@ -5188,6 +5188,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "log_entries":
           case "log_messages":
           case "logs_export":
+          case "command_output":
           case "log_entry_appended":
           case "log_stream_gap":
             applyLogsReceiveEvent(event);

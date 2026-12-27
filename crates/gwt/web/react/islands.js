@@ -9931,7 +9931,7 @@ module.exports = __toCommonJS(LogEntries_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
-const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
+const SCOPES = [["project", "Project logs"], ["global", "gwt logs"], ["commands", "Commands"]];
 const KINDS = [["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"]];
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
@@ -9944,12 +9944,15 @@ function logTimeLabel(value, now = /* @__PURE__ */ new Date()) {
 }
 const severityLabel = (entry) => String(entry.severity || "info").toUpperCase();
 const isMessage = (entry) => entry.fields?.kind === "messages";
-const hasFields = (entry) => !isMessage(entry) && Object.keys(entry.fields || {}).length > 0;
+const hasFields = (entry) => !isMessage(entry) && !entry.command && Object.keys(entry.fields || {}).length > 0;
 const exitCode = (entry) => Number(entry.fields?.exit_code) || null;
+const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker.";
 function logRecordText(entry) {
   return [
     `${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(),
     entry.message,
+    entry.command && exitCode(entry) !== null && `Exit code ${exitCode(entry)}`,
+    entry.partial && PARTIAL,
     entry.detail,
     hasFields(entry) && JSON.stringify(entry.fields, null, 2)
   ].filter(Boolean).join("\n");
@@ -9965,8 +9968,10 @@ function LogDetail({ entry }) {
   const date = new Date(entry.timestamp || NaN);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-entry-more", children: [
     !Number.isNaN(date.getTime()) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { className: "logs-detail-meta", dateTime: entry.timestamp, children: full.format(date) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-detail-meta", children: entry.source || "gwt" }),
-    entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: entry.detail }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-detail-meta", children: entry.place ? `${entry.source} in ${entry.place}` : entry.source || "gwt" }),
+    entry.partial && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "logs-partial", children: PARTIAL }),
+    entry.command && !entry.note && !entry.partial && !entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "logs-partial", children: entry.running ? "It has printed nothing yet." : "It printed nothing." }),
+    entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: `logs-detail-block${entry.command ? " logs-output" : ""}`, tabIndex: entry.command ? 0 : void 0, children: entry.detail }),
     hasFields(entry) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: JSON.stringify(entry.fields, null, 2) })
   ] });
 }
@@ -9982,7 +9987,9 @@ const LogRow = (0, import_react.memo)(function LogRow2({ entry, open, severity, 
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "logs-entry-text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-message", children: entry.message || "(empty log event)" }),
         command && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-command", children: command }),
-        severity !== "error" && exit
+        entry.running && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-command", children: "Running" }),
+        severity !== "error" && exit,
+        entry.partial && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-command", children: "Partial output" })
       ] })
     ] }),
     open && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LogDetail, { entry }),
@@ -10032,10 +10039,10 @@ function Exported({ exported: { busy, error, fileName, text, records }, onClose 
     ] }) : null
   ] });
 }
-function Empty({ filtered, onClearFilters }) {
+function Empty({ filtered, commands, onClearFilters }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-empty", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: filtered ? "No matching records" : "No records yet" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: filtered ? "No record fits the chosen level, process and text." : "What gwt and the agents do appears here." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: filtered ? "No matching records" : commands ? "No commands yet" : "No records yet" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: filtered ? "No record fits the chosen level, process and text." : commands ? "Each command that gwt runs appears here with what it printed." : "What gwt and the agents do appears here." }),
     filtered && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: onClearFilters, children: "Clear filters" })
   ] });
 }
@@ -10077,6 +10084,7 @@ function LogsWindow({
 }) {
   const [more, setMore] = (0, import_react.useState)(false);
   const filtering = Boolean(processKind || query || otherProject);
+  const commands = scope === "commands";
   const moreOpen = more || filtering;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-root", onMouseDown: onFocusWindow, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", "data-more": moreOpen, children: [
@@ -10113,7 +10121,7 @@ function LogsWindow({
           onChange: (event) => onProcessKind(event.target.value),
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "All processes" }),
-            KINDS.map(([kind, label]) => scope === "global" && kind === "messages" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: kind, children: label }, kind))
+            KINDS.map(([kind, label]) => scope !== "project" && kind === "messages" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: kind, children: label }, kind))
           ]
         }
       ),
@@ -10141,7 +10149,7 @@ function LogsWindow({
           }
         ),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "icon-button logs-extra", "data-action": "refresh-logs", "aria-label": "Refresh logs", onClick: onRefresh, children: "↻" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact logs-extra", "data-action": "export-logs", disabled: loading || exported?.busy, onClick: onExport, children: "Export diagnostics" }),
+        commands ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact logs-extra", "data-action": "export-logs", disabled: loading || exported?.busy, onClick: onExport, children: "Export diagnostics" }),
         onReportBug ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact logs-extra", "data-action": "report-bug", onClick: onReportBug, children: "Report a gwt bug" }) : null
       ] })
     ] }),
@@ -10149,7 +10157,7 @@ function LogsWindow({
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: error }),
     messagesError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: `The messages between agents could not be read: ${messagesError}` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "logs-timeline", "aria-label": "Log records", children: [
-      !loading && !error && entries.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { filtered: total > 0, onClearFilters }),
+      !loading && !error && entries.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { filtered: total > 0, commands, onClearFilters }),
       entries.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         LogRow,
         {
@@ -10166,10 +10174,7 @@ function LogsWindow({
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "logs-foot", children: [
       !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: loading ? "logs-status info" : "logs-status", role: "status", children: loading ? "Loading logs..." : `${entries.length} visible / ${total} total` }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-        "Newest 1,000 of today (UTC). Records are deleted after 30 days.",
-        otherProject ? " Press ↻ to read newer records of this project." : ""
-      ] })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: commands ? "The newest 1,000 commands that gwt itself ran since it started, for all projects. Commands that agents ran are in their terminals." : `Newest 1,000 of today (UTC). Records are deleted after 30 days.${otherProject ? " Press ↻ to read newer records of this project." : ""}` })
     ] })
   ] });
 }

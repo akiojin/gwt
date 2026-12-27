@@ -1124,6 +1124,13 @@ pub enum FrontendEvent {
         #[serde(default)]
         project_key: Option<String>,
     },
+    /// What the commands of gwt itself printed after the line `after`, for the
+    /// Logs window that shows it. Answered with [`BackendEvent::CommandOutput`].
+    LoadCommandOutput {
+        id: String,
+        #[serde(default)]
+        after: u64,
+    },
     /// The records of one list as a file, with the values that open an account
     /// or name a person taken out. Answered with [`BackendEvent::LogsExport`].
     ExportLogs {
@@ -2599,6 +2606,30 @@ pub struct SideTaskView {
     pub started_at_ms: Option<u64>,
     /// The agent window that opens it, while there is one.
     pub window_id: Option<String>,
+}
+
+/// One line of what gwt's own commands printed, or where one starts and ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommandOutputLine {
+    pub kind: gwt_core::process_console::ProcessKind,
+    /// The command it belongs to, counted for each kind.
+    pub command: u64,
+    pub at: gwt_core::timestamp::UtcTimestamp,
+    pub text: String,
+    #[serde(flatten)]
+    pub part: CommandOutputPart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "part", rename_all = "snake_case")]
+pub enum CommandOutputPart {
+    Start,
+    Output,
+    End {
+        exit_code: Option<i32>,
+        duration_ms: u64,
+    },
+    Note,
 }
 
 /// One message between agents, as the Logs screen lists it.
@@ -4796,6 +4827,17 @@ pub enum BackendEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadCommandOutput`]: the lines
+    /// after `after`, oldest first. An `after` of 0 replaces what the page has.
+    CommandOutput {
+        id: String,
+        after: u64,
+        /// What to ask for next.
+        last: u64,
+        lines: Vec<CommandOutputLine>,
+        /// The kinds of which lines after `after` are gone.
+        cut: Vec<gwt_core::process_console::ProcessKind>,
+    },
     /// Client-scoped reply to [`FrontendEvent::ExportLogs`]: what the file
     /// holds, for the page to show and to save, or why there is none.
     LogsExport {
@@ -6137,6 +6179,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "command_output",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "log_entry_appended",
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
@@ -6674,6 +6721,7 @@ impl BackendEvent {
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
             BackendEvent::LogMessages { .. } => "log_messages",
             BackendEvent::LogsExport { .. } => "logs_export",
+            BackendEvent::CommandOutput { .. } => "command_output",
             BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
