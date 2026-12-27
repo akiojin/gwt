@@ -958,6 +958,9 @@ pub(crate) fn prepare_owner_saved_session_restore(
         config.launch_route = gwt_agent::LaunchRoute::Manual;
     }
     config.predecessor_session_id = Some(restore.source.id.clone());
+    if let Some(words) = super::go_on::words_after_the_end_of_gwt(root, restore, config) {
+        super::launch::append_first_message(config, words, false);
+    }
     let mut agent_name = restore.source.agent_name.clone().or_else(|| {
         restore
             .placeholders
