@@ -6,8 +6,8 @@ use gwt_core::pm_request_tasks::{Action, Actor, ActorKind, Request, TaskError, T
 use sha2::{Digest, Sha256};
 
 use super::{
-    combined_window_id, AppRuntime, BackendEvent, ClientId, DispatchTarget, OutboundEvent,
-    ProjectContext, UserEvent,
+    combined_window_id, AppRuntime, BackendEvent, ClientId, OutboundEvent, ProjectContext,
+    UserEvent,
 };
 
 pub(super) enum PmRequestTaskOperation {
