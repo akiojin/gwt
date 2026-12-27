@@ -637,11 +637,12 @@ fn not_published_branches(repo_path: &Path) -> Result<HashSet<String>> {
 
 /// Whether gwt started `branch` here and has not seen it on GitHub since.
 pub fn is_unpublished(repo_path: &Path, branch: &str) -> bool {
-    gwt_core::process::run_git_logged(
-        &["config", "--local", "--get", &not_published_key(branch)],
-        Some(repo_path),
-    )
-    .is_ok_and(|output| output.status.success())
+    may_hold_unpublished(repo_path)
+        && gwt_core::process::run_git_logged(
+            &["config", "--local", "--get", &not_published_key(branch)],
+            Some(repo_path),
+        )
+        .is_ok_and(|output| output.status.success())
 }
 
 /// Note that `branch` was just seen on GitHub.
