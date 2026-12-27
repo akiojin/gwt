@@ -1444,7 +1444,10 @@ impl ClientHub {
         let Some(ClientScope::Project(project)) = self.scope(client_id) else {
             return Ok(());
         };
-        if let Some(phone) = self.phone_grid(&project, pane) {
+        let before = self.change_pane_grid(&project, pane, |known| {
+            (!known.is_some_and(|grid| grid.by_phone)).then_some(((cols, rows), false))
+        });
+        if let Some(phone) = before.filter(|grid| grid.by_phone).map(|grid| grid.size) {
             self.dispatch(vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::TerminalPhoneGrid {
@@ -1454,7 +1457,6 @@ impl ClientHub {
             )]);
             return Err(phone);
         }
-        self.set_pane_grid(&project, pane, (cols, rows), false);
         Ok(())
     }
 
@@ -1463,12 +1465,16 @@ impl ClientHub {
         let Some(ClientScope::Project(project)) = self.scope(client_id) else {
             return false;
         };
-        let Some(size) = self.phone_grid(&project, pane) else {
-            return false;
-        };
-        self.set_pane_grid(&project, pane, size, false);
-        self.tell_phone_grid(&project, pane, None);
-        true
+        let before = self.change_pane_grid(&project, pane, |known| {
+            known
+                .filter(|grid| grid.by_phone)
+                .map(|grid| (grid.size, false))
+        });
+        let released = before.is_some_and(|grid| grid.by_phone);
+        if released {
+            self.tell_phone_grid(&project, pane, None);
+        }
+        released
     }
 
     fn tell_phone_grid(
@@ -1517,25 +1523,15 @@ impl ClientHub {
             cols.clamp(*PANE_COLS.start(), *PANE_COLS.end()),
             rows.clamp(*PANE_ROWS.start(), *PANE_ROWS.end()),
         );
-        if self.phone_grid(project, pane) == Some(size) {
+        let same = |grid: PaneGrid| grid.by_phone && grid.size == size;
+        let before = self.change_pane_grid(project, pane, |known| {
+            (!known.is_some_and(same)).then_some((size, true))
+        });
+        if before.is_some_and(same) {
             return None;
         }
-        self.set_pane_grid(project, pane, size, true);
         self.tell_phone_grid(project, pane, Some(size));
         Some(size)
-    }
-
-    fn phone_grid(
-        &self,
-        project: &gwt_core::repo_hash::ProjectKey,
-        pane: &str,
-    ) -> Option<(u16, u16)> {
-        self.pane_grids
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&(project.clone(), pane.to_owned()))
-            .filter(|grid| grid.by_phone)
-            .map(|grid| grid.size)
     }
 
     /// Remember the size a pane has. Its owner tells it with each screen, so
@@ -1547,37 +1543,40 @@ impl ClientHub {
         cols: u16,
         rows: u16,
     ) {
-        let known = self
-            .pane_grids
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&(project.clone(), pane.to_owned()))
-            .copied();
-        if known
-            .is_some_and(|grid| grid.size == (cols, rows) || grid.at.elapsed() < FRESH_PANE_GRID)
-        {
-            return;
-        }
-        self.set_pane_grid(project, pane, (cols, rows), false);
-        if known.is_some_and(|grid| grid.by_phone) {
+        let stands =
+            |grid: PaneGrid| grid.size == (cols, rows) || grid.at.elapsed() < FRESH_PANE_GRID;
+        let mut ended = false;
+        self.change_pane_grid(project, pane, |known| {
+            if known.is_some_and(stands) {
+                return None;
+            }
+            ended = known.is_some_and(|grid| grid.by_phone);
+            Some(((cols, rows), false))
+        });
+        if ended {
             self.tell_phone_grid(project, pane, None);
         }
     }
 
-    fn set_pane_grid(
+    /// Give a pane the size and the user that `change` says, if any, and tell
+    /// what it had. Both in one go: a phone and a browser may ask at once.
+    fn change_pane_grid(
         &self,
         project: &gwt_core::repo_hash::ProjectKey,
         pane: &str,
-        size: (u16, u16),
-        by_phone: bool,
-    ) {
+        change: impl FnOnce(Option<PaneGrid>) -> Option<((u16, u16), bool)>,
+    ) -> Option<PaneGrid> {
         let mut grids = self
             .pane_grids
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let known = grids.get(&(project.clone(), pane.to_owned())).copied();
+        let Some((size, by_phone)) = change(known) else {
+            return known;
+        };
         // Closed panes leave entries behind; a lost one only means the default.
         if grids.len() >= MAX_PANE_GRIDS {
-            grids.clear();
+            grids.retain(|_, grid| grid.by_phone);
         }
         grids.insert(
             (project.clone(), pane.to_owned()),
@@ -1587,6 +1586,7 @@ impl ClientHub {
                 at: Instant::now(),
             },
         );
+        known
     }
 
     pub fn pane_grid(

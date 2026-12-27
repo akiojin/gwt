@@ -144,6 +144,22 @@ test("a start that failed says why and can be made again", async () => {
   assert.ok(!page.find("h2"));
 });
 
+test("a start waits for the end of the one called off before it", async () => {
+  const page = await sheet();
+  await page.press("start");
+  await page.wizard({ runtime_resolution_pending: true });
+  await page.press("cancel");
+  await page.open();
+  await page.press("start");
+  assert.equal(page.starts().length, 1);
+  assert.match(page.text(), /Calling off the start before this one/);
+  await page.wizard(null);
+  assert.ok(page.find("h2"), "the end of the first is not the end of the second");
+  assert.equal(page.starts().length, 2);
+  await page.wizard(null);
+  assert.ok(!page.find("h2"));
+});
+
 test("work that an agent holds is stopped or shown, once", async () => {
   const holder = { fingerprint: "f", holder_window_id: "w", holder_summary: "Codex · work/issue-12", stop_available: true, move_available: false, move_unavailable_reason: "It runs elsewhere." };
   const page = await sheet({ open: null });
