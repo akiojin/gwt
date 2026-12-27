@@ -102,11 +102,19 @@ test("the settings of this computer and of the project are marked apart (setting
 });
 
 test("a phone opens the tasks alone or the whole navigation, and choosing a screen or Escape closes it", async () => {
-  const { document, calls, item } = projectPage();
+  const { document, chrome, calls, item } = projectPage();
   const side = document.getElementById("workspace-tools");
   const open = id => item(id).getAttribute("aria-expanded");
+  // One tab is marked at a time: the open sheet lies over the page.
+  const marked = () => [...document.querySelectorAll(".app-tabs [data-destination]")]
+    .filter(node => node.getAttribute("aria-current") === "page" || node.getAttribute("aria-expanded") === "true").map(node => node.dataset.destination);
+  chrome.setActiveSurface("notifications");
+  chrome.setNotifications({ open: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(marked(), ["tab-notifications"]);
   await click(item("tab-tasks"));
   assert.deepEqual([side.dataset.sheet, open("tab-tasks"), open("tab-more")], ["tasks", "true", "false"]);
+  assert.deepEqual(marked(), ["tab-tasks"]);
   await click(item("tab-more"));
   assert.deepEqual([side.dataset.sheet, open("tab-tasks"), open("tab-more")], ["more", "false", "true"]);
   await click(item("projects"));
@@ -242,6 +250,7 @@ test("a project's tabs mark its screen, and More names the screen it leads to", 
   assert.equal(menu.hidden, true);
   await click(more);
   assert.equal(menu.hidden, false);
+  assert.deepEqual([...menu.querySelectorAll("[role=menuitem]")].filter(entry => !entry.querySelector("svg")), [], "every screen has its icon");
   // The chosen item disappears with the menu, so the focus must not stay on it.
   const focused = [];
   more.focus = () => focused.push("more");
@@ -313,6 +322,16 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   assert.deepEqual([...info.children].map(node => node.textContent), []);
   chrome.setVersion("v9.9.9");
   assert.deepEqual([...info.children].map(node => node.textContent), ["v9.9.9"]);
+
+  // Its header names the screen, and nothing where no screen is known.
+  const title = () => document.querySelector("[data-page-title]");
+  assert.equal(title(), null);
+  chrome.setActiveSurface("projects");
+  assert.equal(title().textContent, "ProjectsThe projects on this computer");
+  chrome.setActiveSurface("projects", "open");
+  assert.equal(title().querySelector("b").textContent, "Open a project");
+  chrome.setActiveSurface("setup");
+  assert.equal(title(), null);
 });
 
 test("the phone's Projects tab counts every waiting decision", () => {
@@ -355,6 +374,13 @@ test("the header names the machine and the project with its state", () => {
   assert.equal(document.querySelector(".app-head__project-state").textContent, "Project stopped");
   chrome.setProject({ name: "gwt" });
   assert.equal(document.querySelector(".app-head__project-state"), null, "an unknown state is not guessed");
+  // The mark of the project is the one of its row in the navigation.
+  const marks = () => [".app-head__project", ".project-switch__button"].map(part => document.querySelector(`${part} .side-row__icon`)?.textContent);
+  assert.deepEqual(marks(), [undefined, undefined], "no mark is guessed before the projects arrive");
+  chrome.receive(sideList);
+  assert.deepEqual(marks(), Array(2).fill(document.querySelector(`[data-side-project="${KEY}"] .side-row__icon`).textContent));
+  chrome.setActiveSurface("settings");
+  assert.equal(document.querySelector("[data-page-title]"), null, "a project's page names the project alone");
 });
 
 // gui-full-refresh FR-017: what the PM of the project does is a button.

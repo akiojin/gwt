@@ -191,6 +191,9 @@ pub struct TurnFailure {
     pub error: ProviderApiError,
     /// The cause passes by itself, so the agent can be told once to go on.
     pub passes: bool,
+    /// What it said, where that is the usage limit of the plan, as its screen
+    /// shows it. The words need not stand there any more.
+    pub plan_limit: Option<String>,
 }
 
 impl TurnFailure {
@@ -239,6 +242,9 @@ impl TurnFailure {
                 summary,
             },
             passes: passes && !plan_limit,
+            // On a screen this line tells a refusal from talk about one, and a
+            // report does not carry it.
+            plan_limit: plan_limit.then(|| format!("{}\n/usage-credits ", said.trim())),
         }
     }
 }
@@ -353,8 +359,18 @@ mod tests {
             assert!(!failure.passes && failure.error.transient, "{cause}");
         }
         // The limit of a plan comes as the same cause as a crowd.
-        let limit = TurnFailure::new("rate_limit", Some("You've hit your weekly limit"));
+        let words = "You've hit your weekly limit";
+        let limit = TurnFailure::new("rate_limit", Some(words));
         assert!(!limit.passes);
+        let refusal = limit.plan_limit.expect("the words of the limit");
+        let now = crate::timestamp::UtcTimestamp::now();
+        let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
+        assert_eq!(
+            notice.provider,
+            Some(crate::usage::UsageProvider::ClaudeCode)
+        );
+        assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+        assert_eq!(overloaded.plan_limit, None);
         assert!(!limit.error.summary.contains("weekly"));
     }
 
