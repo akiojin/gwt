@@ -10,7 +10,7 @@ import { parseHTML } from "linkedom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
-import { KeepRunning, ProjectAutonomy } from "../src/surfaces/ProjectAutonomy.jsx";
+import { KeepRunning, ProjectAutonomy, useProjectRun } from "../src/surfaces/ProjectAutonomy.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -85,7 +85,8 @@ test("on the Tasks screen the switch and the link beside its note both take the 
   page.click(control);
   assert.deepEqual(page.sent, [true]);
 
-  const link = mount(pending, {}, KeepRunning);
+  const Link = props => React.createElement(KeepRunning, { run: useProjectRun(props) });
+  const link = mount(pending, {}, Link);
   link.click(link.document.querySelector("[data-action=keep-running]"));
   assert.deepEqual(link.sent, [true]);
   for (const autonomy of [{ ...pending, active_agents: 0 }, { ...pending, monitor_enabled: true, pm_paused: false }, null]) {
@@ -178,6 +179,18 @@ test("a press keeps the confirmed state and takes no second one until gwt answer
   page.click(control());
   page.render({ ...stopped, snapshot: {} });
   assert.deepEqual(seen(), ["false", null, ""]);
+
+  // The Project Manager stops first: a half is neither drawn nor the answer.
+  const started = { monitor_enabled: true, pm_paused: false, active_agents: 0 };
+  page.render({ ...started, snapshot });
+  page.click(control());
+  page.click(page.document.querySelector("[data-project-stop-confirm]"));
+  page.render({ ...started, pm_paused: true, snapshot: {} });
+  assert.deepEqual([...seen(), page.state().textContent], ["true", "true", "Changing…", "Running"]);
+  page.render({ ...stopped, snapshot: {} });
+  assert.deepEqual([...seen(), page.state().textContent], ["false", null, "", "Stopped"]);
+  page.render({ ...started, pm_paused: true, snapshot: {} });
+  assert.deepEqual(seen(), ["false", null, ""], "an answer ends the wait for good");
 
   const lost = React.createElement(ProjectAutonomy, { autonomy: stopped, onSetRunning: () => "unavailable" });
   act(() => page.root.render(lost));

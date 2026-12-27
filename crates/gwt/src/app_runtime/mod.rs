@@ -8946,33 +8946,43 @@ impl AppRuntime {
         operation: &'static str,
         apply_fallback: impl FnOnce(&mut gwt::SchedulerState) -> Result<(), String>,
     ) -> Vec<OutboundEvent> {
-        let project_root = Some(context.project_root.clone());
-        match publication {
-            Ok(()) => Vec::new(),
+        let error = match publication {
+            Ok(()) => return Vec::new(),
             Err(error) if error.allows_local_fallback() => {
                 match self.commit_local_scheduler_authorizing_control(context, apply_fallback) {
-                    Ok((monitor, ())) => self.scheduler_snapshot_events_for(
-                        Some(client_id),
-                        project_root.as_deref(),
-                        monitor,
-                    ),
-                    Err(local_error) => self.scheduler_control_error_events(
-                        Some(&context.project_root),
-                        Some(client_id),
-                        local_error,
-                        operation,
-                        None,
-                    ),
+                    Ok((monitor, ())) => {
+                        return self.scheduler_snapshot_events_for(
+                            Some(client_id),
+                            Some(&context.project_root),
+                            monitor,
+                        )
+                    }
+                    Err(local_error) => local_error,
                 }
             }
-            Err(error) => self.scheduler_control_error_events(
-                Some(&context.project_root),
-                Some(client_id),
-                error,
-                operation,
-                None,
-            ),
-        }
+            Err(error) => error,
+        };
+        let mut events = self.scheduler_control_error_events(
+            Some(&context.project_root),
+            Some(client_id),
+            error,
+            operation,
+            None,
+        );
+        // The press waits for a status (issue-monitor-autonomous-mode FR-066).
+        // The last one gwt read still describes the project.
+        let last = self
+            .project_state(context)
+            .and_then(|state| state.scheduler_status_cache.borrow().clone());
+        events.extend(last.map(|status| {
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerStatus {
+                    status: Box::new(status),
+                },
+            )
+        }));
+        events
     }
 
     fn commit_local_scheduler_control<T>(

@@ -56,23 +56,32 @@ export function projectAutonomyState(autonomy) {
 
 const SWITCHES = { running: "stop", stop_pending: "resume" };
 
-const snapshotOf = autonomy => autonomy?.snapshot ?? autonomy;
+// One stop/start and its wait, for the controls that stand together: what to
+// draw, whether a press waits for gwt, and the operation itself. The Project
+// Manager answers first and the tasks after it; a half is not the answer.
+export function useProjectRun({ autonomy, onSetRunning }) {
+  const [shown, waiting, press] = useAwaitedAnswer(autonomy, autonomy?.snapshot ?? autonomy);
+  return { autonomy: shown, waiting, setRunning(running, ...how) {
+    const pmMoves = autonomy?.pm_paused === running;
+    press(onSetRunning?.(running, ...how), pmMoves ? next => next?.pm_paused === !running && next.monitor_enabled === !running : undefined);
+  } };
+}
 
 // The way back beside the words that say what still finishes.
-export function KeepRunning({ autonomy, onSetRunning }) {
-  const [waiting, press] = useAwaitedAnswer(snapshotOf(autonomy));
+export function KeepRunning({ run: { autonomy, waiting, setRunning } }) {
   if (projectAutonomyState(autonomy).state !== "stop_pending") return null;
   return <button type="button" className="task-link" data-action="keep-running" {...waitingProps(waiting)}
-    onClick={() => { if (!waiting) press(onSetRunning?.(true)); }}>{COPY.resume}</button>;
+    onClick={() => { if (!waiting) setRunning(true); }}>{COPY.resume}</button>;
 }
 
 // `switchLabel` draws the one operation that fits the state as a switch; the
 // forced stops stay buttons, because each names the work it ends. `showState`
 // puts the state in words beside the switch, and the way back from a stop.
-export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", showState = false, execution = null }) {
+// `run` is the `useProjectRun` of a screen that has more than one control.
+export function ProjectAutonomy({ run, projectTitle = "", switchLabel = "", showState = false, execution = null, ...inputs }) {
+  const own = useProjectRun(inputs);
+  const shared = run ?? own, { autonomy, waiting, setRunning } = shared;
   const view = projectAutonomyState(autonomy);
-  const [waiting, press] = useAwaitedAnswer(snapshotOf(autonomy));
-  const setRunning = (...how) => press(onSetRunning?.(...how));
   const rootRef = useRef(null);
   const actionRef = useRef(null);
   const dialogRef = useRef(null);
@@ -162,7 +171,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
         <>
           {showState && <>
             <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}</span>
-            <KeepRunning autonomy={autonomy} onSetRunning={onSetRunning} />
+            <KeepRunning run={shared} />
           </>}
           <SwitchWait waiting={waiting} quiet={!showState} />
           <button type="button" role="switch" className="task-switch" aria-label={switchLabel} aria-checked={view.state === "running"}

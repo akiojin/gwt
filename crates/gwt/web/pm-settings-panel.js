@@ -199,7 +199,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
         } });
       view.props.drain = view.drain.element;
     }
-    view.drain.update({ monitor_enabled: false, pm_paused: true, active_agents: status.active_count, drain: status.drain });
+    view.drain.update({ monitor_enabled: false, pm_paused: true, active_agents: status.active_count, drain: status.drain, snapshot: status });
   }
 
   function showRepair(view, props) {

@@ -168,7 +168,7 @@ function BaseBranch({ store, root, actions }) {
 function HowWorkRuns({ active, project, base, state, pmPaused, pmStatus, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = useMemo(() => ({ status, pmPaused }), [status, pmPaused]);
-  const [waiting, press] = useAwaitedAnswer(status);
+  const [, waiting, press] = useAwaitedAnswer(status);
   return <div data-settings-issues-controls="">
     {project.root ? null : <Help>Open a project first.</Help>}
     <h3 className="settings-card-title">How work runs</h3>

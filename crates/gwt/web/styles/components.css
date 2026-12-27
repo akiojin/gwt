@@ -1180,7 +1180,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   white-space: nowrap;
   animation: switch-wait 1ms linear 300ms both;
 }
-.switch-wait:empty { display: none; }
+.switch-wait:empty { position: absolute; }
 .switch-wait--quiet {
   position: absolute;
   width: 1px;
@@ -2609,7 +2609,7 @@ button.op-status-strip__cell {
 .op-status-strip__cell--issue-monitor > * { line-height: 1.5rem; }
 
 /* What needs a person always has its room. */
-.op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) { min-width: 19em; }
+.op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) { min-width: 21em; }
 
 .op-status-strip__cell--issue-monitor .op-status-strip__value {
   flex: 1 1 8em;
@@ -2644,6 +2644,7 @@ button.op-status-strip__cell {
    measured itself: the navigation and the version stand beside it. */
 @container status-strip (max-width: 1300px) {
   .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden]), #op-strip-decision-waits) + .op-status-strip__cell--runtime-health .op-status-strip__usage { display: none; }
+  .op-status-strip__cell--issue-monitor:has(#op-strip-needs-human:not([hidden])) .op-status-strip__label { display: none; }
 }
 
 @container status-strip (max-width: 1000px) {
