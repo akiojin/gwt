@@ -1192,7 +1192,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       for (const [index, worker] of live.filter((window: any) => !window.is_pm).entries())
         await input(worker.id, index === 0 ? "GWT_FIXTURE_BEGIN_MISSED" : "GWT_FIXTURE_BEGIN");
       await input(pm.id, "GWT_FIXTURE_PM_BEGIN");
-      await expect(page.locator("#op-strip-running")).toHaveText("5", { timeout: 60_000 });
+      // The four workers: the PM has its own mark and is not counted (FR-082).
+      await expect(page.locator("#op-strip-running")).toHaveText("4", { timeout: 60_000 });
       await expect(pmWindow).toHaveAttribute("data-agent-state", "running");
       await assertAggregates();
       const registration = JSON.parse(await readFile(join(fixture.preferences, "agents.json"), "utf8")).registration;
@@ -1204,7 +1205,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await expect(pmWindow).toHaveAttribute("data-agent-state", "running");
       usage = null; activity = null;
       await page.reload();
-      await expect(page.locator("#op-strip-running")).toHaveText("5", { timeout: 60_000 });
+      await expect(page.locator("#op-strip-running")).toHaveText("4", { timeout: 60_000 });
       await expect(pmWindow).toHaveAttribute("data-agent-state", "running");
       await assertAggregates();
       await expect.poll(async () => {
