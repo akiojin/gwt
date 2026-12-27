@@ -9,7 +9,7 @@ use std::{path::Path, time::Instant};
 
 use super::{
     action_obligation_stop_check, autonomous_question_guard, board_reminder, diagnostics,
-    execution_control_stop_check, pm_loop_stop_check, pm_question_guard,
+    execution_control_stop_check, hook_origin::HookOrigin, pm_loop_stop_check, pm_question_guard,
     skill_build_spec_stop_check, skill_discussion_stop_check, skill_plan_spec_stop_check,
     skill_register_spec_stop_check, work_event_settlement_stop_check, workflow_policy,
     workspace_identity, GwtSessionId, HookAgentSessionId, HookError, HookOutput,
@@ -63,9 +63,16 @@ fn handle_with_observation(
     mark_playwright_hook_dispatcher_entry();
     diagnostics::begin_event();
     let _deadline = enter_event_deadline(event, started);
-    let nested = run_value(event, "hook-origin", super::hook_origin::nested_agent);
-    if let Some(agent) = nested {
-        return handle_nested_event(event, input, worktree_root, agent, started);
+    match run_value(event, "hook-origin", super::hook_origin::hook_origin) {
+        HookOrigin::Inner(agent) => {
+            return handle_nested_event(event, input, worktree_root, agent, started);
+        }
+        // Refusing everything here would lose the answers of a session whose
+        // processes can't be seen, so only the end of its turn is marked.
+        HookOrigin::Unknown if event == "Stop" => {
+            diagnostics::record_unattributed_event(worktree_root, event, None);
+        }
+        HookOrigin::Unknown | HookOrigin::Own => {}
     }
     // Claude Code ignores what this event prints, and the person's scripts have
     // no name for it.
@@ -277,7 +284,7 @@ fn handle_nested_event(
         | "Interrupt" => Ok(HookOutput::Silent),
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
-    diagnostics::record_unattributed_event(worktree_root, event, agent);
+    diagnostics::record_unattributed_event(worktree_root, event, Some(agent));
     if result.is_ok() {
         run_value(event, "user-hooks", || {
             crate::user_hooks::run_for_event(worktree_root, event)

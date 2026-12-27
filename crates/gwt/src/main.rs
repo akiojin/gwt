@@ -6439,6 +6439,7 @@ mod tests {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
+            decision_answers_held: Default::default(),
             overall_pm: Default::default(),
             decision_answer_sequence: 0,
             waiting_decisions: Default::default(),

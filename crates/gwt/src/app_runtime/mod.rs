@@ -2698,6 +2698,8 @@ pub struct AppRuntime {
     pub(crate) decision_answers_sent: HashSet<String>,
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
+    /// Since when an answer waits for an agent that is still starting.
+    pub(crate) decision_answers_held: HashMap<String, ((String, u64), std::time::Instant)>,
     pub(crate) decision_answer_sequence: u64,
     pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
@@ -5869,6 +5871,7 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            decision_answers_held: HashMap::new(),
             waiting_decisions: Default::default(),
             overall_pm: Default::default(),
             decision_answer_sequence: 0,
