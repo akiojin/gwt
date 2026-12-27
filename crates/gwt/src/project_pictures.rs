@@ -389,8 +389,8 @@ mod tests {
             ("assets/icons/icon-16x16.png", png(16, 16)),
             ("assets/icons/icon-128x128@2x.png", png(120, 120)),
             ("favicon.ico", b"\0\0\x01\0rest".to_vec()),
-            ("Assets/AppIcon.appiconset/one.png", png(3, 3)),
-            ("Assets/AppIcon.appiconset/two.png", png(90, 90)),
+            ("ios/AppIcon.appiconset/one.png", png(3, 3)),
+            ("ios/AppIcon.appiconset/two.png", png(90, 90)),
             (
                 "logo.png",
                 b"version https://git-lfs.github.com/spec/v1\n".to_vec(),
@@ -426,7 +426,7 @@ mod tests {
                 "app/icon.svg",
                 "assets/icons/icon-128x128@2x.png",
                 "favicon.ico",
-                "Assets/AppIcon.appiconset/two.png",
+                "ios/AppIcon.appiconset/two.png",
             ]
         );
         assert!(offered[0].data.starts_with("data:image/svg+xml;base64,"));

@@ -41,6 +41,10 @@ Download the release asset for your platform from
   - Apple Silicon: `gwt-macos-arm64.dmg`
   - Intel Mac: `gwt-macos-x86_64.dmg`
 - Open `GWT.app` from the mounted DMG for the native desktop launch surface
+- Updating from v9.186.0 or earlier: for this one update, the window that asks
+  for administrator permission can name `osascript` instead of gwt. The version
+  you are leaving opens that window. To avoid it, quit gwt, download the DMG
+  above and replace `GWT.app` by hand. Later updates name `GWT Update Helper`
 - Use the install script when you want the `gwt` and `gwtd` CLIs in your `PATH`
 
 ```bash
@@ -80,6 +84,15 @@ and basic `gwt.exe` launch evidence.
   - `gwt-linux-x86_64.tar.gz`
   - `gwt-linux-aarch64.tar.gz`
 - Extract `gwt` and `gwtd` into a directory on your `PATH`
+- To start gwt from the application menu as well, run these in the folder you
+  extracted the bundle to. They put `gwt` and `gwtd` in `~/.local/bin`:
+
+```bash
+install -Dm755 -t ~/.local/bin gwt gwtd
+install -Dm644 gwt.png ~/.local/share/icons/hicolor/512x512/apps/gwt.png
+mkdir -p ~/.local/share/applications
+sed "s|^Exec=gwt$|Exec=$HOME/.local/bin/gwt|" gwt.desktop > ~/.local/share/applications/gwt.desktop
+```
 
 ### Uninstall (macOS)
 

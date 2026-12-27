@@ -258,7 +258,13 @@ pub fn connect(
                 ModelService::Company(_) => root.to_owned(),
                 ModelService::Server { .. } => format!("{root}/v1"),
             };
-            let provider = codex_provider("gwt", &url, key.is_some());
+            let mut provider = codex_provider("gwt", &url, key.is_some());
+            if matches!(service, ModelService::Server { .. }) {
+                // Codex gives up after 5 quiet minutes and sends it all again.
+                provider.push(format!(
+                    "--config=model_providers.{CODEX_PROVIDER}.stream_idle_timeout_ms={ANSWER_TIMEOUT_MS}"
+                ));
+            }
             config.args.splice(at..at, provider);
             choose_model(config, model);
             // A provider of its own never gets the user's sign-in.
@@ -690,6 +696,8 @@ mod tests {
             ]
         );
         assert!(config.args.contains(&"--model=glm-5.4".to_string()));
+        let waits = "--config=model_providers.gwt-connection.stream_idle_timeout_ms=3000000";
+        assert!(!config.args.contains(&waits.to_string()));
         assert_key_is_apart(&config, secret.as_ref());
         assert_eq!(secret.unwrap().env, MODEL_KEY_ENV);
 
@@ -698,6 +706,12 @@ mod tests {
         let service = server(&[ApiForm::Responses]);
         assert_eq!(connect(&mut config, &service, None, "m").unwrap(), None);
         assert!(!config.args.iter().any(|arg| arg.contains("env_key")));
+        // A model on this computer can be quiet for minutes before it answers.
+        assert!(
+            config.args.contains(&waits.to_string()),
+            "{:?}",
+            config.args
+        );
     }
 
     #[test]

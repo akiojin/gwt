@@ -1544,6 +1544,7 @@ fn project_execution_observations(
                     *issue_number,
                     crate::scheduler::SchedulerExecutionObservation {
                         settlement: SchedulerExecutionSettlement::Unknown,
+                        no_action: false,
                         reaped_at: None,
                         process_held: true,
                         process_hold_proven: false,
@@ -1680,6 +1681,15 @@ fn project_execution_observations(
             } else {
                 settlement
             };
+            let no_action = settlement == SchedulerExecutionSettlement::Completed
+                && worktree
+                    .zip(diagnosis.holder_session_id.as_deref())
+                    .is_some_and(|(worktree, session_id)| {
+                        crate::cli::delivered_owner::trusted_no_action_for_session(
+                            worktree, session_id,
+                        )
+                        .is_some()
+                    });
             let dead_holder_hosts = if !process_held
                 && matches!(
                     diagnosis.holder_runtime.as_deref(),
@@ -1714,6 +1724,7 @@ fn project_execution_observations(
                 crate::scheduler::SchedulerExecutionObservation {
                     person_pause,
                     settlement,
+                    no_action,
                     reaped_at: diagnosis.reaped_at,
                     process_held,
                     process_hold_proven,
@@ -13099,6 +13110,7 @@ esac
                 42,
                 crate::scheduler::SchedulerExecutionObservation {
                     settlement: SchedulerExecutionSettlement::Unknown,
+                    no_action: false,
                     reaped_at: None,
                     process_held: true,
                     process_hold_proven: true,
