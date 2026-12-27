@@ -21,6 +21,7 @@ use gwt::{
         panel::{PanelAction, PanelContext},
         MobileHost,
     },
+    mobile_project::MobileProjectRequest,
     mobile_transport::MobileSessionLauncher,
     persistence::{default_workspace_state, ProjectKind},
     project_transport::{ClientHub, ClientScope, OutboundEvent, TransportEvent, TransportState},
@@ -389,6 +390,8 @@ pub fn own_repository() -> Value {
 pub struct Pc {
     host: Arc<Mutex<MobileHost>>,
     launcher: MobileSessionLauncher,
+    /// What the Project's screens on this PC share with the phone.
+    pub hub: ClientHub,
     home: Arc<tempfile::TempDir>,
     endpoint: String,
     now: fn() -> u64,
@@ -426,10 +429,11 @@ impl Pc {
         // A browser on the PC already shows the terminal at this size.
         let project = ProjectKey::parse(PROJECT).unwrap();
         hub.register_scoped("browser".into(), ClientScope::Project(project));
-        hub.record_pane_grid("browser", PANE, 100, 30);
+        hub.record_pane_grid("browser", PANE, 100, 30).unwrap();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         Self {
             host: Arc::default(),
+            hub: hub.clone(),
             launcher: MobileSessionLauncher::new(
                 tokio::runtime::Handle::current(),
                 transport,
@@ -562,6 +566,21 @@ fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
                     },
                 )]);
             }
+        }
+        // The program in the terminal draws itself anew.
+        TransportEvent::MobileProject(MobileProjectRequest::Resize {
+            project,
+            window,
+            cols,
+            rows,
+        }) => {
+            hub.dispatch(vec![OutboundEvent::project(
+                project,
+                BackendEvent::TerminalOutput {
+                    id: window,
+                    data_base64: base64(format!("drawn at {cols}x{rows}").as_bytes()),
+                },
+            )]);
         }
         _ => {}
     }

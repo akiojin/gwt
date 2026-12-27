@@ -749,6 +749,10 @@ pub enum FrontendEvent {
         cols: u16,
         rows: u16,
     },
+    /// A person uses a terminal here that a phone had sized (FR-030).
+    UseTerminalHere {
+        id: String,
+    },
     ListWindows,
     /// Read live pane identities without inferring generations from Session metadata.
     ListFleetPanes,
@@ -4279,6 +4283,12 @@ pub enum BackendEvent {
         id: String,
         data_base64: String,
     },
+    /// The columns and rows a phone gave this terminal, or `None` once it is
+    /// used on this computer again (mobile-remote-access FR-030).
+    TerminalPhoneGrid {
+        id: String,
+        grid: Option<(u16, u16)>,
+    },
     PmConversation {
         id: String,
         session_id: Option<String>,
@@ -6668,6 +6678,7 @@ impl BackendEvent {
             BackendEvent::TerminalOutput { .. } => "terminal_output",
             BackendEvent::TerminalPreview { .. } => "terminal_preview",
             BackendEvent::TerminalSnapshot { .. } => "terminal_snapshot",
+            BackendEvent::TerminalPhoneGrid { .. } => "terminal_phone_grid",
             BackendEvent::PmConversation { .. } => "pm_conversation",
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",

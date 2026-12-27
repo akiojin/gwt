@@ -1578,6 +1578,10 @@ fn handle_frontend_message(
             });
             return;
         }
+        FrontendEvent::UseTerminalHere { id } => {
+            state.clients.release_phone_grid(client_id, &id);
+            return;
+        }
         FrontendEvent::StartupTerminalReady { id } => {
             // This is a browser paint observation, independent of owner input ACKs.
             gwt::perf::startup::terminal_ready(&id);
@@ -1585,9 +1589,20 @@ fn handle_frontend_message(
         }
         other => {
             if let FrontendEvent::UpdateTerminalGrid { id, cols, rows } = &other {
-                state
-                    .clients
-                    .record_pane_grid(client_id, id, (*cols).max(20), (*rows).max(6));
+                if let Err(phone) =
+                    state
+                        .clients
+                        .record_pane_grid(client_id, id, (*cols).max(20), (*rows).max(6))
+                {
+                    state.clients.dispatch(vec![OutboundEvent::reply(
+                        client_id,
+                        gwt::BackendEvent::TerminalPhoneGrid {
+                            id: id.clone(),
+                            grid: Some(phone),
+                        },
+                    )]);
+                    return;
+                }
             }
             state.proxy.send(UserEvent::Frontend {
                 client_id: client_id.to_string(),

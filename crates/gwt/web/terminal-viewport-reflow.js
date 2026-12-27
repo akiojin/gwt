@@ -1067,3 +1067,52 @@ export function gateTerminalInputForReadiness({ runtime, data: _data }) {
   }
   return { forward: true };
 }
+
+/**
+ * mobile-remote-access FR-030: a terminal has the size of the screen that used
+ * it last. While that is a phone, this page draws it at the phone's columns
+ * and rows, so that every fit of the page ends there, until a person uses the
+ * terminal here.
+ */
+export function createPhoneGrids({ refit, release, changed }) {
+  const grids = new Map();
+  const drop = (windowId, persist) => {
+    if (!grids.delete(windowId)) return false;
+    changed(windowId);
+    refit(windowId, persist);
+    return true;
+  };
+  return {
+    has: (windowId) => grids.has(windowId),
+    fitAddon: (windowId, terminal, own) => ({
+      proposeDimensions: () => grids.get(windowId) ?? own.proposeDimensions(),
+      fit() {
+        const grid = grids.get(windowId);
+        if (!grid) own.fit();
+        else if (terminal.cols !== grid.cols || terminal.rows !== grid.rows) {
+          terminal.resize(grid.cols, grid.rows);
+        }
+      },
+    }),
+    receive({ id, grid }) {
+      if (!grid) return drop(id, true);
+      const [cols, rows] = grid;
+      const held = grids.get(id);
+      if (held?.cols === cols && held.rows === rows) return false;
+      grids.set(id, { cols, rows });
+      changed(id);
+      refit(id, false);
+      return true;
+    },
+    use(windowId) {
+      if (!grids.has(windowId)) return false;
+      release(windowId);
+      return drop(windowId, true);
+    },
+    /** A restarted gwt does not know the phone's sizes. It names the ones that
+     *  still hold when this page sends its own. */
+    reconnect() {
+      for (const windowId of [...grids.keys()]) drop(windowId, true);
+    },
+  };
+}

@@ -143,6 +143,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         attachContainerResizeReflow,
         attachHostResizeReflow,
         classifyProjectWindowVisibility,
+        createPhoneGrids,
         createTerminalFitScheduler,
         createTerminalSnapshotWriteCoordinator,
         createTerminalViewportRefreshScheduler,
@@ -1376,6 +1377,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (pending.message.kind === "request_work_advisory") replayedWorkAdvisoryIds.push(pending.message.request_id);
         }
         resyncWorkAdvisory(replayedWorkAdvisoryIds);
+        phoneGrids.reconnect();
         // Issue #4433 AC-2: this client has a new client_id, so it missed
         // every cleanup event emitted while it was away. Re-subscribe to the
         // operations it still shows as running.
@@ -2268,6 +2270,24 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       terminalFitScheduler = createTerminalFitScheduler({ fitTerminal });
 
+      const phoneGrids = createPhoneGrids({
+        refit: scheduleTerminalFit,
+        release: id => send({ kind: "use_terminal_here", id }),
+        changed: markPhoneGrid,
+      });
+      function markPhoneGrid(windowId) {
+        const root = terminalMap.get(windowId)?.terminalContainer;
+        if (!root) return;
+        const held = phoneGrids.has(windowId), note = root.querySelector(".terminal-phone-note");
+        if (held === Boolean(note)) return;
+        if (note) return note.remove();
+        const line = document.createElement("p");
+        line.className = "terminal-phone-note";
+        line.setAttribute("role", "status");
+        line.textContent = "Sized for your phone. Click here to use it on this computer.";
+        root.append(line);
+      }
+
       // SPEC-2014 Phase C4: coalesce pointermove-driven `style.width/height`
       // writes via requestAnimationFrame. Without this, fast trackpads /
       // 120Hz pointers can cause Windows WebView2 to spend more time in
@@ -3107,6 +3127,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const readOnly = options.readOnly === true;
         terminalContainer.title =
           "Scroll to review history. Hold Shift+drag to select text (Option+drag on macOS).";
+        const useHere = () => phoneGrids.use(windowId);
+        if (!readOnly) for (const kind of ["pointerdown", "keydown"]) terminalContainer.addEventListener(kind, useHere, true);
         const copyCleanup = installTerminalCopyHandlers(windowId, terminalContainer, terminal);
         const imagePasteCleanup = readOnly
           ? noopCleanup
@@ -3144,6 +3166,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           shouldSkip: () => false,
         });
         return () => {
+          for (const kind of ["pointerdown", "keydown"]) terminalContainer.removeEventListener(kind, useHere, true);
+          terminalContainer.querySelector(".terminal-phone-note")?.remove();
           copyCleanup();
           imagePasteCleanup();
           fileDropCleanup();
@@ -3181,6 +3205,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           runtime.terminal,
           { readOnly },
         );
+        markPhoneGrid(windowId);
         if (typeof reconcileAttachmentProgress === "function") reconcileAttachmentProgress();
         // Reparenting is a reveal even when Agents never selects this window.
         scheduleInitialFitHandshake(windowId);
@@ -3341,7 +3366,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const runtime = {
           nativeIdentity,
           terminal,
-          fitAddon,
+          fitAddon: phoneGrids.fitAddon(windowId, terminal, fitAddon),
           cleanup,
           viewportRefreshPending: false,
           activationFrame: null,
@@ -3394,6 +3419,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           readOnly: options.readOnly === true,
         };
         terminalMap.set(windowId, runtime);
+        markPhoneGrid(windowId);
         if (typeof reconcileAttachmentProgress === "function") reconcileAttachmentProgress();
         decoderMap.set(windowId, new TextDecoder());
         runtime.snapshotWriteCoordinator = createTerminalSnapshotWriteCoordinator({
@@ -5138,6 +5164,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "terminal_snapshot":
             applyPmWindowReceiveEvent(event);
+            break;
+          case "terminal_phone_grid":
+            phoneGrids.receive(event);
             break;
           case "terminal_status":
             terminalStatusModel.update(() => ({

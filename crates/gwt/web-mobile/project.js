@@ -76,8 +76,9 @@ export class Asks {
   }
 }
 
-/// What is typed and not yet sent. It outlives a lost connection.
-export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map(), terminal: null, lines: new Map() });
+/// What is typed and not yet sent, and whether the terminal in use has this
+/// screen's size. It outlives a lost connection.
+export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map(), terminal: null, fits: false, lines: new Map() });
 
 /// What was typed for this project of this computer, or nothing yet: a new
 /// pairing can lead to another project of the same computer.
@@ -146,6 +147,7 @@ export class ProjectScreen {
   /// The person's own choice, which outlives the connection.
   show(key) {
     this.kept.tab = key;
+    if (key === "terminal") this.kept.fits = true;
     this.open(key);
   }
 

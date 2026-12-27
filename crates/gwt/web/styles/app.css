@@ -598,6 +598,22 @@ body {
   color: var(--color-terminal-text);
 }
 
+/* The terminal has the size a phone gave it (mobile-remote-access FR-030). */
+.terminal-phone-note {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: 1;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .surface-terminal .terminal-root,
 .surface-terminal .terminal-root .xterm,
 .surface-terminal .terminal-root .xterm-viewport,

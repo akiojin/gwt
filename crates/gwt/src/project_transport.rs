@@ -1271,9 +1271,24 @@ pub struct ClientHubHealthStats {
 #[cfg(test)]
 type ClientHubDispatchHook = Arc<dyn Fn() + Send + Sync>;
 
-/// The terminal size a browser of the Project gave each pane last. A mobile
-/// client cannot size a terminal, so it draws at this one.
-type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), (u16, u16)>;
+/// The size each pane has: from the screen that used it last, a browser of the
+/// Project or a phone (mobile-remote-access FR-030).
+type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), PaneGrid>;
+
+#[derive(Clone, Copy)]
+struct PaneGrid {
+    size: (u16, u16),
+    /// A phone used the pane last. A browser that only shows it does not
+    /// size it then.
+    by_phone: bool,
+    at: Instant,
+}
+
+/// A pane's screen read before its new size arrived still has the old one.
+const FRESH_PANE_GRID: Duration = Duration::from_secs(5);
+/// The sizes a terminal may get from outside this computer.
+const PANE_COLS: std::ops::RangeInclusive<u16> = 20..=500;
+const PANE_ROWS: std::ops::RangeInclusive<u16> = 6..=200;
 const MAX_PANE_GRIDS: usize = 1024;
 const MAX_LATE_PAGES: usize = 256;
 
@@ -1417,11 +1432,82 @@ impl ClientHub {
         self.register_with_broadcasts(client_id, true, false, scope)
     }
 
-    /// Remember the size a Project browser sent for one of its panes.
-    pub fn record_pane_grid(&self, client_id: &str, pane: &str, cols: u16, rows: u16) {
-        if let Some(ClientScope::Project(project)) = self.scope(client_id) {
-            self.learn_pane_grid(&project, pane, cols, rows);
+    /// Remember the size a Project browser sent for one of its panes. While a
+    /// phone used the pane last, the browser gets the phone's size instead.
+    pub fn record_pane_grid(
+        &self,
+        client_id: &str,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), (u16, u16)> {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return Ok(());
+        };
+        if let Some(phone) = self.phone_grid(&project, pane) {
+            return Err(phone);
         }
+        self.set_pane_grid(&project, pane, (cols, rows), false);
+        Ok(())
+    }
+
+    /// A person uses this pane in a browser again. False when no phone had it.
+    pub fn release_phone_grid(&self, client_id: &str, pane: &str) -> bool {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return false;
+        };
+        let Some(size) = self.phone_grid(&project, pane) else {
+            return false;
+        };
+        self.set_pane_grid(&project, pane, size, false);
+        self.dispatch(vec![OutboundEvent::project(
+            project,
+            BackendEvent::TerminalPhoneGrid {
+                id: pane.to_owned(),
+                grid: None,
+            },
+        )]);
+        true
+    }
+
+    /// A phone uses this pane now: it gets the phone's size, and the browsers
+    /// that show it follow. `None` when the phone has it at that size already.
+    pub fn take_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Option<(u16, u16)> {
+        let size = (
+            cols.clamp(*PANE_COLS.start(), *PANE_COLS.end()),
+            rows.clamp(*PANE_ROWS.start(), *PANE_ROWS.end()),
+        );
+        if self.phone_grid(project, pane) == Some(size) {
+            return None;
+        }
+        self.set_pane_grid(project, pane, size, true);
+        self.dispatch(vec![OutboundEvent::project(
+            project.clone(),
+            BackendEvent::TerminalPhoneGrid {
+                id: pane.to_owned(),
+                grid: Some(size),
+            },
+        )]);
+        Some(size)
+    }
+
+    fn phone_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+    ) -> Option<(u16, u16)> {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(project.clone(), pane.to_owned()))
+            .filter(|grid| grid.by_phone)
+            .map(|grid| grid.size)
     }
 
     /// Remember the size a pane has. Its owner tells it with each screen, so
@@ -1433,6 +1519,27 @@ impl ClientHub {
         cols: u16,
         rows: u16,
     ) {
+        let known = self
+            .pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(project.clone(), pane.to_owned()))
+            .copied();
+        if known
+            .is_some_and(|grid| grid.size == (cols, rows) || grid.at.elapsed() < FRESH_PANE_GRID)
+        {
+            return;
+        }
+        self.set_pane_grid(project, pane, (cols, rows), false);
+    }
+
+    fn set_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        size: (u16, u16),
+        by_phone: bool,
+    ) {
         let mut grids = self
             .pane_grids
             .lock()
@@ -1441,7 +1548,14 @@ impl ClientHub {
         if grids.len() >= MAX_PANE_GRIDS {
             grids.clear();
         }
-        grids.insert((project.clone(), pane.to_owned()), (cols, rows));
+        grids.insert(
+            (project.clone(), pane.to_owned()),
+            PaneGrid {
+                size,
+                by_phone,
+                at: Instant::now(),
+            },
+        );
     }
 
     pub fn pane_grid(
@@ -1453,7 +1567,7 @@ impl ClientHub {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(&(project.clone(), pane.to_owned()))
-            .copied()
+            .map(|grid| grid.size)
     }
 
     pub fn scope(&self, client_id: &str) -> Option<ClientScope> {

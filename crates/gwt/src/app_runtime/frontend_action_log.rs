@@ -234,6 +234,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateTerminalGrid { id, .. } => {
             FrontendUserActionLog::new("update_terminal_grid", "terminal").window(id)
         }
+        FrontendEvent::UseTerminalHere { id } => {
+            FrontendUserActionLog::new("use_terminal_here", "terminal").window(id)
+        }
         FrontendEvent::ListWindows => FrontendUserActionLog::new("list_windows", "window"),
         FrontendEvent::ListFleetPanes => FrontendUserActionLog::new("list_fleet_panes", "window"),
         FrontendEvent::CloseWindow { id, .. } => {
