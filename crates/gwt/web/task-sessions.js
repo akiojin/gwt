@@ -306,7 +306,9 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
   const history = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number && record.role !== "review"))
     .map(record => ({ at: Date.parse(record.started_at) || 0, name: toolOf(record.provider, false, toolName).name })).sort((left, right) => right.at - left.at);
-  const item = inbox?.[number], refused = open.find(entry => entry.launch?.failure);
+  const item = inbox?.[number], refused = open.filter(entry => entry.launch?.failure)
+    // The try that failed last: panes stand in the order they were opened.
+    .reduce((last, entry) => (last && last.startedAt > entry.startedAt ? last : entry), null);
   const failed = FAILED.has(item?.state) && item.issue?.state !== "closed";
   const failure = failed || refused ? {
     stopped: item?.state === "agent_failed",

@@ -393,6 +393,9 @@ test("AC-024: a sign-in that is billed by use starts gwt only after the person's
   assert.match(find(row).textContent, /OpenAI bills you/, "it still says what it costs");
   socket.deliver(checks({ codex: billed, claude: none }));
   assert.equal(find("[data-setup-start]").disabled, false, "checking again does not ask again");
+  socket.deliver(checks({ codex: { ...billed, tool: { ...billed.tool, billed_by: "Your cloud provider" } }, claude: none }));
+  assert.equal(find("[data-setup-start]").disabled, true, "the yes was to OpenAI's bill and to no other");
+  press(`${row} [data-setup-action="payByUse"]`);
   press("[data-setup-start]");
   assert.equal(sent("start_first_run_setup").length, 1);
 

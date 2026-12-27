@@ -60,8 +60,8 @@ export function planText(plan) {
 }
 
 // A tool whose one sign-in is billed by use counts once the person has said
-// so. Adding an API key in gwt was that word already.
-const waitsForOk = (state, { id, tool }) => Boolean(tool?.billed_by) && !(tool.accounts?.length > 1) && !state.agreed[id];
+// so, for the one who bills now. Adding an API key in gwt was that word already.
+const waitsForOk = (state, { id, tool }) => Boolean(tool?.billed_by) && !(tool.accounts?.length > 1) && state.agreed[id] !== tool.billed_by;
 const runsWork = check => isTool(check.id) && check.state === "ready" && check.tool?.runs_work !== false;
 
 // What one check says, and what the person can do about it.
@@ -309,7 +309,7 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
       } else if (kind === "cancelWays") {
         set({ ways: null });
       } else if (kind === "payByUse") {
-        set(current => ({ agreed: { ...current.agreed, [id]: true } }));
+        set(current => ({ agreed: { ...current.agreed, [id]: current.checks?.find(check => check.id === id)?.tool?.billed_by } }));
       } else if (kind === "accounts") {
         set(current => ({ open: current.open === id ? null : id }));
       } else if (kind === "cancelKey") {

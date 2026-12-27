@@ -229,7 +229,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const overallPm = createUiStateStore(null);
   let overallPmWas = null;
   overallPm.subscribe(on => on, on => {
-    if (on && overallPmWas === false) send({ kind: "get_machine_settings" });
+    if (on && overallPmWas !== true) send({ kind: "get_machine_settings" });
     overallPmWas = on;
   });
   const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });

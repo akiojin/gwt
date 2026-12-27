@@ -360,6 +360,14 @@ test("the overall Project Manager that comes while Home is open is asked about o
   assert.equal(asked(), before + 1, "once, when it came");
   sockets[0].deliver({ kind: "machine_settings", overall_pm_notice: true });
   assert.match(document.body.textContent, /One Project Manager for all your projects/);
+
+  const early = fixture();
+  early.app.showView("home");
+  early.sockets[0].open();
+  early.sockets[0].deliver(hubState([projectA]));
+  const count = () => early.sockets[0].sent.filter(message => message.kind === "get_machine_settings").length, first = count();
+  early.sockets[0].deliver({ kind: "home_conversation", request_id: 1, pm: null, projects: [], all });
+  assert.equal(count(), first + 1, "it may have come before Home answered for the first time");
 });
 
 test("news of the projects keeps the rows, the focus and the search", async () => {

@@ -97,6 +97,10 @@ test("a task that could not start, or stopped part-way, says why and can be put 
   assert.equal(refused.failure.inDocker, true, "it failed in its container");
   const later = taskOf(7, sources({ windows: [window("a", { status: "error" })], launches: [{ window_id: "a", stage: "worktree", failure: "The disk is full." }] }));
   assert.equal(later.failure.inDocker, undefined);
+  // Of two tries that failed, the last one says where it stands.
+  const tries = (...stages) => taskOf(7, sources({ windows: stages.map((_, index) => window(`w${index}`, { status: "error" })),
+    launches: stages.map((stage, index) => ({ window_id: `w${index}`, stage, failure: `It failed at ${stage}.` })) })).failure;
+  assert.deepEqual([tries("docker_image", "worktree").inDocker, tries("worktree", "docker_image").inDocker], [undefined, true]);
 });
 
 test("a task that stopped part-way says what is left of it and which tasks wait for it", () => {
