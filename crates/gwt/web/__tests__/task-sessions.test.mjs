@@ -101,6 +101,9 @@ test("a task that could not start, or stopped part-way, says why and can be put 
   const tries = (...stages) => taskOf(7, sources({ windows: stages.map((_, index) => window(`w${index}`, { status: "error" })),
     launches: stages.map((stage, index) => ({ window_id: `w${index}`, stage, failure: `It failed at ${stage}.` })) })).failure;
   assert.deepEqual([tries("docker_image", "worktree").inDocker, tries("worktree", "docker_image").inDocker], [undefined, true]);
+  // docker-devcontainer-ui FR-034: once its pane is closed, only the reason is left.
+  const closed = (state, error_message) => taskOf(7, sources({ inbox: { 7: { state, error_message, issue: { state: "open" } } } })).failure.inDocker;
+  assert.deepEqual([closed("launch_failed", "Docker is not running."), closed("launch_failed", "The branch work/docker-cleanup is in use."), closed("agent_failed", "Docker is not running.")], [true, undefined, undefined]);
 });
 
 test("a task that stopped part-way says what is left of it and which tasks wait for it", () => {

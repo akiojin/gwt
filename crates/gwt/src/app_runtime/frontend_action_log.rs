@@ -1023,10 +1023,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .mode(if *queue { "queue" } else { "register" })
                 .count(task.title.len())
         }
-        FrontendEvent::SchedulerLaunchNow { issue_number, .. } => {
-            FrontendUserActionLog::new("issue_monitor_launch_now", "issue_monitor")
-                .target(issue_number.to_string())
-        }
         // Issue #3628 (AC-3): an operator recovery that changes launch
         // eligibility is exactly the kind of deliberate action worth a record.
         FrontendEvent::SchedulerRequeue { issue_number } => {

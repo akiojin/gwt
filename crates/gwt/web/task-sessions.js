@@ -244,6 +244,9 @@ function heldOf(status, number, item, begun) {
     automatic: false, canRetry };
 }
 
+// Once the pane of a start is closed, only its reason says that Docker was it.
+const failedAtDocker = reason => /(^|[^\w/.-])docker(-compose)?(?![\w/-])/i.test(reason);
+
 // Every counted try that failed, the first one first, with the agent that worked
 // on it then (task-conversation-screen FR-080). One try alone is the reason
 // that already stands above.
@@ -329,7 +332,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed, ...triesOf(automatic, history), ...aroundOf(number, sessions, works, inbox, status),
     // It never got past its container, so this computer itself may still do.
-    ...(number && item?.state !== "agent_failed" && refused?.launch.stage?.startsWith("docker_") ? { inDocker: true } : {}),
+    ...(number && item?.state !== "agent_failed" && (refused ? refused.launch.stage?.startsWith("docker_") : failedAtDocker(text(item?.error_message))) ? { inDocker: true } : {}),
   } : null;
   // gwt gave it up, and only a person or the Project Manager starts it again.
   // A task that was started again after a stop says no more of it.
