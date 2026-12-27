@@ -93,6 +93,7 @@ fn mergeable_pr() -> gwt_git::pr_status::PrMergeReadback {
         state: "OPEN".to_string(),
         mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
         changes_requested: false,
+        auto_merge_enabled: true,
     }
 }
 
