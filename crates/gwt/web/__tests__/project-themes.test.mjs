@@ -395,15 +395,24 @@ test("the rest of a list that was cut off is read at a press, and stays read", a
   assert.deepEqual(page.themes.view().themes.map(({ number }) => number), [7], "what was read stays");
   page.themes.view().readRest();
   assert.equal(page.sent.length, 2, "one read at a time");
+  // Another reason to read, or a lost connection, does not cut it short.
+  page.themes.reload();
+  assert.equal(page.sent.at(-1).further, 1);
+  page.themes.updateConnection(false);
+  assert.equal(page.themes.view().reading, false);
+  page.themes.updateConnection(true);
+  assert.equal(page.sent.at(-1).further, 1);
+  assert.equal(page.themes.view().reading, true);
   // Refused, the next press asks for the same again.
-  await page.reply({ kind: "theme_error", request_id: 2, message: "GitHub could not be reached." });
+  await page.reply({ kind: "theme_error", request_id: 4, message: "GitHub could not be reached." });
   assert.equal(page.themes.view().error, "GitHub could not be reached.");
   page.themes.view().readRest();
   assert.equal(page.sent.at(-1).further, 1);
-  await page.reply({ kind: "themes", request_id: 3, view: view([theme(7), theme(20)]) });
+  await page.reply({ kind: "themes", request_id: 5, view: view([theme(7), theme(20)]) });
   assert.equal(page.themes.view().readRest, null, "nothing is left to read");
   page.themes.reload();
   assert.equal(page.sent.at(-1).further, 1, "a later read covers as much");
+  assert.equal(page.themes.view().reading, false, "but nobody waits for more");
   page.themes.dispose();
 });
 

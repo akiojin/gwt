@@ -24,8 +24,8 @@ function Notice({ notice, send }) {
     <div className="workspace-state-notice" role="alert">
       <div>
         <b>gwt could not read its record of this project</b>
-        {notice.restore_problem && <p>Going back to the copy did not work: {notice.restore_problem}</p>}
-        <p>Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected.</p>
+        <p>{notice.restore_problem ? `Going back to the copy did not work: ${notice.restore_problem}`
+          : "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected."}</p>
         <details><summary>What went wrong</summary><p>{notice.message}</p><code>{notice.path}</code></details>
       </div>
       <Press onClick={() => send({ kind: "retry_workspace_state_load" })}>Try again</Press>

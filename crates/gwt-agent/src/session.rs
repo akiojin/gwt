@@ -379,7 +379,8 @@ impl ExecutionAccount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountChoice {
-    /// Whoever started the session named the account.
+    /// The launch named the account: a person did, or the work stays where it
+    /// was before.
     Asked,
     /// Its conversation belongs to that account.
     Conversation,
@@ -393,7 +394,8 @@ pub enum AccountChoice {
     Room,
     /// None has as much left as new work needs; it has the most.
     MostLeft,
-    /// The accounts before it could not be used, for example signed out ones.
+    /// The account that gwt would have picked could not be used, for example
+    /// because it is signed out.
     NextUsable,
 }
 

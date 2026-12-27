@@ -103,11 +103,14 @@ export function createProjectThemes({
   let hierarchyProject = null;
   let parents = new Map();
   let interruptedProject = null;
+  // How far the person wants the themes read, until an answer came.
+  let wanted = 0;
+  const readingRest = () => pending !== null && pending.further > model.read().further;
 
   const failure = (kind, message) => ({ [kind === "delete_theme" ? "deleteError" : kind === "change_theme" ? "changeError" : "error"]: message });
 
-  function request(message, waiting) {
-    const requestId = nextRequestId++, further = message.further ?? model.read().further;
+  function request(message, waiting, further = model.read().further) {
+    const requestId = nextRequestId++;
     if (send({ ...message, ...(further ? { further } : {}), request_id: requestId }) === "unavailable") {
       pending = null;
       model.update(state => ({
@@ -117,22 +120,26 @@ export function createProjectThemes({
     }
     pending = { requestId, further, kind: message.kind, number: message.number ?? null, project: getProjectKey(), change: message.change ?? null, why: message.why };
     model.update(state => ({ ...state, ...waiting }));
+    if (readingRest()) onHierarchyChange();
   }
   function reload() {
     // A change answers with the themes too, and its own answer must be seen.
     if (CHANGES.includes(pending?.kind) && pending.project === getProjectKey()) return;
-    request({ kind: "load_themes" }, { loading: true, error: null });
+    // Nor does it cut short a longer read that the person asked for.
+    request({ kind: "load_themes" }, { loading: true, error: null }, Math.max(model.read().further, wanted));
   }
   function applyReply(reply) {
     if (!reply || !pending || reply.request_id !== pending.requestId || pending.project !== getProjectKey()) return;
     const answered = pending;
     pending = null;
+    const asked = answered.further > model.read().further;
+    if (answered.kind === "load_themes") wanted = 0;
     if (reply.kind === "theme_error") {
       model.update(state => ({
         ...state, loading: false, deleting: false, changing: false, ...failure(answered.kind, reply.message),
         ...(answered.change === "stop" ? { stopRefused: answered.number } : {}),
       }));
-      if (answered.further > model.read().further) onHierarchyChange();
+      if (asked) onHierarchyChange();
       return;
     }
     const changed = answered.kind === "change_theme";
@@ -174,8 +181,8 @@ export function createProjectThemes({
   // The themes stay as they are until the longer list is there.
   function readRest() {
     if (pending || !canReadRest(model.read())) return;
-    request({ kind: "load_themes", further: model.read().further + 1 }, { loading: true, error: null });
-    onHierarchyChange();
+    wanted = model.read().further + 1;
+    reload();
   }
 
   const actions = {
@@ -228,15 +235,16 @@ export function createProjectThemes({
     return hierarchyProject === getProjectKey() ? parents.get(number) : undefined;
   }
   function view() {
-    const { themes, truncated, completedToday, loading, error } = model.read();
+    const { themes, truncated, completedToday, error } = model.read();
     return hierarchyProject !== null && hierarchyProject === getProjectKey()
-      ? { themes, truncated, completedToday, reading: loading, error, readRest: canReadRest(model.read()) ? readRest : null } : { themes: [], truncated: false, completedToday: null };
+      ? { themes, truncated, completedToday, reading: readingRest(), error, readRest: canReadRest(model.read()) ? readRest : null } : { themes: [], truncated: false, completedToday: null };
   }
   function updateConnection(connected) {
     if (!connected && pending) {
-      const { kind, number, change, project } = pending;
+      const { kind, number, change, project } = pending, asked = readingRest();
       interruptedProject = project;
       pending = null;
+      if (asked) onHierarchyChange();
       // The answer went to the lost connection. Nothing is sent twice: the
       // themes are read again, and the person sees what became of it.
       if (CHANGES.includes(kind)) {

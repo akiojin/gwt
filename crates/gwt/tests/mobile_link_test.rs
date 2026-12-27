@@ -1224,13 +1224,14 @@ async fn the_pc_shows_which_phone_is_connected_and_when_it_last_was() {
         .pc
         .panel(json!({"action": "revoke", "device_id": first.device_id}))
         .unwrap();
-    let line = stage.dial(&second).await.unwrap();
-    let mut line = line;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert!(of(&view, &first).is_null());
+    let mut line = stage.dial(&second).await.unwrap();
     line.authenticate(&second).await;
     let view = stage
         .view(|view| (of(view, &second)["connected"] == 1).then(|| view.clone()))
         .await;
-    assert!(of(&view, &first).is_null());
+    assert!(of(&view, &second)["last"].as_u64() > Some(left));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

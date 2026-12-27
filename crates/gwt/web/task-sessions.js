@@ -85,14 +85,14 @@ export const notResumed = view => text(view?.message) && `It did not go on when 
 
 // Why gwt started it on its account. Only what the launch recorded is said.
 const ACCOUNT_CHOICES = {
-  asked: "It was named when the agent was started.",
+  asked: "It was set for this agent, whatever the order of the accounts.",
   conversation: "The conversation belongs to this account.",
   after_limit: "The account before it reached its limit.",
   only: "It is the only account of this tool that this project uses.",
   first: "It comes first in the order of the accounts.",
   room: "The accounts before it had little left.",
-  most_left: "Every account had little left, and this one had the most.",
-  next_usable: "The accounts before it could not be used.",
+  most_left: "No account that gwt may pick had much left, and this one had the most.",
+  next_usable: "The account gwt would have picked could not be used.",
 };
 const accountChoice = choice => ACCOUNT_CHOICES[choice] ?? "";
 

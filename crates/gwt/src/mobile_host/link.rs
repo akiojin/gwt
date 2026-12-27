@@ -56,6 +56,8 @@ const KEY_FILE: &str = "host-key.p8";
 const PORT_FILE: &str = "udp-port.json";
 /// When each phone was last connected. Only shown; nothing is decided by it.
 const SEEN_FILE: &str = "last-connected.json";
+/// Seconds between two saves of the time of a phone that stays connected.
+const KEEP_TIMES_EVERY: u64 = 10 * 60;
 /// Below the numbers systems hand out by themselves, above the reserved ones.
 const PORTS: std::ops::Range<u16> = 20_000..32_000;
 
@@ -243,6 +245,12 @@ pub struct LinkStatus {
     pub udp_port_problem: Option<String>,
 }
 
+#[derive(Default)]
+struct Phones {
+    phones: BTreeMap<String, Presence>,
+    saved_at: u64,
+}
+
 /// What the PC shows of one allowed phone's connections.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Presence {
@@ -272,7 +280,7 @@ pub struct Link {
     /// The mailbox behind the QR code shown last.
     pairing_slot: Mutex<Option<Slot>>,
     status: Mutex<LinkStatus>,
-    presence: Mutex<BTreeMap<String, Presence>>,
+    presence: Mutex<Phones>,
     udp: Arc<FixedUdp>,
     commands: mpsc::Sender<Command>,
     inbox: Mutex<Option<mpsc::Receiver<Command>>>,
@@ -441,14 +449,16 @@ impl Link {
             pairing: Mutex::default(),
             pairing_slot: Mutex::default(),
             status: Mutex::default(),
-            presence: Mutex::new(
-                seen.into_iter()
+            presence: Mutex::new(Phones {
+                saved_at: 0,
+                phones: seen
+                    .into_iter()
                     .map(|(device, last)| {
                         let last = Some(last);
                         (device, Presence { connected: 0, last })
                     })
                     .collect(),
-            ),
+            }),
             udp: Arc::new(FixedUdp::new(port)),
             commands,
             inbox: Mutex::new(Some(inbox)),
@@ -541,11 +551,11 @@ impl Link {
     /// Look at GitHub now instead of after the wait that gwt chose itself. The
     /// time that GitHub asked for stands (FR-023).
     pub fn look_again(&self, now: u64) {
+        if self.github_waits(now) {
+            return;
+        }
         let mut status = locked(&self.status);
-        if status.github_problem.is_none()
-            || status.looking_again
-            || status.github_wait_until.is_some_and(|until| now < until)
-        {
+        if status.github_problem.is_none() || status.looking_again {
             return;
         }
         status.looking_again = true;
@@ -553,13 +563,19 @@ impl Link {
         self.look_again.notify_one();
     }
 
+    fn github_waits(&self, now: u64) -> bool {
+        locked(&self.status)
+            .github_wait_until
+            .is_some_and(|until| now < until)
+    }
+
     /// How the allowed phones are connected.
     pub fn presence(&self) -> BTreeMap<String, Presence> {
-        locked(&self.presence).clone()
+        locked(&self.presence).phones.clone()
     }
 
     fn joined(&self, device_id: &str, now: u64) {
-        self.note_presence(|presence| {
+        self.note_presence(now, |presence| {
             let phone = presence.entry(device_id.to_owned()).or_default();
             if phone.connected == 0 {
                 phone.last = Some(now);
@@ -569,7 +585,7 @@ impl Link {
     }
 
     fn left(&self, device_id: &str, now: u64) {
-        self.note_presence(|presence| {
+        self.note_presence(now, |presence| {
             let Some(phone) = presence.get_mut(device_id) else {
                 return;
             };
@@ -585,7 +601,7 @@ impl Link {
 
     /// Phone connections are turned off, which cuts every phone off.
     fn all_left(&self, now: u64) {
-        self.note_presence(|presence| {
+        self.note_presence(now, |presence| {
             for phone in presence.values_mut().filter(|phone| phone.connected > 0) {
                 *phone = Presence {
                     connected: 0,
@@ -595,25 +611,47 @@ impl Link {
         });
     }
 
-    fn note_presence(&self, change: impl FnOnce(&mut BTreeMap<String, Presence>)) {
+    /// gwt may end without a word: a phone that is connected now was here at
+    /// this time at least.
+    fn keep_times(&self, now: u64) {
+        let mut presence = locked(&self.presence);
+        let due = now >= presence.saved_at + KEEP_TIMES_EVERY;
+        if due && presence.phones.values().any(|phone| phone.connected > 0) {
+            self.save_times(&mut presence, now);
+        }
+    }
+
+    fn note_presence(&self, now: u64, change: impl FnOnce(&mut BTreeMap<String, Presence>)) {
+        let mut presence = locked(&self.presence);
+        let before = presence.phones.clone();
+        change(&mut presence.phones);
+        // A phone whose access ended leaves no trace here.
         let allowed: HashSet<String> = locked(&self.stored)
             .phones
             .iter()
             .filter_map(|phone| phone.device_id.clone())
             .collect();
-        let mut presence = locked(&self.presence);
-        let before = presence.clone();
-        change(&mut presence);
-        // A phone whose access ended leaves no trace here.
-        presence.retain(|device, _| allowed.contains(device));
-        if *presence == before {
-            return;
+        presence.phones.retain(|device, _| allowed.contains(device));
+        if presence.phones != before {
+            self.save_times(&mut presence, now);
         }
+    }
+
+    /// Under the lock, so that an older time is never written last.
+    fn save_times(&self, presence: &mut Phones, now: u64) {
+        presence.saved_at = now;
         let seen: BTreeMap<&String, u64> = presence
+            .phones
             .iter()
-            .filter_map(|(device, phone)| Some((device, phone.last?)))
+            .filter_map(|(device, phone)| {
+                let last = if phone.connected > 0 {
+                    now
+                } else {
+                    phone.last?
+                };
+                Some((device, last))
+            })
             .collect();
-        // Written under the lock, so that an older time never comes last.
         let saved = serde_json::to_vec(&seen)
             .map_err(|_| LinkError::InvalidSettings)
             .and_then(|bytes| Ok(write_private(&self.store, SEEN_FILE, &bytes)?));
@@ -717,6 +755,9 @@ impl Link {
         if let Err(error) = self.save() {
             tracing::warn!(%error, "could not save the withdrawn mobile mailbox");
         }
+        // The time a phone was here last goes with its access.
+        let saved_at = locked(&self.presence).saved_at;
+        self.note_presence(saved_at, |_| {});
         self.wake.notify_one();
     }
 
@@ -961,10 +1002,22 @@ impl Runner {
                 self.looked(None, None);
                 None
             };
+            self.link.keep_times((self.now)());
             let pause = async {
                 match wait {
                     Some(wait) => tokio::time::sleep(wait).await,
                     None => std::future::pending().await,
+                }
+            };
+            let (link, now) = (self.link.clone(), self.now);
+            // Pressed during the round that just ended, it must not go against
+            // what GitHub said in it.
+            let look_again = async {
+                loop {
+                    link.look_again.notified().await;
+                    if !link.github_waits(now()) {
+                        return;
+                    }
                 }
             };
             tokio::select! {
@@ -986,7 +1039,7 @@ impl Runner {
                 () = self.link.wake.notified() => self.refused = None,
                 // Neither does a person who solved the problem, nor do the
                 // tries after that one.
-                () = self.link.look_again.notified() => {
+                () = look_again => {
                     self.refused = None;
                     self.failures = 0;
                 }

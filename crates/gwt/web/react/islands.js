@@ -20119,11 +20119,7 @@ function Notice({ notice, send }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt could not read its record of this project" }),
-      notice.restore_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
-        "Going back to the copy did not work: ",
-        notice.restore_problem
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: notice.restore_problem ? `Going back to the copy did not work: ${notice.restore_problem}` : "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What went wrong" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: notice.message }),

@@ -507,7 +507,14 @@ impl AppRuntime {
                 project_root,
                 &error,
             ),
-            restore_problem: None,
+            // Read again without a change, it is still why going back failed.
+            restore_problem: self
+                .project_state(&context)
+                .and_then(|state| state.workspace_state_notice.as_ref())
+                .filter(|notice| {
+                    notice.message == error.message && notice.path == error.path.to_string_lossy()
+                })
+                .and_then(|notice| notice.restore_problem.clone()),
             path: error.path.display().to_string(),
             message: error.message,
             kind: gwt::WorkspaceStateNoticeKind::LoadError,

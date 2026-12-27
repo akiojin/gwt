@@ -3113,6 +3113,9 @@ fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
                     sub["stateReason"].as_str(),
                     Some("NOT_PLANNED" | "DUPLICATE")
                 ),
+                closed_at: sub["closedAt"]
+                    .as_str()
+                    .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339),
                 url: text(sub, "url"),
                 in_repository: sub["repository"]["nameWithOwner"]
                     .as_str()
@@ -3661,7 +3664,7 @@ fragment theme on Issue{
   number title body url
   labels(first:20){ nodes{ name } }
   subIssuesSummary{ total completed }
-  subIssues(first:100){ nodes{ number title state stateReason url repository{ nameWithOwner } } }
+  subIssues(first:100){ nodes{ number title state stateReason closedAt url repository{ nameWithOwner } } }
 }
 "#;
 

@@ -2080,6 +2080,11 @@ fn a_person_can_go_back_to_the_copy_of_an_unreadable_workspace_state() {
     assert!(fail(&mut runtime)["copy_from"].is_null());
     let events = runtime.handle_workspace_state_restore_failed(&repo, "no copy".into());
     assert_eq!(notice_of(&events)["restore_problem"], "no copy");
+    assert_eq!(
+        fail(&mut runtime)["restore_problem"],
+        "no copy",
+        "another read of the same file does not take the reason away"
+    );
 
     fs::remove_file(&path).unwrap();
     gwt_core::workspace_projection::save_workspace_projection(
@@ -2092,6 +2097,7 @@ fn a_person_can_go_back_to_the_copy_of_an_unreadable_workspace_state() {
         loaded,
         Some(UserEvent::WorkspaceProjectionLoaded { .. })
     ));
+    runtime.handle_workspace_state_loaded(&repo);
     let notice = fail(&mut runtime);
     assert!(notice["copy_from"].is_u64(), "{notice}");
     assert!(notice["restore_problem"].is_null());
