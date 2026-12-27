@@ -30,7 +30,8 @@ JSON
 ```
 
 The order that a person set on the screen is theirs. When `priority.move`,
-`priority.set` or `queue.move` would change where a person put a task, nothing
+`priority.set` or `queue.move` would change where a person put a task, or
+`queue.remove` would take such a task out, nothing
 changes: the reply has `"status": "asked"`, gwt puts the question to the person,
 and the change is made when the same operation is repeated after they agree.
 `"status": "kept"` means that the person said no. Tasks that no person has moved
