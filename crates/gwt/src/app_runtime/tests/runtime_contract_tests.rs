@@ -1724,6 +1724,15 @@ pub(super) fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEven
                     project_root,
                     deliveries,
                 }) => events.extend(runtime.deliver_decision_answers(&project_root, deliveries)),
+                Some(UserEvent::FirstOrderAgreed {
+                    project_root,
+                    client_id,
+                    not_started,
+                }) => events.extend(runtime.start_with_the_first_order(
+                    &project_root,
+                    client_id,
+                    not_started,
+                )),
                 Some(UserEvent::Dispatch(dispatched)) => events.extend(dispatched),
                 Some(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
                     events.extend(runtime.handle_remote_runtime_command_complete(*completion))
@@ -1754,6 +1763,106 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         session_id: Some(session_id.into()),
         from_pm: false,
     }
+}
+
+/// first-run-setup FR-051, AC-039: the yes to the first order starts the
+/// project, and nothing else does.
+#[test]
+fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let open = || {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+        runtime
+    };
+    let mut runtime = open();
+    let project = runtime.test_context().project_key.as_str().to_string();
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::mutate_scheduler_prefs(&path, |prefs| {
+        prefs.set_launch_profile_pool(vec![claude_scheduler_launch_profile()]);
+    })
+    .unwrap();
+    gwt::hold_until_first_order(&repo, false).unwrap();
+    let codex = gwt_config::home::user_home().unwrap().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+    std::fs::write(codex.join("auth.json"), plan).unwrap();
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        Ok(())
+    })
+    .unwrap();
+    let enabled = || gwt::load_scheduler_prefs(&path).unwrap().enabled;
+    let mut answer = |option: usize, before: &dyn Fn()| {
+        let card = gwt::scheduler::propose_first_order(&repo, "#41, then #42").unwrap();
+        before();
+        runtime.handle_frontend_event(
+            "origin".into(),
+            FrontendEvent::AnswerDecision {
+                id: project.clone(),
+                request_id: 5,
+                decision_id: card.id,
+                answer: card.options[option].clone(),
+            },
+        );
+        let told = drain_decision_queue(&mut runtime);
+        let told: Vec<String> = told
+            .iter()
+            .filter_map(|event| match &event.event {
+                BackendEvent::SchedulerToast { message, .. }
+                | BackendEvent::ProjectStartRefused { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .collect();
+        (card.question, told.join("\n"))
+    };
+    let (said, _) = answer(1, &|| {});
+    assert!(
+        said.contains("As soon as you agree") && said.contains("your plan"),
+        "{said}"
+    );
+    assert!(!enabled(), "another answer is no yes");
+
+    // Stop, pressed while the question waited, wins over the answer.
+    let again = || {
+        gwt::mutate_scheduler_prefs(&path, |prefs| {
+            prefs.start_gate = Default::default();
+            prefs.person_stops = Default::default();
+            prefs.enabled = false;
+        })
+        .unwrap();
+        std::fs::remove_file(gwt_core::decision_queue::queue_path(&repo)).unwrap();
+        gwt::hold_until_first_order(&repo, false).unwrap();
+    };
+    let (_, told) = answer(0, &|| {
+        gwt::scheduler::stop_project_for_person(&repo).unwrap()
+    });
+    assert!(!enabled());
+    assert!(told.contains("did not start the project"), "{told}");
+
+    again();
+    let (_, told) = answer(0, &|| {});
+    assert!(enabled(), "no press of Start is needed: {told}");
+    assert_eq!(told, "");
+
+    // gwt closed between the yes and the start: it starts when gwt is back.
+    again();
+    let card = gwt::scheduler::propose_first_order(&repo, "#41, then #42").unwrap();
+    let yes = card.options[0].as_str();
+    let user = gwt_core::decision_queue::AnsweredBy::User;
+    gwt_core::decision_queue::answer(&repo, &card.id, yes, user).unwrap();
+    gwt::take_start_answers(&repo).unwrap();
+    assert!(!enabled());
+    let mut runtime = open();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(enabled());
 }
 
 /// The session that waits was restarted since: its conversation runs in another

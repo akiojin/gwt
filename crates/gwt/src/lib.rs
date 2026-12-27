@@ -333,7 +333,8 @@ pub use protocol::{
     WorkspaceStateNoticeView, WorkspaceView, MACHINE_LOGS_ID,
 };
 pub use scheduler::{
-    acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,
+    acknowledge_autonomous_handoff_user_prompt_submit_from_prefs,
+    agreed_first_order_waits_for_the_start, append_scheduler_delivery_notes,
     append_scheduler_requeue_reason, bind_autonomous_handoff_delivery_target_from_prefs,
     claim_alongside_launch, clear_scheduler_authority_fence, clear_wait_on_record,
     decide_merged_issue_settlement, declare_wait_on_record, establish_scheduler_authority_fence,
@@ -353,8 +354,8 @@ pub use scheduler::{
     scheduler_launch_delivery_notes, scheduler_launch_plan, scheduler_launch_profile_pool_summary,
     scheduler_launch_profile_summary, scheduler_launch_prompt, scheduler_launch_prompt_for_base,
     scheduler_launch_prompt_with_requeue_reason, scheduler_owner_branch_delivery,
-    scheduler_prefs_path_for_repo_path, select_launch_profile, stop_project_for_person,
-    take_autonomous_resume_prompt_from_prefs, take_start_answers,
+    scheduler_prefs_path_for_repo_path, select_launch_profile, start_after_first_order,
+    stop_project_for_person, take_autonomous_resume_prompt_from_prefs, take_start_answers,
     try_acquire_scheduler_local_fallback_lease, try_mutate_scheduler_prefs,
     try_mutate_scheduler_prefs_without_authority_fence, AutonomousHandoffDeliveryAttempt,
     AutonomousHandoffDeliveryFailureOutcome, AutonomousHandoffDeliveryPreparation,
