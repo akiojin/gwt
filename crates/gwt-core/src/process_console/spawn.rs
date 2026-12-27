@@ -21,15 +21,15 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command as TokioCommand;
 
+use super::command::{next_spawn_id, push_end, push_start};
 use super::hub::ProcessConsoleHub;
 use super::kind::ProcessKind;
-use super::line::{ProcessLine, ProcessLinePart, ProcessStream};
+use super::line::{ProcessLine, ProcessStream};
 use super::redact;
 
 const SUMMARY_TARGET: &str = "gwt.process.summary";
@@ -74,8 +74,6 @@ impl std::error::Error for ProcessDeadlineExpired {}
 thread_local! {
     static TEST_POST_REAP_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
-
-static SPAWN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(test, feature = "test-support"))]
 type SpawnReadyHook = (ReadyBudget, Box<dyn FnOnce() + Send>);
@@ -568,7 +566,7 @@ async fn spawn_logged_inner(
         ledger.record_gh_spawn(args, &source, now);
     }
     let program = program.into();
-    let spawn_id = SPAWN_ID.fetch_add(1, Ordering::Relaxed);
+    let spawn_id = next_spawn_id();
     let started_at = Instant::now();
     if matches!(kind, ProcessKind::Git) {
         // Issue #3629 AC-7: feed the per-thread git spawn counter so "must
@@ -583,7 +581,7 @@ async fn spawn_logged_inner(
     // `spawn_id` marker. The synthetic line uses the kind's hub so a
     // gh / docker / runner spawn lands under the right tab.
     if options.forward_output {
-        push_command_banner_to_hub(
+        push_start(
             hub,
             kind,
             spawn_id,
@@ -780,7 +778,7 @@ async fn spawn_logged_inner(
         }
         let duration_ms = started_at.elapsed().as_millis() as u64;
         if options.forward_output {
-            push_command_summary_to_hub(hub, kind, spawn_id, &options.label, None, duration_ms);
+            push_end(hub, kind, spawn_id, &options.label, None, duration_ms);
         }
         trace_process_end(
             kind,
@@ -841,7 +839,7 @@ async fn spawn_logged_inner(
     let exit_code = status.code();
 
     if options.forward_output {
-        push_command_summary_to_hub(hub, kind, spawn_id, &options.label, exit_code, duration_ms);
+        push_end(hub, kind, spawn_id, &options.label, exit_code, duration_ms);
     }
     trace_process_end(
         kind,
@@ -1099,49 +1097,6 @@ fn trace_cleanup_grace_exceeded(spawn_id: u64, forward_output: bool) {
     }
 }
 
-fn push_command_banner_to_hub(
-    hub: &ProcessConsoleHub,
-    kind: ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    current_dir: Option<&std::path::Path>,
-) {
-    let banner = match current_dir {
-        Some(dir) => format!("$ {label} (cwd={})", dir.display()),
-        None => format!("$ {label}"),
-    };
-    hub.push(
-        ProcessLine::new(kind, spawn_id, ProcessStream::Stdout, banner)
-            .with_part(ProcessLinePart::Command),
-    );
-}
-
-fn push_command_summary_to_hub(
-    hub: &ProcessConsoleHub,
-    kind: ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    exit_code: Option<i32>,
-    duration_ms: u64,
-) {
-    if kind == ProcessKind::Git {
-        crate::process::notify_git_command_finished(label, duration_ms);
-    }
-    let exit = exit_code.map_or_else(|| "?".to_string(), |code| code.to_string());
-    hub.push(
-        ProcessLine::new(
-            kind,
-            spawn_id,
-            ProcessStream::Stdout,
-            format!("→ exit={exit} ({duration_ms}ms)"),
-        )
-        .with_part(ProcessLinePart::End {
-            exit_code,
-            duration_ms,
-        }),
-    );
-}
-
 fn finish_failed_launch(
     hub: &ProcessConsoleHub,
     kind: ProcessKind,
@@ -1159,7 +1114,7 @@ fn finish_failed_launch(
             ProcessStream::Stderr,
             redact::redact_line(&format!("process launch failed: {error}")),
         ));
-        push_command_summary_to_hub(hub, kind, spawn_id, label, None, duration_ms);
+        push_end(hub, kind, spawn_id, label, None, duration_ms);
         tracing::info!(
             target: SUMMARY_TARGET,
             kind = kind.as_str(),
@@ -1644,7 +1599,7 @@ mod tests {
     }
 
     #[test]
-    fn git_completion_observer_covers_both_summary_paths_only_for_git() {
+    fn git_completion_observer_hears_only_of_git() {
         thread_local! {
             static OBSERVED: std::cell::RefCell<Vec<(String, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -1654,30 +1609,10 @@ mod tests {
         crate::process::set_git_command_observer(observe);
         std::thread::spawn(|| {
             let hub = ProcessConsoleHub::new();
-            crate::process::push_command_summary_to_hub(
-                ProcessKind::Git,
-                1,
-                "git rev-parse --git-common-dir",
-                Some(0),
-                120,
-            );
-            push_command_summary_to_hub(&hub, ProcessKind::Git, 2, "git status", Some(0), 340);
-            crate::process::push_command_summary_to_hub(
-                ProcessKind::Docker,
-                3,
-                "docker ps",
-                Some(0),
-                500,
-            );
-            push_command_summary_to_hub(&hub, ProcessKind::Docker, 4, "docker ps", Some(0), 500);
+            push_end(&hub, ProcessKind::Git, 1, "git status", Some(0), 340);
+            push_end(&hub, ProcessKind::Docker, 2, "docker ps", Some(0), 500);
             OBSERVED.with(|observed| {
-                assert_eq!(
-                    *observed.borrow(),
-                    vec![
-                        ("git rev-parse --git-common-dir".to_string(), 120),
-                        ("git status".to_string(), 340)
-                    ]
-                )
+                assert_eq!(*observed.borrow(), vec![("git status".to_string(), 340)])
             });
         })
         .join()
@@ -1686,6 +1621,7 @@ mod tests {
 
     use std::ffi::OsString;
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
