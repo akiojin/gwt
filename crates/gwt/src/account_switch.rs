@@ -871,7 +871,7 @@ mod tests {
         assert_eq!(start(None), first);
 
         let later = UtcTimestamp::now()
-            .checked_add(std::time::Duration::from_secs(60))
+            .checked_add(time::Duration::seconds(60))
             .unwrap();
         let refused = crate::sign_in_losses::LostSignIn {
             tool: "codex".into(),
