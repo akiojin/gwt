@@ -310,7 +310,7 @@ const agentStuck = work => work?.status_category !== "blocked" ? null
 const stuckOn = (group, entry, work) => group === "stopped" || entry.own_checks > 0 ? stuckView(entry.stuck ?? agentStuck(work)) : null;
 
 function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, localLive = null }) {
-  if (issueStopReason(entry) !== null) return { key: "monitor:held", label: "Held", tone: "idle" };
+  if (issueStopReason(entry) !== null) return { key: "monitor:held", label: "Stopped", tone: "idle" };
   const live = inlineWindow || surfaceWindow;
   if (live && localLive !== false) {
     const view = issuePreviewStatusView(live);
@@ -917,7 +917,7 @@ export function createKnowledgeKanbanSurface({
           "monitor:blocked_by_claim": "Another agent holds the execution claim, so the scheduler will not start the same work twice.",
           "monitor:skipped": "The scheduler skipped this task during its scan.",
           "monitor:needs_human": "This issue needs a human decision before the work can go on.",
-          "monitor:held": "The PM deliberately stopped this issue. It stays held until an explicit recovery decision.",
+          "monitor:held": "This task was stopped. It does not start again until it is put back in the queue.",
           "agent:running": "The agent is working on this issue.",
           "agent:starting": "The agent session is starting.",
           "agent:idle": "The agent is idle; its session remains available.",
@@ -2976,15 +2976,15 @@ export function createKnowledgeKanbanSurface({
         const prState = String(work?.pr_state || "").trim(), stuck = stuckOn(group, entry, work);
         const source = entry.queued_by === "auto-refill" ? "Earlier version"
           : entry.queued_by === "urgent" ? "Urgent label" : "Operator";
+        // What the agent or the record of a task did last says nothing more once
+        // it is done, stopped or on hold.
+        const plain = task.halted || task.paused || group === "done" && /^(agent|work):/.test(row.primary.key);
         return {
           branch: work?.branch || "",
           title: { text: detail.title, editable: open, draft: open ? issueDraft(context.state, "title", number) : undefined,
             busy: issueEditPending(context.state, number), error: issueEditError(context.state, number, "title") },
           status: {
-            // What the agent or the record of a task did last says nothing
-            // more once it is done, stopped or on hold.
-            plain: task.halted || task.paused || group === "done" && /^(agent|work):/.test(row.primary.key),
-            group: groupName === row.primary.label ? null : { key: group, label: groupName },
+            plain, group: groupName === row.primary.label && !plain ? null : { key: group, label: groupName },
             // Beside the state of the task, "Idle" alone reads as its opposite.
             badge: { ...row.primary, ...(row.primary.key === "agent:idle" ? { label: "Agent is idle" } : null), explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
             reason: task.halted || task.paused ? task.reason : waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label

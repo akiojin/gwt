@@ -89,7 +89,7 @@ function projectRow(project, waiting, current, icon, errors) {
     // What keeps the project itself from working, and its tasks with an error,
     // for the list of projects (project-list-screen FR-012).
     trouble: project.disconnected || project.pm_error ? note : "", errors: project.disconnected ? 0 : errors,
-    mark, note, running: project.running, needs, needsLabel: needs ? `${needs} waiting for you` : "",
+    mark, note, running: project.running, places: project.places || 0, needs, needsLabel: needs ? `${needs} waiting for you` : "",
     current: project.project_key === current,
   };
 }
