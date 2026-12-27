@@ -2359,22 +2359,16 @@ fn evaluate_work_event_settlement_for_path(
             {
                 return delivered;
             }
-            // Of a branch that was never pushed, GitHub has what it started
-            // from: an event in there needs nothing, a later one a push.
-            let started_from = (failure == UpstreamTipFailure::NeverPushed)
-                .then(|| gwt_git::integration_base_ref(worktree))
-                .and_then(|base| git_stdout(worktree, &["merge-base", "HEAD", &base]).ok());
-            let Some(started_from) = started_from else {
+            if failure == UpstreamTipFailure::Unreadable {
                 return WorkEventSettlementStatus::Blocked(
                     WorkEventSettlementBlocker::RemoteReadbackError,
                 );
-            };
-            *comparison = Some(work_event_settlement_comparison(
-                &event_commit,
-                &upstream_ref,
-                &started_from,
+            }
+            *comparison = Some(format!(
+                "compared event commit `{event_commit}` with the branches of `{remote}`, \
+                 which does not have `{upstream_ref}` yet"
             ));
-            return match git_is_ancestor(worktree, &event_commit, &started_from) {
+            return match is_on_remote(worktree, &remote, &event_commit) {
                 Ok(true) => WorkEventSettlementStatus::Settled {
                     event_commit,
                     upstream_ref,
@@ -3435,17 +3429,31 @@ fn read_upstream_tip(
     remote: &str,
     merge_ref: &str,
 ) -> Result<String, UpstreamTipFailure> {
-    let branch = merge_ref.trim_start_matches("refs/heads/");
+    // One limit for both questions to the remote.
+    let _limit = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        std::time::Instant::now() + UPSTREAM_FETCH_TIMEOUT,
+    );
+    // By its name now: one that was renamed still has the first in `merge_ref`.
+    let branch = git_stdout(worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|()| UpstreamTipFailure::Unreadable)?;
     if let Ok(tip) = fetch_upstream_tip(worktree, remote, merge_ref) {
-        gwt_git::seen_on_github(worktree, branch);
+        gwt_git::seen_on_github(worktree, &branch);
         return Ok(tip);
     }
-    if gwt_git::is_unpublished(worktree, branch)
+    if gwt_git::is_unpublished(worktree, &branch)
         && remote_lacks_ref(worktree, remote, merge_ref).unwrap_or(false)
     {
         return Err(UpstreamTipFailure::NeverPushed);
     }
     Err(UpstreamTipFailure::Unreadable)
+}
+
+/// Whether any branch the remote is known to have holds `commit`. Work can
+/// start from any of them, so what it found there needs no push of its own.
+fn is_on_remote(worktree: &Path, remote: &str, commit: &str) -> Result<bool, ()> {
+    let remotes = format!("--remotes={remote}");
+    git_stdout(worktree, &["rev-list", "-1", commit, "--not", &remotes])
+        .map(|missing| missing.is_empty())
 }
 
 fn remote_lacks_ref(worktree: &Path, remote: &str, merge_ref: &str) -> Result<bool, ()> {
@@ -16596,6 +16604,16 @@ fn default_integration_test_builds_a_guarded_binary() {
 
         // Nothing of its own yet, so there is nothing to deliver.
         assert!(evaluate_work_event_settlement(&started).is_settled());
+        // The same when it starts from a branch with events of its own.
+        fixture.git_ok(&["checkout", "-qb", "feature/x"]);
+        fixture.append_event("feature");
+        fixture.git_ok(&["commit", "-qam", "chore(work): feature"]);
+        fixture.git_ok(&["push", "-qu", "origin", "feature/x"]);
+        let other = fixture._root.path().join("from-feature");
+        gwt_git::WorktreeManager::new(&fixture.repo)
+            .create_from_base_tracking_unpublished_remote("origin/feature/x", "work/two", &other)
+            .unwrap();
+        assert!(evaluate_work_event_settlement(&other).is_settled());
 
         let log = started.join(WORK_EVENTS_PATH);
         let mut events = fs::read_to_string(&log).unwrap();
@@ -16607,6 +16625,9 @@ fn default_integration_test_builds_a_guarded_binary() {
 
         git(&["commit", "-qam", "chore(work): by hand"]);
         blocked(WorkEventSettlementBlocker::CommitNotPushed);
+        git(&["branch", "-m", "work/renamed"]);
+        blocked(WorkEventSettlementBlocker::CommitNotPushed);
+        git(&["branch", "-m", "work/by-hand"]);
 
         // Without an answer from GitHub nothing is known, as ever.
         let origin = fixture.remote.to_str().unwrap();
