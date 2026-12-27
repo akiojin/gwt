@@ -189,10 +189,9 @@ impl DistributePlan {
                     }
                     // An agent may be reading this very file, so it is replaced
                     // whole and left alone when it already holds these bytes.
-                    if !std::fs::read(&path).is_ok_and(|current| current == contents) {
-                        crate::settings_local::replace_file(&path, &contents)?;
+                    if crate::settings_local::replace_file(&path, &contents)? {
+                        report.files_written += 1;
                     }
-                    report.files_written += 1;
                 }
                 DistributionOperation::Remove(path) => {
                     remove_path(&path)?;
@@ -1233,6 +1232,25 @@ mod tests {
         distribute_to_worktree_for_targets(dir.path(), &[ManagedAssetTarget::ClaudeCode]).unwrap();
         assert!(coordination.exists());
         assert!(!skills.join("gwt-pm").exists());
+    }
+
+    #[test]
+    fn a_second_refresh_writes_nothing_and_still_refuses_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let refresh =
+            || distribute_to_worktree_for_targets(dir.path(), &[ManagedAssetTarget::Codex]);
+        assert!(refresh().unwrap().files_written > 0);
+        assert_eq!(refresh().unwrap().files_written, 0);
+
+        // A link to a file with the right bytes is somebody else's file.
+        #[cfg(unix)]
+        {
+            let skill = dir.path().join(".codex/skills/gwt-discussion/SKILL.md");
+            let theirs = dir.path().join("theirs.md");
+            fs::rename(&skill, &theirs).unwrap();
+            std::os::unix::fs::symlink(&theirs, &skill).unwrap();
+            assert!(refresh().unwrap_err().to_string().contains("symlink"));
+        }
     }
 
     // SPEC #1942 fix: tracked gwt-managed assets are now preserved by

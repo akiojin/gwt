@@ -1284,6 +1284,21 @@ impl PmManagedAssetSnapshot {
                 continue;
             }
 
+            // One file takes the place of another in a single step, so a
+            // session that reads it meanwhile never finds it missing.
+            let is_file =
+                |path: &Path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
+            if entry.existed && is_file(&entry.target) && is_file(&entry.backup) {
+                if let Err(error) = fs::rename(&entry.backup, &entry.target) {
+                    failures.push(format!(
+                        "restore {}: {error}; backup retained at {}",
+                        entry.target.display(),
+                        entry.backup.display()
+                    ));
+                }
+                continue;
+            }
+
             let quarantine = match unique_pm_managed_asset_sibling(&entry.target, "failed") {
                 Ok(path) => path,
                 Err(error) => {
@@ -2507,6 +2522,12 @@ mod tests {
             skills.join("gwt-discussion/SKILL.md"),
             task.join(".claude/skills/gwt-execute/SKILL.md"),
         ];
+        struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for StopReader<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
@@ -2526,13 +2547,16 @@ mod tests {
                 }
                 odd
             });
-            for _ in 0..5 {
-                for path in &older {
-                    gwt_core::atomic_file::write_atomic(path, b"older").unwrap();
+            {
+                // Also when a refresh fails, or the reader would never end.
+                let _stop = StopReader(&done);
+                for _ in 0..5 {
+                    for path in &older {
+                        gwt_core::atomic_file::write_atomic(path, b"older").unwrap();
+                    }
+                    refresh();
                 }
-                refresh();
             }
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(reader.join().unwrap(), std::collections::BTreeSet::new());
         });
     }
