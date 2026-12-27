@@ -584,12 +584,30 @@ pub fn missing_upstreams(repo_path: &Path) -> Result<MissingUpstreams> {
 /// Call it before a fetch that prunes: the tracking refs it drops are all that
 /// shows that those branches were on GitHub. Missing it keeps a branch.
 pub(crate) fn note_published_branches(repo_path: &Path) {
+    if !may_hold_unpublished(repo_path) {
+        return;
+    }
     if let Err(error) = missing_upstreams(repo_path) {
         tracing::warn!(%error, "could not note which branches are on GitHub");
     }
 }
 
+/// Whether the configuration can name a branch that never got to GitHub, read
+/// without starting Git: a launch counts how often it does.
+fn may_hold_unpublished(repo_path: &Path) -> bool {
+    gwt_core::repo_hash::resolve_repository_common_dir(repo_path)
+        .and_then(|common| std::fs::read(common.join("config")).ok())
+        .is_none_or(|config| {
+            String::from_utf8_lossy(&config)
+                .to_ascii_lowercase()
+                .contains(&NOT_PUBLISHED.to_ascii_lowercase())
+        })
+}
+
 fn not_published_branches(repo_path: &Path) -> Result<HashSet<String>> {
+    if !may_hold_unpublished(repo_path) {
+        return Ok(HashSet::new());
+    }
     let pattern = format!(r"^branch\..*\.{}$", NOT_PUBLISHED.to_ascii_lowercase());
     let output = gwt_core::process::run_git_logged(
         &[
