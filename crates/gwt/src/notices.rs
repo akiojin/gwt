@@ -350,8 +350,9 @@ pub struct NoticeList {
     standing: HashMap<String, Standing>,
     /// The merged tasks each project was told to have for the person to check.
     checks: BTreeMap<String, Vec<u64>>,
-    /// The tasks each project had handed back to the person last.
-    asking: HashMap<String, Vec<u64>>,
+    /// The tasks each project had handed back to the person last, and all that
+    /// it had open.
+    tasks: HashMap<String, (Vec<u64>, Vec<u64>)>,
     /// The projects whose tasks were read since gwt started.
     checks_read: HashSet<String>,
     sent: Option<Sent>,
@@ -734,8 +735,9 @@ impl NoticeList {
                 asking,
                 open,
             } => {
+                // An empty list is also what a project says before it was read.
                 if tasks.is_some() {
-                    self.end_asked(&project_key, asking, &open, now);
+                    self.end_asked(&project_key, asking, open, now);
                 }
                 self.observe_checks(&project_key, tasks.as_deref(), now)
             }
@@ -832,9 +834,18 @@ impl NoticeList {
     /// closed, and a tool that refused a task's start when that task is gone.
     /// The notice can come before the list that says the same, so a new one
     /// waits until a list had the task.
-    fn end_asked(&mut self, project_key: &str, asking: Vec<u64>, open: &[u64], now: UtcTimestamp) {
+    fn end_asked(
+        &mut self,
+        project_key: &str,
+        asking: Vec<u64>,
+        open: Vec<u64>,
+        now: UtcTimestamp,
+    ) {
         const LIST_ARRIVES_WITHIN_SECS: i64 = 60;
-        let told = self.asking.get(project_key);
+        let (told, was_open) = self
+            .tasks
+            .get(project_key)
+            .map_or((&[][..], &[][..]), |(asking, open)| (asking, open));
         let over: Vec<_> = (self.rows.iter())
             .filter(|row| row.project_key.as_deref() == Some(project_key) && !row.resolved)
             .filter(|row| {
@@ -844,11 +855,12 @@ impl NoticeList {
                 let known = now.whole_seconds_since(row.latest_at) >= LIST_ARRIVES_WITHIN_SECS;
                 match row.title.as_deref() {
                     Some(HANDED_BACK) => {
-                        !asking.contains(&number)
-                            && (known || told.is_some_and(|told| told.contains(&number)))
+                        !asking.contains(&number) && (known || told.contains(&number))
                     }
                     Some(title) if title == WaitReason::SignIn.title() => {
-                        known && row.window_id.is_none() && !open.contains(&number)
+                        row.window_id.is_none()
+                            && !open.contains(&number)
+                            && (known || was_open.contains(&number))
                     }
                     _ => false,
                 }
@@ -858,7 +870,7 @@ impl NoticeList {
         for id in over {
             self.resolve(&id);
         }
-        self.asking.insert(project_key.to_owned(), asking);
+        self.tasks.insert(project_key.to_owned(), (asking, open));
     }
 
     /// One row for each merged task with a check that only the person makes. It

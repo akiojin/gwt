@@ -417,6 +417,7 @@ fn an_agent_that_waits_keeps_its_place() {
     runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
     runtime.rebuild_window_lookup();
     insert_test_pane_runtime(&mut runtime, "a::asks");
+    runtime.runtimes.get_mut("a::asks").unwrap().status = WindowProcessStatus::Waiting;
     let list = change(&mut runtime).unwrap();
     let project = &list["projects"][0];
     assert_eq!(

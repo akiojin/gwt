@@ -369,7 +369,11 @@ impl AppRuntime {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }
-                places += usize::from(self.window_has_a_process(&id));
+                // The scheduler gives the place of a reviewer that is done to
+                // the next one, although its window stays.
+                let reviewed = status == WindowProcessStatus::Idle
+                    && self.scheduler_review_dispatch_windows.contains(&id);
+                places += usize::from(!reviewed && self.window_has_a_process(&id));
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;

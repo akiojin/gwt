@@ -2990,7 +2990,7 @@ export function createKnowledgeKanbanSurface({
             reason: task.halted || task.paused ? task.reason : waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label
               : [stuck?.label, stuck?.reason].filter(Boolean).join(": "),
             // The state of a pull request is read less often than the task's.
-            pr: work?.pr_number ? `PR #${work.pr_number}${prState && !(group === "done" && /^open$/i.test(prState)) ? ` · ${prState}` : ""}` : "",
+            pr: work?.pr_number ? `PR #${work.pr_number}${prState && !(["merged", "released"].includes(entry.monitor_state) && /^open$/i.test(prState)) ? ` · ${prState}` : ""}` : "",
             labels: visibleKnowledgeLabels(detail.labels || []),
           },
           queuedBy: entry.queued_by ? { label: `Queued by: ${source}`,

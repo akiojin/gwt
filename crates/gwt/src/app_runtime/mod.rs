@@ -10835,6 +10835,18 @@ impl AppRuntime {
                     state.context.project_key.clone(),
                     BackendEvent::SchedulerInbox { items },
                 ));
+                // Which tasks are in line depends on this list as well.
+                let status = state.scheduler_status_cache.borrow();
+                let told = state.last_hub_autonomy.borrow();
+                let queued = told.as_ref().and_then(|told| told.queued_tasks);
+                let stale = match (queued, status.as_ref()) {
+                    (Some(told), Some(status)) => told as usize != tasks_in_line(state, status),
+                    _ => false,
+                };
+                drop((status, told));
+                if stale {
+                    events.push(self.hub_state_broadcast());
+                }
             }
         }
         events

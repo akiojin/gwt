@@ -827,6 +827,12 @@ fn a_notice_about_a_task_ends_with_what_it_asked_for() {
     );
     observe(&mut list, tasks(&[], &[7]), 101);
     assert!(resolved(&list, 8));
+    // Its end can come right after it.
+    observe(&mut list, tasks(&[], &[7, 9]), 200);
+    let refused = refused.replace("#8", "#9");
+    observe(&mut list, issues("info", &refused, Some(9)), 201);
+    observe(&mut list, tasks(&[], &[7]), 202);
+    assert!(resolved(&list, 9));
 
     // It was answered while gwt was closed.
     let mut again = NoticeList::from_saved(Some(serde_json::from_slice(&saved).unwrap()));

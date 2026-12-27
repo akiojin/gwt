@@ -190,6 +190,10 @@ test("the queue's own work starts from the same sheet, where the queue would run
   assert.deepEqual(failed.starts(), []);
   assert.match(failed.text(), /gwt is busy.*gwt does not know yet where this task runs/);
   assert.ok(!failed.find('[data-start-action="cancel"]').disabled);
+  // Without any tool set up, gwt says so itself once it is asked to start.
+  const bare = await sheet({ choices: { tools: [] }, open: { issue: 15, fromQueue: true } });
+  await bare.press("start");
+  assert.equal(bare.starts().length, 1);
 
   // Another task is a start by hand like any other.
   const other = await sheet({ room: full, open: { issue: 15, fromQueue: true }, choices: docker });

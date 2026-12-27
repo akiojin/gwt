@@ -32,7 +32,7 @@ const fromQueue = ({ form, queued }) => (queued !== null && form.target === "tas
 // The queue's work runs where gwt would run it, unless the person chose the
 // place. Until gwt has said where, it must not start on this computer.
 const placeUnknown = state => fromQueue(state) && !state.placed
-  && (state.choices.loading || !state.choices.tools.length);
+  && (state.choices.loading || Boolean(state.choices.error) && !state.choices.tools.length);
 
 // What the sheet says it cannot start yet, or "" when it can.
 function startByHandHold(state) {
