@@ -467,6 +467,8 @@ impl Link {
             stop: watch::channel(false).0,
         });
         link.save()?;
+        // gwt may have stopped between ending an access and taking its time away.
+        link.note_presence(0, |_| {});
         Ok(Opened {
             link,
             store,
@@ -1086,9 +1088,11 @@ impl Runner {
     /// alone.
     fn looked(&self, problem: Option<String>, asked: Option<u64>) {
         let mut status = locked(&self.link.status);
-        status.github_wait_until = asked
-            .filter(|_| problem.is_some())
-            .map(|seconds| (self.now)() + seconds);
+        // It stands also when nothing went wrong: a press during that look is
+        // still waiting to be answered.
+        if let Some(seconds) = asked {
+            status.github_wait_until = Some((self.now)() + seconds);
+        }
         status.github_problem = problem;
         status.looking_again = false;
     }

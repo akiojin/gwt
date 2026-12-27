@@ -5596,6 +5596,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderedRosterNames = names;
         renderAllKnowledgeBridgeWindows();
       });
+      // An open task shows them, and a roster may bring them later than the names.
+      worksTelemetryModel.subscribeFrame(state => JSON.stringify(Object.entries(state.by_window ?? {})
+        .map(([id, facts]) => [id, facts.model, facts.environment, facts.account_choice])), () => renderAllKnowledgeBridgeWindows());
       rosterModel.subscribe(state => state.revision, () => {
         if (rosterShown && !scheduleModel.read().pending) requestAgentSchedule();
       });

@@ -20112,7 +20112,7 @@ function Notice({ notice, send }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(false), children: "Not now" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { autoFocus: true, onClick: () => {
       setAsking(false);
-      send({ kind: "restore_workspace_state_copy" });
+      send({ kind: "restore_workspace_state_copy", copy_from: notice.copy_from });
     }, children: "Go back" })
   ] });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [

@@ -351,8 +351,12 @@ fn account_for_launch(
         }
     } else if resume_account.is_some() {
         AccountChoice::Conversation
-    } else if preferred.is_some() {
-        AccountChoice::Asked
+    } else if let Some(preferred) = preferred {
+        if preferred == account.id {
+            AccountChoice::Asked
+        } else {
+            AccountChoice::NextUsable
+        }
     } else {
         choice_from_pool(&store, tool, &account.id, roomy, room.map(|room| room.left))
     };
@@ -1228,6 +1232,15 @@ mod tests {
             start(&mut fresh()),
             Ok(Some(("second".into(), AccountChoice::NextUsable)))
         );
+        // Nobody asked for the one that takes the place of an asked one.
+        for (asked, choice) in [
+            ("first", AccountChoice::NextUsable),
+            ("second", AccountChoice::Asked),
+        ] {
+            let mut config = fresh();
+            config.execution_account_id = Some(asked.into());
+            assert_eq!(start(&mut config), Ok(Some(("second".into(), choice))));
+        }
         std::fs::rename(&aside, &sign_in).unwrap();
         execution_environments::mutate(|store| Ok(store.register_account("codex").is_some()))
             .unwrap();

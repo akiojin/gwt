@@ -37,19 +37,33 @@ fn copied_at(copy: &Path) -> Option<SystemTime> {
 pub fn keep_readable_copy(repo_path: &Path) -> Result<()> {
     keep_copy_of(
         &gwt_workspace_projection_path_for_repo_path(repo_path),
+        &gwt_workspace_work_items_path_for_repo_path(repo_path),
         SystemTime::now(),
     )
 }
 
-fn keep_copy_of(current: &Path, now: SystemTime) -> Result<()> {
+fn keep_copy_of(current: &Path, work_items: &Path, now: SystemTime) -> Result<()> {
     let copy = copy_path(current);
     // A time after now comes from a clock that was set back.
-    let recent = copied_at(&copy)
-        .and_then(|at| now.duration_since(at).ok())
-        .is_some_and(|age| age < COPY_EVERY);
-    if recent {
+    let recent = || {
+        copied_at(&copy)
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age < COPY_EVERY)
+    };
+    if recent() {
         return Ok(());
     }
+    // Two reads may find the copy old at once, and a person may be going back
+    // to it right now.
+    with_workspace_current_and_work_items_lock(current, work_items, || {
+        if recent() {
+            return Ok(());
+        }
+        copy_record(current, &copy)
+    })
+}
+
+fn copy_record(current: &Path, copy: &Path) -> Result<()> {
     let bytes = match fs::read(current) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -58,7 +72,7 @@ fn keep_copy_of(current: &Path, now: SystemTime) -> Result<()> {
     // It may have changed since it was read: only what can be read is copied.
     serde_json::from_slice::<super::WorkspaceProjection>(&bytes)
         .map_err(|error| WorkspaceStateLoadError::json(current, error))?;
-    write_atomic(&copy, &bytes)
+    write_atomic(copy, &bytes)
 }
 
 /// Unix time of the copy that can take the place of the unreadable record.
@@ -68,21 +82,25 @@ pub fn readable_copy_for(repo_path: &Path, error: &WorkspaceStateLoadError) -> O
     if error.kind != WorkspaceStateLoadErrorKind::Malformed || error.path != current {
         return None;
     }
-    let at = copied_at(&copy_path(&current))?;
-    Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs())
+    copied_second(&copy_path(&current))
+}
+
+fn copied_second(copy: &Path) -> Option<u64> {
+    Some(copied_at(copy)?.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 /// Put the copy in the place of a record that is not JSON any more. The person
-/// asked for it. Returns where the unreadable record is kept, or `None` when
+/// asked for the copy of `copy_from`, and for no other. Returns where the unreadable record is kept, or `None` when
 /// the record can be read by now.
-pub fn restore_readable_copy(repo_path: &Path) -> Result<Option<PathBuf>> {
+pub fn restore_readable_copy(repo_path: &Path, copy_from: u64) -> Result<Option<PathBuf>> {
     restore_copy_of(
         &gwt_workspace_projection_path_for_repo_path(repo_path),
         &gwt_workspace_work_items_path_for_repo_path(repo_path),
+        copy_from,
     )
 }
 
-fn restore_copy_of(current: &Path, work_items: &Path) -> Result<Option<PathBuf>> {
+fn restore_copy_of(current: &Path, work_items: &Path, copy_from: u64) -> Result<Option<PathBuf>> {
     with_workspace_current_and_work_items_lock(current, work_items, || {
         match load_workspace_projection_from_path(current) {
             Ok(_) => return Ok(None),
@@ -94,6 +112,11 @@ fn restore_copy_of(current: &Path, work_items: &Path) -> Result<Option<PathBuf>>
         let Some(_) = load_workspace_projection_from_path(&copy)? else {
             return Err(GwtError::Other("gwt has no copy of this record".into()));
         };
+        if copied_second(&copy) != Some(copy_from) {
+            return Err(GwtError::Other(
+                "gwt made another copy since. Check its time and press again.".into(),
+            ));
+        }
         let readable = fs::read(&copy)?;
         let unreadable = fs::read(current)?;
         let kept = current.with_file_name(format!(
@@ -134,27 +157,44 @@ mod tests {
         let current = home.path().join("project-state/current.json");
         let works = current.with_file_name("works.json");
         write_atomic(&current, &record("before")).unwrap();
-        keep_copy_of(&current, SystemTime::now()).unwrap();
+        keep_copy_of(&current, &works, SystemTime::now()).unwrap();
 
         // The copy is not made anew each time the record changes.
         write_atomic(&current, &record("a minute later")).unwrap();
-        keep_copy_of(&current, SystemTime::now()).unwrap();
+        keep_copy_of(&current, &works, SystemTime::now()).unwrap();
         assert_eq!(title(&copy_path(&current)), "before");
         let later = SystemTime::now() + COPY_EVERY;
-        keep_copy_of(&current, later).unwrap();
+        keep_copy_of(&current, &works, later).unwrap();
         assert_eq!(title(&copy_path(&current)), "a minute later");
 
         // Half a file is neither copied nor lost.
         let half = &record("cut off")[..20];
         fs::write(&current, half).unwrap();
-        assert!(keep_copy_of(&current, later + COPY_EVERY).is_err());
+        assert!(keep_copy_of(&current, &works, later + COPY_EVERY).is_err());
         assert_eq!(title(&copy_path(&current)), "a minute later");
-        let kept = restore_copy_of(&current, &works).unwrap().unwrap();
+        let shown = copied_second(&copy_path(&current)).unwrap();
+        assert!(restore_copy_of(&current, &works, shown - 1).is_err());
+        assert_eq!(fs::read(&current).unwrap(), half, "another copy was shown");
+        let kept = restore_copy_of(
+            &current,
+            &works,
+            copied_second(&copy_path(&current)).unwrap_or(0),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(fs::read(&kept).unwrap(), half);
         assert_eq!(title(&current), "a minute later");
 
         // A second press finds nothing left to do.
-        assert_eq!(restore_copy_of(&current, &works).unwrap(), None);
+        assert_eq!(
+            restore_copy_of(
+                &current,
+                &works,
+                copied_second(&copy_path(&current)).unwrap_or(0)
+            )
+            .unwrap(),
+            None
+        );
         assert_eq!(fs::read(&kept).unwrap(), half);
     }
 
@@ -164,13 +204,23 @@ mod tests {
         let current = home.path().join("project-state/current.json");
         let works = current.with_file_name("works.json");
         write_atomic(&current, b"{").unwrap();
-        assert!(restore_copy_of(&current, &works).is_err());
+        assert!(restore_copy_of(
+            &current,
+            &works,
+            copied_second(&copy_path(&current)).unwrap_or(0)
+        )
+        .is_err());
         assert_eq!(fs::read(&current).unwrap(), b"{");
 
         // JSON of another version is not broken: a newer gwt still reads it.
         write_atomic(&copy_path(&current), &record("old")).unwrap();
         write_atomic(&current, b"{\"id\": 7}").unwrap();
-        assert!(restore_copy_of(&current, &works).is_err());
+        assert!(restore_copy_of(
+            &current,
+            &works,
+            copied_second(&copy_path(&current)).unwrap_or(0)
+        )
+        .is_err());
         assert_eq!(fs::read(&current).unwrap(), b"{\"id\": 7}");
     }
 }

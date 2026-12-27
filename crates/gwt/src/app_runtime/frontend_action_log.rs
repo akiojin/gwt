@@ -148,7 +148,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::RetryWorkspaceStateLoad => {
             FrontendUserActionLog::new("retry_workspace_state_load", "workspace")
         }
-        FrontendEvent::RestoreWorkspaceStateCopy => {
+        FrontendEvent::RestoreWorkspaceStateCopy { .. } => {
             FrontendUserActionLog::new("restore_workspace_state_copy", "workspace")
         }
         FrontendEvent::SetClaudeAccountUsageEnabled { enabled } => {

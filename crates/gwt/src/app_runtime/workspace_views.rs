@@ -5129,9 +5129,19 @@ fn agent_roster_view_from_snapshot(
             )
         })
     };
+    // A tool may have more accounts than the one its environment was made with.
+    let account_name = |session: &gwt_agent::Session| {
+        let environment = environment_for(session);
+        let other = session.execution_account.as_ref().and_then(|used| {
+            let account = environments.as_ref()?.account(&used.account_id)?;
+            environment
+                .is_none_or(|environment| environment.account_id != account.id)
+                .then(|| account.name.clone())
+        });
+        other.or_else(|| environment.map(|environment| environment.name.clone()))
+    };
     let history_for = |session: &gwt_agent::Session| {
         let posts = posts_for(&session.id);
-        let environment = environment_for(session);
         let title = posts
             .iter()
             .filter(|entry| entry.title_summary.is_some())
@@ -5162,7 +5172,7 @@ fn agent_roster_view_from_snapshot(
                 None => session.model.clone(),
             },
             reasoning: session.reasoning_level.clone(),
-            environment: environment.map(|environment| environment.name.clone()),
+            environment: account_name(session),
             account_choice: session.execution_account_choice,
             issue_number: session.linked_issue_number,
             other_repository: other_repository(session),
@@ -5410,7 +5420,7 @@ fn agent_roster_view_from_snapshot(
                         .max(0) as u64
                 }),
                 warning_count: None,
-                environment: environment_for(session).map(|environment| environment.name.clone()),
+                environment: account_name(session),
                 account_choice: session.execution_account_choice,
                 started_at: session.created_at.to_rfc3339(),
             },
@@ -8297,6 +8307,20 @@ mod bounded_cache_merge_tests {
         let recorded = history(codex);
         assert_eq!(recorded["reasoning"], "high");
         assert_eq!(recorded["environment"], "Codex pool");
+        // The reason beside it is about the account the Session runs on.
+        let (_, second) =
+            gwt::execution_environments::mutate(|store| store.add_pool_account("codex")).unwrap();
+        let mut on_second = unregistered.clone();
+        on_second.agent_id = gwt_agent::AgentId::Codex;
+        on_second.execution_account = Some(gwt_agent::session::ExecutionAccount {
+            account_id: second.id.clone(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: second.credential_home.clone(),
+            owner_identity: None,
+        });
+        assert_eq!(history(on_second.clone())["environment"], second.name);
+        on_second.execution_account.as_mut().unwrap().account_id = "codex".into();
+        assert_eq!(history(on_second)["environment"], "Codex pool");
         assert!(
             recorded["model"].is_null() && !recorded.to_string().contains("environment-model"),
             "Issue #4777 AC-HIST1: a model saved on the environment is not the session's own"

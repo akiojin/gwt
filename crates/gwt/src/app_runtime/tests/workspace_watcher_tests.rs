@@ -2102,9 +2102,12 @@ fn a_person_can_go_back_to_the_copy_of_an_unreadable_workspace_state() {
     assert!(notice["copy_from"].is_u64(), "{notice}");
     assert!(notice["restore_problem"].is_null());
 
-    let kept = gwt_core::workspace_projection::readable_copy::restore_readable_copy(&repo)
-        .unwrap()
-        .unwrap();
+    let kept = gwt_core::workspace_projection::readable_copy::restore_readable_copy(
+        &repo,
+        notice["copy_from"].as_u64().unwrap(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(fs::read(kept).unwrap(), b"{broken workspace");
     let loaded = crate::load_workspace_projection_user_event(&repo);
     assert!(matches!(

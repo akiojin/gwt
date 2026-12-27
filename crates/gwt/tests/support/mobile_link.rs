@@ -478,6 +478,13 @@ impl Pc {
         }
     }
 
+    /// The times that gwt keeps of when a phone was connected last.
+    pub fn kept_times(&self) -> std::path::PathBuf {
+        self.home
+            .path()
+            .join(".gwt/mobile/host/last-connected.json")
+    }
+
     /// Stand a folder where the list of phones is written, or take it away.
     pub fn block_device_list(&self, block: bool) {
         let list = self.home.path().join(".gwt/mobile/host/devices.json");

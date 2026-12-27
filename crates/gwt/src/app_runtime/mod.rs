@@ -12463,7 +12463,7 @@ impl AppRuntime {
             // These operations target the authenticated project connection.
             FrontendEvent::CreateWindow { .. }
             | FrontendEvent::RetryWorkspaceStateLoad
-            | FrontendEvent::RestoreWorkspaceStateCopy
+            | FrontendEvent::RestoreWorkspaceStateCopy { .. }
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
@@ -13375,11 +13375,12 @@ impl AppRuntime {
                 });
                 Vec::new()
             }
-            FrontendEvent::RestoreWorkspaceStateCopy => {
+            FrontendEvent::RestoreWorkspaceStateCopy { copy_from } => {
                 crate::spawn_workspace_projection_restore(
                     &self.blocking_tasks,
                     self.proxy.clone(),
                     context.clone(),
+                    copy_from,
                 );
                 Vec::new()
             }

@@ -544,7 +544,10 @@ pub enum FrontendEvent {
     RetryWorkspaceStateLoad,
     /// The person goes back to gwt's copy of a record it cannot read. The
     /// unreadable record is kept beside it.
-    RestoreWorkspaceStateCopy,
+    RestoreWorkspaceStateCopy {
+        /// Unix time of the copy the person saw.
+        copy_from: u64,
+    },
     ProjectAggregateAck {
         revision: u64,
         visible: bool,

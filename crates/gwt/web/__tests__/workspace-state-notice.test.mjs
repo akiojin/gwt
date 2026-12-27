@@ -57,7 +57,7 @@ test("goes back to the copy only after a second press, and says when that did no
   await press("Go back to a copy…");
   assert.deepEqual(sent, []);
   await press("Go back");
-  assert.deepEqual(sent, [{ kind: "restore_workspace_state_copy" }]);
+  assert.deepEqual(sent, [{ kind: "restore_workspace_state_copy", copy_from: Date.parse("2026-12-27T03:10:00") / 1000 }]);
   show({ copy_from: 1, restore_problem: "No space left on device" });
   assert.match(document.querySelector("[role=alert]").textContent, /did not work: No space left on device/);
 });

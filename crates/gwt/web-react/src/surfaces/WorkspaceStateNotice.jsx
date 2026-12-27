@@ -17,7 +17,7 @@ function Notice({ notice, send }) {
         <p>What gwt noted about this project after that will be missing. The record it cannot read is kept next to the copy.</p>
       </div>
       <Press onClick={() => setAsking(false)}>Not now</Press>
-      <Press autoFocus onClick={() => { setAsking(false); send({ kind: "restore_workspace_state_copy" }); }}>Go back</Press>
+      <Press autoFocus onClick={() => { setAsking(false); send({ kind: "restore_workspace_state_copy", copy_from: notice.copy_from }); }}>Go back</Press>
     </div>
   );
   return (

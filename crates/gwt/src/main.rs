@@ -1691,11 +1691,15 @@ fn spawn_workspace_projection_restore(
     spawner: &app_runtime::BlockingTaskSpawner,
     proxy: app_runtime::AppEventProxy,
     context: app_runtime::ProjectContext,
+    copy_from: u64,
 ) {
     let proxy = proxy.for_project(context.clone());
     spawner.spawn(move || {
         let project_root = context.project_root.clone();
-        match gwt_core::workspace_projection::readable_copy::restore_readable_copy(&project_root) {
+        match gwt_core::workspace_projection::readable_copy::restore_readable_copy(
+            &project_root,
+            copy_from,
+        ) {
             Ok(kept) => {
                 tracing::info!(?kept, "went back to the copy of the workspace state");
                 if let Some(event) = load_workspace_projection_user_event(&project_root) {

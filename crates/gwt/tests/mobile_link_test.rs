@@ -1226,12 +1226,21 @@ async fn the_pc_shows_which_phone_is_connected_and_when_it_last_was() {
         .unwrap();
     let view = stage.pc.panel(json!({"action": "status"})).unwrap();
     assert!(of(&view, &first).is_null());
+    AHEAD.store(120, Ordering::Release);
     let mut line = stage.dial(&second).await.unwrap();
     line.authenticate(&second).await;
     let view = stage
         .view(|view| (of(view, &second)["connected"] == 1).then(|| view.clone()))
         .await;
     assert!(of(&view, &second)["last"].as_u64() > Some(left));
+
+    // gwt stopped before it could take the time away.
+    let times = stage.pc.kept_times();
+    let ended = first.device_id.as_deref().unwrap();
+    std::fs::write(&times, json!({ ended: left }).to_string()).unwrap();
+    stage.pc.turn_off_and_on().await;
+    let kept = std::fs::read_to_string(&times).unwrap();
+    assert!(!kept.contains(ended), "{kept}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
