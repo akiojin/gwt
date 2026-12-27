@@ -7031,7 +7031,7 @@ def _spec_file_items(
     elif match_mode != "all_terms":
         near = {found["metadata"].get("dir_name") for found in out}
         out += [
-            item(spec, record, spec["issues"], None)
+            item(spec, record, spec["supersedes"], None)
             for spec, record in _specs_by_words(specs, query)
             if spec["path"] not in near
         ]

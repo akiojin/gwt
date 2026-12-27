@@ -308,6 +308,7 @@ class SpecFileTests(unittest.TestCase):
             results, _ = self.search(query, near, match_mode="semantic")
             self.assertEqual([item["spec_id"] for item in results], ["logs-window", "555", wanted], query)
             self.assertIsNone(results[-1]["distance"], "it was not measured, so no nearness is claimed")
+            self.assertEqual(results[-1]["issue_numbers"], [], "no Issue holds it")
         results, _ = self.search("semantic", near, match_mode="semantic")
         self.assertEqual([item["spec_id"] for item in results], ["logs-window", "555"], "no shared word, nothing added")
 
