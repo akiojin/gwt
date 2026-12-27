@@ -9281,10 +9281,7 @@ fn scheduler_launch_provider_signed_out(
     profile: &gwt::LaunchWizardPreviousProfile,
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
 ) -> bool {
-    auth_probe(&profile.agent_id) == gwt::scheduler::ProviderAuthState::Unauthenticated
-        && (profile.runtime_target != gwt_agent::LaunchRuntimeTarget::Host
-            || !gwt::execution_environments::load()
-                .is_ok_and(|store| store.has_signed_in_managed_account(&profile.agent_id)))
+    gwt::scheduler::tool_sign_in_is_missing(&profile.agent_id, profile.runtime_target, auth_probe)
 }
 
 /// The reason no candidate was eligible: the refusal that names what to fix,

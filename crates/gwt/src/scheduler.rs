@@ -89,6 +89,7 @@ fn saved_switch_resume(
 mod urgent;
 pub use urgent::{SchedulerUrgentGrant, SchedulerUrgentQueue, SchedulerUrgentQueueProjection};
 
+pub(crate) mod recall;
 mod restore_wait;
 pub(crate) use restore_wait::admit_issue_restore;
 pub use restore_wait::{
@@ -101,6 +102,8 @@ use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
 mod delivery_limits;
 pub mod queue_places;
+mod start_recheck;
+pub use start_recheck::tool_sign_in_is_missing;
 mod start_wait;
 mod stuck;
 mod tiers;
@@ -6308,6 +6311,9 @@ pub struct SchedulerState {
     bundle_declarers: BTreeSet<u64>,
     #[serde(skip)]
     dependency_completions: BTreeMap<u64, SchedulerDependencyObservation>,
+    /// FR-102: refused starts that the last look found still waiting.
+    #[serde(skip)]
+    refused_starts_waiting: BTreeSet<u64>,
     /// Issues whose current facts are exactly what this scan's bulk observation
     /// read from its candidate list; any later single observation removes them.
     #[serde(skip)]
@@ -10194,6 +10200,7 @@ impl SchedulerState {
             dependency_facts: BTreeMap::new(),
             bundle_declarers: BTreeSet::new(),
             dependency_completions: BTreeMap::new(),
+            refused_starts_waiting: BTreeSet::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
             unread_dependencies: BTreeSet::new(),
             dependency_sources: SchedulerDependencySources::default(),
@@ -20025,22 +20032,15 @@ impl SchedulerState {
             {
                 continue;
             }
-            let (state, reason, verification_ids) = match self
+            let Some(action) = self
                 .merged_issue_settlements
                 .get(&item.issue.number)
                 .map(|settlement| &settlement.action)
-            {
-                Some(MergedIssueSettlementAction::AwaitMeasurement { .. }) => (
-                    MonitorInboxState::AwaitingMeasurement,
-                    "Only measurement evidence remains; update acceptance after measurement or explicitly return to queue.",
-                    None,
-                ),
-                Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
-                    MonitorInboxState::AwaitingVerification,
-                    "Implementation delivered; only checks after the merge remain: on a release, on another host, or by the owner. Update acceptance after verification or explicitly return to queue.",
-                    Some(unmet),
-                ),
-                _ => continue,
+            else {
+                continue;
+            };
+            let Some((state, reason)) = recall::delivered_wait(action) else {
+                continue;
             };
             // Recording each candidate and rebasing preferences both revisit
             // the inbox. Classification can only park this row; if all four
@@ -20052,16 +20052,7 @@ impl SchedulerState {
             {
                 continue;
             }
-            let criteria = crate::scheduler_gate::classify_acceptance_criteria(
-                item.issue.body.as_deref().unwrap_or(""),
-            );
-            let should_wait = match verification_ids {
-                Some(unmet) => {
-                    criteria.unchecked == *unmet && criteria.only_external_verification_remaining()
-                }
-                None => criteria.only_measurement_remaining(),
-            };
-            if !should_wait {
+            if !recall::only_checks_remain(action, &item.issue) {
                 continue;
             }
             item.state = state;
@@ -24282,6 +24273,7 @@ impl SchedulerState {
             }
             if !confirmed.contains(&number)
                 || !self.retry_ready_for_saved_profile(number, now)
+                || self.refused_start_waits(number)
                 || self.inbox_item(number).is_none()
                 || self
                     .permission_readiness_block_for_launch(number, now)
@@ -24418,6 +24410,7 @@ impl SchedulerState {
         if available == 0 {
             return Ok(0);
         }
+        self.recheck_refused_starts(now);
 
         // SPEC #3590 AC-3: a claim the Project policy withholds takes no slot.
         // It is still journaled so the row names the hold (#7665 AC-5), but
@@ -24432,7 +24425,9 @@ impl SchedulerState {
             if confirmed.is_some_and(|confirmed| !confirmed.contains(&issue_number)) {
                 continue;
             }
-            if !self.retry_ready_for_saved_profile(issue_number, now) {
+            if !self.retry_ready_for_saved_profile(issue_number, now)
+                || self.refused_start_waits(issue_number)
+            {
                 continue;
             }
             let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {

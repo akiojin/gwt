@@ -78,7 +78,7 @@ fn validate_content(
     stale_after_minutes: u32,
 ) -> Result<()> {
     let message = if !(1..=3).contains(&items.len()) {
-        Some("PM status must contain 1 to 3 items")
+        Some("PM status must contain 1 to 3 items. When nothing runs and nothing is waited for, send one waiting item that says so")
     } else if items.iter().any(|item| item.text.trim().is_empty()) {
         Some("PM status item text must be nonempty")
     } else if next_trigger.trim().is_empty() {
@@ -507,6 +507,11 @@ mod tests {
         blank_action.user_action = Some(" ".into());
         let mut zero_threshold = base;
         zero_threshold.stale_after_minutes = 0;
+        let refusal = empty.validate().unwrap_err().to_string();
+        assert!(
+            refusal.contains("send one waiting item that says so"),
+            "a PM with nothing to wait for reads what to send: {refusal}"
+        );
         for invalid in [
             empty,
             too_many,
