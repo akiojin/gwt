@@ -813,6 +813,7 @@ fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path, running:
     let Ok(entries) = std::fs::read_dir(sessions_dir) else {
         return;
     };
+    let mut settled = gwt_agent::settled_sessions::SettledSessions::read(sessions_dir);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("toml") {
@@ -821,10 +822,16 @@ fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path, running:
         let Some(id) = path.file_stem().and_then(|id| id.to_str()) else {
             continue;
         };
+        if settled.contains(id, &path) {
+            continue;
+        }
         let Some(session) = gwt_agent::session_ledger::load_session_candidate(sessions_dir, id)
         else {
             continue;
         };
+        if settled.learn(id, &session) {
+            continue;
+        }
         if !super::continuation::session_matches_project_state(&session, project_root) {
             continue;
         }
@@ -859,6 +866,9 @@ fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path, running:
         }) {
             tracing::warn!(%error, session_id = id, "owner startup Session normalization retained for retry");
         }
+    }
+    if let Err(error) = settled.save() {
+        tracing::warn!(%error, "the next start reads every Session record again");
     }
 }
 
@@ -898,5 +908,50 @@ mod tests {
         assert!(normalize(&root, 1).interrupted_repeatedly());
         assert!(crate::pm_registry::is_pm_worktree(&pm), "{}", pm.display());
         assert_eq!(normalize(&pm, 0).consecutive_interruptions, 0);
+    }
+
+    /// AC-013 of SPEC core/cache-freshness-contract: what an earlier start
+    /// found settled hides neither a change nor a turn that its host lost.
+    #[test]
+    fn a_start_that_skips_settled_sessions_still_sees_the_one_that_went_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60);
+        let mut ended = (0..40)
+            .map(|_| {
+                let mut session =
+                    gwt_agent::Session::new(&root, "work", gwt_agent::AgentId::ClaudeCode);
+                session.project_state_root = Some(root.clone());
+                session.update_status(gwt_agent::AgentStatus::Stopped);
+                session.save(&sessions).unwrap();
+                let file = sessions.join(format!("{}.toml", session.id));
+                let file = std::fs::File::options().write(true).open(file).unwrap();
+                file.set_modified(old).unwrap();
+                session
+            })
+            .collect::<Vec<_>>();
+        let start = || normalize_project_sessions(&root, &sessions, &HashSet::new());
+        let settled = |session: &gwt_agent::Session| {
+            let path = sessions.join(format!("{}.toml", session.id));
+            gwt_agent::settled_sessions::SettledSessions::read(&sessions)
+                .contains(&session.id, &path)
+        };
+        assert!(!settled(&ended[0]));
+        start();
+        assert!(ended.iter().all(settled));
+
+        ended[0].update_status(gwt_agent::AgentStatus::Running);
+        ended[0].record_hook_event("PreToolUse");
+        ended[0].save(&sessions).unwrap();
+        start();
+        let status = |session: &gwt_agent::Session| {
+            let path = sessions.join(format!("{}.toml", session.id));
+            gwt_agent::Session::load(&path).unwrap().status
+        };
+        assert_eq!(status(&ended[0]), gwt_agent::AgentStatus::Interrupted);
+        assert_eq!(status(&ended[1]), gwt_agent::AgentStatus::Stopped);
     }
 }

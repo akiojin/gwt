@@ -24,6 +24,7 @@ pub mod runtime_takeover;
 pub mod session;
 mod session_bridge;
 pub mod session_ledger;
+pub mod settled_sessions;
 pub use session_bridge::{
     has_unresolved_host_bridge_fault, HostBridgeKind, SessionBridgeObservation,
 };
