@@ -1281,6 +1281,79 @@ async fn key_presses_are_handed_on_in_order() {
     line.ended().await;
 }
 
+/// A mobile network that shows every server another number leaves the PC with
+/// addresses it cannot reach. One port let through the PC's router is enough:
+/// the phone comes first and the PC answers where it came from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_fixed_port_is_enough_for_phones_the_pc_cannot_reach() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, line) = stage.paired().await;
+    drop(line);
+    let port = |view: &Value| view["link"]["udp_port"].as_u64();
+    let on = json!({"action": "fixed_port", "on": true});
+    let status = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(port(&status), None, "off until the person turns it on");
+    let chosen = port(&stage.pc.panel(on.clone()).unwrap()).unwrap();
+    // Kept while phone connections are off, and by a second press.
+    stage.pc.turn_off_and_on().await;
+    assert_eq!(port(&stage.pc.panel(on).unwrap()), Some(chosen));
+
+    let mut lines = Vec::new();
+    for round in 0..2 {
+        let mut line = Line::prepare().await;
+        let candidate = line.offer.find("a=candidate:").unwrap();
+        let end = candidate + line.offer[candidate..].find("\r\n").unwrap();
+        line.offer.replace_range(
+            candidate..end,
+            "a=candidate:1 1 udp 1694498815 203.0.113.9 4242 typ srflx raddr 0.0.0.0 rport 0",
+        );
+        let body = phone.offer(&line.offer, line.connection_id, unix_now());
+        stage.write_offer(&phone.code, &body).await.unwrap();
+        let answer = stage.answer(&phone.code, line.connection_id).await.unwrap();
+        let sdp = answer["sdp"].as_str().unwrap();
+        let address = sdp
+            .lines()
+            .filter_map(|line| line.strip_prefix("a=candidate:"))
+            .map(|line| line.split(' ').collect::<Vec<_>>())
+            .find(|fields| fields[5] == chosen.to_string())
+            .map(|fields| format!("{}:{chosen}", fields[4]))
+            .unwrap_or_else(|| panic!("port {chosen} is not in {sdp}"));
+        // Whatever strangers send there disturbs nobody.
+        let stranger = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        let noise = tokio::spawn(async move {
+            let mut reply = [0; 64];
+            loop {
+                for datagram in [
+                    &[22, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4][..],
+                    &[21, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0],
+                    &[
+                        0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3,
+                    ],
+                    b"hello",
+                ] {
+                    let _ = stranger.send_to(datagram, &address).await;
+                }
+                assert!(stranger.try_recv_from(&mut reply).is_err(), "no answer");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        line.open(sdp).await;
+        line.authenticate(&phone).await;
+        line.shows("ready$ ").await;
+        let word = format!("round-{round}");
+        line.type_in(&format!("{word}\r"), 0);
+        line.shows(&word).await;
+        assert!(!noise.is_finished());
+        lines.push((line, noise));
+    }
+    for (_, noise) in lines {
+        noise.abort();
+    }
+    let off = json!({"action": "fixed_port", "on": false});
+    assert_eq!(port(&stage.pc.panel(off).unwrap()), None);
+}
+
 /// For trying the phone's page by hand or from a browser test: serves the
 /// stand-in and the PC's controls (`POST /panel`) until stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

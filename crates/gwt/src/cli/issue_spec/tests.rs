@@ -419,6 +419,20 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
     );
     assert!(out.starts_with("Issue #42 [OPEN] SPEC: Launch agents"));
 
+    for (state, answer) in [
+        (Some("closed"), "No closed SPEC Issues\n"),
+        (Some("open"), "No open SPEC Issues\n"),
+        (None, "No SPEC Issues\n"),
+    ] {
+        let mut none = TestEnv::new(temp.path().join("no-specs"));
+        out.clear();
+        let list = IssueCommand::SpecList {
+            state: state.map(str::to_string),
+        };
+        assert_eq!(run(&mut none, list, &mut out).unwrap(), 0);
+        assert_eq!(out, answer);
+    }
+
     env.files.insert(
         "legacy.md".to_string(),
         issue_body("created spec", "created tasks"),

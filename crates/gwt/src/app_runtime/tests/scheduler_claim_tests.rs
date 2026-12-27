@@ -9226,7 +9226,7 @@ fn durable_scheduler_delivery_preserves_live_materializer_and_replays_after_it_s
                 &context,
                 &window_id,
                 client.clone(),
-                snapshot.clone(),
+                snapshot.as_ref().clone(),
                 session.clone(),
             ));
         }

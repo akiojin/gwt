@@ -3743,6 +3743,87 @@ fn unbound_agent_pty_publishes_process_identity_for_session_observation() {
     assert_eq!(stopped.child_started_at, observed.child_started_at);
 }
 
+/// Claude Code before 2.1.101 ignores a settings file with an event it does not
+/// know, and every gwt hook in it. A launch knows the version; the file does not.
+#[cfg(unix)]
+#[test]
+fn only_a_newer_claude_is_asked_at_launch_to_report_the_usage_limit() {
+    use gwt::project_runtime::{
+        events::OwnerCommand,
+        test_support::{OwnerLaunchStage, ProjectOwnerHarness},
+    };
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let claude = write_fake_agent_command(temp.path(), "claude");
+    let _path = prepend_tool_parent_to_path(&claude);
+    let owner = owner_fixture_block_on(ProjectOwnerHarness::start(&repo)).unwrap();
+    configure_owner_fixture_start_gate(&owner);
+    for (issue, version, reports) in [(4501, "2.1.77", false), (4502, "2.1.78", true)] {
+        write_executable_test_file(
+            &claude,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *--version*) echo '{version} (Claude Code)'; exit 0;; esac\nexec cat >/dev/null\n"
+            ),
+        );
+        let place = super::pane_control_tests::control_launch_config(&repo, issue);
+        let worktree = place.working_dir.clone().unwrap();
+        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+            .working_dir(&worktree)
+            .branch(place.branch.unwrap())
+            .build();
+        config.suppress_execution_control = true;
+        let pause = owner_fixture_block_on(
+            owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+        )
+        .unwrap();
+        let id = owner.pane_id(version);
+        let (launched, session) = owner_fixture_block_on(async {
+            tokio::join!(
+                owner.command(OwnerCommand::LaunchAgent {
+                    id: id.clone(),
+                    operation_id: format!("launch-{issue}"),
+                    tab_id: id.split_once("::").unwrap().0.into(),
+                    config: Box::new(config),
+                    metadata: Box::default(),
+                    cols: 80,
+                    rows: 24,
+                }),
+                async {
+                    let session = pause.wait().await.session.expect("materialized Session");
+                    pause.release();
+                    session
+                }
+            )
+        });
+        let incarnation = launched.unwrap()["incarnation"].as_u64().unwrap();
+        owner_fixture_block_on(owner.command(OwnerCommand::Close { id, incarnation })).unwrap();
+
+        let read = |path: &Path| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let file = read(&worktree.join(".claude/settings.local.json"));
+        assert!(file["hooks"]["PreToolUse"].is_array(), "{version}");
+        assert!(file["hooks"].get("StopFailure").is_none(), "{version}");
+        let given = session
+            .launch_args
+            .iter()
+            .position(|arg| arg == "--settings")
+            .map(|at| read(Path::new(&session.launch_args[at + 1])));
+        assert_eq!(
+            given.is_some_and(|given| given["hooks"]["StopFailure"].is_array()),
+            reports,
+            "{version}: {:?}",
+            session.launch_args
+        );
+    }
+}
+
 #[test]
 fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     let _env = env_test_lock()

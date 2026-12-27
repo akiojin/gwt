@@ -965,7 +965,9 @@ pub(crate) fn prepare_owner_saved_session_restore(
             .filter(|row| {
                 matches!(
                     row.status,
-                    WindowProcessStatus::Stopped | WindowProcessStatus::Error
+                    WindowProcessStatus::Stopped
+                        | WindowProcessStatus::Error
+                        | WindowProcessStatus::Interrupted
                 )
             })
             .find_map(|row| row.agent_name.clone())
