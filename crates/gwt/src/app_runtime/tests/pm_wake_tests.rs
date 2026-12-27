@@ -2492,7 +2492,7 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
             identity.clone(),
         ),
     );
-    let mut project = |status, hook_status| {
+    let mut project = |status, hook_status, stopped_by: Option<&str>| {
         runtime.handle_project_owner_event(
             &context,
             1,
@@ -2503,6 +2503,7 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
                 raw_status: WindowProcessStatus::Running,
                 status,
                 hook_status: Some(hook_status),
+                stopped_by: stopped_by.map(str::to_owned),
                 detail: None,
                 exit_confirmed: false,
                 exit_code: None,
@@ -2510,16 +2511,29 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
         );
         runtime.pm_agent_idle_wake_decision_at(&repo, "2026-08-10T01:00:00Z")
     };
-    assert!(project(WindowProcessStatus::Running, WindowProcessStatus::Starting).is_none());
+    use gwt::persistence::WindowState::{Idle, Running, Starting, Waiting};
+    assert!(project(Running, Starting, None).is_none());
     assert!(
-        project(WindowProcessStatus::Idle, WindowProcessStatus::Idle).is_none(),
+        project(Idle, Idle, None).is_none(),
         "the launch placeholder followed by SessionStart is not a finished turn"
     );
-    assert!(project(WindowProcessStatus::Running, WindowProcessStatus::Running).is_none());
-    let wake = project(WindowProcessStatus::Idle, WindowProcessStatus::Idle)
-        .expect("a hook-observed turn end must notify the PM");
+    assert!(project(Running, Running, None).is_none());
+    let wake = project(Idle, Idle, None).expect("a hook-observed turn end must notify the PM");
     assert_eq!(wake.window_id, pm_id);
     assert!(wake.prompt.contains("[gwt] Agent idle:"), "{}", wake.prompt);
+
+    // pm-agent FR-3431-R7: a turn that ended early says why, once, also when
+    // the pane read as waiting before the reason came.
+    assert!(project(Running, Running, None).is_none());
+    assert!(project(Waiting, Running, None).is_none());
+    let why = "The provider reported a problem with the payment";
+    let wake = project(Waiting, Running, Some(why)).expect("the PM learns why it stopped");
+    assert!(wake.prompt.contains(why), "{}", wake.prompt);
+    assert!(project(Waiting, Running, Some(why)).is_none(), "once");
+    assert!(project(Running, Running, None).is_none());
+    let cut_off = "its turn was interrupted";
+    let wake = project(Idle, Idle, Some(cut_off)).expect("an interrupted turn is told apart");
+    assert!(wake.prompt.contains(cut_off), "{}", wake.prompt);
 }
 
 /// Scheduler AC-017: the PM hears once that what a question asked about is

@@ -1553,6 +1553,7 @@ fn project_execution_observations(
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
                         person_pause: Default::default(),
+                        interrupted: false,
                     },
                 );
             }
@@ -1719,10 +1720,19 @@ fn project_execution_observations(
                 }
                 _ => crate::scheduler::PersonPauseReading::Unknown,
             };
+            let interrupted = process_held
+                && diagnosis
+                    .holder_session_id
+                    .as_deref()
+                    .and_then(|id| {
+                        gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml"))).ok()
+                    })
+                    .is_some_and(|session| session.interrupted_in_its_terminal());
             (
                 *issue_number,
                 crate::scheduler::SchedulerExecutionObservation {
                     person_pause,
+                    interrupted,
                     settlement,
                     no_action,
                     reaped_at: diagnosis.reaped_at,
@@ -1800,6 +1810,13 @@ pub(crate) fn apply_process_holds(
             .collect()
     };
     monitor.set_process_holds(held(None), held(Some(false)));
+    monitor.set_interrupted_issues(
+        observations
+            .iter()
+            .filter(|(_, observation)| observation.interrupted)
+            .map(|(issue, _)| *issue)
+            .collect(),
+    );
 }
 
 /// Issue #4783 AC-R5: prove the producing Session, owner and canonical worktree
@@ -13183,6 +13200,7 @@ esac
                     held_holder_session_id: None,
                     exited_holder_session_id: None,
                     person_pause: reading,
+                    interrupted: false,
                 },
             )])
         };

@@ -2563,7 +2563,7 @@ fn daemon_broadcast_user_event(
             Some(UserEvent::DaemonRuntimeStatus { id, status, detail })
         }
         gwt::runtime_daemon_events::RuntimeDaemonEvent::Hook { event } => {
-            Some(UserEvent::DaemonRuntimeHook(event))
+            Some(UserEvent::DaemonRuntimeHook(*event))
         }
         gwt::runtime_daemon_events::RuntimeDaemonEvent::ApprovalOverlay { id, waiting } => {
             Some(UserEvent::DaemonRuntimeApprovalOverlay { id, waiting })
@@ -4489,6 +4489,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-1".to_string()),
             project_root: Some(project_root.display().to_string()),
             branch: Some("work/runtime".to_string()),
@@ -5471,6 +5472,7 @@ mod tests {
                 gwt_session_id: Some("session-1".to_string()),
                 continuation_readiness_nonce: None,
                 native_prompt_id: None,
+                turn_failure: None,
                 agent_session_id: Some("agent-1".to_string()),
                 project_root: Some("E:/gwt/test-repo".to_string()),
                 branch: Some("feature/runtime".to_string()),
@@ -6529,6 +6531,7 @@ mod tests {
             provider_quota_holds: std::collections::HashMap::new(),
             provider_quota_candidates: std::collections::HashMap::new(),
             provider_api_error_holds: std::collections::HashMap::new(),
+            window_early_stops: std::collections::HashMap::new(),
             released_provider_quota_notices: std::collections::HashMap::new(),
             provider_usage_accounts: Vec::new(),
             last_agent_activity: std::collections::HashMap::new(),
@@ -8209,6 +8212,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: None,
             project_root: Some("E:/gwt/test-repo".to_string()),
             branch: Some("feature/test".to_string()),
