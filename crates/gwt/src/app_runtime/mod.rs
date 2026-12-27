@@ -10541,7 +10541,7 @@ impl AppRuntime {
                 return last.monitor_enabled != status.enabled
                     || last.drain != status.drain
                     || last.queued_tasks.unwrap_or(0) as usize != status.queue_len
-                    || (!status.enabled && last.active_agents as usize != status.active_count);
+                    || last.active_agents as usize != status.active_count;
             }
             let cached = state.scheduler_status_cache.borrow();
             cached

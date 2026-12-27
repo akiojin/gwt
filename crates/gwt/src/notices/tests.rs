@@ -633,6 +633,39 @@ fn an_agent_that_waits_for_no_answer_says_what_it_waits_for() {
     );
     assert!(list.rows()[0].resolved);
 
+    // The words of a pane whose tool has more than one account.
+    let resets = format!(
+        "{} 2026-12-26T13:44:00Z)",
+        crate::pm_limit::ACCOUNT_RESETS_AT
+    );
+    for (detail, category, title) in [
+        (&*resets, NotificationCategory::Info, "At its usage limit"),
+        (
+            crate::pm_limit::ACCOUNT_RESET_UNKNOWN,
+            NotificationCategory::Info,
+            "At its usage limit",
+        ),
+        (
+            crate::pm_limit::RESUMING_ELSEWHERE,
+            NotificationCategory::Info,
+            "Changing its account",
+        ),
+        (
+            "Waiting to resume (no signed-in account for this tool)",
+            NotificationCategory::Decision,
+            "No account to go on with",
+        ),
+    ] {
+        let mut list = NoticeList::default();
+        observe(&mut list, waiting(Some(limit)), 1);
+        observe(&mut list, waiting(Some(detail)), 2);
+        assert_eq!(list.rows().len(), 1, "{detail}");
+        let row = &list.rows()[0];
+        assert_eq!(row.category, category, "{detail}");
+        assert_eq!(row.title.as_deref(), Some(title), "{detail}");
+        assert!(!row.message.contains("your input"), "{}", row.message);
+    }
+
     let reason =
         "Claude Code reauthentication required; sign in to the provider CLI, then retry the Issue.";
     let mut list = NoticeList::default();

@@ -681,13 +681,7 @@ pub(super) fn run<E: CliEnv>(
             let themes = theme_progress::PlanThemes::read(&state, env.client());
             let with_themes = themes.members_added(&state);
             let cache = gwt_github::Cache::new(env.cache_root());
-            let standing = |issue| {
-                let entry = cache.load_entry(gwt_github::IssueNumber(issue))?;
-                Some(match entry.snapshot.state {
-                    gwt_github::IssueState::Open => theme_progress::IssueStanding::Open,
-                    gwt_github::IssueState::Closed => theme_progress::IssueStanding::Closed,
-                })
-            };
+            let standing = |issue| issue_standing(&cache, issue);
             let now = gwt_core::timestamp::UtcTimestamp::now();
             let waiting = monitor.as_ref().map(|monitor| {
                 use crate::pm_policy::waits;
@@ -2391,11 +2385,56 @@ fn refusal(message: String) -> SpecOpsError {
     SpecOpsError::from(ApiError::PermissionDenied { message })
 }
 
+/// Whether an Issue is open. A closed one leaves only a note in the cache after
+/// a while, and that note says that it is closed.
+fn issue_standing(
+    cache: &gwt_github::Cache,
+    issue: u64,
+) -> Option<crate::pm_policy::theme_progress::IssueStanding> {
+    use crate::pm_policy::theme_progress::IssueStanding;
+    let meta = cache.load_meta(gwt_github::IssueNumber(issue))?;
+    Some(if meta.state == "closed" {
+        IssueStanding::Closed
+    } else {
+        IssueStanding::Open
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use std::fs;
+
+    /// Issue #9155: a finished Issue counts as finished in the plan's progress,
+    /// also when the cache kept only its note.
+    #[test]
+    fn a_closed_issue_whose_text_left_the_cache_is_still_read_as_closed() {
+        use crate::pm_policy::theme_progress::IssueStanding;
+        let root = tempfile::tempdir().unwrap();
+        let cache = gwt_github::Cache::new(root.path().into());
+        let issue = |number, state| gwt_github::IssueSnapshot {
+            number: gwt_github::IssueNumber(number),
+            author_login: None,
+            title: "Task".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state,
+            updated_at: gwt_github::UpdatedAt::new("t1"),
+            comments: Vec::new(),
+        };
+        cache
+            .write_snapshot(&issue(1, gwt_github::IssueState::Open))
+            .unwrap();
+        cache
+            .release_closed_if_generation(&issue(2, gwt_github::IssueState::Closed), None)
+            .unwrap()
+            .unwrap();
+        assert!(cache.load_entry(gwt_github::IssueNumber(2)).is_none());
+        assert_eq!(super::issue_standing(&cache, 1), Some(IssueStanding::Open));
+        assert_eq!(super::issue_standing(&cache, 2), Some(IssueStanding::Closed));
+        assert_eq!(super::issue_standing(&cache, 3), None);
+    }
 
     #[test]
     fn direct_qa_reports_refuse_automatic_prompts_and_keep_human_questions() {

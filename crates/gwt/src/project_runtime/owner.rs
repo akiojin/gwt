@@ -11665,6 +11665,9 @@ impl OwnerState {
         let status = Self::runtime_status(runtime);
         let detail = runtime.detail.clone();
         self.observe_policy_capacity_hook(&id, hook_status);
+        if hook_status == WindowProcessStatus::Running {
+            self.agent_works_again(&id, incarnation);
+        }
         if status == crate::WindowProcessStatus::Error {
             self.runtime_monitor_failure(
                 &id,
@@ -14291,6 +14294,11 @@ fn close_agent_runtime(
             // The same window and Work are about to be continued. Do not
             // finalize an ephemeral worktree or mark the Work as stopped.
         } else if runtime.policy.quota_hold.is_none()
+            // At its limit too: another tool goes on in this worktree.
+            && !matches!(
+                agent.monitor_terminal_failure,
+                Some((_, Some(crate::SchedulerFailure::ProviderUsageLimit { .. })))
+            )
             && super::workspace::session_uses_ephemeral_worktree_for_project(
                 Some(&runtime.project_root),
                 &agent.active,
