@@ -445,6 +445,63 @@ run("Linux distribution ships a gwt.desktop shortcut (SPEC #2920)", () => {
   }
 });
 
+// Runs the packaging step itself, so a file that never reaches the archive is
+// seen here and not by the person who unpacks it.
+function packedFiles(runnerOs) {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "release.yml"),
+    "utf8"
+  );
+  const step = workflow.match(
+    /- name: Prepare artifact \(Unix\)[\s\S]*?run: \|\n((?: {10}.*\n)+)/
+  );
+  assert.ok(step, "release.yml must have the step that packs the Unix archives");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-pack-"));
+  try {
+    const release = path.join(root, "target", "t", "release");
+    for (const dir of [release, path.join(root, "dist"), path.join(root, "assets", "icons")]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(release, "gwt"), "gwt");
+    fs.writeFileSync(path.join(release, "gwtd"), "gwtd");
+    for (const name of ["dist/gwt.desktop", "assets/icons/icon.png"]) {
+      fs.copyFileSync(path.join(__dirname, "..", name), path.join(root, name));
+    }
+    const script = step[1]
+      .replaceAll("${{ matrix.target }}", "t")
+      .replaceAll("${{ matrix.archive_name }}", "packed.tar.gz");
+    const options = {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, RUNNER_OS: runnerOs },
+    };
+    const packed = spawnSync("bash", ["-eo", "pipefail", "-c", script], options);
+    assert.equal(packed.status, 0, packed.stderr);
+    const listed = spawnSync("tar", ["-tzf", "dist/packed.tar.gz"], options);
+    assert.equal(listed.status, 0, listed.stderr);
+    return listed.stdout.trim().split("\n").sort();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+if (process.platform !== "win32") {
+  run("the Linux archive holds the application menu entry and its icon (SPEC #2920 FR-009)", () => {
+    assert.deepEqual(packedFiles("Linux"), ["gwt", "gwt.desktop", "gwt.png", "gwtd"]);
+    assert.deepEqual(packedFiles("macOS"), ["gwt", "gwtd"]);
+  });
+}
+
+run("the README says how to reach the application menu and what the first Mac update shows", () => {
+  for (const name of ["README.md", "README.ja.md"]) {
+    const readme = fs.readFileSync(path.join(__dirname, "..", name), "utf8");
+    assert.match(readme, /\.local\/share\/applications\/gwt\.desktop/, name);
+    assert.match(readme, /hicolor\/512x512\/apps\/gwt\.png/, name);
+    // installer-and-update FR-084: the one update that still names osascript.
+    assert.match(readme, /v9\.186\.0[\s\S]{0,400}osascript[\s\S]{0,400}GWT\.app/, name);
+  }
+});
+
 run("repository does not expose gwt through npm package metadata", () => {
   for (const relativePath of [
     "package.json",
