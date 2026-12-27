@@ -2,7 +2,7 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 15
+version: 16
 revision: 1
 status: current
 depends_on:
@@ -99,7 +99,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-008**: client が per-project URL で接続し `frontend_ready` を送ったとき、システムは既存の reply-scoped 配信（`OutboundEvent::reply` / `DispatchTarget::Client`）を用いて、その client にのみ該当プロジェクトの full sync を配信しなければならない。
 - **FR-009**: システムは同一 per-project URL を bind する複数 client に対し、同一プロジェクト状態を各 client へミラー配信しなければならない。
 - **FR-010**: client の WebSocket が切断・再接続した場合、システムは per-client bind を URL（`/p/<repo-hash>`）から再確立し、切断中に発生したプロジェクト状態を再接続 client へ full sync しなければならない。 同じ Project で切断が続く場合は自動再試行の間隔を上限付きで延ばし、現在の接続で状態を同期してから復旧を表示する。
-- **FR-011**（2026-11-03 PW1 改訂）: システムは保存 tab/backend context/WS 接続だけで cold project を開始しない。下記の裁定83を除き、実 Project view open receipt 又は有効 Continue lineage を必要とし、view detach の不明をユーザー同意に代用しない。PW1 の FR-PW-001/003/007 を適用する。
+- **FR-011**（2026-11-03 PW1 改訂）: システムは保存 tab/backend context/WS 接続だけで cold project を開始しない。下記の裁定83を除き、実 Project view open receipt 又は有効 Continue lineage を必要とし、view detach の不明をユーザー同意に代用しない。PW1 の FR-PW-001/003/007 を適用する。2026-12-27 から、FR-PW-010 の続きも許す。
 - **FR-012**（2026-11-03 PW1 改訂）: 最後の実 view を既 GWT Close 導線で閉じると Continue/Stop/Cancel を提示する。browser X に独自選択 dialog を必ず出せるとは約束せず、beforeunload/WS 断を同意にしない。選択未確認は既 Work を保全して一覧から正規選択へ回復する。
 - **FR-013**（2026-11-03 PW1 改訂）: ハブ/プロジェクト内メニューの既 Close 導線を project-wide 又は view-close intent と明示し、残る view・対象 project・稼働 Work を表示する。最後の view では Continue/Stop を保存してから対応する。
 - **FR-014**（2026-11-03 PW1 改訂）: 正規 Close の Cancel は設定/Work を変えず、Continue は同 project の承認済仕事を維持、Stop は graceful drain と実停止確認へ進む。preview 後の client 集合/世代変更は stale として再評価する。
@@ -144,15 +144,16 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-046**（プロジェクトの画像）: 本人は、文字や絵文字の代わりに画像を印に選べる。(1) 画像は、画面の側で 128×128 の PNG に描き直してから送る。サーバーは PNG として読めることと大きさを確かめ、もう一度描き直してから、gwt の置き場（`project-pictures`）に中身から作った名前で残し、名前だけを設定（`[project_pictures]`、鍵はプロジェクトの番号）に保存する。リポジトリには書き込まない。(2) 画像の住所は FR-043 の一覧のプロジェクトの値に足し、中身は別に 1 回だけ取りに行く。FR-045 の印が出る所は、すべて同じ画像に替わる。画像を読めない時は、FR-045 の文字の印を出す。(3) 画像を選んだプロジェクトのタブの favicon は、その画像に、集約状態の色の点（FR-019）と未読の点を重ねたものにする。選んでいないプロジェクトの favicon は変えない。(4) 文字や絵文字を選ぶか、自動に戻すと、画像は外れる。どのプロジェクトも使わなくなった画像の写しは消す。(5) 候補として、リポジトリの統合ブランチに入っているアイコンらしい画像（favicon、app icon、logo など）を、Git の中身から読むだけで最大 12 件出す。作業中のファイルは読まず、シンボリックリンクはたどらず、足りない中身を取りに行かない。(6) SVG は画像としてだけ描くので、中のスクリプトも、外への読み込みも動かない。外の住所の画像は選べない。
 裁定83（2026-12-23、#8115、#8153 O-3）は FR-011 と以下の PW1 の新規起動制限に対する限定例外とする。Monitor が有効かつ自律運転オンで、その端末に予約済みの Issue に限り、実ビューがなくても担当権の取得とその起動依頼の実行を許可する。担当権取得と起動時に対象と予約の一致を再確認する。明示 Stop を優先し、状態を確認できなければ例外を適用しない。表示済みの証明や Continue は生成しない。手動起動、PM、シェル、CI 再実行、自動マージ、Issue 精算は現行の許可条件を維持する。GUI 切断中の使用量取得は増やさない（provider-usage-and-rate-limits FR-007）。
 
-- **FR-PW-001**: cold/new start の入力は、正規 ProjectKey/generation に bind した実 Project view の render 完了・初回 visible-ready を Host が受理した open receipt とする。保存 tab、backend ProjectContext、WebSocket 接続だけを open に代用しない。一度 open した画面の minimize/非表示は close ではない。単なる bool/任意 project 入力で権限を生成しない。
+- **FR-PW-001**: cold/new start の入力は、正規 ProjectKey/generation に bind した実 Project view の render 完了・初回 visible-ready を Host が受理した open receipt とする。保存 tab、backend ProjectContext、WebSocket 接続だけを open に代用しない。一度 open した画面の minimize/非表示は close ではない。単なる bool/任意 project 入力で権限を生成しない。起動した時に開いていたプロジェクトの続きは、FR-PW-010 に従う。
 - **FR-PW-002**: 既 Close preview/confirm/cancel と client-bound single-use token を拡張する。最後の実 Project view の明示 Close は Continue/Stop/Cancel を提示。残る同 project view がある通常 view close はその view だけを閉じ、project consent を変更しない。Hub 等の明示 project-wide Close は残る画面と Running Agent を表示して同じ選択を要求する。
 - **FR-PW-003**: browser の X、process crash、reload、WS 断からユーザー選択を推定しない。外部 browser の X に独自選択 dialog を必ず出せるとは約束せず、既 GWT Close ボタン/Hub/一覧の正規選択導線で実現する。最後の view が不明切断なら SelectionPending/Unknown で既 admitted Work を保全し、未承認の新 cold start・新 owner admission は開始しない。GWT 一覧へ復帰して選択を解決できる。これは暗黙 Continue/Stop ではない。
 - **FR-PW-004**: Continue は canonical project と承認済 execution lineage に束縛された durable choice。既に依頼された Work/queue 意図と必要な子 task・後継・復旧、および同継続 project への後の正規 human 依頼だけを対象にする。別の閉じた project へ伝播しない。既 singleton/claim/ECR/slot/provider hold/floor/権限は維持し、receipt はそれらの代替にならない。
 - **FR-PW-005**: Stop は新規 admission を止め、既 canonical graceful drain/checkpoint で当 project を停止する。runtime 停止を確認して初めて Stopped。排出失敗・返答欠落は Stopping/Unknown のまま正直に表示し、Work/PM 会話/登録 Agent/profile/履歴を消さない。policy 保存だけで今の全作業を kill しない。
 - **FR-PW-006**: policy は project-local schema/version/revision と operation receipt で atomic/CAS/idempotent 保存。project/generation/client/view-set revision/nonce と実 user choice authority を検査し、同 operation 同内容は一結果へ収束、別内容は拒否。ACK UNKNOWN は status 照合し同 intent だけを再開、blind resend/新 UUID で二重 Stop や承認再生成をしない。
-- **FR-PW-007**: 再起動時は明示 Continue の有効な既 lineage だけを通常 resume し、旧 auto_start=true/保存 Session の存在だけで未表示 cold start しない。移行時の現在 live Work は保存・保全、古い設定を新 Continue へ自動昇格しない。Stop/未選択/破損 policy からの新規入場は診断と正規回復へ。旧 --no-tray の last-view 終了は未継続/Stop 済みに維持し、明示 Continue で未完仕事がある間だけ必要な runtime を保つ有限改訂とする。
+- **FR-PW-007**: 再起動時は明示 Continue の有効な既 lineage だけを通常 resume し、旧 auto_start=true/保存 Session の存在だけで未表示 cold start しない。移行時の現在 live Work は保存・保全、古い設定を新 Continue へ自動昇格しない。Stop/未選択/破損 policy からの新規入場は診断と正規回復へ。旧 --no-tray の last-view 終了は未継続/Stop 済みに維持し、明示 Continue で未完仕事がある間だけ必要な runtime を保つ有限改訂とする。「Run automatically」がオンのプロジェクトの続きは、FR-PW-010 に従う。
 - **FR-PW-008**: PM ensure、startup autoResume、Monitor child/successor/recovery の開始判定を同じ project policy へ結ぶ。open/Continue が合法な仕事を誤拒否しない。API で requirement/current 状態・拒否理由・回復操作を読める。PM からも正規の実 user 指示/approval による選択と status 照合ができ、GUI-only の新 gate を作らない。
 - **FR-PW-009**: 一覧は実観測と保存 choice を分けて state/reason/observed_at/degraded を示す。取得不能を 0 件/Stopped としない。Agents の project PM 設定は project を明示し global Agent default と混同せず、既 4777 共通 editor へ接続可能な同じ projection を使う。全 4777/3431/5876/4249 完了は本 slice の前提にしない。
+- **FR-PW-010（前の続きは、gwt の画面のどれかが開けば始まる）**（2026-12-27、オーナー決定「Homeでも始める」「自動設定のON/OFFがあるし」）: gwt を起動した後は、プロジェクトの画面を開かなくても、ホームなど gwt の画面が 1 つ開いていれば、前に gwt が終わった時に開いていたプロジェクトの PM とタスクの続きを始める。始めるかどうかは、そのプロジェクトの「Run automatically」で決め、新しい設定は足さない。オフ、または止めてあるプロジェクトは、画面を開くまで何も始めない。人が閉じた（Continue か Stop を選んだ）後に開いていないプロジェクトと、方針を読めないプロジェクトも始めない。起動した後にオンにしたら、その時に始める。閉じる操作で Continue か Stop を選んだら、この続きは終わる。「止める」を押した時は、順番を待っている物も含めて、その場で終わる。続きは画面を開いた時と同じ許可として扱い、同時に動かす数、負荷、使用量の上限、アカウント、無人で始める条件、PM の起動の設定は、何も緩めない。人が閉じられる画面の数には数えない。重くならないよう、プロジェクトは 5 秒おきに 1 つずつ始める。gwt の画面が 1 つも開いていない間は、新しく始めない（裁定83 の例外はそのまま）。
 
 ### Edge Cases（2026-07-19 Planning Clarification、原典）
 
@@ -248,6 +249,8 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-071**: 画像を保存すると、設定にその名前が、gwt の置き場に描き直した PNG が残り、全ページの一覧にそのプロジェクトの行だけが 1 回届く。文字の印を選ぶか自動に戻すと、画像は一覧と設定から外れ、写しも消える。PNG でないもの、大きすぎるもの、正方形でないものは、保存せずに理由を返す。（FR-046。検証方法：Rust の単体テスト）
 - **AC-072**: リポジトリのアイコンらしい画像が候補に出る。画像でない中身、Git LFS の目印、依存物の置き場の画像、大きすぎる画像は出ない。コミットの無いリポジトリでは 0 件になる。（FR-046。検証方法：Rust の単体テスト）
 - **AC-073**: 左の案内のプロジェクトとタスクの行に選んだ画像が出て、読めない時は文字の印に戻る。そのプロジェクトのタブの favicon は画像と状態の色を持ち、画像を選んでいないプロジェクトの favicon は前と同じである。（FR-046。検証方法：frontend のテストとブラウザのテスト）
+- **AC-075**: 「Run automatically」がオンの 2 つと、オフの 1 つを開いたまま gwt を終え、起動してホームだけを開くと、オンの 2 つの PM が、間を空けて 1 つずつ、前の会話のまま始まる。オフのプロジェクトは何も始まらず、ホームでオンにすると始まる。gwt の画面がどれも開いていない間は、どれも始まらない。（検証方法：unit、本物の gwt を使った通し）（FR-PW-010）
+- **AC-076**: 人が Stop か Continue を選んで閉じたプロジェクトは、gwt を起動してホームを開いても、この続きでは始まらない。その後に開いてから gwt を終えたプロジェクトは始まる。（検証方法：unit）（FR-PW-010）
 - **AC-070**: 自動で進めているプロジェクトだけに、列の先頭 3 件が番号の順で付く。PM のエラーは、タスクのエラーと別に届く。全体の PM の状態は、変わった時だけ届く（FR-043、FR-044。検証方法：Rust の単体テスト）。
 
 ### 2026-12-06 追記: native 実機確認を受け入れ基準として明示（non-behavioral） ＞ 受け入れ基準（原典）
@@ -308,3 +311,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 - v13 r1（2026-12-26、オーナーの依頼）：意味変更。プロジェクトの印に画像を選べるようにした（FR-046、AC-071〜AC-073）。
 - v14 r1（2026-12-26、#7007）：意味変更。プロジェクトが見つからないページから、一覧、開く、ホームの3つへ行けるようにし、サーバーが返すページにも左の案内と下のタブを付けた（FR-004）。
 - v15 r1（2026-12-27、#7007）：意味変更。1 つのタスクに担当が複数いた時の状態の決め方（FR-043、AC-074）を足した。
+- v16 r1（2026-12-27、オーナー決定）：意味変更。前に開いていたプロジェクトの続きを、ホームだけを開いていても始める FR-PW-010、AC-075・AC-076 を足し、FR-011・FR-PW-001・FR-PW-007 にその例外を書いた。始めるかどうかは「Run automatically」に従う。AC-074 は、同じ日の別の変更が使う。

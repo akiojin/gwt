@@ -98,6 +98,10 @@ fn is_supported(operation: &str) -> bool {
 /// Permission stage of an operation that ran without a human authority id.
 pub const AUTONOMOUS: &str = "autonomous";
 
+/// Why the same question is there a second time.
+const ASKED_AGAIN: &str =
+    "You approved this before, but the settings changed before it ran, so nothing was done.";
+
 /// Permission stage of an operation the user approved on its Decide card.
 pub const CONFIRMED: &str = "confirmation";
 
@@ -638,6 +642,7 @@ pub fn authorize_confirmed(
         .transpose()?
         .map(|settings| digest(&settings));
     locked(repo, |store| {
+        let mut asked_again = false;
         match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
             // The user approved a change to settings that are no longer there.
             // The approval is spent, and the card that follows shows today's.
@@ -648,6 +653,7 @@ pub fn authorize_confirmed(
                         .get(&id)
                         .is_some_and(|shown| settings.as_ref() != Some(shown)) =>
             {
+                asked_again = true;
                 store.confirmed_settings.remove(&id);
                 store.consumed_confirmations.push(id.clone());
                 audit(
@@ -680,7 +686,11 @@ pub fn authorize_confirmed(
         }
         let text = describe();
         let mut card = crate::pm_change::ChangeCard::new(&scope.operation, 0);
-        card.effect = Some(text.effect);
+        card.effect = Some(if asked_again {
+            format!("{ASKED_AGAIN} {}", text.effect)
+        } else {
+            text.effect
+        });
         card.add(crate::pm_change::asked(
             &scope.operation,
             &intent.params,

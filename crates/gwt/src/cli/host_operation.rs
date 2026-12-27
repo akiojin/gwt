@@ -32,11 +32,15 @@ pub(super) fn parse(
     let reason = match params.remove("reason") {
         None | Some(Value::Null) => None,
         Some(Value::String(reason)) => Some(reason),
-        Some(_) => return Err(CliParseError::InvalidJson("reason must be a string".into())),
+        Some(_) => {
+            return Err(CliParseError::InvalidParams(
+                "reason must be a string".into(),
+            ))
+        }
     };
     let params = Value::Object(params);
     host_operations::validate_request(operation, &params, reason.as_deref())
-        .map_err(CliParseError::InvalidJson)?;
+        .map_err(|error| CliParseError::InvalidParams(format!("{}: {error}", operation.name)))?;
     Ok(HostOperationCommand {
         operation: operation.name,
         params,
