@@ -957,6 +957,16 @@ test.describe("Project Index status surface", () => {
           await expect(page.locator('.app-tabs [aria-current="page"]')).toHaveAttribute("data-destination", "tab-projects");
         }
         await shot(`search-empty-${width}`);
+        // A person who has not searched yet gets examples to press.
+        if (width === 1440 || width === 390) {
+          await page.evaluate(() => localStorage.removeItem("gwt:recent-searches:/fixture"));
+          await root.locator('[data-action="select-all-scopes"]').click();
+          await root.locator('[data-action="first-scopes"]').click();
+          await expect(root.locator('[data-action="search-example"]').first()).toBeVisible();
+          if (phone) await targets(width);
+          await shot(`search-examples-${width}`);
+          await page.evaluate(() => localStorage.setItem("gwt:recent-searches:/fixture", JSON.stringify(["terminal limit", "settings file"])));
+        }
 
         const query = `terminal ${width}`;
         await root.locator(".index-search-input").fill(query);

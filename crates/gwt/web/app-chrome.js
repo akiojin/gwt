@@ -68,6 +68,17 @@ const COPY = {
     logs: { label: "Logs", title: "Logs: application events and process activity (⌘L)" },
     "project-settings": { label: "Settings", title: "Settings of this project" },
   },
+  // The screens of a page without a project, as its header names them.
+  pages: {
+    home: { title: "Home", about: "Your talk with the Project Manager" },
+    projects: { title: "Projects", about: "The projects on this computer" },
+    open: { title: "Open a project" },
+    environments: { title: "Tools and accounts" },
+    notifications: { title: "Notifications", about: "What the PM and the agents reported in every open project" },
+    settings: { title: "gwt settings", about: "These apply to every project on this computer" },
+    updates: { title: "gwt updates", about: "The version of gwt on this machine, its updates and what changed" },
+    logs: { title: "gwt logs", about: "What gwt itself did, with its updates" },
+  },
   unavailable: {
     needsProject: "Open a project to use this.",
     prefix: "Unavailable",
@@ -221,6 +232,7 @@ function chromeView(shown, handlers) {
     brand: COPY.brand,
     device: state.device,
     project: state.project,
+    page: state.project ? null : COPY.pages[state.page] ?? null,
     ownPm: COPY.ownPm[state.ownPm] ? { tone: COPY.ownPm[state.ownPm][0], label: COPY.ownPm[state.ownPm][1], title: COPY.ownPm.title } : null,
     sharing: state.sharing,
     navLabel: COPY.navLabel,
@@ -247,7 +259,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   const sideList = createSideList({ currentKey });
   let state = {
     connection: "unavailable", notice: null,
-    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null, ownPm: null,
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, page: null, version: "", pmState: null, ownPm: null,
     url: document.defaultView?.location?.origin ?? "",
     navigationHidden: readNavigationHidden(document.defaultView),
   };
@@ -347,9 +359,10 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     // The Hub page knows whether a project is open to serve these screens.
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
-    setActiveSurface: surface => {
+    // `page` is the screen itself where another entry is marked for it.
+    setActiveSurface: (surface, page = surface) => {
       if (surface !== state.surface) keepPlace(surface);
-      set({ surface });
+      set({ surface, page });
     },
     setConnection: connection => set({ connection }),
     setNotice: notice => { if (JSON.stringify(notice) !== JSON.stringify(state.notice)) set({ notice }); },

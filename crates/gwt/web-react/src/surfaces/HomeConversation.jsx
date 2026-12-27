@@ -535,8 +535,7 @@ export function HomeConversation({ store, actions, drafts }) {
         <div className="gwt-home__who">
           <h1 className="gwt-home__name">{view.pm.name}</h1>
           <p className="gwt-home__sub">
-            {view.pm.role}
-            {" · "}
+            <span className="gwt-home__role">{view.pm.role}{" · "}</span>
             <button
               type="button"
               className="gwt-home__waitjump"

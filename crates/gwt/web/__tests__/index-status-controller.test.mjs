@@ -421,6 +421,26 @@ test("the last six searches are kept per project and can be run again", async t 
   assert.match(body.querySelector('.index-search-recent').textContent, /Type a word/);
 });
 
+test("before the first search, examples can be pressed and the first scopes come back at once", async t => {
+  const { body, sent, click, flush } = await indexHealthFixture(t);
+  const examples = () => [...body.querySelectorAll('[data-action="search-example"]')], first = () => body.querySelector('[data-action="first-scopes"]');
+  const chosen = () => sent.at(-1).scopes.length;
+  assert.ok(examples().length >= 3);
+  assert.equal(first().disabled, true, 'nothing to bring back yet');
+  const words = examples()[0].textContent;
+  click('[data-action="search-example"]');
+  assert.equal(sent.at(-1).kind, 'search_project_index');
+  assert.equal(sent.at(-1).query, words);
+  assert.equal(chosen(), 7);
+  click('[data-action="select-all-scopes"]');
+  flush();
+  assert.equal(first().disabled, false);
+  click('[data-action="first-scopes"]');
+  flush();
+  assert.equal(first().disabled, true);
+  assert.equal(chosen(), 7);
+});
+
 test("a scope without an index says so, and builds, fails and finishes in place", async t => {
   const { controller, body, sent, notices, submit, text, answer, flush, click } = await indexHealthFixture(t);
   controller.setIndexStatus('/repo', status({ memory: { healthy: false, reason: 'missing' } }));

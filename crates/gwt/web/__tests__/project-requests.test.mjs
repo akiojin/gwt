@@ -26,13 +26,14 @@ function fixture({ requests = [request("one"), request("two")], sendResult = "se
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.window = window;
-  const sent = [], timers = new Map();
+  const sent = [], timers = new Map(), opened = [];
   let changes = 0, closed = 0, revision = 0, answer = sendResult, timer = 0;
   const pm = createPmWindowModel();
   const page = createProjectRequests({
     document, pm, getPmWindowId: () => (running ? "pm" : null),
     window: { setTimeout: run => { timers.set(++timer, run); return timer; }, clearTimeout: id => timers.delete(id) },
     send: message => { sent.push(message); return answer; },
+    onOpenIssue: number => opened.push(number), onOpenMessage: source => opened.push(source),
     onChange: () => { changes += 1; }, onClose: () => { closed += 1; },
     scheduleFrame: callback => { callback(); return () => {}; },
   });
@@ -57,7 +58,7 @@ function fixture({ requests = [request("one"), request("two")], sendResult = "se
   const click = async selector => { $(selector).click(); await settle(); };
   const type = async (field, value) => { field.value = value; field.dispatchEvent(new window.Event("input", { bubbles: true })); await settle(); };
   if (running) pm.bindPmWindowState("pm", "s");
-  return { document, page, pm, sent, timers, report, reply, show, last, $, click, type, text: () => page.element.textContent,
+  return { document, page, pm, sent, timers, opened, report, reply, show, last, $, click, type, text: () => page.element.textContent,
     changes: () => changes, closed: () => closed, answers: value => { answer = value; },
     open: async (key, tasks = requests) => { await report(tasks); page.setShown(true); page.open(key); await settle(); } };
 }
@@ -171,4 +172,40 @@ test("without a running PM the page says so", async () => {
   await settle();
   assert.match(page.text(), /PM is not running/);
   assert.deepEqual(page.sent, []);
+});
+
+// #9173: what the request is about can be reached from it.
+test("a request leads to its tasks and to the message it came from", async () => {
+  const requests = [request("one", { source_key: "source-1" })], page = fixture({ requests });
+  await page.open("one");
+  await page.show(detail({ issue_numbers: [4, 12] }));
+  assert.deepEqual([...page.document.querySelectorAll("[data-request-task]")].map(node => node.textContent), ["#4", "#12"]);
+  await page.click('[data-request-task="12"]');
+  await page.click("[data-request-message]");
+  assert.deepEqual(page.opened, [12, "source-1"]);
+});
+
+test("a request carried over from an earlier conversation says so, and offers no way to a message", async () => {
+  const requests = [request("one", { source_key: "source-1" })], page = fixture({ requests });
+  await page.open("one");
+  await page.show(detail({ unverified: true }));
+  assert.match(page.$("[data-request-original]").textContent, /Please send the report every Monday.*from an earlier conversation/);
+  assert.equal(page.$("[data-request-message]"), null);
+  await page.report(requests, 7);
+  await page.show(detail({ unverified: true, original: null }), 7);
+  assert.match(page.$("[data-request-original]").textContent, /the words you wrote were not kept/);
+});
+
+test("a cancelled request can be opened again, and is not asked what is missing", async () => {
+  const page = fixture({ requests: [request("one", { status: "cancelled" })] });
+  await page.open("one");
+  await page.show(detail({ status: "cancelled" }));
+  assert.equal(page.$('[data-request-change="cancel"]'), null);
+  assert.equal(page.$("[data-request-correct]"), null, "its words can be corrected once it is open again");
+  await page.click('[data-request-change="reopen"]');
+  assert.match(page.$("[data-request-dialog]").textContent, /Open this request again/);
+  assert.doesNotMatch(page.text() + page.$("[data-request-dialog]").textContent, /missing/);
+  await page.type(page.$("[data-request-dialog] textarea"), "The client asked for it");
+  await page.click("[data-dialog-confirm]");
+  assert.equal(page.last("reopen_pm_request_task").request.reason, "The client asked for it");
 });

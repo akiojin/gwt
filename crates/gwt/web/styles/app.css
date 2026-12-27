@@ -1046,6 +1046,7 @@ body {
 
 .index-search-recent > h3 { margin: 0 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 500; }
 .index-search-recent > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.index-search-recent > p + h3 { margin-top: var(--space-4); }
 .index-search-recent > p,
 .index-result-none { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); line-height: 1.6; }
 .index-search-chip {
@@ -4197,6 +4198,7 @@ summary.profile-group-title:focus-visible {
 .logs-entry-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); min-width: 0; }
 .logs-entry-text > * { min-width: 0; overflow-wrap: anywhere; }
 .logs-entry-message { white-space: pre-wrap; }
+.logs-entry-command + .logs-entry-command::before { content: "· "; }
 .logs-exit-code {
   flex: none;
   padding: 0 6px;
@@ -7221,6 +7223,15 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 }
 
 .gwt-home__terminal { margin-inline-start: auto; }
+
+/* A phone's header and tabs already say whose talk this is, so the talk gets
+   the height: what waits for a decision, and the terminal, in one line. */
+@media (max-width: 860px) {
+  .gwt-home__head { min-height: 44px; padding: 0; }
+  .gwt-home__head > .gwt-home__face,
+  .gwt-home__role { display: none; }
+  .gwt-home__name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 
 .pm-present {
   flex-shrink: 0;

@@ -424,7 +424,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     } else if (before === "environments" && before !== view) {
       environments.closeLogin(false);
     }
-    setActiveSurface(view === "open" ? "projects" : view);
+    setActiveSurface(view === "open" ? "projects" : view, view);
     // The first setup is left by finishing it.
     if (view !== "setup") places.seen({ screen: view });
   }

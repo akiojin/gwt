@@ -13,7 +13,7 @@ const CHANGED = "This request changed meanwhile, so nothing was sent. It is show
 const CLOSED = Object.freeze({ key: null, form: null, problem: null });
 const BEFORE_IT_ENDS = ["pending", "in_progress", "waiting"];
 
-export function createProjectRequests({ document, window, pm, getPmWindowId, send, onChange = () => {}, onClose = () => {}, scheduleFrame }) {
+export function createProjectRequests({ document, window, pm, getPmWindowId, send, onOpenIssue = () => {}, onOpenMessage = null, onChange = () => {}, onClose = () => {}, scheduleFrame }) {
   const model = createUiStateStore({ ...CLOSED, view: null }, { scheduleFrame });
   const waiting = new Map();
   let shown = false, listed = "", sentChange = null;
@@ -51,7 +51,9 @@ export function createProjectRequests({ document, window, pm, getPmWindowId, sen
       reading: detail?.status === "loading", error: state ? detail?.error ?? null : NOT_RUNNING,
       sending: mutation?.status === "pending", sendError: mutation?.status === "error" ? mutation.error : null,
       canComplete: BEFORE_IT_ENDS.includes(status) && data?.review_required === false,
-      canCancel: BEFORE_IT_ENDS.includes(status) || status === "completed", canReopen: status === "completed",
+      canCorrect: status !== "cancelled", canCancel: BEFORE_IT_ENDS.includes(status) || status === "completed", canReopen: status === "completed" || status === "cancelled",
+      // What was carried over from an earlier conversation is in no talk that gwt keeps.
+      message: onOpenMessage && data && !data.unverified && data.original ? row?.source_key ?? null : null,
     };
   }
 
@@ -86,6 +88,8 @@ export function createProjectRequests({ document, window, pm, getPmWindowId, sen
     },
     // The request stays, so going forward in the browser shows it again.
     close: () => { model.update(state => ({ ...state, form: null, problem: null })); onClose(); },
+    openIssue: number => onOpenIssue(number),
+    openMessage: () => onOpenMessage?.(model.read().view.message),
     readAgain: () => read(model.read().key),
     startChange: form => model.update(state => ({ ...state, form, problem: null })),
     cancelChange: () => model.update(state => (state.view?.sending ? state : { ...state, form: null, problem: null })),

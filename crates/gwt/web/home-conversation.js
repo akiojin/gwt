@@ -1074,7 +1074,12 @@ export function createHomeConversation({
       return;
     }
     if (!loaded || !project?.conversation || sought?.message === message && sought.is !== "looking") return;
-    if (project.history.some(({ id }) => id === message)) return endSeek({ message, is: "here" });
+    // A request to the PM knows its message by the source it was recorded from.
+    const found = project.history.find(({ id, source_key: source }) => id === message || source === message);
+    if (found) {
+      route.message = found.id;
+      return endSeek({ message: found.id, is: "here" });
+    }
     if (seeking?.message !== message) {
       if (seeking?.timer) win.clearTimeout(seeking.timer);
       seeking = { message, session, pages: [], requestId: null, timer: null, present: !session };

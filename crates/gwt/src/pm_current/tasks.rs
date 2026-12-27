@@ -77,6 +77,12 @@ pub struct PmTaskDetail {
     pub review_required: bool,
     pub editable_draft: Option<TaskDraft>,
     pub original: Option<PmTaskBoundedText>,
+    /// The request was carried over from an earlier conversation, and gwt did
+    /// not see it being written.
+    #[serde(default)]
+    pub unverified: bool,
+    #[serde(default)]
+    pub issue_numbers: Vec<u64>,
     pub purpose: PmTaskBoundedText,
     pub completion_conditions: Vec<PmTaskBoundedText>,
     pub completion_condition_total: usize,
@@ -153,6 +159,7 @@ pub fn task_detail(state: &Snapshot, selected_key: &str) -> Option<PmTaskDetail>
             });
         }
     }
+    let earlier = state.unverified_history.get(&task.source_id);
     Some(PmTaskDetail {
         status: task.status,
         condition_revision: task.condition_revision,
@@ -162,7 +169,11 @@ pub fn task_detail(state: &Snapshot, selected_key: &str) -> Option<PmTaskDetail>
         original: state
             .sources
             .get(&task.source_id)
-            .map(|source| PmTaskBoundedText::new(&source.original, 4000)),
+            .map(|source| source.original.as_str())
+            .or_else(|| earlier.and_then(|source| source.original.as_deref()))
+            .map(|original| PmTaskBoundedText::new(original, 4000)),
+        unverified: earlier.is_some(),
+        issue_numbers: draft.issue_numbers.iter().take(50).copied().collect(),
         purpose: PmTaskBoundedText::new(&task.draft.purpose, 1000),
         completion_conditions: task
             .draft
@@ -300,6 +311,7 @@ mod tests {
         let detail = task_detail(&snapshot, &selected_key).expect("selected saved task");
         assert_eq!(detail.original.as_ref().unwrap().text, "原".repeat(4000));
         assert_eq!(detail.original.as_ref().unwrap().total_chars, 4001);
+        assert!(!detail.unverified);
         assert_eq!(detail.purpose.text, "目".repeat(1000));
         assert_eq!(detail.purpose.total_chars, 1001);
         assert_eq!(detail.completion_condition_total, 21);
@@ -355,5 +367,19 @@ mod tests {
             .original
             .is_none());
         assert!(task_detail(&snapshot, &key("unknown")).is_none());
+
+        // Carried over from an earlier conversation, with or without its words.
+        let saved = snapshot.tasks.get_mut("private-task").unwrap();
+        saved.draft.issue_numbers = (1..=51).collect();
+        for original in [Some("Earlier words"), None] {
+            snapshot.unverified_history = serde_json::from_value(json!({"private-source":{
+                "id":"private-source","project_key":"fixture","original":original,
+                "status":"unknown","completion_evidence":["PRIVATE-EVIDENCE"]}}))
+            .unwrap();
+            let earlier = task_detail(&snapshot, &selected_key).unwrap();
+            assert!(earlier.unverified);
+            assert_eq!(earlier.original.map(|text| text.text).as_deref(), original);
+            assert_eq!(earlier.issue_numbers, (1..=50).collect::<Vec<_>>());
+        }
     }
 }
