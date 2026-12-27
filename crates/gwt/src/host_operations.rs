@@ -1332,7 +1332,19 @@ fn asked_about(operation: &HostOperation, params: &Map<String, Value>, before: &
         return asked;
     };
     match operation.event {
-        "SetProjectBaseBranch" => fields.retain(|key, _| key != "branches"),
+        "SetProjectBaseBranch" => {
+            fields.retain(|key, _| key != "branches" && key != "tasks_running")
+        }
+        "UpdateSystemSettings" => fields.retain(|key, _| params.contains_key(key)),
+        "SetProjectEnvironmentSet" => fields.retain(|key, _| key != "names"),
+        "SetProjectEnvironmentDocker" => {
+            // The service was checked against the project's own already.
+            fields.retain(|key, _| key != "docker_services");
+            if let Some(accounts) = fields.get_mut("accounts").and_then(Value::as_array_mut) {
+                let asked = text(params, "environment_id").ok();
+                accounts.retain(|account| account["environment_id"].as_str() == asked);
+            }
+        }
         "UpdateMachineSettings" => {
             // One decides how the other is read.
             let slots = ["worker_count", "lower_when_busy"];
@@ -1345,15 +1357,15 @@ fn asked_about(operation: &HostOperation, params: &Map<String, Value>, before: &
         }
         "SetActiveProfile" | "DeleteProfile" => {
             let deletes = operation.event == "DeleteProfile";
+            // As the change itself reads the name, without spaces around it.
+            let asked = text(params, "name").ok();
             if let Some(sets) = fields
                 .get_mut("environment_sets")
                 .and_then(Value::as_array_mut)
             {
-                sets.retain(|set| {
-                    Some(&set["name"]) == params.get("name") || set["is_active"] == true
-                });
+                sets.retain(|set| set["name"].as_str() == asked || set["is_active"] == true);
                 for set in sets.iter_mut().filter_map(Value::as_object_mut) {
-                    if !deletes || set.get("name") != params.get("name") {
+                    if !deletes || set.get("name").and_then(Value::as_str) != asked {
                         set.remove("assigned_project_count");
                     }
                 }
@@ -1539,10 +1551,16 @@ pub fn run(
     }
     // Agents that run were told where to deliver. gwt refuses the change then,
     // so neither a card nor an approval is spent on it.
-    if operation.event == "SetProjectBaseBranch" && before["tasks_running"] == true {
-        return Err(
-            "tasks are running, and they deliver to the branch that is set now; call this again after they finish".into(),
-        );
+    if operation.event == "SetProjectBaseBranch" {
+        match before["tasks_running"].as_bool() {
+            Some(false) => {}
+            Some(true) => return Err(
+                "tasks are running, and they deliver to the branch that is set now; call this again after they finish".into(),
+            ),
+            None => return Err(
+                "gwt cannot tell whether tasks run in this project now, so the branch stays; try again later".into(),
+            ),
+        }
     }
     let asked = asked_about(operation, params, &before);
     let intent = OperationIntent {
@@ -2165,6 +2183,15 @@ mod tests {
             json!({"kind":"machine_settings","speed":speed,"projects_folder":folder,
                 "worker_count":3,"paid_speed_allowed":false})
         };
+        let container = |own: Value, other: Value| {
+            let account = |id: &str, service: Value| {
+                json!({"environment_id":id,"tool_name":"Codex","name":id,"docker_service":service,
+                    "docker_lifecycle_intent":Value::Null})
+            };
+            json!({"kind":"execution_environments","view":{"project":{
+                "entries":[account("one", own), account("two", other)],
+                "docker_services":["web"]}}})
+        };
         let sets = |names: &[&str], active: &str, count: u64| {
             let set = |name: &&str| {
                 json!({"name":name,"is_default":*name == "default","is_active":*name == active,
@@ -2194,6 +2221,35 @@ mod tests {
                 sets(&["default", "old"], "default", 1),
                 sets(&["default", "new", "old"], "default", 2),
                 sets(&["default", "new", "old"], "new", 1),
+            ),
+            (
+                "settings.environment_set.delete",
+                json!({"name":" old "}),
+                sets(&["default", "old"], "default", 1),
+                sets(&["default", "new", "old"], "default", 1),
+                sets(&["default", "old"], "default", 2),
+            ),
+            (
+                "project.environment_set.set",
+                json!({"name":"old"}),
+                json!({"kind":"project_environment_set","names":["old"],"assigned":"default"}),
+                json!({"kind":"project_environment_set","names":["new", "old"],"assigned":"default"}),
+                json!({"kind":"project_environment_set","names":["old"],"assigned":"new"}),
+            ),
+            (
+                "project.container_use.set",
+                json!({"environment_id":"one","docker_service":"web"}),
+                container(Value::Null, Value::Null),
+                container(Value::Null, json!("web")),
+                container(json!("web"), Value::Null),
+            ),
+            (
+                "settings.agent_resource.set",
+                json!({"agent_resource":{
+                    "enabled":true,"preset":"custom","priority":"idle","build_jobs":2}}),
+                json!({"kind":"system_settings","language":"en","agent_resource":{"build_jobs":1}}),
+                json!({"kind":"system_settings","language":"ja","agent_resource":{"build_jobs":1}}),
+                json!({"kind":"system_settings","language":"en","agent_resource":{"build_jobs":3}}),
             ),
         ] {
             let fixture = fixture();
@@ -2244,7 +2300,7 @@ mod tests {
             .unwrap_err();
         assert!(refused.contains("tasks are running"), "{refused}");
         assert!(queue::snapshot(&fixture.repo).unwrap().items.is_empty());
-        assert_eq!(sent, Vec::<String>::new());
+        assert_eq!(sent, ["project.base_branch.read"], "nothing was changed");
     }
 
     /// The settings that have no read operation of their own are on the card

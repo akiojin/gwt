@@ -192,7 +192,7 @@ impl AppRuntime {
         // A task that runs was told where to deliver, and is checked against it.
         let running = self
             .project_autonomy_view(context)
-            .is_none_or(|view| view.active_agents > 0);
+            .map(|view| view.active_agents > 0);
         let answer = move |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
             branch: gwt_git::known_integration_base_branch(root),
             automatic: gwt_git::automatic_base_branch(root),
@@ -204,7 +204,7 @@ impl AppRuntime {
         let proxy = self.proxy.for_project(context.clone());
         let started = self.blocking_tasks.try_spawn(move || {
             let error = match change {
-                Some(_) if running => {
+                Some(_) if running != Some(false) => {
                     Some("Tasks are running. Change the branch after they finish.".to_string())
                 }
                 Some(branch) => gwt_git::choose_base_branch(&root, branch.as_deref())
