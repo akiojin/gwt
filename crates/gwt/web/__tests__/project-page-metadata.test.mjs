@@ -71,6 +71,19 @@ test("the tab counts what the navigation counts once its list has arrived", () =
   flush();
   assert.equal(document.title, "Repo A — 1 running · 1 needs you — gwt", "the agents are not counted a second way");
 });
+test("an unread mark that is gone before the next frame never stays in the title", () => {
+  const { document, controller, flush } = setup();
+  controller.setProjectName("Repo A");
+  controller.applyTasks({ running: 0, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: false, revision: 1 });
+  flush();
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: true, revision: 2 });
+  controller.applyTasks({ running: 0, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: false, revision: 3 });
+  flush();
+  assert.equal(document.title, "Repo A — 0 running · 0 need you — gwt");
+});
 test("a PM that stopped with an error marks the tab, and is no task with an error", () => {
   const { document, controller } = setup();
   controller.setProjectName("Repo A");

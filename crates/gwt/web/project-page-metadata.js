@@ -197,24 +197,26 @@ export function createProjectPageMetadata({
   function applyTasks(tasks) {
     const before = shown();
     publishSummary({ tasks });
-    if (shown() !== before) render();
+    if (shown() !== before) render(drawnUnread);
   }
   function applyStuck(value) { publishSummary({ stuck: value }); }
   // The image a person chose for the project, as a `data:` address.
   let picture = null, pictureAsked = null;
   let latestRevision = -1;
   let attentionSyncPending = false;
+  // The unread mark of the last frame. New task counts are drawn with it, so
+  // they never show a mark that the next frame takes for unchanged.
+  let drawnUnread = false;
   function shown() {
     const { running, block, error, trouble } = summary.read();
     return JSON.stringify([Boolean(model.read().unread), running, block, error > 0 || Boolean(trouble)]);
   }
-  function render() {
+  function render(unread = Boolean(model.read().unread)) {
     if (!project) {
       documentRef.title = "gwt — Home";
       try { showIcon("data:,"); } catch { /* optional favicon */ }
       return;
     }
-    const { unread = false } = model.read();
     const { running, block: blocked, error: errors, trouble } = summary.read();
     documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you — gwt`;
     try {
@@ -289,12 +291,12 @@ export function createProjectPageMetadata({
     }
   } catch { /* Permission observation is optional and must never prompt. */ }
   if (windowRef.MutationObserver) {
-    new windowRef.MutationObserver(render).observe(documentRef.documentElement, {
+    new windowRef.MutationObserver(() => render()).observe(documentRef.documentElement, {
       attributes: true, attributeFilter: ["data-theme"],
     });
   }
   // The title reads the derived summary; only `unread` comes from the aggregate.
-  model.subscribeFrame(shown, render);
+  model.subscribeFrame(shown, () => { drawnUnread = Boolean(model.read().unread); render(); });
   model.subscribe(aggregate => aggregate, () => {
     if (attentionSyncPending) {
       attentionSyncPending = false;

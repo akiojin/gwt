@@ -210,3 +210,20 @@ test("a cancelled request can be opened again, and is not asked what is missing"
   await page.click("[data-dialog-confirm]");
   assert.equal(page.last("reopen_pm_request_task").request.reason, "The client asked for it");
 });
+
+test("a request that was cancelled once more while the person wrote is read again before it opens", async () => {
+  const cancelled = more => detail({ status: "cancelled", ...more });
+  const page = fixture({ requests: [request("one", { status: "cancelled" })] });
+  await page.open("one");
+  await page.show(cancelled());
+  await page.click('[data-request-change="reopen"]');
+  await page.type(page.$("[data-request-dialog] textarea"), "Wanted after all");
+  await page.report([request("one", { status: "cancelled" })]);
+  await page.show(cancelled({ history_total: 3 }));
+  await page.click("[data-dialog-confirm]");
+  assert.equal(page.last("reopen_pm_request_task"), undefined);
+  assert.match(page.$("[data-request-dialog]").textContent, /changed meanwhile/);
+  assert.equal(page.$("[data-request-dialog] textarea").value, "Wanted after all");
+  await page.click("[data-dialog-confirm]");
+  assert.equal(page.last("reopen_pm_request_task").request.reason, "Wanted after all");
+});

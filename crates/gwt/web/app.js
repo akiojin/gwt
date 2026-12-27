@@ -5740,7 +5740,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           requestPmTaskReopen, markPmTaskDetailUnavailable, markPmTaskMutationUnavailable },
         onChange: () => renderAllKnowledgeBridgeWindows(),
         onClose: () => openSurface("issues"),
-        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onOpenIssue: issue => openTask({ issue }),
         onOpenMessage: projectChat && (sourceKey => projectChat.openSource(sourceKey)),
       });
       const setRequestHost = hostedScreen(projectRequests.element, projectRequests.setShown);

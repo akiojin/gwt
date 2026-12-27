@@ -422,7 +422,8 @@ test("the last six searches are kept per project and can be run again", async t 
 });
 
 test("before the first search, examples can be pressed and the first scopes come back at once", async t => {
-  const { body, sent, click, flush } = await indexHealthFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { body, sent, click, flush, answer } = await indexHealthFixture(t);
   const examples = () => [...body.querySelectorAll('[data-action="search-example"]')], first = () => body.querySelector('[data-action="first-scopes"]');
   const chosen = () => sent.at(-1).scopes.length;
   assert.ok(examples().length >= 3);
@@ -432,13 +433,20 @@ test("before the first search, examples can be pressed and the first scopes come
   assert.equal(sent.at(-1).kind, 'search_project_index');
   assert.equal(sent.at(-1).query, words);
   assert.equal(chosen(), 7);
+  const firstRequest = sent.at(-1);
+  answer(firstRequest, []);
   click('[data-action="select-all-scopes"]');
+  t.mock.timers.tick(250);
   flush();
+  assert.ok(chosen() > 7, 'every scope is searched');
+  answer(sent.at(-1), []);
   assert.equal(first().disabled, false);
   click('[data-action="first-scopes"]');
   flush();
   assert.equal(first().disabled, true);
-  assert.equal(chosen(), 7);
+  t.mock.timers.tick(250);
+  assert.notEqual(sent.at(-1).request_id, firstRequest.request_id);
+  assert.deepEqual([sent.at(-1).query, sent.at(-1).scopes], [words, firstRequest.scopes], 'the first scopes are searched again');
 });
 
 test("a scope without an index says so, and builds, fails and finishes in place", async t => {
