@@ -167,6 +167,44 @@ mod tests {
         assert_eq!(*second.lock().unwrap(), b"build two\r\n");
     }
 
+    /// launch-wizard AC-095: what a step printed before it failed is in the
+    /// terminal, the failure included.
+    #[cfg(unix)]
+    #[test]
+    fn the_output_of_a_failed_step_reaches_the_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let docker = temp.path().join("docker");
+        std::fs::write(
+            &docker,
+            "#!/bin/sh\necho '#5 [app 1/3] FROM app'\necho 'pull access denied' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _docker = gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &docker);
+        let compose = temp.path().join("docker-compose.yml");
+        std::fs::write(&compose, "services: {}\n").unwrap();
+        // The program installs it when it starts its log.
+        let _ = gwt_core::process_console::set_global(ProcessConsoleHub::new());
+        let (terminal, sink) = collected_sink();
+        let scope = ProcessConsoleScope::unique();
+        let _scope = ProcessConsoleScope::enter(Some(scope));
+        let mirror = DockerLaunchOutputMirror::start_with_hub(
+            gwt_core::process_console::global(),
+            scope,
+            sink,
+        );
+
+        let failed = gwt_docker::compose_up_with_files_output(&[compose], "app", |_, _| {});
+        drop(mirror);
+
+        assert!(failed.is_err());
+        let terminal = String::from_utf8(terminal.lock().unwrap().clone()).unwrap();
+        for line in ["#5 [app 1/3] FROM app\r\n", "pull access denied\r\n"] {
+            assert!(terminal.contains(line), "{terminal:?}");
+        }
+    }
+
     #[test]
     fn drains_pending_lines_on_immediate_stop() {
         let hub = ProcessConsoleHub::with_capacity(64);

@@ -214,6 +214,21 @@ fn three_projects_ten_minute_scan_frequency() {
     assert_frequency(&measure_scan_frequency(Duration::from_secs(600)));
 }
 
+/// AC-7504-3 in a few seconds: two disabled projects whose scans are refused do
+/// not scan on by themselves, and the enabled one beside them goes on.
+#[test]
+fn refused_scans_of_other_projects_leave_the_enabled_one_its_turn() {
+    let _prefs_budget = pin_prefs_hang_guard();
+    let report = measure_scan_frequency(Duration::from_secs(3));
+    for project in report["projects"].as_array().unwrap().iter().take(2) {
+        assert_eq!(project["scan_entries"], 1, "{report}");
+        assert_eq!(project["proposal_rejections"], 1, "{report}");
+    }
+    let enabled = &report["projects"][2];
+    assert!(enabled["last_scan_at"].is_string(), "{report}");
+    assert_eq!(report["proposal_commit_failures"], 0, "{report}");
+}
+
 fn assert_frequency(report: &serde_json::Value) {
     println!("{report}");
     for project in report["projects"].as_array().unwrap().iter().take(2) {
@@ -342,6 +357,17 @@ fn measure_scan_frequency(duration: Duration) -> serde_json::Value {
         }
         // test-hygiene: allow-wall-clock-deadline The requested measurement is a real elapsed observation window, not a scheduling-order assertion.
         tokio::time::sleep_until(tokio::time::Instant::from_std(started + duration)).await;
+        // A short window on a slow host still has to see each project once.
+        // test-hygiene: allow-wall-clock-deadline Only bounds a broken fixture.
+        tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            while rejections.iter().take(2).any(|count| count.load(Ordering::SeqCst) == 0)
+                || committed_scans.lock().unwrap()[2].is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("each project scans once");
         let finished_at = gwt_core::timestamp::UtcTimestamp::now();
         let elapsed = started.elapsed();
         let counts = std::array::from_fn::<_, 3, _>(|index| scans[index].load(Ordering::SeqCst));

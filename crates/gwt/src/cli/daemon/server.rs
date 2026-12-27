@@ -1179,7 +1179,11 @@ async fn an_effect_runs_soon_after_its_save_met_a_busy_store() {
         scope,
         BroadcastHub::new(),
         shutdown.clone(),
-        crate::SchedulerConfig::default(),
+        crate::SchedulerConfig {
+            // Nor can the timer.
+            poll_interval_secs: 3600,
+            ..Default::default()
+        },
         gwt_core::deadline_budget::HANG_GUARD,
         SchedulerWorkerTestHooks {
             // No scan ends, so none can be what runs the effect.

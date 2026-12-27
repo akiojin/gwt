@@ -161,6 +161,142 @@ fn turning_it_on_opens_its_place_out_of_sight() {
     );
 }
 
+/// Put a PM of its own to work in `root`, in the window `agent` of `tab`.
+fn run_a_pm(
+    runtime: &mut AppRuntime,
+    tab: &str,
+    root: &Path,
+) -> (
+    Arc<gwt::project_runtime::test_support::ProjectOwnerHarness>,
+    gwt::project_runtime::test_support::OwnerRuntimeProbe,
+) {
+    pane_control_tests::control_init_repo(root);
+    seed_owner_fixture_roster(root, 8);
+    configure_owner_fixture_tools(root, &["pane-contract-fixture"]);
+    let owner = Arc::new(
+        owner_fixture_block_on(
+            gwt::project_runtime::test_support::ProjectOwnerHarness::start(root),
+        )
+        .unwrap(),
+    );
+    // A PM works for no Issue.
+    let mut config = pane_control_tests::control_launch_config(root, 42);
+    config.linked_issue_number = None;
+    let probe = pane_control_tests::control_owner_launch(&owner, "agent", config);
+    pane_control_tests::control_register_pm(root, &probe);
+    let session = probe.session.clone().unwrap();
+    let context = runtime.project_context(tab).unwrap();
+    runtime
+        .test_project_owners
+        .insert(root.to_path_buf(), owner.clone());
+    let client = owner.client();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.project_owner_connection_id = 1;
+    state.project_owner_identity = client.identity().cloned();
+    state
+        .pm_sessions
+        .insert(root.to_path_buf(), session.id.clone());
+    let snapshot = owner_fixture_block_on(owner.command(
+        gwt::project_runtime::events::OwnerCommand::Snapshot {
+            id: probe.id.clone(),
+            incarnation: probe.incarnation,
+        },
+    ))
+    .unwrap();
+    runtime.install_remote_owner_projection(
+        &context,
+        &combined_window_id(tab, "agent"),
+        client,
+        serde_json::from_value(snapshot).unwrap(),
+        Some(session),
+    );
+    settle(runtime);
+    (owner, probe)
+}
+
+/// common-pm-per-terminal AC-015: one PM for everything and one for each open
+/// project, each in a session of its own. Closing a project ends neither the
+/// overall PM nor the other project's.
+#[test]
+fn each_project_and_the_whole_have_a_pm_of_their_own_and_a_closed_project_ends_only_its_own() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let roots = [temp.path().join("one"), temp.path().join("two")];
+    let tabs = ["one", "two"].map(|name| {
+        let root = temp.path().join(name);
+        pane_control_tests::control_init_repo(&root);
+        sample_project_tab_with_window_at(
+            name,
+            "agent",
+            root,
+            WindowPreset::Agent,
+            WindowProcessStatus::Idle,
+        )
+    });
+    let mut runtime = sample_runtime(temp.path(), tabs.into(), Some("one"));
+    runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    turn_on();
+    look(&mut runtime);
+    let place = |runtime: &AppRuntime| {
+        let mut places = runtime.tabs.iter().filter(|tab| tab.is_overall_pm_home());
+        let place = places
+            .next()
+            .map(|tab| (tab.id.clone(), tab.project_root.clone()));
+        assert!(places.next().is_none(), "there is one");
+        place.unwrap()
+    };
+    let (home, home_root) = place(&runtime);
+    runtime
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.id == home)
+        .unwrap()
+        .workspace = sample_project_tab_with_window_at(
+        &home,
+        "agent",
+        home_root.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Idle,
+    )
+    .workspace;
+    runtime.rebuild_window_lookup();
+    let _running = [
+        run_a_pm(&mut runtime, "one", &roots[0]),
+        run_a_pm(&mut runtime, "two", &roots[1]),
+        run_a_pm(&mut runtime, &home, &home_root),
+    ];
+
+    let window = |runtime: &AppRuntime, root: &Path| {
+        let session = runtime.pm_session_for_root(root)?;
+        runtime.live_pm_window_id(session)
+    };
+    let sessions = [&roots[0], &roots[1], &home_root]
+        .map(|root| runtime.pm_session_for_root(root).unwrap().clone());
+    assert_eq!(
+        sessions
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3
+    );
+    for root in [&roots[0], &roots[1], &home_root] {
+        assert!(window(&runtime, root).is_some(), "{}", root.display());
+    }
+    assert_eq!(runtime.hub_state_view().projects.len(), 2);
+
+    runtime.close_project_tab_events("one");
+    settle(&mut runtime);
+    look(&mut runtime);
+    assert!(window(&runtime, &roots[0]).is_none());
+    assert_eq!(place(&runtime), (home, home_root.clone()));
+    for (root, session) in [(&roots[1], &sessions[1]), (&home_root, &sessions[2])] {
+        assert!(window(&runtime, root).is_some(), "{}", root.display());
+        assert_eq!(runtime.pm_session_for_root(root), Some(session));
+    }
+    assert_eq!(runtime.hub_state_view().projects.len(), 1);
+}
+
 /// The pause is for a start that failed. Opening its place is the first half
 /// of a start, and the second half follows it at once.
 #[test]
