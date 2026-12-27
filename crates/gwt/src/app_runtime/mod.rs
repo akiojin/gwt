@@ -12797,6 +12797,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
@@ -14417,7 +14418,7 @@ impl AppRuntime {
                         "requeue": { "issue_number": issue_number, "reason": reason }
                     }),
                 );
-                self.scheduler_control_result_events(
+                let mut events = self.scheduler_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14429,7 +14430,9 @@ impl AppRuntime {
                         // daemon and the CLI.
                         monitor.requeue_failed_issue(issue_number, reason, &now);
                     },
-                )
+                );
+                events.extend(self.go_on_after_sign_in_events(context, issue_number));
+                events
             }
             FrontendEvent::SchedulerConfigureIssue {
                 issue_number,
@@ -14526,6 +14529,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
@@ -14997,12 +15001,18 @@ impl AppRuntime {
             .filter(|window| window.preset.is_agent_terminal())
             .filter_map(|window| {
                 let id = combined_window_id(&context.tab_id, &window.id);
-                status_for(&id).map(|status| {
-                    (
-                        id,
-                        gwt::idle_seats::status_for_attention(status, window.released),
-                    )
-                })
+                let status =
+                    gwt::idle_seats::status_for_attention(status_for(&id)?, window.released);
+                // The PM has its own mark, and works on no task: while nothing
+                // is wrong with it, "1 running" would name work that is not there.
+                let quiet = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Idle
+                );
+                (!quiet || !self.window_is_pm(&context.project_root, &id, window))
+                    .then_some((id, status))
             })
             .collect()
     }
@@ -18662,7 +18672,9 @@ impl AppRuntime {
                             && refusal.message == error
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
-                    let mut notification = if genuine_restore_failure {
+                    // A PM that starts over says so itself, with this reason.
+                    let mut notification = if genuine_restore_failure && pm_restore_retry.is_none()
+                    {
                         let detail = Self::restore_failure_detail(
                             &error,
                             restore_refusal

@@ -63,7 +63,7 @@ test("Agent history keeps Team and Past tabs, four real aggregates and reverse h
     history: [...member.history, { session_id: "s1", started_at: "2026-10-23T09:15:00+09:00", role: "implementation", name: "Launch author", provider: "codex", model: "launch-model" }],
   }) })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail").textContent, /saved-model/);
-  assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+  assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: Codex · Recorded model: launch-model");
   assert.equal(started(f.surface.element), "Started: 2026-10-23 09:15");
   assert.equal(f.surface.element.querySelector('.roster-current-role').textContent, 'Role: Implementation');
   assert.deepEqual([...f.surface.element.querySelectorAll('.roster-history-role')].map(node => node.textContent), ['Role: —', 'Role: Project Manager']);
@@ -71,13 +71,13 @@ test("Agent history keeps Team and Past tabs, four real aggregates and reverse h
   assert.match(history[0].textContent, /Now.*#4777.*Current issue/s);
   assert.match(history[1].textContent, /Later/); assert.match(history[2].textContent, /Earlier/);
   assert.equal(history[1].querySelector(".roster-history-config")?.textContent, "Recorded name: — · Tool: — · Recorded model: —");
-  assert.equal(history[2].querySelector(".roster-history-config")?.textContent, "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model");
+  assert.equal(history[2].querySelector(".roster-history-config")?.textContent, "Recorded name: Recorded author · Tool: Claude Code · Recorded model: recorded-model");
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => ({ ...member, name: "Renamed current", provider: "codex", model: "current-model" })) })); f.flush();
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] h3').textContent, "Renamed current");
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail").textContent, /saved-model/);
-  assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+  assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: Codex · Recorded model: launch-model");
   assert.deepEqual([...f.surface.element.querySelectorAll(".roster-history-config")].map(node => node.textContent), [
-    "Recorded name: — · Tool: — · Recorded model: —", "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model",
+    "Recorded name: — · Tool: — · Recorded model: —", "Recorded name: Recorded author · Tool: Claude Code · Recorded model: recorded-model",
   ]);
   assert.equal(f.surface.selectMember("m2"), true);
   assert.ok(f.document.activeElement === f.surface.element.querySelector('.roster-row[data-member-id="m2"]'), "selection restores keyboard focus to the new selected row");

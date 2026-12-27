@@ -119,6 +119,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `HomeMessageMove` | 人だけ | — | 利用者が、全体の PM へ送った発言の渡し先を直す。利用者の選択なので、PM の操作（`pm.forward`）とは分ける。 |
 | `HomeMessageCancel` | 人だけ | — | 利用者が、全体の PM へ送った発言を取り消す。元の発言は記録に残る。 |
 | `LoadToday` | 読み取り | — | 開いている全プロジェクトの、今日終わったタスクと今日取り込んだPRの件数を、プロジェクトの一覧へ返す。 |
+| `FindProjectFolders` | 読み取り | — | プロジェクトを開く画面のために、置き場所と今のプロジェクトの隣にある、Git のフォルダーの名前と日付を読む。何も変えない。 |
 | `LookAtProjectsFolder` | 読み取り | — | プロジェクトを置く場所として書いたフォルダーが使えるか、困ることが無いかを、保存する前に見る。何も作らない。 |
 | `HomeAnswerDecision` | 対応 | `decision.answer` | ホームからプロジェクトを指定して、そのプロジェクトの判断キューの判断へ回答する。PM が動いていなくても記録され、gwtd が待機セッションへ配送する。 |
 | `HomeDeferDecision` | 対応 | `decision.defer` | ホームから、判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
@@ -174,7 +175,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `LoadTaskNotes` | 一部対応 | `board.show` | タスクの会話に並べる記録と、答えを待つ問いを表示用に読む。問いは `decision.list` でも読める。 |
 | `ReplyToTaskNote` | 一部対応 | `board.post` | 記録のスレッドに返事を残す点が対応する。利用者の言葉として残し、そのスレッドに書いた担当へ知らせるのは画面の経路だけである。 |
-| `FindProjectFolders` | 読み取り | — | プロジェクトを置く場所と、今あるプロジェクトの隣にある Git のフォルダーを並べる。 |
 | `LoadStartByHand` | 読み取り | — | 「手で始める」で選べるツール、ブランチ、動かす場所を読む。 |
 | `StartByHand` | 人だけ | — | 「手で始める」の1枚に書いた内容で、担当か端末を始める。PM はタスクを順番に入れて始める。 |
 | `LoadStartNote` | 読み取り | — | まだ始まっていないタスクに、利用者が残した一言を読む。 |
@@ -234,6 +234,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `DeleteExecutionEnvironment` | 人だけ | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
 | `SetProjectEnvironmentDocker` | 対応 | `project.container_use.set` | 次に始まる担当を、プロジェクトのどのコンテナの中で動かすかを、使うアカウントごとに保存する。今の状態は `project.container_use.read`。利用者の確認が要る。 |
 | `SetProjectAccounts` | 人だけ | — | このプロジェクトで使うアカウントを、「全体と同じ」か、選んだものだけかで保存する。アカウント自体は消さない。人の画面操作に限る。 |
+| `SetProjectRunsOn` | 人だけ | — | このプロジェクトのタスクを、このパソコンで動かすか、Docker の設定で動かすかを保存する。前に保存した値は消さない。人の画面操作に限る。 |
 | `SetPmExecutionEnvironments` | 人だけ | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 人だけ | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
 | `SetSchedulerMaxActiveAgents` | 対応 | `scheduler.config.set` | Issues の同時稼働エージェント上限を変更する。 |

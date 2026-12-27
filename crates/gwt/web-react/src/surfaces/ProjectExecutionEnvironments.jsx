@@ -1,4 +1,5 @@
 import { AccountChoice } from "../components/AccountChoice.jsx";
+import { SettingsSelect } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const selectModel = state => state;
@@ -49,8 +50,8 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
 
 // settings-and-profiles FR-034: the accounts of one project, inside its
 // settings.
-export function ProjectExecutionEnvironments({ store, onChoose = () => {}, onSaveDocker = () => {}, onManage = () => {} }) {
-  const { loaded = false, choice = null, docker = null, later = false, error = null } = useStoreSelector(store, selectModel) || {};
+export function ProjectExecutionEnvironments({ store, onChoose = () => {}, onRunOn = () => {}, onSaveDocker = () => {}, onManage = () => {} }) {
+  const { loaded = false, choice = null, place = null, docker = null, later = false, error = null } = useStoreSelector(store, selectModel) || {};
   const manage = <button type="button" className="account-choice__link" data-action="environment-manage" onClick={onManage}>Tools and accounts</button>;
   return (
     <section className="project-environments" aria-label={TITLE} data-project-accounts>
@@ -68,6 +69,18 @@ export function ProjectExecutionEnvironments({ store, onChoose = () => {}, onSav
               </p>
             </>
           )}
+      {place ? (
+        <>
+          <h3 className="settings-card-title">Where tasks run</h3>
+          <div className="settings-card">
+            <div className="settings-row">
+              <div className="settings-row-text"><span className="settings-row-title">Runs on</span><span className="settings-help" data-runs-on-note="">{place.text}</span></div>
+              <SettingsSelect aria-label="Runs on" value={place.docker ? place.value : "Host"} disabled={!place.docker}
+                choices={[...(place.docker && !place.value ? [["", "Choose…"]] : []), ["Host", "This computer"], ["Docker", "Docker"]]} onChoose={onRunOn} />
+            </div>
+          </div>
+        </>
+      ) : null}
       {docker ? (
         <>
           <h3 className="settings-card-title">Docker</h3>

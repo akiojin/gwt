@@ -378,6 +378,55 @@ test("an account's own page has the tasks that use it, and names the account the
   assert.match(screen.element.querySelector('[data-account-session="two"]').textContent, /No other account of this tool is signed in\./);
 });
 
+// runtime-environment-model FR-042.
+test("where tasks run is chosen on the project, and what an account kept from before can only be cleared", async () => {
+  const { parseHTML } = await import("linkedom");
+  const { document, window } = parseHTML("<main></main>");
+  Object.assign(globalThis, { document, window, requestAnimationFrame: run => setImmediate(run), cancelAnimationFrame: () => {} });
+  const { renderProjectExecutionEnvironments } = await import("../project-execution-environments.js");
+  const { createExecutionEnvironments } = await import("../execution-environments.js");
+  const { createUiStateStore } = await import("../ui-state-store.js");
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const main = document.querySelector("main");
+  const sent = [];
+  const { view } = pooled();
+  const show = async project => {
+    renderProjectExecutionEnvironments(main, { send: message => sent.push(message), view: { ...view, project: { project_root: "/w", same: true, accounts: ["claude"], ...project } } });
+    await settle();
+    return main.querySelector('select[aria-label="Runs on"]');
+  };
+  const entries = [{ environment_id: "claude", tool: "claude", tool_name: "Claude Code", name: "Claude Code 1" }];
+  assert.equal((await show({ entries, runs_on: "Docker" })).disabled, true, "nothing to run in");
+  assert.match(main.querySelector("[data-runs-on-note]").textContent, /no Docker setup/);
+  const place = await show({ entries, docker_services: ["app"], runs_on: "Host" });
+  assert.deepEqual([place.disabled, place.value], [false, "Host"]);
+  assert.equal(main.querySelector('[aria-label="Docker"]'), null, "its services wait until it runs there");
+  // linkedom only reads the value of a select.
+  Object.defineProperty(place, "value", { value: "Docker", configurable: true });
+  place.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.deepEqual(sent.at(-1), { kind: "set_project_runs_on", target: "Docker" });
+  delete place.value;
+  await show({ entries, docker_services: ["app"], runs_on: "Docker" });
+  assert.ok(main.querySelector('[aria-label="Docker service for Claude Code 1"]'));
+  assert.equal((await show({ entries, docker_services: ["app"] })).value, "", "its accounts differ");
+
+  const environments = view.environments.map(item => item.id === "claude" ? { ...item, runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } } : item);
+  const store = value => ({ read: () => value, subscribe: () => () => {} });
+  const screen = createExecutionEnvironments({
+    document, definitionsModel: createUiStateStore({ view: { ...view, environments }, look: null, refusal: null }), usageModel: store({ providers: PROVIDERS, accounts: [] }),
+    getAccountUsage: () => ({}), send: message => { sent.push(message); }, scheduleFrame: run => run(),
+  });
+  main.replaceChildren(screen.element);
+  screen.open("detail", "claude");
+  await settle();
+  assert.equal(screen.element.querySelector("[data-plan-page]").getAttribute("href"), "https://claude.ai/settings/usage");
+  const earlier = screen.element.querySelector("[data-runs-on-earlier]");
+  assert.match(earlier.textContent, /runs on Docker/);
+  earlier.nextElementSibling.click();
+  assert.equal(sent.at(-1).kind, "update_execution_environment");
+  assert.equal(sent.at(-1).runtime.runtime_target ?? null, null);
+});
+
 test("the last account that can start work by itself stays on", () => {
   const { column } = inOrder({ accounts_off: ["codex", "claude-2", "claude-3"] });
   assert.deepEqual(column.map(row => [row.on, row.onlyOne]), [[true, true], [false, false], [false, false], [false, false], [true, false]],

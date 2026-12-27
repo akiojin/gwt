@@ -361,7 +361,16 @@ impl AppRuntime {
                 let number = window.linked_issue_number;
                 if let Some(row) = number.and_then(|number| rows.get(&number)) {
                     let task: &mut SideTaskView = &mut list.tasks[*row];
-                    if state < task.state {
+                    // Two agents at rest: the later one says how the task
+                    // ended. One stopped earlier said "stopped" for good.
+                    let rests =
+                        |state| matches!(state, SideTaskState::Stopped | SideTaskState::Idle);
+                    let speaks = if rests(state) && rests(task.state) {
+                        started > task.started_at_ms
+                    } else {
+                        state < task.state
+                    };
+                    if speaks {
                         task.state = state;
                         task.window_id = Some(id);
                     }

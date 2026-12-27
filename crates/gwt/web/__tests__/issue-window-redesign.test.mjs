@@ -933,7 +933,7 @@ test("T-7a: explanation styling extends the shared popover with Operator tokens"
   const block = css.match(/\/\* SPEC-4777 T-7a explanations \*\/([\s\S]*?)\/\* \/SPEC-4777 T-7a \*\//)?.[1];
   assert.ok(block, "the targeted explanation styling exists");
   assert.match(block, /var\(--font-body\)/);
-  assert.match(block, /var\(--type-sm\)/);
+  assert.match(block, /var\(--type-base\)/);
   assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|position:\s*fixed/);
   const tokens = readFileSync(resolve(here, "../styles/tokens.css"), "utf8")
     + readFileSync(resolve(here, "../styles/typography.css"), "utf8");
