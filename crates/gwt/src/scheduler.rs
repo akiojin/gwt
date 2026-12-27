@@ -6359,6 +6359,7 @@ pub struct SchedulerState {
     process_held_issues: BTreeSet<u64>,
     /// Tasks whose agent somebody interrupted in its terminal, as the last scan
     /// read them. It waits for that person, however long it takes.
+    #[serde(skip)]
     interrupted_issues: BTreeSet<u64>,
     /// The held Issues whose hold no live Session proves; never persisted.
     #[serde(skip)]
@@ -6617,6 +6618,7 @@ pub struct SchedulerState {
     /// orchestration loop, drained by the daemon→GUI payload builder.
     pending_review_dispatches: VecDeque<AutonomousReviewDispatch>,
     /// When a queued review whose start this computer refused is tried again.
+    #[serde(default)]
     review_start_retries: BTreeMap<u64, String>,
     /// SPEC #3200 FR-034 (T-111): operator notices produced by autonomous
     /// lifecycle transitions (merged / needs-human / retry / auto-merge armed).
