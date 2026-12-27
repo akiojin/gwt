@@ -170,13 +170,17 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   assert.deepEqual(screen.terminal.sizes, [[45, 30, "wide text"]], "what was made for the old size is drawn first");
   assert.equal(screen.terminal.options.fontSize, 11);
 
+  // A computer that is back and sends no screen of it leaves nothing old.
+  screen.forget(new Set(["b"]));
+  assert.match(screen.terminal.text, /wide/);
+
   // The keyboard takes lines away while a line is typed, also from a press
   // while it is open; a turn is another width.
-  screen.keyboard = true;
+  screen.uncovered = look => look();
   await turn(45, 12);
   screen.use();
   assert.equal(sizes.length, 1);
-  screen.keyboard = false;
+  screen.uncovered = null;
   await turn(90, 14);
   assert.deepEqual(sizes.at(-1), ["b", 90, 14]);
   screen.receive(grid("b", 90, 14));
@@ -185,12 +189,12 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   await turn(45, 30);
   assert.equal(sizes.length, 2, "the computer uses it now");
   assert.equal(screen.terminal.cols, 120);
-  screen.keyboard = true;
+  screen.uncovered = look => look();
   await turn(45, 12);
   write("ls");
   send();
   assert.deepEqual(sizes.at(-1), ["b", 45, 30], "typing here takes it back, with all its lines");
-  screen.keyboard = false;
+  screen.uncovered = null;
   await turn(45, 30);
   assert.equal(sizes.length, 3);
   assert.deepEqual(sent, [["b", "ls\r"]]);
