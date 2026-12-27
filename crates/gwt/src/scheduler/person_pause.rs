@@ -203,6 +203,7 @@ mod tests {
             42,
             SchedulerExecutionObservation {
                 settlement: SchedulerExecutionSettlement::Active,
+                no_action: false,
                 reaped_at: None,
                 process_held: true,
                 process_hold_proven: true,
