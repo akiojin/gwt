@@ -36,7 +36,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   const start = (file, args, name) => {
     const child = spawn(file, args, { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", d => appendFileSync(at(`${name}.log`), d)); child.stderr.on("data", d => appendFileSync(at(`${name}.log`), d));
-    const row = { child, name, over: new Promise(done => child.once("close", code => { row.code = code ?? "signal"; done(code); })) };
+    const row = { child, name, over: new Promise(done => child.once("exit", code => { row.code = code ?? "signal"; done(code); })) };
     owned.push(row); return row;
   };
   const until = async (what, test, timeout = 60_000, every = 250) => {
