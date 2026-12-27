@@ -197,10 +197,7 @@ mod tests {
     /// logs-window FR-029: the list tells which project a command was for.
     #[test]
     fn a_command_tells_where_it_ran_without_the_persons_name() {
-        let _env = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", "/home/sample-person");
+        let _home = gwt_core::test_support::ScopedEnvOverride::set("HOME", "/home/sample-person");
         let hub = ProcessConsoleHub::new();
         let ran = [
             ("/home/sample-person/work/app", "~/work/app"),
