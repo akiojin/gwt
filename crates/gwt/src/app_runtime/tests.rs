@@ -1808,7 +1808,18 @@ pub(crate) fn owner_browser_input_fixture(
     gwt::project_runtime::test_support::OwnerRuntimeProbe,
     String,
 ) {
-    let repo = temp.join("browser-input-project");
+    owner_input_fixture_at(temp, temp.join("browser-input-project"))
+}
+
+/// The same with its one project, and that project's PM, at `repo`.
+pub(crate) fn owner_input_fixture_at(
+    temp: &Path,
+    repo: PathBuf,
+) -> (
+    AppRuntime,
+    gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    String,
+) {
     let (owner, probe) = pane_control_tests::control_owner_agent(&repo, "agent", 42);
     pane_control_tests::control_register_pm(&repo, &probe);
     let mut tab = sample_project_tab_with_window_at(

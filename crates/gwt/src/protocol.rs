@@ -2806,6 +2806,18 @@ impl HomeProjectConversationView {
             error,
         }
     }
+
+    /// Home reads every open project. It draws no answers, and of what was
+    /// taken back only the last day.
+    pub fn trim_for_home(&mut self) {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        self.withdrawn.retain(|item| {
+            item.withdrawal
+                .as_ref()
+                .is_some_and(|ended| now.whole_seconds_since(ended.withdrawn_at) < 24 * 60 * 60)
+        });
+        self.answered = Vec::new();
+    }
 }
 
 /// How the folder of a project was found when the project did not open.

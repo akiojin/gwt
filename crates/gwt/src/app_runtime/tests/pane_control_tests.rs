@@ -189,7 +189,14 @@ pub(super) fn control_owner_agent(
         )
         .unwrap(),
     );
-    let probe = control_owner_launch(&owner, raw_id, control_launch_config(project, issue));
+    let mut config = control_launch_config(project, issue);
+    if gwt::overall_pm::is_home(project) {
+        // The overall PM is no project's worker: it starts as every PM does.
+        config.suppress_execution_control = true;
+        config.linked_issue_number = None;
+        config.explicit_follow_up = false;
+    }
+    let probe = control_owner_launch(&owner, raw_id, config);
     (owner, probe)
 }
 
