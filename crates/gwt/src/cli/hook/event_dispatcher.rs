@@ -4142,12 +4142,23 @@ mod tests {
 
     #[test]
     fn pre_tool_use_keeps_recovery_reachable_for_stale_binding_without_a_host_bridge() {
+        struct RestoreCwd(std::path::PathBuf);
+        impl Drop for RestoreCwd {
+            fn drop(&mut self) {
+                // test-hygiene: allow-unlocked-env the enclosing test holds env_test_lock through this restore
+                std::env::set_current_dir(&self.0).expect("restore the caller's folder");
+            }
+        }
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
         init_git_repo(worktree.path());
+        // The workflow policies ask the process's own folder. Left in the checkout
+        // that runs the tests, the answer depends on what its branch has decided.
+        let _cwd = RestoreCwd(std::env::current_dir().unwrap());
+        std::env::set_current_dir(worktree.path()).unwrap();
         let remote_status = gwt_core::process::hidden_command("git")
             .args([
                 "remote",
