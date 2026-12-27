@@ -25,9 +25,8 @@ test.describe('English application UI', () => {
       await page.goto(target.url);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       const home = page.locator('[data-home]');
-      await expect(home.getByRole('button', { name: 'Themes', exact: true })).toBeVisible({ timeout: 30_000 });
-      await expect(home.getByRole('textbox', { name: 'Message to the Project Manager', exact: true })).toBeVisible();
-      const fixedHome = await home.locator('[data-home-greeting] .gwt-home__said > :not(.gwt-home__meta), [data-home-tasks], .gwt-home__to')
+      await expect(home.getByRole('textbox', { name: 'Message to the Project Manager', exact: true })).toBeVisible({ timeout: 30_000 });
+      const fixedHome = await home.locator('[data-home-greeting] .gwt-home__said > :not(.gwt-home__meta), .gwt-home__to')
         .allTextContents();
       expect(fixedHome.join('').trim()).not.toBe('');
       expect(fixedHome.join('\n')).not.toMatch(CJK);

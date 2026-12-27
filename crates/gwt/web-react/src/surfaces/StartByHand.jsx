@@ -97,7 +97,7 @@ export function StartByHand({ store, actions }) {
     <div className={`modal-backdrop start-by-hand${view ? " open" : ""}`} aria-hidden={view ? undefined : "true"}
       onClick={event => { if (event.target === event.currentTarget && !view?.starting && !view?.form.request.trim()) actions.cancel(); }}>
       {view ? <div className="modal-shell is-sheet" role="dialog" aria-modal="true" aria-labelledby="start-by-hand-title" aria-busy={view.starting} tabIndex={-1} ref={dialog}>
-        <Sheet title="Start by hand" titleId="start-by-hand-title" bodyId="start-by-hand-body" actions={<>
+        <Sheet title="Start by hand" titleId="start-by-hand-title" bodyId="start-by-hand-body" onClose={actions.cancel} closing={view.starting} actions={<>
           {view.message || view.error || view.hold && !holder ? <p className={`start-foot${view.error ? " start-problem" : ""}`} role={view.error ? "alert" : "status"}>{view.message || view.error || view.hold}</p> : null}
           <button type="button" className="wizard-button" data-start-action="cancel" disabled={view.locked} onClick={actions.cancel}>Cancel</button>
           {holder ? <>

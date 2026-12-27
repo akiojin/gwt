@@ -2,7 +2,7 @@
 id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
-version: 7
+version: 9
 revision: 1
 status: current
 depends_on:
@@ -73,11 +73,11 @@ tray icon の `About GWT` メニュー項目をクリックしてハンドラが
 
 ### シナリオ 5: autostart opt-in
 
-browser UI の Settings > System で `Launch GWT at login` を ON にして設定が保存されると、macOS 13+ は SMAppService.mainApp で login item を register (System Settings「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」が表示される)、macOS 12 以下は `~/Library/LaunchAgents/GWT.plist`、Windows は `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT`、Linux は `~/.config/autostart/GWT.desktop` を install する。次回 OS ログイン時に `gwt` が自動起動し、tray icon のみ出現、browser は自動では開かない。
+browser UI の Settings > System で `Launch gwt at login` を ON にして設定が保存されると、macOS 13+ は SMAppService.mainApp で login item を register (System Settings「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」が表示される)、macOS 12 以下は `~/Library/LaunchAgents/GWT.plist`、Windows は `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT`、Linux は `~/.config/autostart/GWT.desktop` を install する。次回 OS ログイン時に `gwt` が自動起動し、tray icon のみ出現、browser は自動では開かない。
 
 ### シナリオ 6: autostart opt-out
 
-Settings > System で `Launch GWT at login` を OFF にして設定が保存されると、macOS 13+ は SMAppService.mainApp を unregister、macOS 12 以下および Windows / Linux は上記 install されたファイル / レジストリ値を uninstall し、次回ログイン時に gwt は起動しない。
+Settings > System で `Launch gwt at login` を OFF にして設定が保存されると、macOS 13+ は SMAppService.mainApp を unregister、macOS 12 以下および Windows / Linux は上記 install されたファイル / レジストリ値を uninstall し、次回ログイン時に gwt は起動しない。
 
 ### シナリオ 7: Linux SNI 非対応 DE fallback
 
@@ -107,7 +107,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **FR-004**: `crates/gwt/src/cli/tray/mod.rs` に tray-resident process 本体を実装し、tray-icon イベントループ + Open / About / Quit menu handler + embedded server bootstrap を統合しなければならない。Open handler は既存 `open_url_with_os_default` (`crates/gwt/src/app_runtime/mod.rs:2943`) を再利用しなければならない。About handler は OS native About ダイアログではなく `browser_url#about` を既定ブラウザで開かなければならない。（一部置き換え、2026-12-26 に明記：メニューに About を置かず、「Needs you」の件数を出す。並びの正本は specs/core/project-per-browser-tab.md の FR-027 と FR-017 とする。削除せず明記して残す）
 - **FR-005**: `crates/gwt/src/cli/tray/autostart.rs` を新設し、autostart の install / uninstall / status 操作を cross-platform に提供しなければならない。install / uninstall は冪等で、既に install 済みでも no-op で成功し、副作用としてエラーログを出さない。macOS では OS バージョンを runtime 判定し、macOS 13+ は SMAppService (`SMAppService.mainApp` の register / unregister / status) を使って System Settings の Login Items 一覧にアプリ名「GWT」で表示させ、macOS 12 以下は従来の LaunchAgent plist (`~/Library/LaunchAgents/GWT.plist`) に fallback しなければならない。SMAppService 経路では、旧バージョンが残した legacy LaunchAgent plist を install / status 時に検出して除去し、Background Task Management 上に署名チーム名 (例: 個人 Developer ID の「Akio Jinsenji」) の重複 entry を残してはならない。Windows / Linux は `auto-launch` crate の既存経路を維持する。
 - **FR-006**: `crates/gwt/src/cli/open.rs` を新設し、`gwt open` サブコマンドを実装しなければならない。既存 tray-resident process の lock file から URL を読み、既定ブラウザを起動する。tray が無い場合は stderr に `no running gwt instance found` を出力して exit code 1 で終了する。
-- **FR-007**: `crates/gwt/web/` の Settings > System に `Launch GWT at login` toggle を追加しなければならない。toggle は autostart の install / uninstall を呼び、OS ログイン時は tray-resident process だけを起動して browser は自動では開かない。旧 browser status strip の Copy URL surface は retired のままとし、URL copy は FR-016 の tray menu `Copy URL` が正本になる。
+- **FR-007**: `crates/gwt/web/` の Settings > System に `Launch gwt at login` toggle を追加しなければならない。toggle は autostart の install / uninstall を呼び、OS ログイン時は tray-resident process だけを起動して browser は自動では開かない。旧 browser status strip の Copy URL surface は retired のままとし、URL copy は FR-016 の tray menu `Copy URL` が正本になる。
 - **FR-008**: macOS .app bundle (`.github/workflows/release.yml` の `build-dmg` job) の `Info.plist` に `<key>LSUIElement</key><true/>` を追加し、tray-only menubar app として動作させなければならない。Dock 表示 / Cmd-Tab 表示は無効化する。
 - **FR-009**: Linux 配布物として `~/.local/share/applications/gwt.desktop` 互換の `.desktop` shortcut を `dist/` に同梱し、application menu からの起動と XDG autostart の両方で再利用可能にしなければならない。
 - **FR-010**: Windows 配布物 (`wix/main.wxs`) は tray icon リソースを含み、autostart 用の `HKCU` レジストリ操作は `auto-launch` crate がランタイムで行う。MSI 自体は `HKLM` を触らず、user-scope のみで完結しなければならない。
@@ -121,7 +121,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
 
 - **FR-017**: gwt のシステムトレイ（常駐アイコン）に、判断待ち（Decide）の件数を表示しなければならない（#7007 項目94）
-  - 件数は、開いているすべてのプロジェクトと、入にしている全体の PM の判断キューの合計とし、ホームの件数と一致させる（specs/pm/decision-queue.md の FR-009）。ページを1つも開いていなくても数える。
+  - 件数は、開いているすべてのプロジェクトと、入にしている全体の PM の判断キューの合計に、端末で返事を待つ担当の数（specs/pm/decision-queue.md の FR-019）を足した数とする。ページを1つも開いていなくても数える。
   - macOS はアイコンの右に数字を並べる。Windows と Linux はアイコンの右上に数字の印を重ねる（10件からは `9+`）。右下のエラーの印とは重ねない。0件の時は何も足さない。
   - 読めないキューがある時は、数えられた分に `+` を付ける。
   - トレイのメニューの `Open in browser` の次に `Needs you` を置き、件数をかっこで添える。押すと、すべてのプロジェクトの答え待ちの画面を開く。アイコンの説明文にも件数を出す。
@@ -140,8 +140,8 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **AC-002**: **terminal `gwt`**: Given terminal で `gwt` (引数なし) を実行、When 既に同一ユーザーで tray-resident process が動いている、Then 新規プロセスは tray を二重に作らず単純に exit し、stderr に既存 server の URL を出力する。動いていない場合は tray を起動して foreground に張り付き、Ctrl-C / SIGTERM で graceful shutdown する。いずれの経路でも browser は自動では開かない（原典 Acceptance Scenarios 2）。
 - **AC-003**: **Open click**: Given tray icon の `Open` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザ (macOS: `open` / Windows: `cmd /C start "" <url>` / Linux: `xdg-open`) が起動し `http://127.0.0.1:<port>/` を開く。同じ URL を 2 回以上開いた場合でも tray-resident process は影響を受けず動作継続する（原典 Acceptance Scenarios 3）。（2026-12-26 追記：「前に見ていた画面」を選んである時は、ホームの代わりに settings-and-profiles FR-043 の URL を開く。）
 - **AC-004**: **About click**: Given tray icon の `About GWT` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザで `http://127.0.0.1:<port>/#about` を開き、browser UI は既存 Version / Release Notes surface を About context として表示する。macOS / Windows / Linux の全 OS で同じ WebSocket / browser surface を使い、OS native About ダイアログには依存しない（原典 Acceptance Scenarios 4）。（一部置き換え、2026-12-26 に明記：メニューに About を置かず、「Needs you」の件数を出す。並びの正本は specs/core/project-per-browser-tab.md の FR-027 と FR-017 とする。削除せず明記して残す）
-- **AC-005**: **autostart opt-in**: Given browser UI の Settings > System で `Launch GWT at login` を ON にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp で login item を register (System Settings「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」が表示される)、macOS 12 以下は `~/Library/LaunchAgents/GWT.plist`、Windows は `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT`、Linux は `~/.config/autostart/GWT.desktop` を install する。次回 OS ログイン時に `gwt` が自動起動し、tray icon のみ出現、browser は自動では開かない（原典 Acceptance Scenarios 5）。
-- **AC-006**: **autostart opt-out**: Given Settings > System で `Launch GWT at login` を OFF にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp を unregister、macOS 12 以下および Windows / Linux は上記 install されたファイル / レジストリ値を uninstall し、次回ログイン時に gwt は起動しない（原典 Acceptance Scenarios 6。原典で番号 6 が 2 件あるうちの 1 件目）。
+- **AC-005**: **autostart opt-in**: Given browser UI の Settings > System で `Launch gwt at login` を ON にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp で login item を register (System Settings「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」が表示される)、macOS 12 以下は `~/Library/LaunchAgents/GWT.plist`、Windows は `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT`、Linux は `~/.config/autostart/GWT.desktop` を install する。次回 OS ログイン時に `gwt` が自動起動し、tray icon のみ出現、browser は自動では開かない（原典 Acceptance Scenarios 5）。
+- **AC-006**: **autostart opt-out**: Given Settings > System で `Launch gwt at login` を OFF にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp を unregister、macOS 12 以下および Windows / Linux は上記 install されたファイル / レジストリ値を uninstall し、次回ログイン時に gwt は起動しない（原典 Acceptance Scenarios 6。原典で番号 6 が 2 件あるうちの 1 件目）。
 - **AC-007**: **Linux SNI 非対応 DE fallback**: Given GNOME 標準 (AppIndicator extension 未導入) で `gwt` を起動、When SNI host が検知できない、Then tray icon は表示されないが embedded server は起動し続け、stderr に `gwt browser URL: http://127.0.0.1:<port>/` を出力する。`gwt open` を別 terminal で実行すると同 URL を `xdg-open` で開ける。`~/.local/share/applications/gwt.desktop` shortcut から application menu 経由でも `gwt` を起動できる（原典 Acceptance Scenarios 6。原典で番号 6 が 2 件あるうちの 2 件目）。
 - **AC-008**: **CI / Playwright 用途**: Given CI runner で `gwt --no-tray --no-open` を実行、When プロセスが起動、Then tray icon 生成を試みず embedded server だけを serve し、`gwt browser URL: ...` を stderr に出力、`--bind` / `--port` フラグで bind 先を制御できる。`GWT_BROWSER_URL_FILE` 環境変数の handoff 契約は維持される（原典 Acceptance Scenarios 7）。
 - **AC-009**: **single-instance**: Given 同一ユーザーで `gwt` が複数同時に起動された場合、When 後続プロセスが起動、Then `(gwt_home, 'tray', user_id)` 単位の lock を取得失敗し、stderr に既存 server の URL を出して exit 0 する。Project の startup_dir はロックキーから外れ、ユーザー単位で唯一の tray を保証する（原典 Acceptance Scenarios 8）。
@@ -152,9 +152,9 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **AC-014**: `cargo clippy --all-targets --all-features -- -D warnings` が GREEN（原典 成功基準）。
 - **AC-015**: `cargo fmt --check` が GREEN（原典 成功基準）。
 - **AC-016**: macOS: `target/release/gwt` を Finder から起動して menubar に tray icon が表示され、Dock にアイコンが出ない (`ps aux | grep gwt` で `gwt` プロセス確認 + `osascript -e 'tell application "System Events" to get name of every menu bar item of menu bar 1 of process "GWT"'` で tray 確認)（原典 成功基準）。
-- **AC-017**: macOS 13+: Settings > System で `Launch GWT at login` を ON にすると SMAppService.mainApp が register され、System Settings >「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」(開発者名ではない) が表示され、再ログインで `gwt` が自動起動する。OFF で unregister される。旧 legacy `~/Library/LaunchAgents/GWT.plist` が存在した場合は migration で除去される。macOS 12 以下: 従来どおり `~/Library/LaunchAgents/GWT.plist` の install / uninstall で動作する（原典 成功基準）。
-- **AC-018**: Windows: MSI install 後に Start Menu から `gwt` を起動し、notification area に tray icon が現れる。Settings > System の `Launch GWT at login` toggle で `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT` に値が install / uninstall される (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v GWT` で確認)（原典 成功基準）。
-- **AC-019**: Linux KDE Plasma: `gwt` を起動して system tray にアイコンが現れる。`gwt open` で browser が起動する。Settings > System の `Launch GWT at login` toggle で `~/.config/autostart/GWT.desktop` が install / uninstall される（原典 成功基準）。
+- **AC-017**: macOS 13+: Settings > System で `Launch gwt at login` を ON にすると SMAppService.mainApp が register され、System Settings >「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」(開発者名ではない) が表示され、再ログインで `gwt` が自動起動する。OFF で unregister される。旧 legacy `~/Library/LaunchAgents/GWT.plist` が存在した場合は migration で除去される。macOS 12 以下: 従来どおり `~/Library/LaunchAgents/GWT.plist` の install / uninstall で動作する（原典 成功基準）。
+- **AC-018**: Windows: MSI install 後に Start Menu から `gwt` を起動し、notification area に tray icon が現れる。Settings > System の `Launch gwt at login` toggle で `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT` に値が install / uninstall される (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v GWT` で確認)（原典 成功基準）。
+- **AC-019**: Linux KDE Plasma: `gwt` を起動して system tray にアイコンが現れる。`gwt open` で browser が起動する。Settings > System の `Launch gwt at login` toggle で `~/.config/autostart/GWT.desktop` が install / uninstall される（原典 成功基準）。
 - **AC-020**: Linux GNOME (AppIndicator extension 未導入): `gwt` を起動して tray は出ないが embedded server は起動、stderr に `gwt browser URL: http://127.0.0.1:<port>/` が出力される。`gwt open` で同 URL が `xdg-open` 経由で開く（原典 成功基準）。
 - **AC-021**: Tray menu: `Copy URL` を選ぶと clipboard に `gwt browser URL: ...` と同じ root URL がコピーされ、続けて貼り付けた文字列が完全一致する。clipboard helper が利用できない環境では warning log が残り、tray process は継続する（原典 成功基準）。
 - **AC-022**: `gwt serve` / `gwt --headless` を実行すると exit code 2 と stderr に usage hint (`gwt serve has been removed in v10. Use 'gwt --no-tray --no-open' instead.`) が表示される（原典 成功基準）。
@@ -221,3 +221,5 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v5 r2（2026-12-26）：AC-003 に、「前に見ていた画面」を選んである時は settings-and-profiles FR-043 の URL を開くことを足した。
 - v6 r1（2026-12-26、#7007）：意味変更。答え待ちの件数の数え方、アイコンとメニューでの出し方、読み直す時を FR-017 に定めた。
 - v7 r1（2026-12-26、#8149）：意味変更。メニューの About の廃止と、並びの正本を明記した。文面は変えていない。
+- v8 r1（2026-12-27、#7007、できた画面の通し歩き）：意味変更。自動で起動する設定の名前を「Launch gwt at login」にした（製品の名前の書き方をそろえた）。
+- v9 r1（2026-12-27、#7007）：意味変更。メニューバーの件数に、端末で返事を待つ担当を入れた（FR-017）。

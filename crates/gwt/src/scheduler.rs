@@ -1296,6 +1296,10 @@ pub struct SchedulerPrefs {
     /// sign-ins that were there when it chose. One that is not named is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environments_known: Option<BTreeSet<String>>,
+    /// Where the tasks that gwt starts here run (runtime-environment-model
+    /// FR-042). Unset keeps what was saved on the environment or earlier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<gwt_agent::LaunchRuntimeTarget>,
     /// What this project changes about this computer's agents.
     #[serde(default, skip_serializing_if = "ProjectCrew::is_unset")]
     pub project_crew: ProjectCrew,
@@ -1675,6 +1679,7 @@ impl Default for SchedulerPrefs {
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
             environments_known: None,
+            runs_on: None,
             environments_off: None,
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
@@ -6322,6 +6327,9 @@ pub struct SchedulerState {
     sign_ins_off: BTreeSet<String>,
     /// See [`SchedulerPrefs::environments_known`].
     environments_known: Option<BTreeSet<String>>,
+    /// See [`SchedulerPrefs::runs_on`].
+    #[serde(default)]
+    runs_on: Option<gwt_agent::LaunchRuntimeTarget>,
     #[serde(default)]
     environments_off: Option<BTreeSet<String>>,
     /// SPEC #3914 FR-001: the ordered launch candidate pool (see
@@ -8171,7 +8179,7 @@ pub fn append_scheduler_requeue_reason(prompt: String, requeue_reason: Option<&s
         return prompt;
     };
     format!(
-        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
+        "{prompt}\n\nWhy this Issue was started again: it was returned to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
     )
 }
 
@@ -10113,6 +10121,7 @@ impl SchedulerState {
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
             environments_known: None,
+            runs_on: None,
             environments_off: None,
             launch_profiles: Vec::new(),
             retired_tiers: RetiredTiers::default(),
@@ -10235,6 +10244,7 @@ impl SchedulerState {
         state.project_crew = prefs.project_crew;
         state.sign_ins_off = prefs.sign_ins_off;
         state.environments_known = prefs.environments_known;
+        state.runs_on = prefs.runs_on;
         state.environments_off = prefs.environments_off;
         state.last_scan_at = prefs.last_scan_at;
         state.last_scan_error = prefs.last_scan_error;
@@ -10432,6 +10442,7 @@ impl SchedulerState {
             project_crew: self.project_crew.clone(),
             sign_ins_off: self.sign_ins_off.clone(),
             environments_known: self.environments_known.clone(),
+            runs_on: self.runs_on,
             environments_off: self.environments_off.clone(),
             legacy_git_launch_failure_migration_version: self
                 .legacy_git_launch_failure_migration_version,
@@ -14382,6 +14393,7 @@ impl SchedulerState {
         self.project_crew = disk.project_crew.clone();
         self.sign_ins_off = disk.sign_ins_off.clone();
         self.environments_known = disk.environments_known.clone();
+        self.runs_on = disk.runs_on;
         self.environments_off = disk.environments_off.clone();
         self.allowed_labels = disk.allowed_labels.clone();
         let pending = disk.pending_allowed_labels_review();
@@ -23363,6 +23375,23 @@ impl SchedulerState {
         decided_by: Option<AgentAssignmentDecider>,
         now: &str,
     ) {
+        self.enter_terminal_queue(issue_numbers, queued_by, decided_by, now);
+        // A stop ends where someone queues the task again. Its hold would keep
+        // the queued task from ever starting (FR-179).
+        for number in issue_numbers {
+            if decided_by.is_some() && self.stop_only_reason(*number).is_some() {
+                self.release_held_failure(*number, "It was stopped and is queued again. Go on from the work that is already there.", now, true);
+            }
+        }
+    }
+
+    fn enter_terminal_queue(
+        &mut self,
+        issue_numbers: &[u64],
+        queued_by: &str,
+        decided_by: Option<AgentAssignmentDecider>,
+        now: &str,
+    ) {
         for number in issue_numbers {
             self.task_stops.remove(number);
             // Somebody wants it to go on. gwt's own return of a lost agent
@@ -26760,6 +26789,23 @@ impl SchedulerState {
     /// nothing was launched, an older window was found again — so the recovery
     /// restores the binding and the queue position and touches nothing else.
     fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
+        // A person put the task back while its agent was still open, as after a
+        // new sign-in. No fresh claim comes to end the release, and while it
+        // stands every load forgets this launch: its PR was never reviewed.
+        if self
+            .released_failures
+            .get(&issue_number)
+            .is_some_and(|release| release.operator_requested)
+        {
+            self.released_failures.remove(&issue_number);
+            if self.autonomous_mode
+                && self.autonomous_record(issue_number).is_some_and(|record| {
+                    record.phase == AutonomousPhase::Idle && record.acceptance_snapshot.is_some()
+                })
+            {
+                self.set_autonomous_phase(issue_number, AutonomousPhase::Implementing);
+            }
+        }
         self.launching_claimed_at.remove(&issue_number);
         if !self.active_launches.contains(&issue_number) {
             self.active_launches.push(issue_number);
@@ -28540,7 +28586,8 @@ impl SchedulerState {
             return SchedulerRequeueOutcome::NotHeld;
         }
 
-        self.terminal_queue_push(&[issue_number], "operator", now);
+        let decided_by = schedule::start_decider("operator");
+        self.enter_terminal_queue(&[issue_number], "operator", decided_by, now);
         let outcome = self.release_held_failure(issue_number, reason, now, true);
         // A person resumed it, so the PM's own count starts over.
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
@@ -41066,6 +41113,42 @@ mod tests {
         }
     }
 
+    /// A rehearsal: the person signed in again and put the task back. Its agent
+    /// was still open and went on, but the release stood until a fresh claim,
+    /// so every load forgot the launch and the PR was never reviewed.
+    #[test]
+    fn a_task_put_back_with_its_agent_still_open_keeps_its_launch() {
+        let window = "project-a::agent-2";
+        let mut monitor = launched_cohort(&[(42, window)]);
+        monitor.set_autonomous_mode(true);
+        monitor.capture_acceptance_snapshot(
+            42,
+            crate::scheduler_gate::classify_acceptance_criteria(
+                "## Acceptance Criteria\n- [ ] AC-1: works",
+            )
+            .snapshot(),
+        );
+        assert!(monitor.try_escalate_provider_auth_notice(42, window, "claude"));
+        monitor.requeue_failed_issue(42, "operator requeue", "2026-12-26T14:29:04Z");
+        scan_queued_candidates(&mut monitor, &[issue(42)], "2026-12-26T14:29:05Z");
+        monitor.set_gui_connected(true);
+        let live = live_windows(&[window]);
+        let reconciliation = monitor.reconcile_launch_bindings(
+            "project-a",
+            &live,
+            &test_live_launch_owners(&monitor, &live),
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        );
+        assert_eq!(reconciliation.readopted, vec![42]);
+
+        let restored = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        assert_eq!(restored.launched_window_id(42).as_deref(), Some(window));
+        assert_eq!(
+            restored.autonomous_record(42).map(|record| record.phase),
+            Some(AutonomousPhase::Implementing)
+        );
+    }
+
     #[test]
     fn issue_5248_reconcile_readopts_verified_live_owner_without_binding_ledger() {
         let window = "tab-1::agent-5248";
@@ -43514,7 +43597,8 @@ mod tests {
 
         // The issue is still open on GitHub, so every later scan sees it as a
         // candidate. It must stay held rather than returning to the queue.
-        scan_queued_candidates(&mut monitor, &[issue(42)], "2026-08-07T00:01:00Z");
+        // Nobody queues it again here; that is what ends a stop (FR-179).
+        scan_scheduler_candidates(&mut monitor, &[issue(42)], "2026-08-07T00:01:00Z");
 
         assert!(
             !monitor.queued_issue_numbers().contains(&42),
@@ -44699,7 +44783,7 @@ mod tests {
         let section = prompt
             .strip_prefix(&base)
             .expect("the requeue section is appended after the unchanged prompt");
-        assert!(section.contains("requeue reason"), "{section}");
+        assert!(section.contains("returned to the queue"), "{section}");
         assert!(
             section.contains("not part of the Issue specification"),
             "the reason must not read as Issue body: {section}"

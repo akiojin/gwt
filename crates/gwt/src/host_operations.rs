@@ -611,6 +611,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Choose the accounts this project uses in gwt's Settings, under This project.",
     ),
     (
+        "SetProjectRunsOn",
+        "Choose where this project's tasks run in gwt's Settings, under This project.",
+    ),
+    (
         "SetSchedulerDeliveryLimits",
         "Choose how long gwt waits for a merge and how often it corrects a pull request in gwt's Settings, under This project.",
     ),

@@ -110,6 +110,12 @@ const checksOf = (project, named) => (project.checks || []).map(({ issue_number:
   note: [`Merged. ${count === 1 ? "One thing is" : `${count} things are`} left for you to check`, named ? project.title : ""].filter(Boolean).join(" · "),
 }));
 
+// Agents that wait in their terminal for the person (decision-queue FR-019).
+const askingOf = (project, named) => project.asking.map(({ window_id: windowId, issue_number: issue, title, detail }) => ({
+  id: windowId, windowId, issue: issue ?? null, projectKey: project.key, question: title,
+  note: [detail || "Asks in its terminal", named ? project.title : ""].filter(Boolean).join(" · "),
+}));
+
 // `topics` are the waiting decisions, `projects` the ones they come from, and
 // `progress` says what became of putting an ended question back.
 export function needsYouView(topics, projects, progress = {}, words = "") {
@@ -124,6 +130,7 @@ export function needsYouView(topics, projects, progress = {}, words = "") {
     find: { words, count: total("answeredCount"), unrecorded: total("unrecorded") },
     waiting: cards.filter(card => !card.changed),
     changed: cards.filter(card => card.changed),
+    asking: projects.flatMap(project => askingOf(project, projects.length > 1)),
     // Merged tasks with a check that only the person makes
     // (issue-completion-settlement FR-034).
     checks: projects.flatMap(project => checksOf(project, projects.length > 1)),

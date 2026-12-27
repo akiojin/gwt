@@ -182,6 +182,9 @@ async function openCamera() {
 
 function openPaste() {
   stop();
+  // Fetching the code means leaving for another app, and coming back must not
+  // start a connection over this screen.
+  attempt = new AbortController();
   const field = element("textarea", {
     rows: 5,
     ariaLabel: "Code from your computer",
@@ -430,11 +433,11 @@ async function enter(computer, connection) {
 
 async function present(computer, connection) {
   remembered = computer;
-  const [{ TerminalScreen }, { Asks, ProjectScreen, keptWords }] = await Promise.all([
+  const [{ TerminalScreen }, { Asks, ProjectScreen, wordsFor }] = await Promise.all([
     import("./terminal.js"),
     import("./project.js"),
   ]);
-  if (kept?.computer !== computer.hostId) kept = { computer: computer.hostId, words: keptWords() };
+  kept = wordsFor(kept, computer);
   const asks = new Asks(frame => connection.send(frame));
   let view;
   const project = new ProjectScreen(element, {
@@ -443,7 +446,7 @@ async function present(computer, connection) {
     kept: kept.words,
   });
   root.replaceChildren(project.node);
-  view = new TerminalScreen(project.terminal, connection, element);
+  view = new TerminalScreen(project.terminal, connection, element, kept.words);
   session = { connection, asks, view };
   connection.onEvent = event => {
     if (event.kind === "mobile_project") return project.receive(event);

@@ -170,6 +170,7 @@ pub(crate) fn execution_environments_view(
                 same: project.prefs.uses_same_accounts(),
                 accounts: store.accounts_of_project(&project.prefs),
                 takes_later: project.prefs.environments_known.is_none(),
+                runs_on: project.prefs.where_tasks_run(store, list),
                 entries: list
                     .iter()
                     .map(|entry| ProjectExecutionEnvironmentView {
@@ -1224,6 +1225,14 @@ impl AppRuntime {
             FrontendEvent::SetProjectAccounts { account_ids } => match context {
                 Some(context) => self.set_project_accounts(&context.project_root, account_ids),
                 None => Err("Open a project to choose its accounts.".into()),
+            },
+            FrontendEvent::SetProjectRunsOn { target } => match context {
+                Some(context) => self.save_project_environment_control(
+                    &context.project_root,
+                    serde_json::json!({ "runs_on": target }),
+                    |monitor| monitor.set_runs_on(target),
+                ),
+                None => Err("Open a project to choose where its tasks run.".into()),
             },
             FrontendEvent::SetProjectEnvironmentDocker {
                 environment_id,

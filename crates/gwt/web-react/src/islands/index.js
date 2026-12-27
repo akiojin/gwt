@@ -30,7 +30,7 @@ export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from
 export { chooseFiles } from "../hosts/file-input.js";
 export { focusTerminal, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
+export { createCanvas, createDialogShell, createPageMain, focusPage, keepKeyboardOnScreen, loadPageModule, markPageRoute, markPageView, nameMain, replacePage, setCovered, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { WorkspaceWindow } from "../surfaces/WorkspaceWindow.jsx";
@@ -48,7 +48,6 @@ import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
-import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
@@ -64,6 +63,7 @@ import { SettingsWindow } from "../surfaces/SettingsWindow.jsx";
 import { FooterInfo } from "../surfaces/FooterInfo.jsx";
 import { StatusStrip } from "../surfaces/StatusStrip.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
+import { ProjectRequest } from "../surfaces/ProjectRequest.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { AgentHistory } from "../surfaces/AgentHistory.jsx";
@@ -124,7 +124,6 @@ const islands = Object.freeze({
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
-  "home-tasks": HomeTasks,
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,
@@ -136,6 +135,7 @@ const islands = Object.freeze({
   "project-execution-environments": ProjectExecutionEnvironments,
   "home-conversation": HomeScreen,
   "project-specs": ProjectSpecs,
+  "project-request": ProjectRequest,
   "project-themes": ProjectThemes,
   "repository-screen": RepositoryScreen,
   "agent-history": AgentHistory,

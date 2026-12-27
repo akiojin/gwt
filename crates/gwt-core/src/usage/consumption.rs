@@ -93,6 +93,9 @@ pub struct DayConsumption {
 pub struct ProviderConsumption {
     pub provider: UsageProvider,
     pub today: ConsumptionBreakdown,
+    /// The tokens of today by local hour, midnight first.
+    #[serde(default)]
+    pub today_hours: [u64; 24],
     pub this_week: ConsumptionBreakdown,
     /// Oldest-first series of the last [`CHART_DAYS`] local days (today last).
     pub days: Vec<DayConsumption>,
@@ -323,13 +326,16 @@ pub fn aggregate(
 ) -> ProviderConsumption {
     let today_date = local_time_at(now.timestamp()).date();
     let mut today = ConsumptionBreakdown::default();
+    let mut today_hours = [0; 24];
     let mut this_week = ConsumptionBreakdown::default();
     let mut by_day: HashMap<Date, ConsumptionBreakdown> = HashMap::new();
 
     for (ts, breakdown) in &events {
-        let local_date = local_time_at(ts.timestamp()).date();
+        let local = local_time_at(ts.timestamp());
+        let local_date = local.date();
         if local_date == today_date {
             today.add(breakdown);
+            today_hours[usize::from(local.hour())] += breakdown.total();
         }
         if *ts >= week_start {
             this_week.add(breakdown);
@@ -349,6 +355,7 @@ pub fn aggregate(
     ProviderConsumption {
         provider,
         today,
+        today_hours,
         this_week,
         days,
         partial: false,
@@ -459,6 +466,32 @@ mod tests {
         // The pre-week event must not be in this_week.
         assert!(pc.this_week.total() < b(99, 9, 900).total() + 1000);
         assert_eq!(pc.this_week.input, 30); // 10 + 20 (both >= week_start)
+    }
+
+    /// project-list-screen FR-010: the hours are those of the local day.
+    #[test]
+    fn todays_tokens_stand_in_the_local_hour_they_were_used() {
+        let now = ts("2026-06-02T12:00:00Z");
+        let used = |input| ConsumptionBreakdown {
+            input,
+            ..ConsumptionBreakdown::default()
+        };
+        let (before, late) = (ts("2026-06-02T11:59:59Z"), ts("2026-06-02T12:00:00Z"));
+        let events = vec![
+            (before, used(10)),
+            (before, used(5)),
+            (late, used(7)),
+            (ts("2026-05-31T12:00:00Z"), used(100)), // not today anywhere
+        ];
+        let pc = aggregate(UsageProvider::Codex, events, now, now);
+        let hour = |at: UtcTimestamp| usize::from(local_time_at(at.timestamp()).hour());
+        assert_eq!(pc.today_hours.len(), 24);
+        assert_eq!(pc.today_hours[hour(late)], 7);
+        // West of UTC-12 or at UTC+12 the hour before is still yesterday.
+        let same_day =
+            local_time_at(before.timestamp()).date() == local_time_at(now.timestamp()).date();
+        assert_eq!(pc.today_hours[hour(before)], if same_day { 15 } else { 0 });
+        assert_eq!(pc.today_hours.iter().sum::<u64>(), pc.today.total());
     }
 
     #[test]

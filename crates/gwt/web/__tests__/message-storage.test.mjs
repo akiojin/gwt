@@ -4,15 +4,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { createMessageStorage } from "../message-storage.js";
+import { createTeamSettings } from "../team-settings.js";
+import { createUiStateStore } from "../ui-state-store.js";
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
-function fixture(root = "/repo", delivery) {
+function fixture(root = "/repo", delivery, more = {}) {
   const { document, window } = parseHTML("<html><body><div id='host'></div></body></html>");
   globalThis.document = document;
   globalThis.window = window;
   const sent = [];
-  const storage = createMessageStorage({ send: message => { sent.push(message); return delivery; }, projectRoot: () => root });
+  const storage = createMessageStorage({ send: message => { sent.push(message); return delivery; }, projectRoot: () => root, ...more });
   const host = document.getElementById("host");
   return { sent, storage, host };
 }
@@ -155,4 +157,38 @@ test("FR-036: a repository that became public gets nothing until the person agre
   await settle();
   assert.deepEqual(sent.at(-1), { kind: "retry_board_sharing", project_root: "/repo", allow_public: "octo/app" });
   assert.equal(host.querySelector('[data-action="share-public"]').disabled, true);
+});
+
+test("the buttons come back after a lost connection, with the place read again", async () => {
+  const { sent, storage, host } = fixture();
+  storage.connected();
+  assert.deepEqual(sent, [], "nothing was on its way");
+  storage.mount(host);
+  storage.receive(config({ sharing: SHARED }));
+  await settle();
+  storage.connected();
+  assert.equal(sent.length, 1);
+  flip(host.querySelector('[role="switch"]'));
+  await settle();
+  assert.equal(host.querySelector('[role="switch"]').disabled, true);
+  storage.connected();
+  await settle();
+  assert.equal(host.querySelector('[role="switch"]').disabled, false);
+  assert.deepEqual(sent.at(-1), { kind: "get_project_board_config", project_root: "/repo" });
+  assert.equal(sent.filter(message => message.kind === "update_board_discussions").length, 1, "a change is not sent twice");
+});
+
+// SPEC team-work-on-github FR-035.
+test("the mark at the top is read again when sharing is switched on or off", () => {
+  const asked = [];
+  const team = createTeamSettings({ send: message => asked.push(message.action), replies: createUiStateStore(null) });
+  const { storage } = fixture("/repo", "sent", { onSharingChanged: team.askSharing });
+  const off = config({ sharing: { ...SHARED, enabled: false } }), on = config({ sharing: SHARED });
+  storage.receive(off);
+  storage.receive(off);
+  assert.deepEqual(asked, [], "each connection asks once already");
+  storage.receive(on);
+  storage.receive(on);
+  storage.receive(off);
+  assert.deepEqual(asked, ["sharing", "sharing"]);
 });
