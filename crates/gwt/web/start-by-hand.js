@@ -12,7 +12,8 @@ const CLOSED = Object.freeze({ open: false,
   queued: null,
   // The person chose the place; until then the queue's own stands.
   placed: false, form: EMPTY_FORM, tasks: [], room: null, choices: NO_CHOICES, advisory: NO_ADVISORY,
-  // "" while the person writes; "sent" once Start was pressed; "seen" after gwt began it.
+  // "" while the person writes; "sent" once Start was pressed; "seen" after gwt began it;
+  // "lost" when the connection broke before gwt answered.
   start: "", cancellable: false, message: "", error: "",
   // gwt keeps the start open until it runs or is called off.
   session: false, holder: null, asked: "" });
@@ -179,7 +180,9 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const current = state.read();
       if (!wizard) {
         // Nothing of gwt's is open any more: the work began, or was called off.
-        if (current.start === "seen" || current.session) close();
+        // A quick start is over before its own state gets here: the page takes
+        // only the newest one.
+        if (current.start === "sent" || current.start === "seen" || current.session) close();
         return false;
       }
       if (!wizard.one_go) return false;
@@ -196,7 +199,9 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     },
     applyOpenError({ title, message }) {
       if (title !== "Start by hand") return false;
-      if (state.read().open) patch({ start: "", session: false, holder: null, error: message || "It could not be started." });
+      // A sheet that closed already leaves the reason to the general one.
+      if (!state.read().open) return false;
+      patch({ start: "", session: false, holder: null, error: message || "It could not be started." });
       return true;
     },
     applyAdvisory(event) {
@@ -211,7 +216,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const current = state.read();
       if (!current.open) return;
       // Whether a start that was on its way arrived is not known, so it can be left.
-      patch({ room: room(), asked: "", cancellable: Boolean(current.start) });
+      patch({ room: room(), asked: "", cancellable: Boolean(current.start), start: current.start === "sent" ? "lost" : current.start });
       if (current.choices.loading) load();
       if (current.advisory.loading && !timer) searchAdvisory();
     },

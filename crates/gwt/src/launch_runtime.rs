@@ -343,6 +343,40 @@ fn resolve_launch_worktree_request_locked(
     let has_local_branch = local_branch_exists(main_repo_path, branch_name)?;
     let mut was_on_github = false;
 
+    // launch-wizard FR-194: a project that is only on this computer has no
+    // `origin` to start from or to publish to, so new work starts from what
+    // the repository stands on, and stays here.
+    if (start_work_branch || base_branch.is_some())
+        && !manager
+            .has_origin_remote()
+            .map_err(|err| format!("failed to inspect origin remote: {err}"))?
+    {
+        let worktree_path = match usable_worktree {
+            Some(existing) => existing,
+            None => {
+                let path = first_available_worktree_path(
+                    &gwt_git::worktree::sibling_worktree_path(main_repo_path, branch_name),
+                    &worktrees,
+                )
+                .ok_or_else(|| {
+                    format!("failed to resolve available worktree path for branch {branch_name}")
+                })?;
+                if has_local_branch {
+                    manager.create(branch_name, &path)
+                } else {
+                    manager.create_from_base("HEAD", branch_name, &path)
+                }
+                .map_err(|err| err.to_string())?;
+                path
+            }
+        };
+        *base_branch = gwt_git::Repository::open(main_repo_path)
+            .and_then(|repository| repository.current_branch())
+            .unwrap_or_default();
+        set_worktree_launch_path(working_dir, env_vars, &worktree_path);
+        return Ok(());
+    }
+
     if start_work_branch && (fresh_start_work_launch || !has_local_branch) {
         effective_base_branch = manager
             .prepare_start_work_base()
