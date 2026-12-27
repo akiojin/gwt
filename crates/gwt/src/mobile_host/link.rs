@@ -18,7 +18,7 @@ use super::{
     mailbox::{
         encode_answer, peek_connection, verify_offer, MailboxError, SeenConnections, Sender,
     },
-    sockets::{HostSockets, DEFAULT_STUN},
+    sockets::{FixedUdp, HostSockets, DEFAULT_STUN},
 };
 use crate::{
     mobile_connection::{AuthorizationError, DeviceUpdateError, HostBinding, MobileAuthorization},
@@ -29,10 +29,12 @@ use crate::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use gwt_core::repo_hash::ProjectKey;
+use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     io::Write as _,
+    net::IpAddr,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -49,6 +51,11 @@ use zeroize::Zeroizing;
 
 const LINK_FILE: &str = "link.json";
 const KEY_FILE: &str = "host-key.p8";
+/// The fixed port, while the person uses one. Apart from the link file, so
+/// that a gwt without this setting can still read that one.
+const PORT_FILE: &str = "udp-port.json";
+/// Below the numbers systems hand out by themselves, above the reserved ones.
+const PORTS: std::ops::Range<u16> = 20_000..32_000;
 
 /// Waits between looks: while a QR code is shown, in ordinary use, and after
 /// a day without any phone.
@@ -84,6 +91,35 @@ pub enum LinkError {
     Authorization(#[from] AuthorizationError),
     #[error(transparent)]
     Device(#[from] DeviceUpdateError),
+}
+
+/// The kinds of address one side offered, to find out why no direct connection
+/// came about. Never an address itself.
+fn address_kinds(sdp: &str) -> &'static str {
+    let (mut v4, mut v6) = (false, false);
+    for line in sdp.lines() {
+        let Some(candidate) = line.strip_prefix("a=candidate:") else {
+            continue;
+        };
+        let fields: Vec<_> = candidate.split_ascii_whitespace().collect();
+        let (Some(protocol), Some(address)) = (fields.get(2), fields.get(4)) else {
+            continue;
+        };
+        if protocol.eq_ignore_ascii_case("udp") {
+            // A name ending in `.local` hides an address and is neither.
+            match address.parse() {
+                Ok(IpAddr::V4(_)) => v4 = true,
+                Ok(IpAddr::V6(_)) => v6 = true,
+                Err(_) => {}
+            }
+        }
+    }
+    match (v4, v6) {
+        (true, true) => "IPv4 and IPv6",
+        (true, false) => "IPv4",
+        (false, true) => "IPv6",
+        (false, false) => "no address",
+    }
 }
 
 /// Fixed choices of the PC, none of them a secret.
@@ -195,6 +231,10 @@ pub struct LinkStatus {
     pub revocations_left: usize,
     /// Why the last connection attempt failed, in words.
     pub last_failure: Option<String>,
+    /// The one UDP port phones reach this PC at, if the person chose that.
+    pub udp_port: Option<u16>,
+    /// Why the last connection could not use that port.
+    pub udp_port_problem: Option<String>,
 }
 
 enum Command {
@@ -217,6 +257,7 @@ pub struct Link {
     /// The mailbox behind the QR code shown last.
     pairing_slot: Mutex<Option<Slot>>,
     status: Mutex<LinkStatus>,
+    udp: Arc<FixedUdp>,
     commands: mpsc::Sender<Command>,
     inbox: Mutex<Option<mpsc::Receiver<Command>>>,
     wake: tokio::sync::Notify,
@@ -335,6 +376,12 @@ impl Link {
                 withdrawn: Vec::new(),
             },
         };
+        let port = match read_optional(&directory.join(PORT_FILE))? {
+            Some(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| LinkError::InvalidSettings)?
+            }
+            None => None,
+        };
         let binding = stored.binding.clone();
         if binding.coordinator_origin() != setup.app.page_origin.trim_end_matches('/') {
             return Err(LinkError::InvalidSettings);
@@ -370,6 +417,7 @@ impl Link {
             pairing: Mutex::default(),
             pairing_slot: Mutex::default(),
             status: Mutex::default(),
+            udp: Arc::new(FixedUdp::new(port)),
             commands,
             inbox: Mutex::new(Some(inbox)),
             wake: tokio::sync::Notify::new(),
@@ -452,7 +500,31 @@ impl Link {
             .as_ref()
             .map(|repository| repository.full_name.clone());
         drop(stored);
+        status.udp_port = self.udp.port();
         status
+    }
+
+    /// Reach this PC at one UDP port from the next connection on, or no longer.
+    /// The number is this PC's own choice, so that nobody can look for gwt by
+    /// a known one. gwt never changes the router.
+    pub fn use_fixed_port(&self, on: bool) -> Result<(), LinkError> {
+        if on == self.udp.port().is_some() {
+            return Ok(());
+        }
+        let port = on
+            .then(|| {
+                let mut bytes = [0u8; 2];
+                SystemRandom::new()
+                    .fill(&mut bytes)
+                    .map(|()| PORTS.start + u16::from_be_bytes(bytes) % (PORTS.end - PORTS.start))
+                    .map_err(|_| LinkError::InvalidSettings)
+            })
+            .transpose()?;
+        let bytes = serde_json::to_vec(&port).map_err(|_| LinkError::InvalidSettings)?;
+        write_private(&self.store, PORT_FILE, &bytes)?;
+        self.udp.set_port(port);
+        locked(&self.status).udp_port_problem = None;
+        Ok(())
     }
 
     fn save(&self) -> Result<(), LinkError> {
@@ -987,9 +1059,14 @@ impl Runner {
             open.used = true;
         }
         let prepared = async {
-            let sockets = HostSockets::bind_routed()
+            let (sockets, problem) = HostSockets::bind_routed(&self.link.udp)
                 .await
                 .map_err(|_| HandshakeError::NoAddress)?;
+            if let Some(error) = &problem {
+                tracing::warn!(%error, "mobile connection without its fixed port");
+            }
+            locked(&self.link.status).udp_port_problem =
+                problem.map(|_| "Another program on this computer uses this port.".to_owned());
             let candidates = sockets.candidates(&self.link.setup.stun).await;
             Handshake::begin(
                 self.link.binding.clone(),
@@ -1033,6 +1110,7 @@ impl Runner {
             }
             return Err(error);
         }
+        let kinds = (address_kinds(&offer.sdp), address_kinds(&answer));
         let (link, launcher, clock) = (self.link.clone(), self.launcher.clone(), self.now);
         self.handshakes.spawn(async move {
             match handshake.finish(clock).await {
@@ -1046,8 +1124,14 @@ impl Runner {
                     }
                 }
                 Err(error) => {
-                    tracing::info!(%error, "mobile connection not established");
-                    locked(&link.status).last_failure = Some(error.to_string());
+                    let (phone, pc) = kinds;
+                    tracing::info!(%error, phone, pc, "mobile connection not established");
+                    locked(&link.status).last_failure = Some(match error {
+                        HandshakeError::Unreachable => {
+                            format!("{error} (phone: {phone}; this computer: {pc})")
+                        }
+                        _ => error.to_string(),
+                    });
                     if pairing {
                         *locked(&link.pairing) = Pairing::Failed {
                             reason: error.to_string(),

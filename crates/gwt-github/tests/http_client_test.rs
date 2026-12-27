@@ -3290,7 +3290,7 @@ fn list_themes_returns_only_issues_with_sub_issues_across_pages() {
               "subIssues": { "nodes": [
                 { "number": 8, "title": "Status bar", "state": "OPEN",
                   "url": "https://github.com/o/r/issues/8", "repository": { "nameWithOwner": "o/r" } },
-                { "number": 9, "title": "Home", "state": "CLOSED",
+                { "number": 9, "title": "Home", "state": "CLOSED", "stateReason": "NOT_PLANNED",
                   "url": "https://github.com/o/r/issues/9", "repository": { "nameWithOwner": "O/R" } },
                 { "number": 3, "title": "Elsewhere", "state": "OPEN",
                   "url": "https://github.com/o/other/issues/3", "repository": { "nameWithOwner": "o/other" } }
@@ -3329,6 +3329,12 @@ fn list_themes_returns_only_issues_with_sub_issues_across_pages() {
         "the repository name is case-insensitive"
     );
     assert!(!theme.sub_issues[2].in_repository);
+    let given_up: Vec<_> = theme
+        .sub_issues
+        .iter()
+        .map(|issue| issue.cancelled)
+        .collect();
+    assert_eq!(given_up, [false, true, false]);
 
     let requests = client.transport().recorded();
     assert_eq!(requests.len(), 2);

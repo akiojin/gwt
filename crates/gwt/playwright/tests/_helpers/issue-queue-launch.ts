@@ -9,6 +9,17 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { TestInfo } from "@playwright/test";
 import { startExactRelaunchFixture, writeFixtureNodeCommand, type ExactRelaunchSetup } from "./exact-relaunch";
 
+/** The reporter cuts a text attachment to 300 characters, so a failed test
+ * prints the state its fixture left, whole, in the job log. */
+export async function printFixtureState(info: TestInfo) {
+  if (info.status === info.expectedStatus) return;
+  for (const { name, body, path } of info.attachments) {
+    if (!/^fixture-(?:monitor-state|daemon-stderr|gui-\d+-log)$/.test(name)) continue;
+    const text = body?.toString() ?? (path ? await readFile(path, "utf8").catch(error => String(error)) : "");
+    console.log(`[${info.project.name}] ${name}\n${text.slice(-30_000)}`);
+  }
+}
+
 /** Real monitor, claims, materialization and PTY; GitHub and provider are local recorders. */
 export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
   page?: ExactRelaunchSetup["page"];
@@ -473,8 +484,7 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
     if (timedOut || !stdout.trim()) throw new Error(`Fixture ${operation} returned no envelope: ${stderr}`);
     return JSON.parse(stdout);
   }
-  /** Issue #7662: the reporter prints a text attachment only for a failed test,
-   * so the job log alone tells why a queued Issue did not launch. */
+  /** Issue #7662: why a queued Issue did not launch, for `printFixtureState`. */
   async function attachMonitorState() {
     const lines: string[] = [];
     try {
@@ -484,12 +494,14 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
       lines.push(JSON.stringify({ ...status, inbox: status.inbox?.map(({ issue_number, state, exclusion_reason,
         retry_not_before, error_message }: any) => ({ issue_number, state, exclusion_reason, retry_not_before, error_message })) }).slice(0, 6_000));
     } catch (error) { lines.push(`issue.monitor.status failed: ${error}`); }
-    const events: string[] = [];
+    const launches: string[] = [], events: string[] = [];
     for await (const row of logRows()) {
       const text = JSON.stringify(row);
-      if (/"level":"(?:WARN|ERROR)"|gwt\.launch|Issues (?:control|scan|admission)|scan/i.test(text)) events.push(text.slice(0, 400));
+      if (/gwt\.launch/.test(text)) launches.push(text.slice(0, 400));
+      else if (/"level":"(?:WARN|ERROR)"|Issues (?:control|scan|admission)|scan/i.test(text)) events.push(text.slice(0, 400));
     }
-    lines.push(...events.sort().slice(-60));
+    // Scans go on while a launch hangs, and must not push its phases out.
+    lines.push(...[...launches.sort().slice(-60), ...events.sort().slice(-60)].sort());
     await info.attach("fixture-monitor-state", { body: lines.join("\n"), contentType: "text/plain" });
   }
   async function closeIssue() {
