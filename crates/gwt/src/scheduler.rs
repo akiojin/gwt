@@ -64949,7 +64949,7 @@ mod tests {
                     held_holder_session_id: None,
                     exited_holder_session_id: None,
                     person_pause: Default::default(),
-                interrupted: false,
+                    interrupted: false,
                 },
             )]);
             for now in [IDLE_NOW, "2026-09-07T04:01:00Z"] {
@@ -65019,7 +65019,7 @@ mod tests {
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
                         person_pause: Default::default(),
-                interrupted: false,
+                        interrupted: false,
                     },
                 )
             })

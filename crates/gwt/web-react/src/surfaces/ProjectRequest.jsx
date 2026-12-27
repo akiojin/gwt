@@ -24,6 +24,11 @@ const COPY = {
   gone: "This request cannot be read now.",
   retry: "Try again",
   asked: "What you wrote",
+  inConversation: "Show in the conversation",
+  earlier: "This is from an earlier conversation. gwt did not see it being written, so check the words before you rely on them.",
+  noWords: "This was recorded from an earlier conversation, and the words you wrote were not kept.",
+  tasks: "Its tasks",
+  taskNumber: number => `#${number}`,
   about: "How the PM understood it",
   doneWhen: "Done when",
   edit: "Correct this",
@@ -59,6 +64,10 @@ const CHANGES = {
   cancel: { title: "Cancel this request", lead: "When you no longer want it. The record stays.", button: "Cancel request…", danger: true,
     question: "Cancel this request?", body: "The PM stops following it. Work that already runs for it goes on until it is stopped by itself.", field: "Why", confirm: "Cancel request" },
 };
+
+// A cancelled request has nothing missing: it is wanted again.
+const WANTED_AGAIN = { lead: "When you want it after all. The PM follows it again.", question: "Open this request again?", field: "Why you want it after all" };
+const changeCopy = (change, status) => (change === "reopen" && status === "cancelled" ? { ...CHANGES.reopen, ...WANTED_AGAIN } : CHANGES[change]);
 
 const Texts = ({ items, total }) => (
   <>
@@ -108,7 +117,7 @@ function Correct({ view, problem, actions }) {
 }
 
 function ChangeDialog({ change, view, problem, actions }) {
-  const copy = CHANGES[change];
+  const copy = changeCopy(change, view.status);
   const [text, setText] = useState("");
   return (
     <Dialog id="project-request-change" title={copy.question} error={problem || view.sendError} busy={view.sending} disabled={view.reading || !text.trim()} danger={copy.danger}
@@ -148,8 +157,15 @@ function Body({ view, form, problem, actions }) {
   return (
     <>
       {view.error ? <Failure>{view.error}{" "}<button type="button" data-request-again onClick={actions.readAgain}>{COPY.retry}</button></Failure> : null}
-      {data.original?.text ? (
-        <section className="project-themes__group" data-request-original><h2>{COPY.asked}</h2><p className="project-themes__purpose">{data.original.text}</p></section>
+      {data.original?.text || data.unverified ? (
+        <section className="project-themes__group" data-request-original>
+          <h2>{COPY.asked}</h2>
+          {data.original?.text ? <p className="project-themes__purpose">{data.original.text}</p> : null}
+          {data.unverified ? <p className="project-themes__hint" data-request-unverified>{data.original?.text ? COPY.earlier : COPY.noWords}</p> : null}
+          {view.message ? <div className="project-themes__actions">
+            <button type="button" data-request-message onClick={actions.openMessage}>{COPY.inConversation}</button>
+          </div> : null}
+        </section>
       ) : null}
       <section className="project-themes__group">
         <h2>{COPY.about}</h2>
@@ -158,12 +174,21 @@ function Body({ view, form, problem, actions }) {
             <p className="project-themes__purpose">{data.purpose?.text}</p>
             {data.completion_conditions?.length ? <><h2>{COPY.doneWhen}</h2><Texts items={data.completion_conditions} total={data.completion_condition_total} /></> : null}
             <div className="project-themes__actions">
-              {data.editable_draft ? <button type="button" data-request-correct onClick={() => actions.startChange("update")}>{COPY.edit}</button>
-                : <span className="project-themes__hint">{COPY.notEditable}</span>}
+              {!view.canCorrect ? null
+                : data.editable_draft ? <button type="button" data-request-correct onClick={() => actions.startChange("update")}>{COPY.edit}</button>
+                  : <span className="project-themes__hint">{COPY.notEditable}</span>}
             </div>
           </>
         )}
       </section>
+      {data.issue_numbers?.length ? (
+        <section className="project-themes__group" data-request-tasks>
+          <h2>{COPY.tasks}</h2>
+          <div className="project-themes__actions">{data.issue_numbers.map(number => (
+            <button type="button" key={number} data-request-task={number} aria-label={`Open task ${COPY.taskNumber(number)}`} onClick={() => actions.openIssue(number)}>{COPY.taskNumber(number)}</button>
+          ))}</div>
+        </section>
+      ) : null}
       {now.length || view.parts.length ? (
         <section className="project-themes__group">
           <h2>{COPY.now}</h2>
@@ -182,9 +207,9 @@ function Body({ view, form, problem, actions }) {
       {data.evidence?.length ? <section className="project-themes__group"><h2>{COPY.shown}</h2><Texts items={data.evidence} total={data.evidence_total} /></section> : null}
       <section className="project-themes__group">
         <h2>{COPY.actions}</h2>
-        {data.review_required ? <p>{COPY.checkAgain}</p> : null}
+        {data.review_required && view.status !== "cancelled" ? <p>{COPY.checkAgain}</p> : null}
         {Object.keys(CHANGES).filter(change => possible[change]).map(change => (
-          <Action key={change} title={CHANGES[change].title} lead={CHANGES[change].lead}>
+          <Action key={change} title={CHANGES[change].title} lead={changeCopy(change, view.status).lead}>
             <button type="button" className={CHANGES[change].danger ? "project-themes__danger" : undefined} data-request-change={change}
               disabled={view.sending || form !== null} onClick={() => actions.startChange(change)}>{CHANGES[change].button}</button>
           </Action>
