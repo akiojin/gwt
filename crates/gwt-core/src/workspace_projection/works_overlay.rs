@@ -375,11 +375,28 @@ struct CachedLogicalWorks {
 /// share.
 static LOGICAL_WORKS: Mutex<Vec<KnownWorks>> = Mutex::new(Vec::new());
 
-type KnownWorks = (PathBuf, Arc<Mutex<CachedLogicalWorks>>);
+/// The size of `works.json`, its path and what it holds; last used last.
+type KnownWorks = (u64, PathBuf, Arc<Mutex<CachedLogicalWorks>>);
 
+/// The Works looked at last, whatever their size.
+const ALWAYS_CACHED_LOGICAL_WORKS: usize = 2;
+/// Further ones while all files together stay below this: most histories are
+/// small, and a host with many projects open kept decoding them in turn.
 // Tests run in one process on many threads, each with a store of its own, and
 // must not evict one another's Works.
-const MAX_CACHED_LOGICAL_WORKS: usize = if cfg!(test) { 64 } else { 2 };
+const MAX_CACHED_WORKS_BYTES: u64 = if cfg!(test) { u64::MAX } else { 16 << 20 };
+
+/// How many of the `held` files, the one used longest ago first, make room for
+/// another one of `incoming` bytes.
+fn works_to_forget(held: &[u64], incoming: u64, limit: u64) -> usize {
+    let mut total = held.iter().sum::<u64>().saturating_add(incoming);
+    let mut forgotten = 0;
+    while total > limit && held.len() - forgotten >= ALWAYS_CACHED_LOGICAL_WORKS {
+        total -= held[forgotten];
+        forgotten += 1;
+    }
+    forgotten
+}
 
 fn cache() -> std::sync::MutexGuard<'static, Vec<KnownWorks>> {
     LOGICAL_WORKS
@@ -388,14 +405,16 @@ fn cache() -> std::sync::MutexGuard<'static, Vec<KnownWorks>> {
 }
 
 fn forget(works_path: &Path) {
-    cache().retain(|(path, _)| path != works_path);
+    cache().retain(|(_, path, _)| path != works_path);
 }
 
 fn known(works_path: &Path) -> Option<Arc<Mutex<CachedLogicalWorks>>> {
-    cache()
-        .iter()
-        .find(|(path, _)| path == works_path)
-        .map(|(_, cached)| Arc::clone(cached))
+    let mut cache = cache();
+    let position = cache.iter().position(|(_, path, _)| path == works_path)?;
+    let entry = cache.remove(position);
+    let cached = Arc::clone(&entry.2);
+    cache.push(entry);
+    Some(cached)
 }
 
 fn lock(cached: &Mutex<CachedLogicalWorks>) -> std::sync::MutexGuard<'_, CachedLogicalWorks> {
@@ -483,7 +502,7 @@ pub(super) fn snapshot(works_path: &Path) -> Result<Option<LogicalWorksSnapshot>
             if advance(works_path, &mut cached)? {
                 return Ok(Some(LogicalWorksSnapshot::Cached(cached.state.clone())));
             }
-            cache().retain(|(_, known)| !Arc::ptr_eq(known, &entry));
+            cache().retain(|(_, _, known)| !Arc::ptr_eq(known, &entry));
         }
     }
     let Some(bytes) = read_workspace_work_items_bytes(works_path)? else {
@@ -552,17 +571,21 @@ pub(super) fn resolve(works_path: &Path, snapshot: LogicalWorksSnapshot) -> Resu
         records,
     };
     let mut cache = cache();
-    cache.retain(|(path, _)| path != works_path);
-    if cache.len() >= MAX_CACHED_LOGICAL_WORKS {
-        cache.remove(0);
-    }
+    cache.retain(|(_, path, _)| path != works_path);
+    let held: Vec<u64> = cache.iter().map(|(bytes, ..)| *bytes).collect();
+    cache.drain(..works_to_forget(&held, works.len, MAX_CACHED_WORKS_BYTES));
+    let bytes = works.len;
     let cached = CachedLogicalWorks {
         works,
         detachments: detachments_identity,
         state: state.clone(),
         proof: None,
     };
-    cache.push((works_path.to_path_buf(), Arc::new(Mutex::new(cached))));
+    cache.push((
+        bytes,
+        works_path.to_path_buf(),
+        Arc::new(Mutex::new(cached)),
+    ));
     Ok(state)
 }
 
@@ -609,6 +632,55 @@ fn work_item_needs_compaction(item: &WorkItem) -> bool {
     item.events.len() > MAX_INLINE_WORK_EVENTS
         || item.board_refs.len() > MAX_WORK_BOARD_REFS
         || item.agents.len() > MAX_WORK_AGENT_REFS
+}
+
+/// The files behind Works that this process could read.
+#[derive(PartialEq, Eq)]
+struct ReadableWorks {
+    works: Option<FileIdentity>,
+    detachments: Option<FileIdentity>,
+    overlay: Option<FileIdentity>,
+}
+
+impl ReadableWorks {
+    fn of(works_path: &Path) -> Result<Self> {
+        Ok(Self {
+            works: file_identity(works_path)?,
+            detachments: file_identity(&container_detachments_path(works_path))?,
+            overlay: file_identity(&overlay_path(works_path))?,
+        })
+    }
+}
+
+static READABLE_WORKS: Mutex<BTreeMap<PathBuf, ReadableWorks>> = Mutex::new(BTreeMap::new());
+
+/// Fail when the logical Works beside `works_path` cannot be read. The files
+/// are remembered, not the Works: a watcher asks this for every open project,
+/// and only some of their histories fit into memory.
+pub(super) fn ensure_readable(works_path: &Path) -> Result<()> {
+    let readable = || {
+        READABLE_WORKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let files = ReadableWorks::of(works_path)?;
+    let overlay_only = match readable().get(works_path) {
+        Some(known) if *known == files => return Ok(()),
+        Some(known) => known.works == files.works && known.detachments == files.detachments,
+        None => false,
+    };
+    if overlay_only {
+        // The base was read before; an update only appends records to it.
+        let overlay = read_overlay_bytes(works_path)?;
+        let lines = overlay.as_deref().map(complete_lines).unwrap_or_default();
+        parse_records(&overlay_path(works_path), lines)?;
+    } else {
+        logical_works(works_path)?;
+    }
+    if ReadableWorks::of(works_path)? == files {
+        readable().insert(works_path.to_path_buf(), files);
+    }
+    Ok(())
 }
 
 /// The logical Works beside `works_path`. A reader without the Work lock can
