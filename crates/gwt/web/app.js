@@ -3424,9 +3424,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           readOnly: options.readOnly === true,
         };
         terminalMap.set(windowId, runtime);
-        showPhoneGrid(windowId);
         if (typeof reconcileAttachmentProgress === "function") reconcileAttachmentProgress();
         decoderMap.set(windowId, new TextDecoder());
+        showPhoneGrid(windowId);
         runtime.snapshotWriteCoordinator = createTerminalSnapshotWriteCoordinator({
           terminal,
           hasPendingSnapshot: () => pendingSnapshotMap.has(windowId),

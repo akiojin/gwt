@@ -1589,18 +1589,12 @@ fn handle_frontend_message(
         }
         other => {
             if let FrontendEvent::UpdateTerminalGrid { id, cols, rows } = &other {
-                if let Err(phone) =
-                    state
-                        .clients
-                        .record_pane_grid(client_id, id, (*cols).max(20), (*rows).max(6))
+                let size = ((*cols).max(20), (*rows).max(6));
+                if state
+                    .clients
+                    .record_pane_grid(client_id, id, size.0, size.1)
+                    .is_err()
                 {
-                    state.clients.dispatch(vec![OutboundEvent::reply(
-                        client_id,
-                        gwt::BackendEvent::TerminalPhoneGrid {
-                            id: id.clone(),
-                            grid: Some(phone),
-                        },
-                    )]);
                     return;
                 }
             }

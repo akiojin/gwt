@@ -1445,6 +1445,13 @@ impl ClientHub {
             return Ok(());
         };
         if let Some(phone) = self.phone_grid(&project, pane) {
+            self.dispatch(vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::TerminalPhoneGrid {
+                    id: pane.to_owned(),
+                    grid: Some(phone),
+                },
+            )]);
             return Err(phone);
         }
         self.set_pane_grid(&project, pane, (cols, rows), false);
