@@ -18,7 +18,7 @@ export const CONNECTION_OVERLAY_GRACE_MS = 1500;
 const LIVE_ONLY = new Set([
   "set_project_autonomy", "set_issue_monitor_autonomous_mode", "set_issue_monitor_delivery_limits", "set_issue_monitor_tier",
   "issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move", "issue_monitor_queue_adopt",
-  "reorder_issue_monitor_issues", "issue_monitor_launch_now", "issue_monitor_requeue",
+  "reorder_issue_monitor_issues", "issue_monitor_requeue",
   "start_by_hand", "continue_work", "resume_workspace_agent", "close_work",
   "stop_window", "close_window", "restart_window", "restart_pm_agent", "set_pm_auto_start", "set_pm_loop_interval",
   "run_branch_cleanup", "run_workspace_cleanup",

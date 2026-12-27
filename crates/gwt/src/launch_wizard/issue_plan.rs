@@ -137,6 +137,7 @@ impl LaunchWizardState {
         if let Some(branch) = ask.branch.as_deref() {
             self.select_existing_branch(branch);
         }
+        self.from_queue = ask.queued_issue().is_some();
         self.one_go = Some(if ask.docker {
             gwt_agent::LaunchRuntimeTarget::Docker
         } else {
@@ -153,6 +154,11 @@ impl LaunchWizardState {
         }
         self.set_runtime_target(target);
         self.runtime_confirmed = true;
+    }
+
+    /// One sheet carries the whole start, and nothing asks again.
+    pub fn starts_in_one_go(&self) -> bool {
+        self.one_go.is_some()
     }
 
     /// A launch that was sent and has not ended yet.
@@ -444,6 +450,7 @@ mod tests {
             tool: None,
             branch: None,
             docker: false,
+            from_queue: false,
         }
     }
 
@@ -481,6 +488,7 @@ mod tests {
         };
         assert_eq!(config.agent_id, gwt_agent::AgentId::ClaudeCode);
         assert_eq!(config.linked_issue_number, Some(5561));
+        assert!(config.place_once, "the place holds for this start alone");
         assert_eq!(
             config.runtime_target,
             gwt_agent::LaunchRuntimeTarget::Docker
