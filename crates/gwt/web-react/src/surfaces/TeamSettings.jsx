@@ -3,10 +3,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { dateAndClock } from "../../../web/time-format.js";
 
 const selectState = state => state;
 export const plural = (count, name) => `${count} ${name}${count === 1 ? "" : "s"}`;
-export const when = value => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const when = value => dateAndClock(value);
 
 export const Press = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
 const Switch = ({ label, checked, disabled, onChange }) =>

@@ -175,6 +175,26 @@ test("the queue's own work starts from the same sheet, where the queue would run
   await page.press("start");
   assert.deepEqual(page.starts(), [{ kind: "start_by_hand", target: "task", issue_number: 15, request: "", tool: null, branch: null, docker: true, from_queue: true }]);
 
+  // Pressed before gwt said where the work runs, it waits for that.
+  const early = await sheet({ choices: null, open: { issue: 15, fromQueue: true } });
+  await early.press("start");
+  assert.match(early.text(), /Looking up where this task runs/);
+  assert.deepEqual(early.starts(), []);
+  early.answer(docker);
+  await drawn();
+  assert.deepEqual(early.starts().map(start => start.docker), [true]);
+  const failed = await sheet({ choices: null, open: { issue: 15, fromQueue: true } });
+  await failed.press("start");
+  failed.answer({ error: "gwt is busy" });
+  await drawn();
+  assert.deepEqual(failed.starts(), []);
+  assert.match(failed.text(), /gwt is busy.*gwt does not know yet where this task runs/);
+  assert.ok(!failed.find('[data-start-action="cancel"]').disabled);
+  // Without any tool set up, gwt says so itself once it is asked to start.
+  const bare = await sheet({ choices: { tools: [] }, open: { issue: 15, fromQueue: true } });
+  await bare.press("start");
+  assert.equal(bare.starts().length, 1);
+
   // Another task is a start by hand like any other.
   const other = await sheet({ room: full, open: { issue: 15, fromQueue: true }, choices: docker });
   const asked = () => other.sent.filter(message => message.kind === "load_start_by_hand").map(message => [message.issue_number, message.from_queue === true]);

@@ -1,13 +1,10 @@
+import { clockOf, dateAndClock, formatClockTime } from "./time-format.js";
 const text = value => typeof value === "string" ? value.trim() : "";
 
 // "14:30", or with the date when it is another day; "" when it is not a time.
 export function clockTime(value) {
-  const at = new Date(Date.parse(value));
-  if (!value || Number.isNaN(at.getTime())) return "";
-  const pad = part => String(part).padStart(2, "0");
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  return at.toDateString() === new Date().toDateString() ? time
-    : `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
+  if (!value) return "";
+  return new Date(value).toDateString() === new Date().toDateString() ? clockOf(value) : dateAndClock(value);
 }
 
 // An agent whose tool runs but never said that it started (session-start
@@ -35,10 +32,8 @@ export function startWaitLabel(wait) {
   if (!wait?.message) return "";
   const unread = unreadTools(wait);
   if (unread) return `${unread}.`;
-  const until = new Date(wait.until || "");
-  if (Number.isNaN(until.getTime())) return wait.message;
-  const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return `${wait.message} Next try: ${time}.`;
+  const { text: at, title: known } = formatClockTime(wait.until);
+  return known ? `${wait.message} Next try: ${at}.` : wait.message;
 }
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
 
@@ -77,6 +72,21 @@ const STUCK_KINDS = { dependency: "Waits for another task", decision: "Waits for
 export function stuckView(stuck) {
   const kind = Object.hasOwn(STUCK_KINDS, stuck?.kind ?? "") ? stuck.kind : null, reason = text(stuck?.reason);
   return kind || reason ? { kind, label: kind ? STUCK_KINDS[kind] : "", reason } : null;
+}
+
+// How the review of a task stands, as the scheduler writes it, in words for a
+// person. Any other text stays as it is.
+export function reviewInWords(message) {
+  const said = text(message), own = /^independent review for PR #(\d+) (?:at \S+ )?(.*)$/s.exec(said);
+  if (!own) return said;
+  const review = `The review of pull request #${own[1]}`, at = value => `at ${clockTime(value) || value}`;
+  const later = /^is backing off until (\S+) \(attempt (\d+)\/(\d+) failed: (.*)\)$/s.exec(own[2]);
+  if (later) return `${review} is tried again ${at(later[1])}. Try ${later[2]} of ${later[3]} failed: ${later[4]}`;
+  const held = /^waits to start, next try at (\S+): (.*)$/s.exec(own[2]);
+  if (held) return `${review} waits to start and is tried again ${at(held[1])}: ${held[2]}`;
+  if (/^returned a FAIL verdict /.test(own[2])) return `${review} asked for changes. It is reviewed again once the pull request changes.`;
+  const over = /^failed (\d+)\/\d+ times \(last error: (.*)\); dispatch stops /s.exec(own[2]);
+  return over ? `${review} failed ${over[1]} times, the last one with: ${over[2]}. The Project Manager looks at it.` : said;
 }
 
 // Why gwt gave a task up, without the scheduler's own wording around the cause,

@@ -1,3 +1,4 @@
+import { dateAndClock } from "../../../web/time-format.js";
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
   weekly: "Weekly",
@@ -72,17 +73,7 @@ function consumptionTotal(b) {
   return (b.input || 0) + (b.output || 0) + (b.cached || 0);
 }
 
-function usageFmtResetShort(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+const usageFmtResetShort = iso => iso ? dateAndClock(iso) : "";
 function usageSessionSeverity(left) {
   if (left <= 10) return "danger";
   if (left <= 25) return "warning";

@@ -1,9 +1,16 @@
 // Issue #8515: times read as relative + local time, never as raw ISO text.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatObservedTime, formatClockTime, formatElapsed, shortIdentifier, waitInWords } from "../time-format.js";
+import { clockOf, dateAndClock, dateOf, formatObservedTime, formatClockTime, formatElapsed, shortIdentifier, waitInWords } from "../time-format.js";
 
 const now = new Date("2026-12-11T09:30:00Z");
+
+test("a moment is written one way, whatever language the browser is in", () => {
+  const at = new Date(2026, 11, 8, 0, 5);
+  assert.deepEqual([clockOf(at), dateAndClock(at, now), dateAndClock(at, new Date(2027, 1, 1)), dateOf(at)],
+    ["00:05", "Dec 8, 00:05", "Dec 8, 2026, 00:05", "Dec 8, 2026"]);
+  assert.deepEqual([clockOf("x"), dateAndClock(null), dateOf(undefined)], ["", "", ""]);
+});
 
 test("formatObservedTime reads today, yesterday and older times in the given time zone", () => {
   assert.equal(formatObservedTime("2026-12-11T09:29:40Z", { now, timeZone: "UTC" }).text, "just now (today 09:29)");
