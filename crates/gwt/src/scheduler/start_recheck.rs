@@ -71,11 +71,15 @@ impl SchedulerState {
                 });
         }
         if refusal.starts_with(UPDATE_DRAIN_REFUSAL) {
+            // A start asks the projects that are open now. One that was closed
+            // while it waited for its update holds nobody any more.
+            use crate::project_runtime::installation as start;
+            let open = self
+                .wait_project_root()
+                .and_then(|root| start::owner_host_project_roots(root).ok());
             return draining_project(refusal).is_some_and(|project| {
                 !matches!(
-                    crate::project_runtime::installation::prepare_host_update_drain_launch_hold(&[
-                        project
-                    ]),
+                    start::prepare_host_update_drain_launch_hold(&open.unwrap_or(vec![project])),
                     Ok(None)
                 )
             });
@@ -171,6 +175,10 @@ mod tests {
             .map(|wait| wait.code)
             .collect();
         assert_eq!(codes, [code]);
+        // It waits for a reason, so nobody is told that every agent is down.
+        assert_eq!(monitor.runnable_backlog_len(now), 0);
+        monitor.observe_agent_blackout(now);
+        assert_eq!(monitor.agent_blackout_since, None);
     }
 
     fn assert_starts(monitor: &mut SchedulerState, now: &str) {
@@ -239,11 +247,43 @@ mod tests {
         let hold = prepare_host_update_drain_launch_hold(std::slice::from_ref(&other))
             .unwrap()
             .expect("the other project holds the starts");
-        assert_eq!(draining_project(&hold), Some(other));
+        assert_eq!(draining_project(&hold), Some(other.clone()));
+        let open = |roots: &[&Path]| {
+            let state = crate::PersistedSessionState {
+                tabs: roots
+                    .iter()
+                    .map(|root| crate::PersistedSessionTabState {
+                        id: root.display().to_string(),
+                        title: "project".into(),
+                        project_root: root.to_path_buf(),
+                        kind: crate::ProjectKind::Git,
+                        migration_pending: false,
+                    })
+                    .collect(),
+                legacy_active_tab_id: None,
+                recent_projects: Vec::new(),
+            };
+            crate::save_session_state(&gwt_core::paths::gwt_session_state_path(), &state).unwrap();
+        };
+        open(&[&other]);
         let (mut monitor, due) = refused(temp.path(), &hold);
         assert_waits(&mut monitor, &due, IssueStartWaitCode::UpdatePending);
         prefs.update_drain = None;
         save_scheduler_prefs(&path, &prefs).unwrap();
+        assert_starts(&mut monitor, &due);
+
+        // A closed project holds nobody, though its update is still saved.
+        prefs.update_drain = Some(SchedulerUpdateDrain {
+            version: "99.0.0".into(),
+            since: NOW.into(),
+            reason: SchedulerUpdateDrainReason::Auto,
+            automatic: Some(false),
+            blocking: Vec::new(),
+        });
+        save_scheduler_prefs(&path, &prefs).unwrap();
+        let (mut monitor, due) = refused(temp.path(), &hold);
+        assert_waits(&mut monitor, &due, IssueStartWaitCode::UpdatePending);
+        open(&[]);
         assert_starts(&mut monitor, &due);
     }
 

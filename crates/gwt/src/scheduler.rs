@@ -19260,6 +19260,7 @@ impl SchedulerState {
                 self.retry_ready_for_saved_profile_in(&prefs, **issue_number, now)
             })
             .filter(|issue_number| self.assignment_wait(**issue_number).is_none())
+            .filter(|issue_number| !self.refused_start_waits(**issue_number))
             .count();
         let held = self
             .failed_issues

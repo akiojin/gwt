@@ -333,6 +333,34 @@ impl SchedulerPrefs {
         }
     }
 
+    /// An additional launch that an incident kept waiting until nobody could
+    /// take it any more says so. Sending it again would only end the same way.
+    pub(crate) fn name_incident_of_lapsed_launches(&mut self, issue_number: u64, now: &str) {
+        let Some(what) = self
+            .incidents
+            .open
+            .as_ref()
+            .filter(|incident| incident.holds(issue_number))
+            // It holds no task that had started, so the cause is another one.
+            .filter(|_| {
+                !self.autonomous_records.iter().any(|record| {
+                    record.issue_number == issue_number && record.last_heartbeat.is_some()
+                })
+            })
+            .map(|incident| incident.what.clone())
+        else {
+            return;
+        };
+        for reservation in self.launch_reservations.iter_mut().filter(|reservation| {
+            reservation.issue_number == issue_number && reservation.has_lapsed(now)
+        }) {
+            reservation.failure = Some(format!(
+                "an open incident kept this launch waiting for 10 minutes: {what} \
+                 Send it again after scheduler.incident.close"
+            ));
+        }
+    }
+
     fn owns_assignment(&self, assignment: &AgentMemberAssignment) -> bool {
         assignment.project_key.as_deref().is_none_or(|key| {
             self.agent_registry_project_key

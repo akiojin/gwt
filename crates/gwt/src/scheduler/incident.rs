@@ -1,5 +1,5 @@
 //! Something of the project is broken for the people who use it, and new
-//! starts wait until it is over (pm-agent FR-055).
+//! starts wait until it is over (pm-agent FR-221).
 //!
 //! The PM opens and closes it. It is apart from the switches of the project:
 //! closing one never turns on what a person or the PM turned off, and nothing
@@ -103,7 +103,7 @@ impl ProjectIncident {
         )
     }
 
-    fn holds(&self, issue_number: u64) -> bool {
+    pub(super) fn holds(&self, issue_number: u64) -> bool {
         self.severity != IncidentSeverity::Minor && !self.fix_issues.contains(&issue_number)
     }
 }
@@ -190,11 +190,21 @@ pub fn change_project_incident(
 
 impl SchedulerState {
     /// The incident that keeps a new start of this Issue waiting. A start that
-    /// is already under way goes on.
+    /// is already under way goes on, and so does a task that had started: its
+    /// retry, its move to another tool and the answer it waited for.
     pub(super) fn incident_holding(&self, issue_number: u64) -> Option<&ProjectIncident> {
         self.incidents.open.as_ref().filter(|incident| {
-            incident.holds(issue_number) && !self.active_launches.contains(&issue_number)
+            incident.holds(issue_number)
+                && !self.active_launches.contains(&issue_number)
+                && !self.had_started(issue_number)
         })
+    }
+
+    /// Every confirmed launch starts the activity clock of its task, and only
+    /// the end of the task or a new beginning clears it.
+    fn had_started(&self, issue_number: u64) -> bool {
+        self.autonomous_record(issue_number)
+            .is_some_and(|record| record.last_heartbeat.is_some())
     }
 
     pub(super) fn incident_exclusion(&self, issue_number: u64) -> Option<String> {
@@ -397,6 +407,57 @@ mod tests {
             .apply(broken(IncidentSeverity::Minor, &[]), NOW)
             .unwrap();
         assert_eq!(startable(&monitor), [41, 42]);
+    }
+
+    /// AC-145: a task that had started goes on when its launch ends before the
+    /// work does, or when its question is answered.
+    #[test]
+    fn a_task_that_had_started_goes_on_after_its_launch_ends() {
+        let mut monitor = waiting_project(&[41, 42]);
+        monitor.complete_active_launch(41, "tab::agent-41");
+        monitor
+            .incidents
+            .apply(broken(IncidentSeverity::Critical, &[]), NOW)
+            .unwrap();
+        assert_eq!(
+            monitor.requeue_window_at("tab::agent-41", LATER),
+            Some(41),
+            "its window closed before the work was complete"
+        );
+        assert!(!monitor.active_launches.contains(&41));
+        assert_eq!(monitor.incident_exclusion(41), None);
+        assert!(monitor.has_capacity_for_monitor_spawn(41, false));
+        assert!(monitor.incident_exclusion(42).is_some(), "a new start");
+        assert_eq!(startable(&monitor), [41]);
+    }
+
+    /// FR-221: an additional launch that nobody could take names the incident.
+    #[test]
+    fn a_lapsed_additional_launch_names_the_incident_that_held_it() {
+        let mut prefs = SchedulerPrefs::default();
+        let instruction = LaunchInstruction {
+            issue_number: 41,
+            agent_member_id: None,
+            reservation_id: Some("add-one"),
+        };
+        prefs.record_launch_reservation(&instruction, true, NOW);
+        prefs.name_incident_of_lapsed_launches(41, LATER);
+        assert_eq!(
+            prefs.launch_reservations[0].failure, None,
+            "no incident held it"
+        );
+        prefs
+            .incidents
+            .apply(broken(IncidentSeverity::Major, &[]), NOW)
+            .unwrap();
+        prefs.name_incident_of_lapsed_launches(41, "2026-12-27T00:09:00Z");
+        assert_eq!(prefs.launch_reservations[0].failure, None, "it still waits");
+        prefs.name_incident_of_lapsed_launches(41, LATER);
+        assert_eq!(
+            prefs.launch_reservations[0].failure_reason(),
+            "an open incident kept this launch waiting for 10 minutes: Nobody can sign in. \
+             Send it again after scheduler.incident.close"
+        );
     }
 
     /// A start that GitHub has not confirmed yet is given back, not carried out.
