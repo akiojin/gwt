@@ -1,7 +1,7 @@
 // A stand-in for GitHub that lives on this machine only: REST, GraphQL and the
-// `gh` command, all over one state file. It accepts exactly one repository and
-// one token, and refuses whatever it does not know, so that a rehearsal never
-// passes on an answer nobody wrote.
+// `gh` command. It holds the repositories of the rehearsal and one token, and
+// refuses whatever it does not know, so that a rehearsal never passes on an
+// answer nobody wrote.
 //
 //   node github.cjs            serve; writes its address to $REHEARSAL_HOME/github-url
 //   node github.cjs --gh ARGS  the `gh` command
@@ -11,11 +11,10 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const HOME = process.env.REHEARSAL_HOME;
-const SLUG = "fixture/rehearsal";
-const [OWNER, REPO] = SLUG.split("/");
+const OWNER = "fixture";
 const LOGIN = "fixture";
 // The branch that work goes into; it is the default one, so a merge closes what it names.
-const BASE = JSON.parse(fs.readFileSync(path.join(HOME, "rehearsal.json"), "utf8")).base;
+const { base: BASE, projects: PROJECTS } = JSON.parse(fs.readFileSync(path.join(HOME, "rehearsal.json"), "utf8"));
 const URL_FILE = path.join(HOME, "github-url");
 const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.stringify(value)}\n`);
 
@@ -33,12 +32,28 @@ async function gh(argv) {
 
 // ------------------------------------------------------------------- the state
 const iso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
-const state = {
-  issues: [], pulls: [], labels: new Map(), nextNumber: 1, nextComment: 9000,
+// How GitHub as a whole does, for every repository.
+const service = { offline: false, limited: false, denied: false };
+const repositories = new Map(PROJECTS.map((name, i) => [`${OWNER}/${name}`, {
+  issues: [], pulls: [], labels: new Map(), nextNumber: 1, nextComment: 9000 + i * 100_000, ids: i * 1_000_000,
   // What a check answers for a new head: "success", "failure" or "pending".
-  checks: "success", offline: false, limited: false, denied: false, protection: true, autoMergeAllowed: true,
-};
-const bare = path.join(HOME, "origin.git");
+  checks: "success", protection: true, autoMergeAllowed: true,
+}]));
+// Every answer is about one repository at a time, and is made in one go.
+let SLUG, REPO, bare, state;
+function enter(slug) {
+  if (!repositories.has(slug)) return false;
+  [SLUG, REPO, state] = [slug, slug.split("/")[1], repositories.get(slug)];
+  bare = path.join(HOME, "origins", `${REPO}.git`);
+  return true;
+}
+const home = () => enter(`${OWNER}/${PROJECTS[0]}`);
+// The repository that has the thing with this node id: `I_<repository>_<number>`.
+function holding(id) {
+  const slug = `${OWNER}/${/^[A-Z]+_(.+?)(?:_\d+)?$/.exec(id)?.[1]}`;
+  if (!enter(slug)) throw new Error(`no repository holds ${id}`);
+}
+home();
 const git = (...args) => execFileSync("git", ["-C", bare, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const sha = ref => { try { return git("rev-parse", "--verify", `refs/heads/${ref}`); } catch { return null; } };
 const label = name => { if (!state.labels.has(name)) state.labels.set(name, { id: `LA_${name}`, name, color: "ededed", description: "" }); return state.labels.get(name); };
@@ -50,14 +65,14 @@ function newIssue({ title, body = "", labels = [], assignees = [] }) {
   const number = state.nextNumber++;
   labels.forEach(label);
   const now = iso();
-  const issue = { number, id: `I_${number}`, databaseId: 100000 + number, title, body, state: "OPEN", stateReason: null, labels: [...labels], assignees, comments: [], children: [], parent: null, createdAt: now, updatedAt: now, closedAt: null, events: [] };
+  const issue = { number, id: `I_${REPO}_${number}`, databaseId: state.ids + 100000 + number, title, body, state: "OPEN", stateReason: null, labels: [...labels], assignees, comments: [], children: [], parent: null, createdAt: now, updatedAt: now, closedAt: null, events: [] };
   state.issues.push(issue);
   return issue;
 }
 function touch(row) { row.updatedAt = iso(); return row; }
 function comment(row, body) {
   const now = iso(), id = state.nextComment++;
-  const made = { id: `IC_${id}`, databaseId: id, body, author: LOGIN, createdAt: now, updatedAt: now, on: row.number };
+  const made = { id: `IC_${REPO}_${id}`, databaseId: id, body, author: LOGIN, createdAt: now, updatedAt: now, on: row.number };
   row.comments.push(made); touch(row);
   return made;
 }
@@ -79,13 +94,13 @@ function newPull({ title, body = "", head, base, draft = false, labels = [] }) {
   const headSha = sha(head);
   if (!headSha) return null;
   const number = state.nextNumber++, now = iso();
-  const pull = { number, id: `PR_${number}`, databaseId: 200000 + number, title, body, head, base, headSha, baseSha: git("merge-base", base, head), draft, state: "OPEN", labels: [...labels], comments: [], reviews: [], threads: [], createdAt: now, updatedAt: now, mergedAt: null, closedAt: null, mergeCommit: null, autoMerge: null, checks: {}, events: [] };
+  const pull = { number, id: `PR_${REPO}_${number}`, databaseId: state.ids + 200000 + number, title, body, head, base, headSha, baseSha: git("merge-base", base, head), draft, state: "OPEN", labels: [...labels], comments: [], reviews: [], threads: [], createdAt: now, updatedAt: now, mergedAt: null, closedAt: null, mergeCommit: null, autoMerge: null, checks: {}, events: [] };
   state.pulls.push(pull);
   return pull;
 }
 const closing = pull => [...`${pull.body}`.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi)].map(m => issueOf(m[1])).filter(Boolean);
 function checkOf(pull) {
-  const known = pull.checks[pull.headSha] ??= { conclusion: state.checks, at: iso(), id: 300000 + Object.keys(pull.checks).length + pull.number * 100 };
+  const known = pull.checks[pull.headSha] ??= { conclusion: state.checks, at: iso(), id: state.ids + 300000 + Object.keys(pull.checks).length + pull.number * 100 };
   if (known.conclusion === "pending") return { status: "IN_PROGRESS", conclusion: "", ...known };
   return { status: "COMPLETED", ...known, conclusion: known.conclusion.toUpperCase() };
 }
@@ -127,7 +142,7 @@ const restIssue = row => ({
   html_url: htmlUrl(row.head ? "pull" : "issues", row.number), ...(row.head ? { pull_request: { url: "x", merged_at: row.mergedAt } } : {}),
   sub_issues_summary: { total: row.children?.length ?? 0, completed: closedChildren(row), percent_completed: 0 },
 });
-const restRepo = () => ({ id: 1, node_id: "R_1", name: REPO, full_name: SLUG, private: true, owner: { ...user }, default_branch: BASE, html_url: `https://github.com/${SLUG}`, fork: false, has_issues: true, has_discussions: false, archived: false, allow_auto_merge: state.autoMergeAllowed, allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true, delete_branch_on_merge: false, permissions: { admin: true, maintain: true, push: true, triage: true, pull: true } });
+const restRepo = () => ({ id: state.ids + 1, node_id: `R_${REPO}`, name: REPO, full_name: SLUG, private: true, owner: { ...user }, default_branch: BASE, html_url: `https://github.com/${SLUG}`, fork: false, has_issues: true, has_discussions: false, archived: false, allow_auto_merge: state.autoMergeAllowed, allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true, delete_branch_on_merge: false, permissions: { admin: true, maintain: true, push: true, triage: true, pull: true } });
 const restPull = row => ({ ...restIssue(row), id: row.databaseId, draft: row.draft, merged: row.state === "MERGED", merged_at: row.mergedAt, merge_commit_sha: row.mergeCommit, mergeable: mergeable(row) === "MERGEABLE", mergeable_state: mergeState(row).toLowerCase(), auto_merge: row.autoMerge, commits: 1, changed_files: files(row).length, additions: 1, deletions: 0, maintainer_can_modify: false,
   head: { ref: row.head, sha: row.headSha, label: `${OWNER}:${row.head}`, repo: restRepo(), user }, base: { ref: row.base, sha: sha(row.base), label: `${OWNER}:${row.base}`, repo: restRepo(), user } });
 const checkRun = pull => { const c = checkOf(pull); return { id: c.id, name: "build", head_sha: pull.headSha, status: c.status.toLowerCase(), conclusion: c.conclusion ? c.conclusion.toLowerCase() : null, started_at: c.at, completed_at: c.conclusion ? c.at : null, details_url: `https://github.com/${SLUG}/actions/runs/${c.id}/job/${c.id}`, html_url: `https://github.com/${SLUG}/actions/runs/${c.id}`, app: { id: 15368, slug: "github-actions" }, output: { title: null, summary: null } }; };
@@ -141,8 +156,8 @@ function rest(method, url, payload) {
   if (parts[0] === "user" && parts.length === 1) return ok(user);
   if (parts[0] === "users") return ok({ ...user, login: parts[1] });
   if (parts[0] !== "repos") return null;
-  const slug = parts.slice(1, 3).join("/").replace("{owner}/{repo}", SLUG);
-  if (slug !== SLUG) return rest404;
+  const slug = parts.slice(1, 3).join("/");
+  if (slug !== "{owner}/{repo}" && !enter(slug)) return rest404;
   const [kind, number, sub, more] = parts.slice(3);
   if (!kind) return ok(restRepo());
   if (kind === "issues" && !number) {
@@ -304,25 +319,26 @@ const byState = (rows, states) => states?.length ? rows.filter(row => [].concat(
 const ordered = (rows, order) => [...rows].sort((a, b) => (order?.direction === "ASC" ? 1 : -1) * (order?.field === "UPDATED_AT" ? a.updatedAt.localeCompare(b.updatedAt) || a.number - b.number : a.number - b.number));
 const gBranch = name => sha(name) && ({ __typename: "Ref", id: `REF_${name}`, name, target: { __typename: "Commit", oid: sha(name) }, branchProtectionRule: null });
 const gRepo = () => ({
-  __typename: "Repository", id: "R_1", name: REPO, nameWithOwner: SLUG, owner: actor, url: `https://github.com/${SLUG}`, isPrivate: true, hasDiscussionsEnabled: false, viewerPermission: "ADMIN", autoMergeAllowed: state.autoMergeAllowed, defaultBranchRef: gBranch("develop"),
+  __typename: "Repository", id: `R_${REPO}`, name: REPO, nameWithOwner: SLUG, owner: actor, url: `https://github.com/${SLUG}`, isPrivate: true, hasDiscussionsEnabled: false, viewerPermission: "ADMIN", autoMergeAllowed: state.autoMergeAllowed, defaultBranchRef: gBranch(BASE),
   issue: a => gIssue(issueOf(a.number)), pullRequest: a => gPull(pullOf(a.number)), issueOrPullRequest: a => gIssue(issueOf(a.number)) ?? gPull(pullOf(a.number)),
   issues: a => connection(ordered(byState(byLabels(state.issues, a.labels ?? a.filterBy?.labels), a.states ?? a.filterBy?.states), a.orderBy).map(gIssue), a),
   pullRequests: a => connection(ordered(byState(byLabels(state.pulls, a.labels), a.states).filter(p => (!a.headRefName || p.head === a.headRefName) && (!a.baseRefName || p.base === a.baseRefName)), a.orderBy).map(gPull), a),
   ref: a => gBranch(a.qualifiedName.replace("refs/heads/", "")), label: a => state.labels.has(a.name) ? gLabel(a.name) : null, labels: a => connection([...state.labels.keys()].map(gLabel), a), discussions: a => connection([], a), discussionCategories: a => connection([], a), object: a => { const pull = state.pulls.find(p => p.headSha === a.oid || p.headSha === a.expression); return pull ? gCommit(pull) : null; },
 });
 const limit = () => ({ cost: 1, limit: 5000, remaining: 4900, used: 100, nodeCount: 1, resetAt: new Date(Date.now() + 3600_000).toISOString() });
-const node = id => gIssue(state.issues.find(r => r.id === id)) ?? gPull(state.pulls.find(r => r.id === id)) ?? (id === "R_1" ? gRepo() : null);
+const node = id => holding(id) ?? gIssue(state.issues.find(r => r.id === id)) ?? gPull(state.pulls.find(r => r.id === id)) ?? (id === `R_${REPO}` ? gRepo() : null);
+const pullWith = id => { holding(id); return state.pulls.find(row => row.id === id); };
 const roots = {
-  query: { repository: a => `${a.owner}/${a.name}` === SLUG ? gRepo() : null, rateLimit: limit, viewer: actor, node: a => node(a.id), nodes: a => a.ids.map(node), search: a => { log("graphql-search.jsonl", a); return { ...connection([], a), issueCount: 0 }; } },
+  query: { repository: a => enter(`${a.owner}/${a.name}`) ? gRepo() : null, rateLimit: limit, viewer: actor, node: a => node(a.id), nodes: a => { if (new Set(a.ids.map(id => id.replace(/_\d+$/, "").replace(/^[A-Z]+_/, ""))).size > 1) throw new Error("nodes of two repositories in one question"); return a.ids.map(node); }, search: a => { log("graphql-search.jsonl", a); return { ...connection([], a), issueCount: 0 }; } },
   mutation: {
-    enablePullRequestAutoMerge: a => { const pull = state.pulls.find(p => p.id === a.input.pullRequestId); pull.autoMerge = { enabledAt: iso() }; refresh(); return { pullRequest: gPull(pull) }; },
-    disablePullRequestAutoMerge: a => { const pull = state.pulls.find(p => p.id === a.input.pullRequestId); pull.autoMerge = null; return { pullRequest: gPull(pull) }; },
-    markPullRequestReadyForReview: a => { const pull = state.pulls.find(p => p.id === a.input.pullRequestId); pull.draft = false; touch(pull); return { pullRequest: gPull(pull) }; },
-    convertPullRequestToDraft: a => { const pull = state.pulls.find(p => p.id === a.input.pullRequestId); pull.draft = true; touch(pull); return { pullRequest: gPull(pull) }; },
-    mergePullRequest: a => { const pull = state.pulls.find(p => p.id === a.input.pullRequestId); merge(pull); return { pullRequest: gPull(pull) }; },
-    addComment: a => { const row = [...state.issues, ...state.pulls].find(r => r.id === a.input.subjectId); return { commentEdge: { node: gComment(comment(row, a.input.body)) } }; },
-    addSubIssue: a => { const parent = state.issues.find(r => r.id === a.input.issueId), child = state.issues.find(r => r.id === a.input.subIssueId); if (child.parent) issueOf(child.parent).children = issueOf(child.parent).children.filter(n => n !== child.number); parent.children.push(child.number); child.parent = parent.number; touch(parent); return { issue: gIssue(parent), subIssue: gIssue(child) }; },
-    removeSubIssue: a => { const parent = state.issues.find(r => r.id === a.input.issueId), child = state.issues.find(r => r.id === a.input.subIssueId); parent.children = parent.children.filter(n => n !== child.number); child.parent = null; return { issue: gIssue(parent), subIssue: gIssue(child) }; },
+    enablePullRequestAutoMerge: a => { const pull = pullWith(a.input.pullRequestId); pull.autoMerge = { enabledAt: iso() }; refresh(); return { pullRequest: gPull(pull) }; },
+    disablePullRequestAutoMerge: a => { const pull = pullWith(a.input.pullRequestId); pull.autoMerge = null; return { pullRequest: gPull(pull) }; },
+    markPullRequestReadyForReview: a => { const pull = pullWith(a.input.pullRequestId); pull.draft = false; touch(pull); return { pullRequest: gPull(pull) }; },
+    convertPullRequestToDraft: a => { const pull = pullWith(a.input.pullRequestId); pull.draft = true; touch(pull); return { pullRequest: gPull(pull) }; },
+    mergePullRequest: a => { const pull = pullWith(a.input.pullRequestId); merge(pull); return { pullRequest: gPull(pull) }; },
+    addComment: a => { holding(a.input.subjectId); const row = [...state.issues, ...state.pulls].find(r => r.id === a.input.subjectId); return { commentEdge: { node: gComment(comment(row, a.input.body)) } }; },
+    addSubIssue: a => { holding(a.input.issueId); const parent = state.issues.find(r => r.id === a.input.issueId), child = state.issues.find(r => r.id === a.input.subIssueId); if (child.parent) issueOf(child.parent).children = issueOf(child.parent).children.filter(n => n !== child.number); parent.children.push(child.number); child.parent = parent.number; touch(parent); return { issue: gIssue(parent), subIssue: gIssue(child) }; },
+    removeSubIssue: a => { holding(a.input.issueId); const parent = state.issues.find(r => r.id === a.input.issueId), child = state.issues.find(r => r.id === a.input.subIssueId); parent.children = parent.children.filter(n => n !== child.number); child.parent = null; return { issue: gIssue(parent), subIssue: gIssue(child) }; },
   },
 };
 function graphql(query, variables = {}) {
@@ -349,20 +365,30 @@ function graphql(query, variables = {}) {
 // ------------------------------------------------------------------ gh, served
 const jsonFields = {
   issue: row => ({ ...restIssue(row), id: row.id, number: row.number, title: row.title, body: row.body, state: row.state, stateReason: row.stateReason ?? "", url: htmlUrl("issues", row.number), labels: row.labels.map(gLabel), author: actor, assignees: [], comments: row.comments.map(c => ({ ...gComment(c), id: c.id })), createdAt: row.createdAt, updatedAt: row.updatedAt, closedAt: row.closedAt, milestone: null }),
-  pr: row => { const g = gPull(row); return { ...g, labels: row.labels.map(gLabel), comments: row.comments.map(gComment), reviews: [], latestReviews: [], reviewRequests: [], assignees: [], files: files(row), commits: [{ oid: row.headSha, messageHeadline: row.title, committedDate: row.updatedAt, authors: [actor] }], statusCheckRollup: [{ ...gCheck(row), workflowName: "CI" }], closingIssuesReferences: closing(row).map(i => ({ number: i.number, url: htmlUrl("issues", i.number) })), headRepository: { id: "R_1", name: REPO, nameWithOwner: SLUG }, headRepositoryOwner: actor, reviewDecision: "", repository: undefined, baseRepository: undefined }; },
+  pr: row => { const g = gPull(row); return { ...g, labels: row.labels.map(gLabel), comments: row.comments.map(gComment), reviews: [], latestReviews: [], reviewRequests: [], assignees: [], files: files(row), commits: [{ oid: row.headSha, messageHeadline: row.title, committedDate: row.updatedAt, authors: [actor] }], statusCheckRollup: [{ ...gCheck(row), workflowName: "CI" }], closingIssuesReferences: closing(row).map(i => ({ number: i.number, url: htmlUrl("issues", i.number) })), headRepository: { id: `R_${REPO}`, name: REPO, nameWithOwner: SLUG }, headRepositoryOwner: actor, reviewDecision: "", repository: undefined, baseRepository: undefined }; },
   repo: () => ({ ...gRepo(), issue: undefined, defaultBranchRef: { name: BASE }, owner: { login: OWNER }, visibility: "PRIVATE" }),
 };
+function remote(cwd) {
+  try { return /[:/]([^/:]+\/[^/]+?)(?:\.git)?$/.exec(execFileSync("git", ["remote", "get-url", "origin"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim())?.[1]; } catch { return undefined; }
+}
 function serveGh({ argv, stdin, cwd }) {
   const has = (...names) => argv.some(a => names.includes(a)), all = (...names) => argv.flatMap((a, i) => names.includes(a) ? [argv[i + 1]] : names.filter(n => a.startsWith(`${n}=`)).map(n => a.slice(n.length + 1)));
   const opt = (...names) => all(...names)[0], out = value => ({ stdout: `${typeof value === "string" ? value : JSON.stringify(value)}\n`, code: 0 }), fail = (stderr, code = 1) => ({ stderr: `${stderr}\n`, code });
   const [area, verb, target] = argv;
+  // As `gh` does: the repository that is named, or the one of the folder.
+  const named = area === "repo" && target && !target.startsWith("-") ? target : /^https:\/\/github\.com\/([^/]+\/[^/]+)\//.exec(target)?.[1];
+  // gh takes OWNER/REPO, HOST/OWNER/REPO and the page's URL.
+  const about = (opt("--repo", "-R") ?? named ?? remote(cwd))?.replace(/^(https:\/\/)?github\.com\//, "");
+  const needed = ["issue", "pr", "repo", "label", "run"].includes(area) || argv.some(arg => arg.includes("{owner}/{repo}"));
+  if (!about && needed) return fail("failed to run git: fatal: not a git repository (or any of the parent directories): .git");
+  if (about && !enter(about)) return fail(`GraphQL: Could not resolve to a Repository with the name '${about}'. (repository)`);
   if (area === "--version") return out("gh version 2.80.0 (2025-09-23)");
   if (area === "auth" && verb === "token") return out("fixture-only");
-  if (area === "auth" && verb === "status") return state.denied ? fail("You are not logged into any GitHub hosts. To log in, run: gh auth login") : { stdout: `github.com\n  ✓ Logged in to github.com account ${LOGIN} (keyring)\n  - Active account: true\n  - Token scopes: 'repo', 'workflow'\n`, code: 0 };
+  if (area === "auth" && verb === "status") return service.denied ? fail("You are not logged into any GitHub hosts. To log in, run: gh auth login") : { stdout: `github.com\n  ✓ Logged in to github.com account ${LOGIN} (keyring)\n  - Active account: true\n  - Token scopes: 'repo', 'workflow'\n`, code: 0 };
   if (area === "auth") return out("");
-  if (state.offline) return fail("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com");
-  if (state.denied) return fail("HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login");
-  if (state.limited) return fail("HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)");
+  if (service.offline) return fail("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com");
+  if (service.denied) return fail("HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login");
+  if (service.limited) return fail("HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)");
   const body = () => opt("--body", "-b") ?? (opt("--body-file", "-F") ? (opt("--body-file", "-F") === "-" ? stdin : fs.readFileSync(path.resolve(cwd, opt("--body-file", "-F")), "utf8")) : undefined);
   const chosen = (kind, row) => { const wanted = opt("--json").split(","), full = jsonFields[kind](row), missing = wanted.find(f => full[f] === undefined); if (missing) throw new Error(`Unknown JSON field: "${missing}"`); return Object.fromEntries(wanted.map(f => [f, full[f]])); };
   const show = value => { const jq = opt("--jq", "-q"); return jq ? jqLite(jq, value) : out(value); };
@@ -435,16 +461,20 @@ function serve() {
     const payload = text ? JSON.parse(text) : {};
     const send = (status, body) => { response.writeHead(status, { "Content-Type": "application/json", "X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "4900", "X-RateLimit-Reset": String(Math.floor(Date.now() / 1000) + 3600), "X-RateLimit-Resource": "core" }); response.end(body === null ? "" : JSON.stringify(body)); };
     try {
-      if (request.url === "/__state") {
-        if (request.method === "POST") { const { set = {}, issue, comment: said, check } = payload; Object.assign(state, set); if (issue) newIssue(issue); if (said) comment(thing(said.number), said.body); if (check) for (const pull of state.pulls) pull.checks[pull.headSha] = { ...checkOf(pull), conclusion: check }; }
+      home();
+      const about = /^\/__state(?:\/(.+))?$/.exec(request.url);
+      if (about) {
+        if (about[1] && !enter(`${OWNER}/${about[1]}`)) return send(404, { message: `no repository ${about[1]}` });
+        if (request.method === "POST") { const { set = {}, issue, comment: said, check } = payload; for (const [name, value] of Object.entries(set)) (name in service ? service : state)[name] = value; if (issue) newIssue(issue); if (said) comment(thing(said.number), said.body); if (check) for (const pull of state.pulls) pull.checks[pull.headSha] = { ...checkOf(pull), conclusion: check }; }
         refresh();
-        return send(200, { ...state, labels: [...state.labels.keys()], pulls: state.pulls.map(p => ({ ...p, mergeState: mergeState(p) })) });
+        return send(200, { ...service, ...state, labels: [...state.labels.keys()], pulls: state.pulls.map(p => ({ ...p, mergeState: mergeState(p) })) });
       }
-      refresh();
+      for (const slug of repositories.keys()) { enter(slug); refresh(); }
+      home();
       if (request.url === "/__gh") { let answer; try { answer = serveGh(payload); } catch (error) { answer = { stderr: `rehearsal gh: ${error.message}\n`, code: 1 }; log("unsupported.jsonl", { argv: payload.argv, error: error.message }); } log("gh.jsonl", { at: iso(), argv: payload.argv, code: answer.code, ...(answer.code ? { stderr: answer.stderr } : {}) }); return send(200, answer); }
-      if (state.offline) return request.socket.destroy();
-      if (state.denied) return send(401, { message: "Bad credentials" });
-      if (state.limited) return send(403, { message: "API rate limit exceeded for user ID 1." });
+      if (service.offline) return request.socket.destroy();
+      if (service.denied) return send(401, { message: "Bad credentials" });
+      if (service.limited) return send(403, { message: "API rate limit exceeded for user ID 1." });
       let answer;
       if (request.url === "/graphql") { const result = graphql(payload.query, payload.variables); answer = { status: 200, body: result }; if (result.errors) log("unsupported.jsonl", { query: payload.query, variables: payload.variables, errors: result.errors }); }
       else answer = rest(request.method, request.url, payload);
