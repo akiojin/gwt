@@ -99,7 +99,7 @@ fn global_broadcast_settings_requests_remain_client_replies() {
         runtime.system_settings_get_events("settings-client".into()),
         runtime.system_settings_update_events(
             "settings-client".into(),
-            "ja".into(),
+            Some("ja".into()),
             None,
             None,
             None,

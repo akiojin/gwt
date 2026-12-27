@@ -987,6 +987,9 @@ fn request_tray_browser_launch(runtime: &Runtime, url: &str, action: &'static st
 /// case worth recording.
 struct EventLoopDispatchTimer<'a> {
     label: DispatchLabel,
+    /// The owner's terminal output shares one label with everything else it
+    /// sends. Short handlers are counted apart, to show which of them it is.
+    owner_output: bool,
     started: std::time::Instant,
     startup_queued: bool,
     runtime_hook_stages: Option<(u64, u64, usize)>,
@@ -1002,6 +1005,13 @@ impl<'a> EventLoopDispatchTimer<'a> {
     ) -> Self {
         Self {
             label: event_loop_dispatch_label(event),
+            owner_output: matches!(
+                event,
+                Event::UserEvent(UserEvent::ProjectOwnerEvent {
+                    event: gwt::project_runtime::events::OwnerEvent::Output { .. },
+                    ..
+                })
+            ),
             started: std::time::Instant::now(),
             startup_queued: false,
             runtime_hook_stages: None,
@@ -1025,8 +1035,13 @@ impl Drop for EventLoopDispatchTimer<'_> {
         } else {
             None
         };
+        let short_kind = if self.owner_output && !self.startup_queued {
+            "ProjectOwnerOutput"
+        } else {
+            label
+        };
         self.perf
-            .record(label, elapsed, pending, self.started + elapsed);
+            .record_as(label, short_kind, elapsed, pending, self.started + elapsed);
         // Issue #4520 AC-2: a startup dispatch past 100 ms reaches perf.startup.
         gwt::perf::startup::event_loop_stall(label, elapsed.as_secs_f64() * 1_000.0);
         let elapsed_ms = elapsed.as_millis() as u64;
@@ -2618,6 +2633,18 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. }
             | FrontendEvent::LoadToday { .. }
+            | FrontendEvent::StartOverallPm { .. }
+            // gwt's settings, its updates and a report about gwt need no project.
+            | FrontendEvent::LoadPmOverview { .. }
+            | FrontendEvent::StandingInstructions { .. }
+            | FrontendEvent::NativeNotificationPermission { .. }
+            | FrontendEvent::GetUpdateSettings
+            | FrontendEvent::SetAutoApplyUpdates { .. }
+            | FrontendEvent::SetUpdateHours { .. }
+            | FrontendEvent::GetUpdateRestartImpact { .. }
+            | FrontendEvent::ApplyUpdateWhenIdle
+            | FrontendEvent::OpenReleaseNotes { .. }
+            | FrontendEvent::BugReport { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::HomeReopenDecision { .. }
@@ -2626,6 +2653,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. }
@@ -2651,6 +2679,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
             | FrontendEvent::GetMachineSettings
+            | FrontendEvent::LookAtProjectsFolder { .. }
+            | FrontendEvent::FindProjectFolders
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
@@ -3903,6 +3933,20 @@ mod tests {
                 .expect("Supported Agents is a global read-only Settings request");
         assert!(hub_frontend_event_allowed(&supported_agents));
         assert!(hub_frontend_event_allowed(&FrontendEvent::ApplyUpdateStart));
+        // gwt's settings, its updates and a report about gwt need no project.
+        for message in [
+            r#"{"kind":"get_update_settings"}"#,
+            r#"{"kind":"set_auto_apply_updates","enabled":true}"#,
+            r#"{"kind":"open_release_notes","id":"notes-1"}"#,
+            r#"{"kind":"load_pm_overview","request_id":1}"#,
+            r#"{"kind":"standing_instructions","request_id":1,"action":"status"}"#,
+            r#"{"kind":"native_notification_permission","ask":false}"#,
+            r#"{"kind":"bug_report","request_id":1,"action":"open"}"#,
+            r#"{"kind":"start_overall_pm","request_id":1}"#,
+        ] {
+            let event: FrontendEvent = serde_json::from_str(message).expect(message);
+            assert!(hub_frontend_event_allowed(&event), "{message}");
+        }
         assert!(hub_frontend_event_allowed(
             &FrontendEvent::OpenProjectDialog
         ));
@@ -4494,6 +4538,7 @@ mod tests {
             drain: None,
             task_stops: Vec::new(),
             person_stops: Default::default(),
+            incident: None,
             needs_human_count: Some(0),
             decision_waits: None,
             max_active_agents: 1,
@@ -4625,6 +4670,7 @@ mod tests {
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         };
         let review_payload = gwt::runtime_daemon_events::scheduler_payload(
             "review_dispatch",
@@ -4775,6 +4821,8 @@ mod tests {
                 path: "/tmp/repo".to_string(),
                 request_id: None,
                 accounts: None,
+                base_branch: None,
+                stopped: false,
             }
         ));
 
@@ -6247,6 +6295,7 @@ mod tests {
             project_aggregates: Default::default(),
             sent_side_list: None,
             notices: Default::default(),
+            board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),
@@ -6296,6 +6345,7 @@ mod tests {
             pending_fresh_execution_launches: HashMap::new(),
 
             inflight_launches: HashMap::new(),
+            permission_check_wizards: HashMap::new(),
             window_launches: HashMap::new(),
             not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
@@ -6328,6 +6378,7 @@ mod tests {
             decision_answer_sequence: 0,
             waiting_decisions: Default::default(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
@@ -6335,6 +6386,8 @@ mod tests {
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
+            github_sign_in: Default::default(),
+            github_app_stop: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
             work_known_branch_refs: HashMap::new(),
             work_dirty_branches: HashMap::new(),
@@ -7628,10 +7681,21 @@ mod tests {
             .expect("test project state")
             .launch_wizard = Some(sample_launch_wizard_session("tab-2", &other));
 
+        // project-tab-management FR-007: a closed project is found only here.
+        runtime.recent_projects = (1..=20)
+            .map(|number| gwt::RecentProjectEntry {
+                path: temp.path().join(format!("closed-{number}")),
+                title: format!("Closed {number}"),
+                kind: ProjectKind::Git,
+                project_key: None,
+                opened_at: None,
+            })
+            .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
         let existing_events = runtime.handle_project_navigation_prepared(
             take_project_navigation_completion(&recorded_events),
         );
+        assert_eq!(runtime.recent_projects.len(), 21);
         assert!(existing_events.iter().any(|event| matches!(&event.event,
             BackendEvent::WorkspaceState { workspace } if workspace.active_tab_id.as_deref() == Some("tab-1"))));
         assert!(
@@ -8417,6 +8481,8 @@ mod tests {
                     path: scratch.display().to_string(),
                     request_id: None,
                     accounts: None,
+                    base_branch: None,
+                    stopped: false,
                 },
             )
             .is_empty());
@@ -9839,12 +9905,14 @@ mod tests {
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
         ];
 
@@ -12171,8 +12239,11 @@ fn main() -> std::io::Result<()> {
                         gwt::machine_agent_settings::settle_worker_count().and_then(|policy| {
                             let count = policy.worker_count.filter(|count| *count != places);
                             if let Some(count) = count {
-                                gwt::agent_names::ensure_places(count)?;
-                                places = count;
+                                // Before the first project there is no list to
+                                // hold them.
+                                if gwt::agent_names::ensure_places(count)? {
+                                    places = count;
+                                }
                             }
                             Ok(())
                         });
@@ -12855,6 +12926,9 @@ fn main() -> std::io::Result<()> {
                 clients.dispatch(app.handle_remote_runtime_command_complete(*completion));
             }
             Event::UserEvent(UserEvent::ProjectOwnerSnapshot(completion)) => {
+                if let Some((cols, rows)) = completion.result.as_ref().ok().and_then(|snapshot| snapshot.grid) {
+                    clients.learn_pane_grid(&completion.context.project_key, &completion.id, cols, rows);
+                }
                 clients.dispatch(app.handle_project_owner_snapshot(*completion));
             }
             Event::UserEvent(UserEvent::ProjectOwnerHealth { context, connection_id, identity, health }) => {
@@ -13414,6 +13488,7 @@ fn main() -> std::io::Result<()> {
                     BackendEvent::ProjectIndexStatus {
                         project_root,
                         status,
+                        missing_tools: gwt_core::runtime::missing_search_tools(),
                     },
                 )]);
             }

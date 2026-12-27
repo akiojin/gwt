@@ -74,6 +74,11 @@ pub fn redact_line(line: &str) -> String {
     out
 }
 
+/// Whether `text` holds a token or a private key, going by its own shape.
+pub fn holds_a_key(text: &str) -> bool {
+    api_token_re().is_match(text)
+}
+
 fn url_userinfo_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {

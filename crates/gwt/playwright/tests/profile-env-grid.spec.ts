@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
-import { chooseInNavigation } from "./_helpers/navigation";
+
+// The sets are drawn by the same view here and in their tab of the gwt settings.
+const PROFILE_URL = `${APP_URL}?window=profile-1`;
 
 test.describe("Environment variable sets", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -16,7 +18,7 @@ test.describe("Environment variable sets", () => {
   test("hides every value, and saves what a set changes about this computer's variables", async ({ page }) => {
     await installEmbeddedRoutes(page);
     await installProfileBackend(page);
-    await page.goto(APP_URL);
+    await page.goto(PROFILE_URL);
     const profile = page.locator(".surface-profile");
     await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible({ timeout: 10_000 });
     const saved = () => page.evaluate(() => (window as any).__profileFixtureSends
@@ -64,13 +66,22 @@ test.describe("Environment variable sets", () => {
     await expect.poll(async () => (await saved())?.env_vars).toEqual([{ key: "CUSTOM_FLAG", value: "1" }]);
   });
 
+  test("a project whose window of an older version was in view opens on the tab of the gwt settings", async ({ page }) => {
+    await installEmbeddedRoutes(page);
+    await installProfileBackend(page);
+    await page.goto(APP_URL);
+    await expect.poll(() => page.evaluate(() => (window as any).__profileFixtureSends
+      .filter((message: any) => message.kind === "create_window").map((message: any) => message.preset))).toEqual(["settings"]);
+    await expect(page.locator('.project-screens [data-surface="profile"]')).toHaveCount(0);
+  });
+
   test("keeps focus while autosaving a newly added custom variable", async ({
     page,
   }) => {
     await installEmbeddedRoutes(page);
     await installProfileBackend(page);
 
-    await page.goto(APP_URL);
+    await page.goto(PROFILE_URL);
 
     const profile = page.locator(".surface-profile");
     await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible({
@@ -100,7 +111,7 @@ test.describe("Environment variable sets", () => {
     await page.setViewportSize({ width: 1440, height: 480 });
     await installEmbeddedRoutes(page);
     await installProfileBackend(page);
-    await page.goto(APP_URL);
+    await page.goto(PROFILE_URL);
     const profile = page.locator(".surface-profile");
     await waitForProfileIdle(profile);
     await profile.locator(".profile-computer summary").click();
@@ -117,7 +128,7 @@ test.describe("Environment variable sets", () => {
   test("keeps a newer unfocused draft when an older save ACK arrives", async ({ page }) => {
     await installEmbeddedRoutes(page);
     await installProfileBackend(page, { holdSaves: true });
-    await page.goto(APP_URL);
+    await page.goto(PROFILE_URL);
     const profile = page.locator(".surface-profile");
     await waitForProfileIdle(profile);
     const value = await setComputerValue(profile, "PATH");
@@ -178,7 +189,7 @@ test.describe("Environment variable sets", () => {
   test("keeps a row added while the previous value is being saved", async ({ page }) => {
     const profile = await openHeldProfile(page);
     await page.evaluate(() => (window as any).__profileFixtureDeactivate());
-    const useAsDefault = profile.getByRole("button", { name: "Use default as device default" });
+    const useAsDefault = profile.getByRole("button", { name: "Use default for this computer's own work" });
     await expect(useAsDefault).toBeEnabled();
     await setComputerValue(profile, "PATH");
     await page.keyboard.insertText("/a");
@@ -246,7 +257,8 @@ test.describe("Environment variable sets", () => {
     await expect(emptyKeys).toHaveCount(1);
 
     await sets.filter({ hasText: "other" }).locator(".profile-row-select").click();
-    await expect(profile.locator(".profile-row.selected")).toContainText("other");
+    // The other set opens once what was typed in this one is saved.
+    await expect(profile.locator(".profile-row.selected")).toContainText("default");
     while (await page.evaluate(() => (window as any).__profileFixturePendingSaves.length)) await replyToSave(page);
     await expect(profile.locator(".profile-row.selected")).toContainText("other");
     await expect(emptyKeys).toHaveCount(0);
@@ -362,7 +374,7 @@ test.describe("Environment variable sets", () => {
   test("retains the draft and existing snapshot on a save error, then recovers", async ({ page }) => {
     await installEmbeddedRoutes(page);
     await installProfileBackend(page, { holdSaves: true });
-    await page.goto(APP_URL);
+    await page.goto(PROFILE_URL);
     const profile = page.locator(".surface-profile");
     await waitForProfileIdle(profile);
     const name = profile.locator(".profile-field input").first();
@@ -555,8 +567,8 @@ test.describe("Environment variable sets", () => {
       await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
       await gotoLiveGwt(page, base!);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await chooseInNavigation(page, '.project-screens [data-surface="profile"]');
-      const profile = page.locator('.workspace-window[data-preset="profile"]').first();
+      await page.evaluate(() => document.dispatchEvent(new CustomEvent("op:command", { detail: { id: "open-profile" } })));
+      const profile = page.locator('.workspace-window[data-preset="settings"] .profile-root');
       await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible();
       await expect(profile.locator(".profile-row-meta").first()).toContainText(/Assigned to (?!no )\S/);
       const token = profile.locator('.profile-env-row[data-env-key="GITHUB_TOKEN"]');
@@ -567,7 +579,6 @@ test.describe("Environment variable sets", () => {
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const assigned = settings.getByRole("combobox", { name: "Environment variable set" });
       await expect(assigned).toHaveValue("default");
-      await expect(settings.locator(".profile-root"), "its own tab was not opened").toHaveCount(0);
       await assigned.selectOption("");
       await expect(assigned).toBeEnabled();
       await expect(assigned).toHaveValue("");
@@ -659,7 +670,7 @@ test.describe("Environment variable sets", () => {
     test("Profile controls are 44px tap targets and the editor fits a phone", async ({ page }, info) => {
       await installEmbeddedRoutes(page);
       await installProfileBackend(page);
-      await page.goto(APP_URL);
+      await page.goto(PROFILE_URL);
       const profile = page.locator(".surface-profile");
       await waitForProfileIdle(profile);
       const measure = () => page.locator(".surface-profile .profile-root :is(button, input, textarea, summary):visible")
@@ -710,13 +721,13 @@ async function setComputerValue(profile, key: string) {
 }
 
 async function waitForProfileIdle(profile) {
-  await expect(profile.locator(".profile-status")).toContainText(/^Device default:/);
+  await expect(profile.locator(".profile-status")).toContainText(/^For this computer's own work:/);
 }
 
 async function openHeldProfile(page) {
   await installEmbeddedRoutes(page);
   await installProfileBackend(page, { holdSaves: true });
-  await page.goto(APP_URL);
+  await page.goto(PROFILE_URL);
   const profile = page.locator(".surface-profile");
   await waitForProfileIdle(profile);
   return profile;
@@ -737,7 +748,7 @@ async function openWithOverlappingSaves(page) {
 async function openWithRenameHeld(page) {
   const profile = await openHeldProfile(page);
   await page.evaluate(() => (window as any).__profileFixtureAddSet("work"));
-  await profile.locator(".profile-row", { hasText: "work" }).locator(".profile-row-select").click();
+  await profile.locator('.profile-row[data-profile="work"]').locator(".profile-row-select").click();
   const name = profile.locator(".profile-field input").first();
   await expect(name).toHaveValue("work");
   await name.fill("renamed");
@@ -835,6 +846,7 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
             kind: "git",
             workspace: {
               viewport: { x: 0, y: 0, zoom: 1 },
+              loaded: true,
               windows: [profileWindow],
             },
           },

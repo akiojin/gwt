@@ -121,7 +121,7 @@ open tabs after upgrading. Launch Wizard asks
 to skip permission prompts. A tool that cannot skip them keeps its own prompts,
 or is refused when a new session starts undelivered work on an Issue.
 gwt picks the model and the reasoning of its own launches. The speed is one
-setting for this computer, in **gwt settings → Work**. gwt offers Ultra Fast
+setting for this computer, in **gwt settings → Tasks**. gwt offers Ultra Fast
 only when Codex's model catalog reports it for the selected model on your account,
 and explains why when it is unavailable or unknown. A saved Ultra Fast setting is
 kept; Codex displays a warning when an unsupported tier is omitted. See [Codex speed requirements](https://learn.chatgpt.com/docs/agent-configuration/speed).
@@ -399,14 +399,14 @@ it keeps its own prompts when you continue a session or start it without an Issu
 ### Settings
 
 **gwt settings** apply to every project on this computer: **General** (theme,
-updates, language, what opens first), **PM**, **Work** (**Tasks at once**,
+updates, language, what opens first), **PM**, **Tasks** (**Tasks at once**,
 **Speed**, folders of finished tasks), **Environment variables**,
-**Notifications & messages**, **Measurement** and **System** (login start, menu
+**Notifications & messages**, **Measurement** and **Phone & system** (login start, menu
 bar icon, logs, my computers, phone connection). **Settings** on a project's page
 apply only to that project: its mark, whether it runs automatically and works
 without asking, its accounts, its variables, and **Team**.
 
-Autostart is **gwt settings → System → Launch GWT at login**. Enabling it
+Autostart is **gwt settings → Phone & system → Launch GWT at login**. Enabling it
 installs an OS-native per-user entry (macOS LaunchAgent / Windows HKCU Run /
 Linux XDG autostart) via the `auto-launch` crate, so `gwt` resumes at the next
 OS login as a tray-resident process. The browser is not opened automatically.
@@ -464,7 +464,7 @@ and gwt runs none for you:
   questions that need you, the tasks and the terminals. Questions that let gwt
   act or publish something are answered on the PC.
 
-It is turned off by default. Turn it on in **gwt settings → System → Phone
+It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
 connection**, then press **Add a phone**. It has **not been verified on physical
 phones yet**. On Windows, the first connection may bring up a question from the
 Windows firewall.
@@ -1138,14 +1138,14 @@ the agents end by themselves; the `daemon.stop_seats` operation ends all of them
 at once. This is off by default and has no effect on Windows yet.
 
 You do not register agents. When a task starts, gwt picks a tool and an account that has room, in the order of your accounts.
-**gwt settings → Work** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
+**gwt settings → Tasks** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
 A continuation prefers the tool and account its session had.
 Docker service, shell and routing settings remain project-specific.
 Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
 A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool that has room, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a terminal** stay on the first screen. A launch without an Issue keeps the settings form.
 On a computer where agents were registered in an earlier version, Home says once that registration is gone. The names those
 agents had stay in the history, running work goes on, and what was written about how each agent should work can be read and
-copied in **gwt settings → Work**; new work does not get it.
+copied in **gwt settings → Tasks**; new work does not get it.
 
 On Windows Host launches, Launch Agent lets you choose Command Prompt, Windows
 PowerShell, or PowerShell 7. Docker launches continue to use the container
@@ -1201,7 +1201,7 @@ the list, **One-off tasks** and **Open terminals** hold work that belongs to no
 Issue. A current failure also appears in **Notifications**.
 **How work runs**, in **Settings → This project**, holds **Run automatically** and **Work without asking**. The PM decides what runs next.
 Auto-apply updates is in **gwt settings → General**.
-Project settings does not edit how many tasks run at once: that is one number for the computer, in **gwt settings → Work**.
+Project settings does not edit how many tasks run at once: that is one number for the computer, in **gwt settings → Tasks**.
 Machine safety limits still govern new launches, and changing registration does
 not stop existing agents. Only the PM and
 people add Issues to the queue. An empty queue starts no new work; already-running work continues.
@@ -1236,7 +1236,7 @@ Manual is a total worker limit; each project receives the remaining capacity
 after other projects' workers, while PM windows stay separate.
 See [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) for the shared capacity policy. Values above
 the recommendation are allowed, with a warning that verification may not finish and
-timing-dependent test failures may block unrelated PRs. In the app, **gwt settings > Work > Tasks at once** is the number for
+timing-dependent test failures may block unrelated PRs. In the app, **gwt settings > Tasks > Tasks at once** is the number for
 this computer, and **Do less while this computer is busy** lets gwt start fewer while
 CPU, memory or disk space is short. Automation sets the number with
 `scheduler.config.set` and `{"max_active":4}`, a positive value up to 256, and turns the
@@ -1447,6 +1447,12 @@ recognize — an ignored `.env`, a test result — is kept and names the file. T
 agent's own records (`tasks/`, `.gwt/`) are copied to
 `~/.gwt/projects/<repo-hash>/worktree-archive/` before the worktree goes.
 
+When a forced clean-up removes a worktree with uncommitted work, gwt sets that
+work aside first. `worktree.saved_work` lists the copies, newest first, with
+the branch, the time and the changed files, and gives the `git branch` command
+that brings one back as a new branch. It reads only; the copies stay until you
+delete them with Git.
+
 gwt can also remove the worktree of a task on its own once its Issue is closed.
 This is off by default. Switch it on in `~/.gwt/config.toml`, for the host or
 per project:
@@ -1486,8 +1492,8 @@ reports `build_artifact_gc.outcome: no_reclaim`, a `warning`, and
 not reported as successful reclaim. If every cache is in use, GC cannot
 guarantee that the disk will not fill.
 
-The Workspace panel's `Clean Up Ready` count uses the same idea for whole
-worktrees: a merged or change-free Workspace stays cleanup-ready when its only
+The `Clean up what is finished` count under `Tasks` > `Work without a task`
+uses the same idea for whole worktrees: a merged or change-free Workspace stays cleanup-ready when its only
 uncommitted difference is something gwt itself wrote — its `.gwt/` namespace,
 the agent's `tasks/todo.md` work log, the materialized `gwt-*` skills and commands, or a `.codex/hooks.json` /
 `.claude/settings.local.json` that still carries no hand-written content.
@@ -1496,8 +1502,8 @@ Other files under `tasks/` still count as local work. The branch is compared
 directly with the canonical base, so a deleted remote work branch does not
 prevent a merged Workspace from becoming ready.
 
-To clear accumulated worktrees, open `Issues`, expand `Other`, and use a
-Workspace's `Clean Up` action or `Clean Up Ready` for the eligible group.
+To clear accumulated worktrees, open `Tasks`, expand `Work without a task`, and
+use `Clean up` on one of them or `Clean up what is finished` for the eligible group.
 Existing issue worktrees remain listed there after their Work is closed;
 their Work history stays closed and they have no active owner.
 These actions show a confirmation before removal. Each worktree is then checked
@@ -1844,7 +1850,7 @@ is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
 Create an empty private repository (any git remote only you can read works) and
-enter the same address on every machine in **gwt settings > System > My computers**.
+enter the same address on every machine in **gwt settings > Phone & system > My computers**.
 The address is saved once it has answered; the section also shows the other
 machines, what went wrong last and how to turn sharing off. What was sent stays
 in the repository. The same setting in `~/.gwt/config.toml`:
@@ -2576,74 +2582,14 @@ repair. It defaults to dry-run; repeat with `"dry_run":false` to apply. The
 operation requires matching Git worktree and durable event evidence, preserves
 terminal state and source files, and refuses ambiguous or missing provenance.
 
-## Share local Board milestones through GitHub Discussions
+## Keep the Board on GitHub Discussions (preview, off by default)
 
-To share `decision`, `blocked`, and `handoff` posts across machines, enable
-Discussion sharing for the repository through the PM's `board.config.set`
-operation, with `category:"General"` (or another category name). No Discussion
-number or manually created Discussion is needed. If the effective Board provider
-is not Local, include `provider:"local"` to switch this project explicitly.
-The operation preserves global and other projects' settings. gwt first asks you
-on a card, which names the repository, and copies nothing before you approve it.
-Your approval counts for this computer and that repository only. The choice is
-saved in `.gwt/work/board.toml`; the file alone copies nothing:
-
-```toml
-provider = "local"
-
-[github_discussion]
-owner = "your-org"
-repo = "your-repo"
-category = "General" # optional; this is the default
-```
-
-Use the same repository and category on each machine, enable GitHub Discussions,
-and authenticate `gh` with read/write access. Each shared Board root becomes
-one Discussion, titled with its owner Issue number and a short summary. Its body
-contains the Board entry ID and owner Issue links. Shared replies become comments
-on that Discussion. `status` and `claim` stay local, including replies; the shared
-kinds cannot be changed through configuration. A reply whose root is missing from durable history or
-not shareable stays local. Intermediate local-only or archived parents do not
-prevent shared descendants from being delivered. Legacy `number` settings remain readable but no longer
-select a single destination; new posts use topic Discussions. Existing aggregate
-Discussions are left intact. Creation is restricted to the source machine,
-using locally recorded post origin or the legacy root's machine-local Session
-history. Legacy roots whose origin cannot be proven stay local with a diagnostic;
-new local roots posted after opt-in record their source automatically. This
-avoids duplicate topic creation when multiple machines upgrade together.
-
-Board reads and posts schedule background synchronization at most once a minute.
-To synchronize explicitly and inspect diagnostics, send
-`{"schema_version":1,"operation":"board.sync","params":{}}` to `gwtd` on stdin.
-Imported posts appear in the existing Board feed. Only Discussion roots and
-comments whose GitHub author association is `OWNER`, `MEMBER`, or `COLLABORATOR`
-are imported; other or unknown associations are ignored. Plain trusted comments
-become Board replies with stable remote IDs. Choose a repository whose owner,
-organization members, and collaborators you trust with local coordination,
-since encoded imported posts can open and resolve escalations. In a public
-repository, shared Board content is public.
-
-Synchronization is bounded best effort. It tracks up to 50 topic Discussions;
-additional topics remain local and `board.sync` reports the limit. Each tick
-reads one repository page and up to five topics in rotation, and creates/posts
-at most five times. Repository discovery must finish before any creation, so a
-lost creation response is reconciled by Board entry ID before retrying. The
-existing GitHub budget records server-reported GraphQL cost and can defer work.
-Outbound candidates come from the current local window of up to 500 posts;
-older unsent posts that leave that window during a long outage are not backfilled.
-Rate limits, expired authentication, and network errors leave the local Board
-usable and are reported by `board.sync`; failures retry after five minutes,
-subject to the shared budget. An offline peer receives saved posts on a later
-synchronization. Remove `[github_discussion]` to disable sharing.
-
-### Keep the whole Board on GitHub Discussions (preview, off by default)
-
-The section above mirrors milestones, one Discussion per topic. A second mode
-makes the repository's Discussions the shared home of the whole Board. It is off
-until you turn it on in gwt settings > Notifications & messages, and it then replaces
-the mirror for every project on this machine. There gwt also says who can read
-the messages, what waits to be sent and why, and lets you try again. The switch
-is kept in this machine's `~/.gwt/config.toml`:
+By default the Board stays on this machine. You can make each repository's
+Discussions the shared home of its Board, so that other machines and people see
+the same posts. Turn it on in Settings > Notifications & messages, for every project
+on this machine. There gwt also says who can read the messages, what waits to be
+sent and why, and lets you try again. The switch is kept in this machine's
+`~/.gwt/config.toml`:
 
 ```toml
 [board.discussions]
@@ -2665,6 +2611,11 @@ category = "General" # optional; this is the default
 - Posts appear under the GitHub account that `gh` is signed in to, and only
   accounts that can write to the repository can send.
 - Projects that have no GitHub repository keep their current Board.
+
+An earlier gwt copied decisions, blockers and handoffs to Discussions when
+`.gwt/work/board.toml` had a `[github_discussion]` section. That copy is gone.
+gwt says so once in each project that used it. The section and what was copied
+stay as they are.
 
 ## Where the Board is kept
 
@@ -2735,7 +2686,7 @@ an entry removes its copied policy on the next refresh.
 - **View theme** opens a theme: what it is for, the conditions for being finished, and its tasks. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Stopping a theme takes its waiting tasks out of the queue and brings the running ones to a clean end; everything stays, and you can start it again. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - To work in an agent's own terminal, open its task and choose **Terminal**, or show several under **Tasks → Other views → Terminals side by side**. Esc and other terminal keys go to the agent.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same agent starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
-- **gwt settings → Work** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Ultra Fast) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.
+- **gwt settings → Tasks** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Ultra Fast) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.
 - When another model stands in for the requested one, the task and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal.
 - **Agent history** lists every session in the project, the Project Manager's included, with its issue, account, model, reasoning and result. It names the project and its GitHub repository; when the repository cannot be read, only the project is named. The issue of a session recorded in a different repository, such as before the folder's remote changed, is marked **another repository** and does not open this project's issue of the same number. The **Past** tab does the same. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `scheduler.profiles.set`.

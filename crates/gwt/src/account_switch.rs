@@ -15,18 +15,30 @@ use crate::{
 };
 
 const CLAUDE_RESUME_OWNER_UNCONFIRMED: &str = "Cannot resume this Claude Code conversation because the signed-in account could not be confirmed as its owner.";
+const CLAUDE_RESUME_OWNER_UNRECORDED: &str = "Cannot resume this Claude Code conversation because gwt has no record of the account that started it, as with one from an earlier version of gwt.";
 const CLAUDE_RESUME_ACCOUNT_MISSING: &str =
     "Cannot resume Claude Code without the original conversation account.";
 
 /// Whether `detail` refuses a conversation for its account. Asking again for
 /// the same conversation gets the same answer; only a new one can start.
-pub(crate) fn refuses_conversation_account(detail: &str) -> bool {
+pub fn refuses_conversation_account(detail: &str) -> bool {
     [
         CLAUDE_RESUME_OWNER_UNCONFIRMED,
+        CLAUDE_RESUME_OWNER_UNRECORDED,
         CLAUDE_RESUME_ACCOUNT_MISSING,
     ]
     .iter()
     .any(|refusal| detail.contains(refusal))
+}
+
+/// Why a conversation whose owner is not confirmed cannot resume. Nobody signed
+/// in to another account when the owner was never recorded.
+fn owner_refusal(account: &ExecutionAccount) -> &'static str {
+    if account.owner_identity.is_some() {
+        CLAUDE_RESUME_OWNER_UNCONFIRMED
+    } else {
+        CLAUDE_RESUME_OWNER_UNRECORDED
+    }
 }
 
 /// The account a saved Claude Code conversation was started with. A Claude
@@ -53,7 +65,7 @@ pub(crate) fn claude_conversation_resumable(session: &Session) -> Result<(), &'s
         .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)?;
     let account = claude_conversation_account(session, env_key)?;
     if !account_homes::claude_conversation_owner_confirmed(account) {
-        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED);
+        return Err(owner_refusal(account));
     }
     Ok(())
 }
@@ -144,14 +156,32 @@ fn account_for_launch(
     if switching && config.execution_account_id.is_none() {
         return Err("An account switch requires an exact target account.".into());
     }
-    if let Some(launch) = model_server_for_launch(config, project_root, predecessor, keys)? {
+    let launch = model_server_for_launch(
+        config,
+        project_root,
+        predecessor,
+        keys,
+        model_servers::not_answering,
+    )?;
+    if let Some(launch) = launch {
         return Ok(Some(launch));
     }
-    if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
-        return Ok(None);
-    }
     let tool = config.agent_id.command();
-    let Some(env_key) = account_homes::home_env_key(tool) else {
+    let env_key = account_homes::home_env_key(tool)
+        .filter(|_| config.runtime_target == gwt_agent::LaunchRuntimeTarget::Host);
+    let Some(env_key) = env_key else {
+        // gwt hands over no sign-in here, but what is turned off starts nothing
+        // with the tool's own either (tools-and-accounts FR-021, FR-031).
+        if let Ok(store) = execution_environments::load() {
+            if store.tool_is_off(tool) {
+                return Err(turned_off_refusal(config));
+            }
+            if let Some(root) = project_root {
+                if store.project_leaves_out(&project_prefs(root)?, tool) {
+                    return Err(left_out_refusal(config));
+                }
+            }
+        }
         return Ok(None);
     };
     let previous = predecessor.and_then(|session| session.execution_account.as_ref());
@@ -177,7 +207,7 @@ fn account_for_launch(
             return Err("Cannot resume a Claude Code conversation under another account.".into());
         }
         if !account_homes::claude_conversation_owner_confirmed(account) {
-            return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
+            return Err(owner_refusal(account).into());
         }
         Some(account)
     } else {
@@ -226,10 +256,7 @@ fn account_for_launch(
         ));
     }
     if store.tool_is_off(tool) {
-        return Err(format!(
-            "Every {} account is turned off. Turn one on in gwt's settings.",
-            name()
-        ));
+        return Err(turned_off_refusal(config));
     }
     let mut store = store.without_accounts_off();
     if let Some(root) = project_root {
@@ -356,6 +383,7 @@ fn model_server_for_launch(
     project_root: Option<&Path>,
     predecessor: Option<&Session>,
     keys: &dyn SecretStore,
+    not_answering: impl Fn(&model_servers::ModelServer, Option<&str>) -> Option<String>,
 ) -> Result<Option<PoolAccountLaunch>, String> {
     let before = predecessor
         .and_then(|session| session.execution_account.as_ref())
@@ -385,6 +413,9 @@ fn model_server_for_launch(
         return Err(reason.to_string());
     }
     let key = model_servers::key_of(keys, server).map_err(|error| error.to_string())?;
+    if let Some(reason) = not_answering(server, key.as_deref()) {
+        return Err(reason);
+    }
     let key = server.connect(config, key.as_deref())?;
     Ok(Some(PoolAccountLaunch {
         account: ExecutionAccount::model_server(&server.id),
@@ -399,10 +430,10 @@ fn execution_account_for_launch(
     owner_identity: Option<String>,
     resume_account: Option<&ExecutionAccount>,
 ) -> Result<ExecutionAccount, String> {
-    if resume_account.is_some_and(|saved| {
+    if let Some(saved) = resume_account.filter(|saved| {
         !account_homes::claude_conversation_owner_matches(saved, owner_identity.as_deref())
     }) {
-        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
+        return Err(owner_refusal(saved).into());
     }
     Ok(ExecutionAccount {
         account_id: account.id.clone(),
@@ -449,6 +480,13 @@ fn choose_account<'a, T>(
 fn project_prefs(root: &Path) -> Result<crate::SchedulerPrefs, String> {
     crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
         .map_err(|error| format!("Could not read which accounts this project uses: {error}"))
+}
+
+fn turned_off_refusal(config: &LaunchConfig) -> String {
+    format!(
+        "Every {} account is turned off. Turn one on in gwt's settings.",
+        config.agent_id.display_name()
+    )
 }
 
 fn left_out_refusal(config: &LaunchConfig) -> String {
@@ -549,6 +587,42 @@ mod tests {
         fn delete(&self, _: &str) -> Result<(), String> {
             unreachable!("a launch only reads")
         }
+    }
+
+    /// tools-and-accounts FR-021 and FR-031 hold where gwt hands over no
+    /// sign-in: in a container, and for a tool that keeps one of its own.
+    #[test]
+    fn what_is_turned_off_does_not_start_in_a_container_either() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let root = home.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let start = |agent: AgentId, root: Option<&Path>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(agent).build();
+            config.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+            account_for_launch(&mut config, root, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| assert!(launch.is_none()))
+        };
+        assert_eq!(start(AgentId::ClaudeCode, Some(&root)), Ok(()));
+
+        crate::mutate_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root), |prefs| {
+            prefs.environments_off = Some(Default::default());
+            prefs.environments_known = Some(["codex".to_string()].into());
+        })
+        .unwrap();
+        let refused = start(AgentId::ClaudeCode, Some(&root)).unwrap_err();
+        assert!(refused.contains("uses none of"), "{refused}");
+        assert_eq!(start(AgentId::Codex, Some(&root)), Ok(()));
+
+        execution_environments::set_account_used("claude", false).unwrap();
+        let refused = start(AgentId::ClaudeCode, None).unwrap_err();
+        assert!(refused.contains("is turned off"), "{refused}");
     }
 
     #[test]
@@ -681,7 +755,7 @@ mod tests {
             })
         };
         let start = |config: &mut LaunchConfig, from: Option<&Session>| {
-            model_server_for_launch(config, None, from, &OneKey)
+            model_server_for_launch(config, None, from, &OneKey, |_, _| None)
         };
         let new = |agent, id: Option<&str>| {
             let mut config = gwt_agent::AgentLaunchBuilder::new(agent).build();
@@ -704,6 +778,24 @@ mod tests {
         assert!(!serde_json::to_string(&config)
             .unwrap()
             .contains("sk-of-the-server"));
+
+        // A server that is stopped is told before anything starts, and none
+        // is asked for work that is not its own.
+        let stopped = |config: &mut LaunchConfig| {
+            model_server_for_launch(config, None, None, &OneKey, |server, key| {
+                assert_eq!(key, Some("sk-of-the-server"));
+                Some(format!("{} is stopped", server.name))
+            })
+        };
+        let mut config = new(AgentId::ClaudeCode, Some("model-server-work"));
+        assert_eq!(
+            stopped(&mut config).err().as_deref(),
+            Some("model-server-work is stopped")
+        );
+        assert!(!config.env_vars.contains_key("ANTHROPIC_BASE_URL"));
+        assert!(stopped(&mut new(AgentId::ClaudeCode, None))
+            .unwrap()
+            .is_none());
 
         // runtime-environment-model AC-025: the key of another company goes to
         // that company, whatever the file says of an address.
@@ -748,7 +840,9 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let start_in_project = |id: &str| {
             let mut config = new(AgentId::ClaudeCode, Some(id));
-            model_server_for_launch(&mut config, Some(project.path()), None, &OneKey)
+            model_server_for_launch(&mut config, Some(project.path()), None, &OneKey, |_, _| {
+                None
+            })
         };
         let offered = || {
             let accounts = model_servers::launch_accounts(project.path()).unwrap();
@@ -969,6 +1063,7 @@ mod tests {
         // AC-1: account B signing in to the same home must not resume A's work.
         sign_in("fixture-account-b", "fixture-token-b1");
         let error = resume(&previous).unwrap_err();
+        assert_eq!(error, CLAUDE_RESUME_OWNER_UNCONFIRMED);
         for secret in ["fixture-account", "fixture-token", owner.as_str()] {
             assert!(!error.contains(secret), "{secret} must not be shown");
         }
@@ -979,8 +1074,13 @@ mod tests {
 
         // AC-3: a conversation without a confirmed owner is never resumed.
         sign_in("fixture-account-a", "fixture-token-a3");
+        // One from before owners were recorded says so, and blames no sign-in.
         previous.execution_account.as_mut().unwrap().owner_identity = None;
-        assert!(resume(&previous).is_err());
+        assert_eq!(
+            resume(&previous).unwrap_err(),
+            CLAUDE_RESUME_OWNER_UNRECORDED
+        );
+        assert!(refuses_conversation_account(CLAUDE_RESUME_OWNER_UNRECORDED));
         assert_eq!(
             provider_conversation_availability(&previous),
             ProviderConversationAvailability::Foreign

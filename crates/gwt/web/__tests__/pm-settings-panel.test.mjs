@@ -546,10 +546,11 @@ test("FR-132: u64 status and edits stay exact beyond JavaScript's safe integer r
   ]);
 });
 
-test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を送る", () => {
+test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を送る", async () => {
   const declined = fixture({ confirmAnswer: false });
   declined.panel.applyStatus(RUNNING_STATUS);
   required(declined.document, '[data-role="pm-restart"]').click();
+  await new Promise(setImmediate);
   assert.equal(declined.confirmed.length, 1, "確認は必ず出す");
   assert.equal(
     declined.sent.some((event) => event.kind === "restart_pm_agent"),
@@ -561,14 +562,16 @@ test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を�
   const accepted = fixture({ confirmAnswer: true });
   accepted.panel.applyStatus(RUNNING_STATUS);
   required(accepted.document, '[data-role="pm-restart"]').click();
+  await new Promise(setImmediate);
   assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent" });
   const fresh = required(accepted.document, '[data-role="pm-restart-new"]');
   fresh.click();
+  await new Promise(setImmediate);
   assert.match(accepted.confirmed.at(-1), /history is not carried over/i);
   assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
-test("Issue #7542: a failed PM launch is shown as not running and keeps Restart available", () => {
+test("Issue #7542: a failed PM launch is shown as not running and keeps Restart available", async () => {
   const { document, panel, sent } = fixture();
   const block = { kind: "launch_failed", permanent: false, restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager in Settings.", observed_at: "2026-11-17T10:00:00Z" };
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, running_agent_id: null, start_block: block });
@@ -580,6 +583,7 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   const restart = required(document, '[data-role="pm-restart"]');
   assert.equal(restart.disabled, false);
   restart.click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "restart_pm_agent" });
 
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, start_block: { ...block, kind: "migration_pending", permanent: true, restart_clears_it: false } });
@@ -591,6 +595,7 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   assert.equal(restart.disabled, true);
   assert.equal(fresh.disabled, false);
   fresh.click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
@@ -820,11 +825,12 @@ test("#8920: PM repair distinguishes matching prefixes and only sends the origin
   assert.equal(register.getAttribute("aria-description"), null);
   assert.equal(required(view, ".pm-repair-options details code").textContent, ids[1]);
   register.click();
+  await new Promise(setImmediate);
   assert.ok(confirmed.at(-1).includes(labels[1]) && !confirmed.at(-1).includes(ids[1]));
   assert.equal(sent.at(-1).session_id, ids[1]);
 });
 
-test("#8553: repair requires an explicit local Session and current registration revision", () => {
+test("#8553: repair requires an explicit local Session and current registration revision", async () => {
   const { panel, views: [view], sent } = fixture();
   const find = role => required(view, `[data-role="pm-repair${role}"]`);
   assert.match(appJs, /case "pm_repair":\s*pmRepairModel.update/);
@@ -852,19 +858,21 @@ test("#8553: repair requires an explicit local Session and current registration 
   assert.equal(find("-register").disabled, true);
   chooseSession(select);
   find("-register").click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r1", session_id: "a" });
   panel.applyRepair({ ...receipt, error: "Registration changed" });
   assert.match(view.textContent, /Registration changed/);
-  assert.equal(view.querySelector('[data-role="pm-repair-register"]'), null);
+  assert.ok(!view.querySelector('[data-role="pm-repair-register"]'));
   find("").click();
   panel.applyRepair({ ...receipt, reason: null });
-  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+  assert.ok(!view.querySelector('[data-role="pm-repair-unlink"]'));
   find("").click();
   panel.applyRepair({ ...receipt, revision: "r2", candidates: [] });
   find("-unlink").click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r2", session_id: null });
   panel.applyRepair({ ...receipt, saved: true });
-  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+  assert.ok(!view.querySelector('[data-role="pm-repair-unlink"]'));
 });
 
 test("#8553: Agents offers the shared force-stop control only during a project drain", () => {
@@ -892,23 +900,25 @@ test("#8553: Agents offers the shared force-stop control only during a project d
   assert.equal(element.isConnected, false);
 });
 
-test("#8530 PM restart shows project-scoped refusal and failed sends beside the controls", () => {
+test("#8530 PM restart shows project-scoped refusal and failed sends beside the controls", async () => {
   const { panel, document, flush } = fixture();
   panel.applyStatus(RUNNING_STATUS);
   panel.applyRestartRejected(null);
   panel.applyRestartRejected({ project_key: "foreign", message: "Wrong project" });
   flush();
-  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  assert.ok(!document.querySelector("[data-role=pm-restart-error]"));
   panel.applyRestartRejected({ project_key: "project", message: "Could not lock PM registration." });
   panel.applyStatus(RUNNING_STATUS);
   flush();
   assert.match(required(document, "[data-role=pm-restart-error]").textContent, /lock PM registration/);
   required(document, "[data-role=pm-restart]").click();
+  await new Promise(setImmediate);
   flush();
-  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  assert.ok(!document.querySelector("[data-role=pm-restart-error]"));
   const offline = fixture({ unavailable: true });
   offline.panel.applyStatus(RUNNING_STATUS);
   required(offline.document, "[data-role=pm-restart-new]").click();
+  await new Promise(setImmediate);
   offline.flush();
   assert.match(required(offline.document, "[data-role=pm-restart-error]").textContent, /Reconnect/);
 });

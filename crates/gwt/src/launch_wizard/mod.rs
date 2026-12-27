@@ -607,6 +607,9 @@ pub struct LaunchWizardView {
     /// Actions of the page answered so far. Until its own action is counted
     /// here, the page keeps showing what was just chosen (launch-wizard FR-188).
     pub answered_actions: u64,
+    /// It was started from the one sheet, which asks for nothing more
+    /// (launch-wizard FR-192).
+    pub one_go: bool,
     pub launch_materialization_message: Option<String>,
     pub primary_action_label: String,
     pub primary_action_enabled: bool,
@@ -1412,6 +1415,9 @@ pub struct LaunchWizardState {
     /// SPEC-2359 US-80: optional Start Work intake prompt (always skippable).
     /// Empty string means the step was skipped or left blank.
     pub initial_prompt: String,
+    /// What the user left for the agent that starts on the linked Issue
+    /// (issue-window-sole-work-surface FR-072). It follows the prompt.
+    pub start_note: String,
     pub completion: Option<LaunchWizardCompletion>,
     pub error: Option<String>,
     /// Issue #3962 AC-5: set when a restored model left the agent's catalog and
@@ -1457,4 +1463,7 @@ pub struct LaunchWizardState {
     issue_tool: Option<usize>,
     /// The place that a launch on an Issue takes.
     issue_place: Option<String>,
+    /// Where a start from the one sheet runs. It is not asked about again
+    /// (launch-wizard FR-192).
+    one_go: Option<gwt_agent::LaunchRuntimeTarget>,
 }

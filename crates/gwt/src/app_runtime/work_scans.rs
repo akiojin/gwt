@@ -430,6 +430,12 @@ impl ExternalGitInputs {
     /// Whether these are still the inputs, now of `contexts`. Only what a new
     /// worktree adds is looked up; the others read what they did before.
     fn follow(&mut self, contexts: &[PathBuf], roots: &WatchRoots) -> bool {
+        // What a worktree that went kept for itself went with it.
+        let linked = roots.common.join("worktrees");
+        self.files.retain(|(path, _)| {
+            let kept = |git: &PathBuf| *git != roots.common && path.starts_with(git);
+            !path.starts_with(&linked) || roots.git.iter().any(kept)
+        });
         if !self.is_current() {
             return false;
         }
@@ -732,11 +738,12 @@ impl WatchRoots {
     /// The `git status` answers that a change at `path`, which is `relevant`,
     /// can alter. Whatever is not known to be local counts for all of them.
     fn status_scopes(&self, path: &Path) -> Vec<StatusScope> {
-        if self
-            .git
-            .iter()
-            .chain(&self.worktrees)
-            .any(|root| root.starts_with(path))
+        if path == self.common
+            || self
+                .git
+                .iter()
+                .chain(&self.worktrees)
+                .any(|root| root != path && root.starts_with(path))
         {
             return vec![StatusScope::Everywhere];
         }
@@ -1024,6 +1031,39 @@ mod tests {
         assert_eq!(scan(&[&one, &two]), ["one", "two"]);
     }
 
+    /// Issue #8121: its own files went with it, and all the others were asked
+    /// again because of that.
+    #[test]
+    fn a_removed_worktree_leaves_the_external_inputs_of_the_others() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(temp.path());
+        let [one, two] = linked_worktrees(temp.path(), &repo);
+        let contexts = [repo.clone(), one.clone(), two.clone()];
+        let roots = WatchRoots::capture(&repo, &contexts).unwrap();
+        let mut inputs = ExternalGitInputs {
+            contexts: contexts.to_vec(),
+            environment: git_input_environment(),
+            files: roots
+                .git_input_files()
+                .map(|path| (path.clone(), file_fingerprint(&path).unwrap()))
+                .collect(),
+        };
+        assert!(inputs.follow(&contexts, &roots));
+
+        fs::remove_dir_all(repo.join(".git/worktrees/two")).unwrap();
+        fs::remove_dir_all(&two).unwrap();
+        let contexts = [repo.clone(), one];
+        let roots = WatchRoots::capture(&repo, &contexts).unwrap();
+        assert!(inputs.follow(&contexts, &roots));
+
+        // The ones that stay still count.
+        fs::write(repo.join(".git/worktrees/one/config.worktree"), "[a]\n").unwrap();
+        assert!(!inputs.follow(&contexts, &roots));
+    }
+
     #[test]
     fn a_verdict_is_measured_again_once_it_is_due() {
         let temp = tempfile::tempdir().unwrap();
@@ -1221,6 +1261,10 @@ mod tests {
             (git.join("objects/ab/cdef"), Vec::new()),
             (git.join("refs/remotes/origin/develop"), Vec::new()),
             (git.join("worktrees/unwatched/index"), Vec::new()),
+            // A worktree that goes is nothing to the others.
+            (git.join("worktrees/one"), worktree(&one)),
+            (one.clone(), worktree(&one)),
+            (git.join("worktrees"), vec![StatusScope::Everywhere]),
             // Every scan compares these by what they say.
             (git.join("config"), Vec::new()),
             (git.join("info/exclude"), Vec::new()),

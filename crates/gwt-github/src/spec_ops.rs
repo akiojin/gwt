@@ -166,15 +166,18 @@ impl<C: IssueClient> SpecOps<C> {
         name: &SectionName,
         content: &str,
     ) -> Result<WriteReceipt, SpecOpsError> {
-        // The operation adds the wrappers. Reject both complete and broken
-        // markers before any mutation, including an in-place comment PATCH.
-        if !matches!(crate::sections::extract_sections(content), Ok(sections) if sections.is_empty())
-        {
-            return Err(SpecOpsError::Validation(
-                "artifact markers are added by the operation; do not include them in section content"
-                    .into(),
-            ));
-        }
+        self.rewrite_section(number, name, |_, _| Ok(content.to_string()))
+    }
+
+    /// [`Self::write_section`] with content made from what the section holds
+    /// at that moment and the Issue title. No other writer of this machine can
+    /// change the section between the read and the write.
+    pub fn rewrite_section(
+        &self,
+        number: IssueNumber,
+        name: &SectionName,
+        rewrite: impl FnOnce(Option<&str>, &str) -> Result<String, SpecOpsError>,
+    ) -> Result<WriteReceipt, SpecOpsError> {
         let _writer_lock = self.cache.lock_spec_write(number)?;
         // updatedAt has second granularity: never use a conditional read here.
         self.force_refresh_cache(number)?;
@@ -205,7 +208,20 @@ impl<C: IssueClient> SpecOps<C> {
                 n = number.0
             )));
         }
-        let canonical = crate::sections::trim_surrounding_newlines(content).to_string();
+        let content = rewrite(
+            entry.spec_body.sections.get(name).map(String::as_str),
+            &entry.snapshot.title,
+        )?;
+        // The operation adds the wrappers. Reject both complete and broken
+        // markers before any mutation, including an in-place comment PATCH.
+        if !matches!(crate::sections::extract_sections(&content), Ok(sections) if sections.is_empty())
+        {
+            return Err(SpecOpsError::Validation(
+                "artifact markers are added by the operation; do not include them in section content"
+                    .into(),
+            ));
+        }
+        let canonical = crate::sections::trim_surrounding_newlines(&content).to_string();
         let mut spec_body = entry.spec_body.clone();
         spec_body.splice(name.clone(), canonical.clone());
 

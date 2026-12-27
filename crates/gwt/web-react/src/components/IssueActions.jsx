@@ -23,3 +23,11 @@ export function IssueMenu({ number, actions, onRun }) {
     </div>
   </details>;
 }
+
+// The tasks that a sentence names can be opened from it.
+export const withTaskLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2
+  ? <button key={index} type="button" className="task-link" onClick={() => open(Number(part.slice(1)))}>{part}</button> : part);
+
+// The queue of another computer keeps a task until a person takes it.
+export const QueueAnyway = ({ onAdd }) => <p className="task-note">
+  <button type="button" className="task-link" data-action="queue-anyway" onClick={onAdd}>Add here anyway</button> and take the place in the queue from the other computer.</p>;

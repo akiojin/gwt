@@ -144,6 +144,18 @@ fn launch_agent_open_error(client_id: &str, message: impl Into<String>) -> Vec<O
     vec![launch_wizard_open_error(client_id, "Launch Agent", message)]
 }
 
+/// Why a start from the one sheet did not open.
+pub(super) fn start_by_hand_error(
+    client_id: &str,
+    message: impl Into<String>,
+) -> Vec<OutboundEvent> {
+    vec![launch_wizard_open_error(
+        client_id,
+        "Start by hand",
+        message,
+    )]
+}
+
 fn start_work_open_error(client_id: &str, message: impl Into<String>) -> Vec<OutboundEvent> {
     vec![launch_wizard_open_error(client_id, "Start Work", message)]
 }
@@ -1164,10 +1176,12 @@ fn issue_launch_prompt(
         tracing::warn!(issue_number, %error, "the launch prompt carries no design rules");
         None
     });
-    gwt::design_catalog::append_to_launch_prompt(
+    let mut prompt = gwt::design_catalog::append_to_launch_prompt(
         gwt::scheduler_launch_prompt_for_base(kind, issue_number, base, delivery),
         brief.as_ref(),
-    )
+    );
+    prompt.push_str(&gwt::start_note::prompt_section(project_root, &numbers));
+    prompt
 }
 
 /// Carry context from the exact completed slice; launch authority still comes
@@ -2336,14 +2350,16 @@ impl AppRuntime {
     ) -> Result<(), String> {
         self.project_context(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
-        self.store_launch_wizard(self.build_knowledge_launch_wizard_session(
+        let mut session = self.build_knowledge_launch_wizard_session(
             tab_id,
             project_root,
             base_branch_name,
             issue_number,
             linked_issue_kind,
             previous_profiles,
-        ));
+        );
+        session.wizard.start_note = gwt::start_note::prompt_section(project_root, &[issue_number]);
+        self.store_launch_wizard(session);
 
         Ok(())
     }
@@ -2825,14 +2841,7 @@ impl AppRuntime {
                 session.session_id == session_id
                     && session.tab_id == tab_id
                     && self.window_lookup.contains_key(window_id.as_str())
-                    && self
-                        .window_status(window_id.as_str())
-                        .is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        })
+                    && self.window_is_live(window_id.as_str())
             })
             .map(|(window_id, session)| (window_id.clone(), session.session_id.clone()))
         {
@@ -3650,6 +3659,8 @@ impl AppRuntime {
                 if let Some(session) = self.launch_wizard_for_mut(&context) {
                     session.scheduler_launch_issue_number = Some(issue_number);
                     session.origin = super::LaunchWizardOrigin::Scheduler;
+                    // The prompt of the scheduler carries the note itself.
+                    session.wizard.start_note.clear();
                     session
                         .wizard
                         .apply(gwt::LaunchWizardAction::SetInitialPrompt {
@@ -3842,7 +3853,7 @@ impl AppRuntime {
             .map(|mut event| {
                 if let BackendEvent::SchedulerToast { message, .. } = &mut event.event {
                     if message == "Issues launch prepared" {
-                        *message = "Scheduler settings opened".to_string();
+                        *message = gwt::notices::SETTINGS_OPENED.to_string();
                     }
                 }
                 if matches!(event.event, BackendEvent::LaunchWizardState { .. }) {
@@ -3994,7 +4005,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Scheduler settings opened".to_string(),
+                    message: gwt::notices::SETTINGS_OPENED.to_string(),
                     issue_number: None,
                 },
             ),
@@ -4718,13 +4729,8 @@ impl AppRuntime {
                             accepted_owner.as_ref().expect("accepted owner"),
                         );
                     }
-                    let live_runtime = self.runtimes.contains_key(&window_id)
-                        && self.window_status(&window_id).is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        });
+                    let live_runtime =
+                        self.runtimes.contains_key(&window_id) && self.window_is_live(&window_id);
                     if self.tracked_window_exists(&window_id)
                         && (live_runtime
                             || started_at.elapsed() < super::SCHEDULER_MATERIALIZING_TTL)
@@ -5685,13 +5691,8 @@ impl AppRuntime {
                     // A live preparation or its queued completion still owns
                     // this window. The TTL only recovers abandoned placeholders.
                     // Once a runtime exists, runtime status owns exit recovery.
-                    let live_runtime = self.runtimes.contains_key(&window_id)
-                        && self.window_status(&window_id).is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        });
+                    let live_runtime =
+                        self.runtimes.contains_key(&window_id) && self.window_is_live(&window_id);
                     if window_exists
                         && (self.has_pending_agent_launch_worker(&window_id)
                             || live_runtime
@@ -5779,12 +5780,7 @@ impl AppRuntime {
                 if !was_materialized {
                     let exact_live_holder = self.active_agent_sessions.contains_key(&window_id)
                         && self.runtimes.contains_key(&window_id)
-                        && self.window_status(&window_id).is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        });
+                        && self.window_is_live(&window_id);
                     if !exact_live_holder {
                         recovery_events
                             .extend(self.close_window_after_scheduler_finalize_events(&window_id));
@@ -6970,12 +6966,7 @@ impl AppRuntime {
                 .runtimes
                 .get(window_id)
                 .is_some_and(|runtime| runtime.exit_confirmed)
-            && self.window_status(window_id).is_some_and(|status| {
-                !matches!(
-                    status,
-                    WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                )
-            })
+            && self.window_is_live(window_id)
     }
 
     pub(super) fn scheduler_native_conversation_holder_excluding(
@@ -7336,12 +7327,7 @@ impl AppRuntime {
                     )
                     && self.window_lookup.contains_key(window_id)
                     && runtime_incarnation.is_some()
-                    && self.window_status(window_id).is_some_and(|status| {
-                        !matches!(
-                            status,
-                            WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                        )
-                    }))
+                    && self.window_is_live(window_id))
                 .then(|| {
                     (
                         window_id.clone(),
@@ -7550,13 +7536,7 @@ impl AppRuntime {
                             .is_some_and(|active| {
                                 active.session_id == intent.predecessor.session_id
                                     && self.window_lookup.contains_key(window_id)
-                                    && self.window_status(window_id).is_some_and(|status| {
-                                        !matches!(
-                                            status,
-                                            WindowProcessStatus::Stopped
-                                                | WindowProcessStatus::Error
-                                        )
-                                    })
+                                    && self.window_is_live(window_id)
                             })
                 });
                 if !exact {
@@ -7630,13 +7610,7 @@ impl AppRuntime {
                             .is_some_and(|active| {
                                 active.session_id == intent.predecessor.session_id
                                     && self.window_lookup.contains_key(window_id)
-                                    && self.window_status(window_id).is_some_and(|status| {
-                                        !matches!(
-                                            status,
-                                            WindowProcessStatus::Stopped
-                                                | WindowProcessStatus::Error
-                                        )
-                                    })
+                                    && self.window_is_live(window_id)
                             })
                 }) else {
                     let error = "The current holder changed; review the refreshed launch decision."
@@ -8165,7 +8139,7 @@ impl AppRuntime {
 
     pub(super) fn materialize_launch_wizard_agent_with<F>(
         &mut self,
-        session: LaunchWizardSession,
+        mut session: LaunchWizardSession,
         owns_visible_slot: bool,
         config: Box<gwt_agent::LaunchConfig>,
         spawn: F,
@@ -8182,7 +8156,50 @@ impl AppRuntime {
             return Vec::new();
         }
         let requested_agent_id = config.agent_id.command().to_string();
-        let manual_operation = match &config.execution_intent {
+        let execution_intent = config.execution_intent.clone();
+        let checking = |runtime: &Self| -> HashSet<String> {
+            runtime
+                .inflight_launches
+                .values()
+                .map(|(marker, _)| marker.clone())
+                .filter(|marker| marker.starts_with(super::launch::PERMISSION_CHECK_PREFIX))
+                .collect()
+        };
+        let before = checking(self);
+        let spawn_result = spawn(self, &session, config);
+        // The tool's permissions are being checked, so nothing started yet.
+        // The screen keeps what was written until the answer is known.
+        if let (Ok(_), Some(marker)) = (&spawn_result, checking(self).difference(&before).next()) {
+            self.permission_check_wizards
+                .insert(marker.clone(), session.wizard_id.clone());
+            if !owns_visible_slot {
+                return Vec::new();
+            }
+            session
+                .wizard
+                .mark_launch_materialization_pending("Checking what the tool may do...");
+            self.store_launch_wizard(session);
+            return vec![self.launch_wizard_state_outbound(&context)];
+        }
+        self.settle_launch_wizard_agent_spawn(
+            session,
+            owns_visible_slot,
+            requested_agent_id.as_str(),
+            &execution_intent,
+            spawn_result,
+        )
+    }
+
+    pub(super) fn settle_launch_wizard_agent_spawn(
+        &mut self,
+        session: LaunchWizardSession,
+        owns_visible_slot: bool,
+        requested_agent_id: &str,
+        execution_intent: &gwt_agent::ExecutionLaunchIntent,
+        spawn_result: Result<Vec<OutboundEvent>, String>,
+    ) -> Vec<OutboundEvent> {
+        let context = session.project_context.clone();
+        let manual_operation = match execution_intent {
             gwt_agent::ExecutionLaunchIntent::ManualSuccessor { operation_id, .. }
                 if matches!(
                     session.origin,
@@ -8194,7 +8211,7 @@ impl AppRuntime {
             }
             _ => None,
         };
-        let spawn_result = match spawn(self, &session, config) {
+        let spawn_result = match spawn_result {
             Ok(mut events) => {
                 if let Some(pending) = manual_operation.as_deref().and_then(|operation| {
                     self.pending_launch_completions
@@ -8219,7 +8236,7 @@ impl AppRuntime {
         self.finish_launch_wizard_agent_spawn(
             session,
             owns_visible_slot,
-            requested_agent_id.as_str(),
+            requested_agent_id,
             spawn_result,
         )
     }
@@ -8379,7 +8396,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Scheduler settings saved".to_string(),
+                    message: gwt::notices::SETTINGS_SAVED.to_string(),
                     issue_number,
                 },
             ),
@@ -8446,7 +8463,8 @@ impl AppRuntime {
                         .map(|profiles| profiles.with_repo_local(Some(open_set.clone().into())));
                 }
                 session.wizard.apply_runtime_context(hydration);
-                let auto_submit = std::mem::take(&mut session.auto_submit_after_runtime_resolution);
+                let auto_submit = std::mem::take(&mut session.auto_submit_after_runtime_resolution)
+                    && session.wizard.error.is_none();
                 self.store_launch_wizard(session);
                 if auto_submit {
                     return self.handle_launch_wizard_action_for_client(
@@ -8478,7 +8496,7 @@ impl AppRuntime {
 /// tried. One that cannot start stays on the list with the reason. Settings
 /// that cannot be read offer nothing, which leaves the launch on the settings
 /// form.
-fn issue_plan_tools(
+pub(super) fn issue_plan_tools(
     project_root: &Path,
     issue_number: u64,
     installed: &[String],
@@ -8760,6 +8778,7 @@ mod review_dispatch_tests {
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         };
         let prompt = build_review_dispatch_prompt(&dispatch);
         assert!(
@@ -9859,7 +9878,7 @@ fn scheduler_owner_launch_profile_choice(
         });
     }
     if !prefs.execution_environments.is_empty() {
-        return Err("No eligible execution environment is available for this project.".into());
+        return Err("No tool is ready for this project. Check Tools and accounts.".into());
     }
     let choice = scheduler_launch_profile_choice(
         cache,

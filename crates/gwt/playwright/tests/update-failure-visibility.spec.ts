@@ -108,8 +108,8 @@ test.describe("Update failure visibility", () => {
     );
     await expect(page.locator("#update-modal")).toHaveCount(0);
     await status.getByRole("button", { name: "Open update log" }).click();
-    expect(await page.evaluate(() => (window as any).__updateSent.filter((message: any) => message.kind === "open_update_log")))
-      .toEqual([{ kind: "open_update_log", log_path: "/fixture/.gwt/logs/update.log" }]);
+    // It is shown on the page, where the person looks, not on the computer gwt runs on.
+    expect(await page.evaluate(() => (window as any).__updateSent.filter((message: any) => message.kind === "open_update_log"))).toEqual([]);
     await page.screenshot({ path: info.outputPath(`update-failure-settings-${theme}.png`) });
 
     await page.locator("#op-notifications-button").click();

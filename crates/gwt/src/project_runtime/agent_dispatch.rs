@@ -380,7 +380,7 @@ pub fn pane_snapshot_repair_events(
         .collect()
 }
 
-use crate::{pm_registry, WindowPreset, WindowProcessStatus};
+use crate::{pm_registry, WindowProcessStatus};
 const PM_DELIVERY_MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// Reserved before the operation deadline for terminalizing the operation.
@@ -555,6 +555,10 @@ pub fn authenticated_pm_pane_send_input_events(
         Ok(pty) => pty,
         Err(error) => return finish("failed", Some(error)),
     };
+    // Issue #9163: the PM keeps a message for an agent that does not run yet.
+    if window_id.is_empty() {
+        return finish(pm_registry::messages::PM_SENDER_IS_PM, None);
+    }
 
     let Some(body) = text.strip_suffix('\r') else {
         return finish(
@@ -602,36 +606,42 @@ pub fn authenticated_pm_pane_send_input_events(
     let self_delivery_reason = (target_session_id.as_deref() == Some(principal_session_id.as_str())
             || target.as_ref().is_some_and(|(_, _, _, _, is_pm)| *is_pm))
             .then(|| format!("pm.message.send refused self-delivery to PM pane {window_id}; choose an implementation_agent from pane.list"));
-    let target_is_live_agent = target.as_ref().is_some_and(
-        |(target_tab_id, target_preset, target_status, target_session_id, _)| {
+    // The live agent in the target window, and whether gwt can see a message
+    // arrive there.
+    let live_target = target
+        .as_ref()
+        .filter(|(_, _, status, _, _)| {
             matches!(
-                target_status,
+                status,
                 WindowProcessStatus::Running
                     | WindowProcessStatus::Idle
                     | WindowProcessStatus::Waiting
-            ) && target_session_id
+            )
+        })
+        .and_then(|(tab_id, preset, _, session_id, _)| {
+            let session_id = session_id
                 .as_deref()
-                .is_some_and(|target_session_id| {
-                    panes
-                        .iter()
-                        .find(|pane| pane.window.id == window_id)
-                        .and_then(|pane| pane.active.as_ref())
-                        .is_some_and(|session| {
-                            let exact_prompt_ack =
-                                matches!(target_preset, WindowPreset::Claude | WindowPreset::Codex)
-                                    || (*target_preset == WindowPreset::Agent
-                                        && matches!(
-                                            session.agent_id.as_str(),
-                                            "claude" | "codex" | "grok"
-                                        ));
-                            exact_prompt_ack
-                                && session.window_id == window_id
-                                && session.tab_id == *target_tab_id
-                                && session.session_id == target_session_id
-                        })
-                })
-        },
-    );
+                .filter(|id| gwt_agent::validate_session_id_path_component(id).is_ok())?;
+            let active = panes
+                .iter()
+                .find(|pane| pane.window.id == window_id)?
+                .active
+                .as_ref()
+                .filter(|active| {
+                    active.window_id == window_id
+                        && active.tab_id == *tab_id
+                        && active.session_id == session_id
+                })?;
+            Some((
+                active.agent_id.clone(),
+                pm_registry::window_receives_pm_messages(*preset, Some(&active.agent_id)),
+            ))
+        });
+    let target_is_live_agent = live_target.as_ref().is_some_and(|(_, receives)| *receives);
+    let target_refusal = match live_target {
+        Some((agent, false)) => pm_registry::unconfirmed_pm_message_refusal(&agent),
+        _ => "pm.message.send refused: target is not an authorized live agent pane".to_string(),
+    };
     let target_is_grok = panes.iter().any(|pane| {
         pane.window.id == window_id
             && pane
@@ -726,10 +736,7 @@ pub fn authenticated_pm_pane_send_input_events(
                     if self_delivery_reason.is_none()
                         && (!target_is_live_agent || expected_pty.is_none())
                     {
-                        return Err(
-                            "pm.message.send refused: target is not an authorized live agent pane"
-                                .to_string(),
-                        );
+                        return Err(target_refusal.clone());
                     }
                     let prepared = pm_registry::PmDeliveryReceipt {
                         operation_id: worker_operation_id.clone(),
@@ -2116,6 +2123,22 @@ pub fn supersede_invalid_work_for_pm(
     Ok(changed)
 }
 
+const WORK_CLOSE_LIVE_AGENT: &str =
+    "Work close blocked: owning agent session is still live; stop the agent before closing";
+const WORK_CLOSE_UNCONFIRMED: &str =
+    "Work close blocked: whether the owning agent session has stopped could not be confirmed";
+
+/// The refusal in the words of the page.
+pub fn work_close_refusal_for_page(error: &str) -> String {
+    if error.contains(WORK_CLOSE_LIVE_AGENT) {
+        "Its agent is still running. Stop the agent first.".into()
+    } else if error.contains(WORK_CLOSE_UNCONFIRMED) {
+        "gwt could not confirm that its agent has stopped. Try again in a moment.".into()
+    } else {
+        format!("gwt could not record it. Try again. ({error})")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Native UI requests already hold the private fixed-project transport.
 /// Evaluate current owner membership rather than a GUI active-session cache.
@@ -2163,16 +2186,11 @@ pub fn close_work_from_native(
         }
     }
     if work::decide_work_close(has_live_agent, None) == work::WorkCloseDecision::BlockedLiveAgent {
-        return Err(
-            "Work close blocked: owning agent session is still live; stop the agent before closing"
-                .into(),
-        );
+        return Err(WORK_CLOSE_LIVE_AGENT.into());
     }
     // Same as the agent route: an agent that may be running is not stopped.
     if let Some(reason) = unconfirmed {
-        return Err(format!(
-            "Work close blocked: whether the owning agent session has stopped could not be confirmed ({reason}); try again"
-        ));
+        return Err(format!("{WORK_CLOSE_UNCONFIRMED} ({reason}); try again"));
     }
     record_work_close(root, work_id, kind)
 }

@@ -153,7 +153,7 @@ fn use_of_seat(
     {
         return Some("tool_running");
     }
-    if left_running != Some(false) {
+    if runtime.left_work_going == Some(true) || left_running != Some(false) {
         return Some("process_running");
     }
     asks_the_person().then_some("asks_the_person")
@@ -194,8 +194,9 @@ pub fn may_release(
     }
 }
 
-/// Whether a process below `cli` started after the CLI itself had come up, such
-/// as a server or a watch the agent left in the background.
+/// Whether a process below `cli` is work the agent left in the background, such
+/// as a server or a watch: one that started after the CLI itself had come up,
+/// or that a shell of the CLI runs. A CLI starts its own helpers directly.
 fn started_work_below(cli: u32) -> Option<bool> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -218,7 +219,21 @@ fn started_work_below(cli: u32) -> Option<bool> {
             )
         })
         .collect::<Vec<_>>();
-    Some(later_descendant(cli, started, &processes))
+    let in_a_shell = system.processes().values().any(|process| {
+        process.thread_kind().is_none()
+            && process.parent() == Some(Pid::from_u32(cli))
+            && is_shell(&process.name().to_string_lossy())
+    });
+    Some(in_a_shell || later_descendant(cli, started, &processes))
+}
+
+fn is_shell(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    matches!(
+        name,
+        "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh" | "pwsh" | "powershell"
+    )
 }
 
 fn later_descendant(cli: u32, started: u64, processes: &[(u32, Option<u32>, u64)]) -> bool {
@@ -462,6 +477,12 @@ mod tests {
             use_of_seat(&runtime, Some(false), || true),
             Some("asks_the_person")
         );
+        // The CLI says that a command or a time of its own goes on.
+        for (left, expected) in [(Some(false), None), (Some(true), Some("process_running"))] {
+            runtime.left_work_going = left;
+            assert_eq!(use_of_seat(&runtime, Some(false), || false), expected);
+        }
+        runtime.left_work_going = None;
         runtime
             .active_tool_calls
             .as_mut()
@@ -488,6 +509,58 @@ mod tests {
             1_000,
             &[mcp, (12, Some(11), 1_006), server, unrelated]
         ));
+    }
+
+    /// A development server that an agent started right away is as young as the
+    /// CLI's own helpers. What tells it apart is the shell it runs in.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_in_a_shell_is_left_work_however_early_it_started() {
+        let cli = |command: &str| {
+            gwt_core::process::hidden_command("perl")
+                .args(["-e", command])
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        for (command, left) in [
+            (
+                "$p = fork // die; exec 'sleep', '60' if !$p; waitpid $p, 0",
+                false,
+            ),
+            (
+                "$p = fork // die; exec 'sh', '-c', 'sleep 60; :' if !$p; waitpid $p, 0",
+                true,
+            ),
+        ] {
+            let mut cli = cli(command);
+            let pid = cli.id();
+            let has_child = || {
+                let mut system = sysinfo::System::new().unwrap();
+                system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                let child = system.processes().iter().find_map(|(child, process)| {
+                    (process.parent().map(sysinfo::Pid::as_u32) == Some(pid)
+                        && process.name() != "perl")
+                        .then_some(child.as_u32())
+                });
+                child
+            };
+            let child = loop {
+                if let Some(child) = has_child() {
+                    break child;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            let found = started_work_below(pid);
+            for pid in [child, pid] {
+                let _ = gwt_core::process::hidden_command("kill")
+                    .arg(pid.to_string())
+                    .status();
+            }
+            let _ = cli.wait();
+            assert_eq!(found, Some(left), "{command}");
+        }
+        assert!(is_shell("PowerShell.exe") && is_shell("zsh") && !is_shell("node"));
     }
 
     #[test]

@@ -35,6 +35,10 @@ export function Tools({ model, headingRef, actions }) {
   );
 }
 
+// What a person has to put right: it failed, or none of its accounts is signed in.
+export const needsAttention = tool => Boolean(tool.installed && (tool.error
+  || (tool.items.length && tool.items.every(item => item.state.kind === "signed_out"))));
+
 function versionNote({ version, latest, latestError, upToDate, updateAvailable }) {
   if (updateAvailable) return `New version ${latest}`;
   if (version && upToDate) return "Up to date";

@@ -64,6 +64,8 @@ pub enum RepositoryRequest {
         worktree: String,
         path: String,
     },
+    /// What happens to the worktrees of completed tasks in this project.
+    AutoCleanup,
     /// Choose what happens to the worktrees of completed tasks in this
     /// project. No mode: what the computer is set to.
     SetAutoCleanup {
@@ -134,6 +136,9 @@ pub struct RepositoryBranch {
     pub name: String,
     /// `main`, `master` or `develop`: new work starts from it.
     pub shared: bool,
+    /// The PM's own branch. No task is worked on there.
+    #[serde(default)]
+    pub pm: bool,
     pub upstream: Option<String>,
     pub upstream_gone: bool,
     pub ahead: u32,
@@ -168,6 +173,9 @@ pub struct RepositoryWorktree {
     /// `path` as shown: relative inside the project folder.
     pub place: String,
     pub branch: Option<String>,
+    /// The PM's own folder.
+    #[serde(default)]
+    pub pm: bool,
     pub agents: Vec<BranchAgent>,
     /// Why a cleanup would keep it, as far as one listing tells. `None` is
     /// not a promise: its content has not been looked at.
@@ -192,6 +200,10 @@ pub enum FileContent {
     TooLarge { bytes: u64 },
     NotAFile,
     Missing,
+}
+
+fn is_pm_branch(name: &str) -> bool {
+    name == crate::pm_registry::PM_WORKTREE_BRANCH
 }
 
 /// The branches and worktrees of the project, read with a fixed number of Git
@@ -233,6 +245,8 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
             Some("Its folder is missing".to_string())
         } else if index == 0 {
             Some("The repository's main folder".to_string())
+        } else if info.branch.as_deref().is_some_and(is_pm_branch) {
+            Some("The PM works from this folder".to_string())
         } else if guards.iter().any(|guard| guard.root == *root) {
             Some("gwt works from this folder".to_string())
         } else if !agents.is_empty() {
@@ -250,6 +264,7 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
         worktrees.push(RepositoryWorktree {
             place: place(&folder, root, &info.path),
             path,
+            pm: info.branch.as_deref().is_some_and(is_pm_branch),
             branch: info.branch.clone(),
             agents,
             kept,
@@ -277,6 +292,7 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
             let held = held_by_branch.get(&entry.name);
             RepositoryBranch {
                 shared: gwt_git::is_protected_branch(&entry.name),
+                pm: is_pm_branch(&entry.name),
                 upstream_gone: gone.contains(&entry.name),
                 upstream: entry.upstream,
                 ahead: entry.ahead,
@@ -284,7 +300,9 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
                 updated: entry.last_commit_date,
                 issue: issue_of_branch(&entry.name),
                 worktree: held.cloned().flatten(),
-                kept: if held.is_some() {
+                kept: if is_pm_branch(&entry.name) {
+                    Some("The PM's own branch".to_string())
+                } else if held.is_some() {
                     Some("A worktree holds it".to_string())
                 } else if !agents.is_empty() {
                     Some("An agent is working on it".to_string())
@@ -374,7 +392,10 @@ fn github_only(
         .iter()
         .filter(|entry| startable.contains(&entry.name) && !tracked.contains(entry.name.as_str()))
         .filter_map(|entry| {
-            let name = entry.name.strip_prefix("origin/")?;
+            let name = entry
+                .name
+                .strip_prefix("origin/")
+                .filter(|name| !is_pm_branch(name))?;
             Some(GithubBranch {
                 name: name.to_string(),
                 author: authors.remove(&entry.name),
@@ -460,6 +481,10 @@ fn place(folder: &Path, root: &Path, listed: &Path) -> String {
         Ok(relative) if !relative.as_os_str().is_empty() => slashed(relative),
         _ => listed.display().to_string(),
     }
+}
+
+pub fn auto_cleanup(project_root: &Path) -> AutoCleanup {
+    cleanup::auto_cleanup(project_root)
 }
 
 /// Save the choice and answer with what applies now.

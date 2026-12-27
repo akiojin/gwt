@@ -581,7 +581,7 @@ impl AppRuntime {
         Some((provider, runtime.screen.clone()))
     }
 
-    fn approval_prompt_provider(
+    pub(super) fn approval_prompt_provider(
         &self,
         window_id: &str,
     ) -> gwt::window_state::ApprovalPromptProvider {
