@@ -4157,6 +4157,8 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         automatic: Option<String>,
         branches: Vec<String>,
+        /// Agents deliver to the branch that is set now, so it stays.
+        tasks_running: bool,
         /// Why a change was refused; the rest is what holds.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,

@@ -1323,6 +1323,47 @@ fn card(
     lines.join("\n")
 }
 
+/// The settings an approval is about. Their read operations answer with more,
+/// and that changes by itself: a branch somebody pushed, the folder of the
+/// project opened last, a set of variables the change does not touch.
+fn asked_about(operation: &HostOperation, params: &Map<String, Value>, before: &Value) -> Value {
+    let mut asked = before.clone();
+    let Some(fields) = asked.as_object_mut() else {
+        return asked;
+    };
+    match operation.event {
+        "SetProjectBaseBranch" => fields.retain(|key, _| key != "branches"),
+        "UpdateMachineSettings" => {
+            // One decides how the other is read.
+            let slots = ["worker_count", "lower_when_busy"];
+            let slots_asked = slots.iter().any(|key| params.contains_key(*key));
+            fields.retain(|key, _| {
+                params.contains_key(key)
+                    || (slots_asked && slots.contains(&key.as_str()))
+                    || (key == "paid_speed_allowed" && params.contains_key("speed"))
+            });
+        }
+        "SetActiveProfile" | "DeleteProfile" => {
+            let deletes = operation.event == "DeleteProfile";
+            if let Some(sets) = fields
+                .get_mut("environment_sets")
+                .and_then(Value::as_array_mut)
+            {
+                sets.retain(|set| {
+                    Some(&set["name"]) == params.get("name") || set["is_active"] == true
+                });
+                for set in sets.iter_mut().filter_map(Value::as_object_mut) {
+                    if !deletes || set.get("name") != params.get("name") {
+                        set.remove("assigned_project_count");
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    asked
+}
+
 /// What an id in the parameters stands for, so that the card names the thing
 /// and not only its id.
 fn about(operation: &HostOperation, params: &Map<String, Value>, before: &Value) -> Vec<ChangeRow> {
@@ -1496,6 +1537,14 @@ pub fn run(
     if operation.event == "UpdateMachineSettings" {
         check_machine_settings(params, &before)?;
     }
+    // Agents that run were told where to deliver. gwt refuses the change then,
+    // so neither a card nor an approval is spent on it.
+    if operation.event == "SetProjectBaseBranch" && before["tasks_running"] == true {
+        return Err(
+            "tasks are running, and they deliver to the branch that is set now; call this again after they finish".into(),
+        );
+    }
+    let asked = asked_about(operation, params, &before);
     let intent = OperationIntent {
         operation: operation.name.into(),
         params: request.params.clone(),
@@ -1514,9 +1563,9 @@ pub fn run(
                 .map_or(!before.is_null(), |snapshot| {
                     snapshot.starts_with("settings.") || snapshot.starts_with("project.")
                 })
-                .then_some(&before),
+                .then_some(&asked),
             || ConfirmationText {
-                materials: card(operation, params, &before, &reason),
+                materials: card(operation, params, &asked, &reason),
                 note: "gwt runs this only after you approve it, and only once with these values."
                     .into(),
                 effect: operation.effect.into(),
@@ -2103,6 +2152,99 @@ mod tests {
             1
         );
         assert!(fixture.audit().contains("confirmation_outdated"));
+    }
+
+    /// What moves by itself beside a setting is no change of it.
+    #[test]
+    fn an_approval_holds_while_only_other_things_change() {
+        let base = |branches: &[&str], branch: &str| {
+            json!({"kind":"project_base_branch","branch":branch,"automatic":"main",
+                "branches":branches,"tasks_running":false})
+        };
+        let machine = |folder: &str, speed: &str| {
+            json!({"kind":"machine_settings","speed":speed,"projects_folder":folder,
+                "worker_count":3,"paid_speed_allowed":false})
+        };
+        let sets = |names: &[&str], active: &str, count: u64| {
+            let set = |name: &&str| {
+                json!({"name":name,"is_default":*name == "default","is_active":*name == active,
+                    "assigned_project_count":count})
+            };
+            let profiles: Vec<Value> = names.iter().map(set).collect();
+            json!({"kind":"profile_snapshot","snapshot":{"profiles":profiles}})
+        };
+        for (operation, params, asked, moved, changed) in [
+            (
+                "project.base_branch.set",
+                json!({"branch":"next"}),
+                base(&["main", "next"], "main"),
+                base(&["main", "next", "feat/x"], "main"),
+                base(&["main", "next"], "develop"),
+            ),
+            (
+                "settings.machine.set",
+                json!({"speed":"fast"}),
+                machine("/work", "normal"),
+                machine("/elsewhere", "normal"),
+                machine("/work", "faster"),
+            ),
+            (
+                "settings.environment_set.default.set",
+                json!({"name":"old"}),
+                sets(&["default", "old"], "default", 1),
+                sets(&["default", "new", "old"], "default", 2),
+                sets(&["default", "new", "old"], "new", 1),
+            ),
+        ] {
+            let fixture = fixture();
+            crate::profile_dispatch::create_profile_at(&gwt_core::paths::gwt_config_path(), "old")
+                .unwrap();
+            let mut sent = Vec::new();
+            let mut call = |now: &Value| {
+                fixture
+                    .call(operation, params.clone(), &mut sent, now.clone())
+                    .unwrap()
+            };
+            let approve = |response: HostOperationResponse| {
+                assert_eq!(response.status, HostOperationStatus::ConfirmationRequired);
+                queue::answer(
+                    &fixture.repo,
+                    &response.decision_id.unwrap(),
+                    queue::APPROVE_OPERATION,
+                    AnsweredBy::User,
+                )
+                .unwrap();
+            };
+            approve(call(&asked));
+            assert_eq!(
+                call(&moved).status,
+                HostOperationStatus::Done,
+                "{operation}"
+            );
+            approve(call(&asked));
+            assert_eq!(
+                call(&changed).status,
+                HostOperationStatus::ConfirmationRequired,
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_base_branch_is_not_asked_about_while_tasks_run() {
+        let fixture = fixture();
+        let mut sent = Vec::new();
+        let refused = fixture
+            .call(
+                "project.base_branch.set",
+                json!({"branch":"next"}),
+                &mut sent,
+                json!({"kind":"project_base_branch","branch":"main","branches":[],"tasks_running":true}),
+            )
+            .unwrap_err();
+        assert!(refused.contains("tasks are running"), "{refused}");
+        assert!(queue::snapshot(&fixture.repo).unwrap().items.is_empty());
+        assert_eq!(sent, Vec::<String>::new());
     }
 
     /// The settings that have no read operation of their own are on the card
