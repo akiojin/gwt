@@ -416,6 +416,11 @@ test("what came of a queue change is said on the task where it was pressed, with
   page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1] });
   assert.equal(said(), "Task #1: added to the queue.");
   assert.equal(pane.querySelector('[data-action="queue-anyway"]'), null);
+  const inbox = state => page.surface.applySchedulerInbox([{ issue: { number: 1, title: "Issue 1", state: "open" }, state }]);
+  inbox("queued");
+  assert.equal(said(), "Task #1: added to the queue.");
+  inbox("launching");
+  assert.equal(said(), "", "it started, so the queue is no news");
   pane = page.openDetail(entries[1]);
   assert.equal(said(), "", "another task does not say it");
 });
@@ -979,6 +984,19 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   status({ phase: "reviewing", gate_hold: { since: "", scans: 1, reason: "review: changes requested on GitHub; hold: A reviewer asked for changes on GitHub." } });
   assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Changes requested on GitHub"],
     ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
+});
+
+test("an issue that closed is not in line, although the queue still lists it", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const entry = issue(6, "queued", { queue_position: 1 });
+  page.show([entry]);
+  const pane = page.openDetail(entry);
+  assert.match(pane.textContent, /Queued/);
+  page.openDetail({ ...entry, state: "closed" });
+  assert.match(pane.textContent, /This issue is closed/);
+  assert.match(pane.textContent, /Done/);
+  assert.doesNotMatch(pane.textContent, /Queued|Next to start|Launch now/);
 });
 
 test("a pull request that was open when the task ended is not said to be open", async t => {

@@ -165,6 +165,7 @@ function withSteps(details, work) {
 
 // Items of one agent in its own order. An item without a readable time stands
 // with the one before it.
+const LIMIT_SAID = /^You've (?:hit|reached) your .*\blimit\b/i;
 function sessionFeed(session, identity) {
   const work = new Map();
   for (const row of session.work) {
@@ -179,6 +180,11 @@ function sessionFeed(session, identity) {
   };
   addWork(null);
   for (const message of session.history) {
+    // The tool's own words for the limit that gwt already tells above.
+    if (identity.limited && message === session.history.at(-1) && message.role !== "user" && LIMIT_SAID.test(String(message.text).trim())) {
+      addWork(message.id);
+      continue;
+    }
     const kind = message.author === "gwt" ? "brief" : message.role === "user" ? "person" : "agent";
     add({ kind, key: `${identity.id}:${message.id}`, message, ...(kind === "person" ? { attached: writtenOf(message) } : {}) }, message.timestamp);
     addWork(message.id);

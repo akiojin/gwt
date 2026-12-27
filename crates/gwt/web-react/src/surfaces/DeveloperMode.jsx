@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { clockOf } from "../../../web/time-format.js";
 
 const COPY = {
   mode: ["Developer Mode", "Adds detailed records to gwt's log: what ran, how long it took and how much was sent to the screen. It changes only what is recorded, not how gwt works. Prompts, terminal text, Issue text, paths and keys are never recorded. It stays on until you turn it off."],
@@ -46,7 +47,7 @@ export function developerModeNotes({ kept_one_in: keptOneIn, cpu_percent_limit: 
 export function captureText(capture) {
   if (capture.ended) return `${plural(capture.entries, "record")} kept in memory. ${ENDINGS[capture.ended]} Quitting gwt discards them.`;
   const end = new Date(Date.parse(capture.started_at) + capture.seconds * 1000);
-  return `${capture.trigger === "startup" ? "Recording this start" : "Recording"} until ${end.toLocaleTimeString("en-US")}. Nothing is written to a file.`;
+  return `${capture.trigger === "startup" ? "Recording this start" : "Recording"} until ${clockOf(end)}. Nothing is written to a file.`;
 }
 
 function Switch({ label, checked, disabled, onChange }) {

@@ -176,6 +176,19 @@ test("an agent that is not running has nothing in progress", () => {
   page.close();
 });
 
+test("the limit that gwt tells above is not told again by the tool, and an earlier one stays", () => {
+  const hit = (id, minute) => words(id, "assistant", "You've hit your 5-hour limit · resets 8:17am (UTC)", minute);
+  const said = limited => {
+    const page = screen(task([agent("a", { state: "waiting", limited })]));
+    page.history("a", [hit("m1", 1), words("m2", "assistant", "Goes on.", 2), hit("m3", 3)], { conversation: { work: [work("k1", "m3", 1)] } });
+    const shown = [...page.container.querySelectorAll("[data-message]")].map(node => node.dataset.message);
+    assert.equal(page.text("[data-work] > button").length, 1);
+    page.close();
+    return shown;
+  };
+  assert.deepEqual([said(true), said(false)], [["m1", "m2"], ["m1", "m2", "m3"]]);
+});
+
 test("what gwt told the agent at the start is not shown as the person's words", () => {
   const page = screen(task([agent("a")]));
   page.history("a", [words("m1", "user", "Work on Issue 7.", 1, { author: "gwt" }), words("m2", "assistant", "Reading.", 2)]);

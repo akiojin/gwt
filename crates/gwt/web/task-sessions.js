@@ -300,17 +300,20 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     const status = catalog.runtimeStates?.[window.id] ?? window.status, running = RUNNING.has(status), sessionId = window.session_id ?? agent?.session_id;
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review", check = checkOf(agent?.verification);
+    // One that ended, or waits for its limit, does nothing now.
+    const limited = status === "waiting" && Boolean(waitInWords(catalog.waitingDetails?.[window.id]));
     return [{ launch, running, startedAt: Number(window.runtime_started_at_ms) || 0, session: sessionId && {
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
       reason: (!running && notResumed(left.get(sessionId))) || (status === "waiting" ? inWords(catalog.waitingDetails?.[window.id])
         // One that ended does not go on when its limit resets.
         : waitInWords(catalog.haltDetails?.[window.id]) ? "" : text(catalog.haltDetails?.[window.id])),
+      limited,
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
       standsIn: running && !launch ? standInOf(telemetry?.by_window?.[window.id]) : null,
       unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
-      open: openOf(sessionId, works, review ? null : automatic, check.open), progress: [...WAITS_FOR_CHECK.has(agent?.verification?.state) ? [["Checks", check.open]] : [], ...progressOf(sessionId, works)],
+      open: openOf(sessionId, works, review ? null : automatic, check.open), progress: [...WAITS_FOR_CHECK.has(agent?.verification?.state) ? [["Checks", check.open]] : [], ...(running && !limited ? progressOf(sessionId, works) : [])],
     } }];
   });
   let sessions = open.map(item => item.session).filter(Boolean);

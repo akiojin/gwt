@@ -1,6 +1,7 @@
 import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { dateAndClock, dateOf } from "./time-format.js";
 
 // Work that belongs to no Issue, under the Issue list: which work there is, and
 // what is said about it. React draws it (`IssueOther.jsx`).
@@ -753,7 +754,7 @@ function formatRelativeTime(iso) {
   const diff = Date.now() - ms;
   if (diff < 0) {
     // Future timestamp (clock skew): fall back to an absolute rendering.
-    return new Date(ms).toLocaleString();
+    return dateAndClock(ms);
   }
   if (diff < 1000) {
     return "just now";
@@ -774,7 +775,7 @@ function formatRelativeTime(iso) {
   if (days < 7) {
     return `${days}d ago`;
   }
-  return new Date(ms).toLocaleDateString();
+  return dateOf(ms);
 }
 
 // ---- What the list and the detail show, as data ----

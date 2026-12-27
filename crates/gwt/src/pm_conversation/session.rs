@@ -461,6 +461,33 @@ fn title_line(text: &str) -> String {
     title
 }
 
+/// What a command does, as the agent said it, or else its first line. A call
+/// of gwt reads its request from the lines below, so that line names nothing.
+pub(super) fn command_title(command: &str, said: Option<&str>) -> String {
+    if let Some(said) = said.map(title_line).filter(|said| !said.is_empty()) {
+        return said;
+    }
+    match gwt_request(command) {
+        Some(asked) => title_line(&format!("gwt: {asked}")),
+        None => title_line(command),
+    }
+}
+
+/// The operation of `gwtd <<'JSON'`, in words: `issue.view` is "issue view".
+fn gwt_request(command: &str) -> Option<String> {
+    let (_, request) = command.split_once("gwtd").filter(|(before, after)| {
+        !before.ends_with(|end: char| end.is_alphanumeric() || end == '-')
+            && after.trim_start_matches(['"', '\'', ' ']).starts_with("<<")
+    })?;
+    let request = &request[request.find('{')?..];
+    let request = serde_json::Deserializer::from_str(request)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    let operation = request["operation"].as_str()?;
+    Some(operation.replace(['.', '_'], " "))
+}
+
 /// A file as it is called inside the worktree.
 fn file_title(path: &str, key: &ConversationKey) -> String {
     let inside = std::path::Path::new(path)
@@ -692,9 +719,13 @@ fn claude_name(block: &Value, key: &ConversationKey) -> SessionStepName {
     let text = |field: &str| title_line(input[field].as_str().unwrap_or_default());
     let file = |field: &str| file_title(input[field].as_str().unwrap_or_default(), key);
     let (kind, title) = match tool {
-        "Bash" | "BashOutput" | "KillShell" | "PowerShell" => {
-            (SessionStepKind::Shell, text("command"))
-        }
+        "Bash" | "BashOutput" | "KillShell" | "PowerShell" => (
+            SessionStepKind::Shell,
+            command_title(
+                input["command"].as_str().unwrap_or_default(),
+                input["description"].as_str(),
+            ),
+        ),
         "Read" => (SessionStepKind::Read, file("file_path")),
         "Write" | "Edit" | "MultiEdit" => (SessionStepKind::Edit, file("file_path")),
         "NotebookEdit" => (SessionStepKind::Edit, file("notebook_path")),
@@ -916,7 +947,7 @@ fn codex_name(payload: &Value, key: &ConversationKey) -> SessionStepName {
     let (kind, title) = match tool {
         "shell" | "shell_command" | "exec_command" | "local_shell" => (
             SessionStepKind::Shell,
-            title_line(&codex_command(payload).unwrap_or_default()),
+            command_title(&codex_command(payload).unwrap_or_default(), None),
         ),
         "write_stdin" => (SessionStepKind::Shell, String::new()),
         "apply_patch" => (

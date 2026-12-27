@@ -177,7 +177,7 @@ test("a session says what it used and what keeps its work open", () => {
   const [session] = taskOf(7, given).sessions, facts = Object.fromEntries(session.facts);
   assert.deepEqual([facts.Kind, facts.Branch, facts.Tokens, facts.Activity, facts["Last action"]],
     ["Bug fix", "work/7 · 2 ahead of main", "12.3K in · 40 out", "Active 2 minutes ago", facts["Last action"]]);
-  assert.match(facts["Last action"], /^Status at 2020-01-0\d \d\d:\d4$/);
+  assert.match(facts["Last action"], /^Status at Jan \d, 2020, \d\d:\d4$/);
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
     ["Still open", "User answer, Pull request"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
   assert.deepEqual(session.progress, [["Now", "The parser reads both forms."], ["Next", "Run the import tests"]]);
@@ -187,6 +187,8 @@ test("a session says what it used and what keeps its work open", () => {
   assert.deepEqual(taskOf(7, filled).sessions[0].progress, []);
   filled.works[0].progress_summary = "- ... 2 earlier updates omitted\n- Claude Code started work on Issue #7 Import (work/issue-7)\n- The parser reads one form.\n- The parser reads both forms.\n- Claude Code is ready for the next instruction on Issue #7 Import (work/issue-7)";
   assert.deepEqual(taskOf(7, filled).sessions[0].progress, [["Now", "The parser reads both forms."]]);
+  const held = taskOf(7, { ...given, catalog: { ...given.catalog, runtimeStates: { a: "waiting" }, waitingDetails: { a: "claude usage limit reached" } } }).sessions[0];
+  assert.deepEqual([held.progress, held.limited], [[], true], "at its limit it does nothing now");
   given.works[0].works[0].execution_diagnosis.blocked_reason = null;
   assert.equal(taskOf(7, given).sessions[0].open.some(([label]) => label === "What fixes it"), false, "nothing is broken, so nothing is to be fixed");
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);
@@ -208,7 +210,7 @@ test("an agent says why its check waits, since when, and how the last one ended"
     const [session] = taskOf(7, sources({ windows: [window("a")], agents: [{ window_id: "a", session_id: "s-a", issue_number: 7, verification }] })).sessions;
     return [Object.fromEntries(session.facts).Verification, Object.fromEntries(session.open).Checks];
   };
-  const waiting_since = "2020-01-02T03:04:00Z", at = /2020-01-0\d \d\d:\d4/, [fact, open] = said({ state: "waiting", waiting_since, wait_reason: "host_admission", limit_seconds: 300 });
+  const waiting_since = "2020-01-02T03:04:00Z", at = /Jan \d, 2020, \d\d:\d4/, [fact, open] = said({ state: "waiting", waiting_since, wait_reason: "host_admission", limit_seconds: 300 });
   assert.match(fact, new RegExp(`^Waiting for its turn since ${at.source}$`));
   assert.match(open, new RegExp(`^Waits for its turn since ${at.source}: every check slot of this computer is taken\\. It waits up to 5 minutes\\.$`));
   assert.match(said({ state: "waiting", waiting_since, wait_reason: "disk_space" })[1], /: this computer has too little free disk space for it\.$/);

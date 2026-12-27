@@ -977,6 +977,7 @@ export function createKnowledgeKanbanSurface({
       let reportedSchedulerBlackout = false;
       const SCHEDULER_CAPACITY_KEY = "issue-monitor:capacity";
       let reportedSchedulerCapacity = "";
+      let capacityOpened = false;
 
       // gwt keeps the notices of an outage and of a failure of Issues itself
       // (notification-toast-center FR-036). A page has a row of its own only
@@ -1170,7 +1171,7 @@ export function createKnowledgeKanbanSurface({
         return {
           key: SCHEDULER_CAPACITY_KEY, title: "Agents at once",
           level: manual || (incomplete && autoRetained) || !attention ? "info" : "warn", message,
-          details: lines.filter(Boolean).join("\n"), attention,
+          details: lines.filter(Boolean).join("\n"), attention, stays: incomplete && (manual || autoRetained),
           badge: incomplete ? "Measuring the limit · Details"
             : excess > 0 ? "Over recommended · Details" : `Up to ${capacity.recommended_worker_limit} at once · Details`,
         };
@@ -1178,7 +1179,11 @@ export function createKnowledgeKanbanSurface({
 
       function syncSchedulerCapacityReport() {
         const notice = schedulerCapacityNotice();
-        const fingerprint = notice?.attention ? JSON.stringify(notice) : "";
+        if (!notice?.attention) capacityOpened = false;
+        // gwt measures again and again, and a limit that stays meanwhile needs
+        // nobody: that is told only to who asked for it.
+        const told = notice?.attention && (!notice.stays || capacityOpened);
+        const fingerprint = told ? JSON.stringify(notice) : "";
         if (fingerprint === reportedSchedulerCapacity) return;
         reportedSchedulerCapacity = fingerprint;
         if (fingerprint) reportSurfaceNotice(notice);
@@ -1328,8 +1333,16 @@ export function createKnowledgeKanbanSurface({
           }]));
         schedulerModel.update(model => withMonitorAttention({ ...model, inboxByIssue, inboxObserved: true, counts: schedulerCounts(model.status, inboxByIssue),
           humanAttention: { ...model.humanAttention, byIssue } }));
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          // "Added to the queue" is no news once the task starts.
+          if (!state.queueAdded?.numbers.some(number => STARTED.has(inboxByIssue[number]?.state))) continue;
+          if (state.queueAdded.feedback === state.queueFeedback) state.queueFeedback = "";
+          state.queueAdded = null;
+          issueWindowViewModel.update(() => ({windowId}));
+        }
       }
 
+      const STARTED = new Set(["launching", "launched"]);
       const heldElsewhereText = other => other.working ? `${other.machine} is working on Issue #${other.issue_number}.`
         : `Issue #${other.issue_number} is in the queue of ${other.machine}.`;
 
@@ -1346,6 +1359,8 @@ export function createKnowledgeKanbanSurface({
               : event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
           // An adopted queue names no task; it was asked for on the one in view.
           state.queueFeedbackFor = event.issue_numbers?.length ? event.issue_numbers : [state.selectedNumber];
+          state.queueAdded = event.operation === "push" && !event.error && !held.length
+            ? { numbers: event.issue_numbers || [], feedback: state.queueFeedback } : null;
           // The offer stands as long as its explanation does.
           state.queueHeld = { feedback: state.queueFeedback, numbers: held.filter(other => !other.working).map(other => other.issue_number) };
           issueWindowViewModel.update(() => ({windowId}));
@@ -2952,9 +2967,15 @@ export function createKnowledgeKanbanSurface({
         const { detail } = state;
         const number = Number(detail?.number ?? state.selectedNumber);
         const cached = issueDetailEntry(state, number);
-        const entry = queueProjectedEntry(cached || {
+        let entry = queueProjectedEntry(cached || {
           number, title: detail?.title, state: detail?.state, labels: detail?.labels || [],
         });
+        // The queue learns that an issue closed a while after the detail.
+        const closed = Number(detail?.number) === number && detail.state?.toLowerCase() === "closed";
+        if (closed && issueEntryStateKey(entry) !== "closed") {
+          entry = { ...entry, state: "closed", queue_position: undefined, queued_by: undefined,
+            monitor_state: entry.monitor_state === "queued" ? undefined : entry.monitor_state };
+        }
         const work = issueWorkRowForEntry(getActiveWorkProjection?.(), entry);
         const faces = issueRowFaces(windowId, entry, work);
         const queued = canonicalQueuedKnowledgeEntries(state);
@@ -2962,7 +2983,7 @@ export function createKnowledgeKanbanSurface({
         return {
           windowId, state, entry, work,
           attention: work ? workAttentionFor?.(work) || null : null,
-          queue: index >= 0 ? { index, length: queued.length } : null,
+          queue: index >= 0 && !closed ? { index, length: queued.length } : null,
           ...faces,
           localLive: issueHasLocalAgent(entry),
           target: faces.inlineWindow || faces.surfaceWindow,
@@ -3708,6 +3729,7 @@ export function createKnowledgeKanbanSurface({
           openCapacity: () => {
             const notice = schedulerCapacityNotice();
             if (!notice) return;
+            capacityOpened = true;
             reportSurfaceNotice(notice);
             openSurfaceNotice(notice.key);
           },

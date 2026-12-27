@@ -1,13 +1,10 @@
+import { clockOf, dateAndClock, formatClockTime } from "./time-format.js";
 const text = value => typeof value === "string" ? value.trim() : "";
 
 // "14:30", or with the date when it is another day; "" when it is not a time.
 export function clockTime(value) {
-  const at = new Date(Date.parse(value));
-  if (!value || Number.isNaN(at.getTime())) return "";
-  const pad = part => String(part).padStart(2, "0");
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  return at.toDateString() === new Date().toDateString() ? time
-    : `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
+  if (!value) return "";
+  return new Date(value).toDateString() === new Date().toDateString() ? clockOf(value) : dateAndClock(value);
 }
 
 // An agent whose tool runs but never said that it started (session-start
@@ -35,10 +32,8 @@ export function startWaitLabel(wait) {
   if (!wait?.message) return "";
   const unread = unreadTools(wait);
   if (unread) return `${unread}.`;
-  const until = new Date(wait.until || "");
-  if (Number.isNaN(until.getTime())) return wait.message;
-  const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return `${wait.message} Next try: ${time}.`;
+  const { text: at, title: known } = formatClockTime(wait.until);
+  return known ? `${wait.message} Next try: ${at}.` : wait.message;
 }
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
 
