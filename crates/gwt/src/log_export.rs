@@ -140,12 +140,14 @@ fn masked_text(text: &str, project_root: &Path) -> String {
     unnamed_values(&text)
 }
 
-/// What names a secret without `=` or `:` right before the value.
+/// What names a secret without `=` or `:` right before the value, and what the
+/// shared rules do not name before a `:`.
 fn command_values(text: &str) -> String {
     static HEADERS: OnceLock<Regex> = OnceLock::new();
     static FLAGS: OnceLock<Regex> = OnceLock::new();
     static QUERIES: OnceLock<Regex> = OnceLock::new();
     static USERS: OnceLock<Regex> = OnceLock::new();
+    static SETTINGS: OnceLock<Regex> = OnceLock::new();
     let headers = HEADERS.get_or_init(|| {
         Regex::new(
             r#"(?i)\b(?P<key>(?:set-)?cookie|(?:proxy-)?authorization|x-[a-z0-9-]*(?:key|token|auth|secret|signature)[a-z0-9-]*)["']?[ \t]*[:=][^\r\n]+"#,
@@ -166,6 +168,17 @@ fn command_values(text: &str) -> String {
         )
         .expect("user and password")
     });
+    // Settings in the way of YAML. Any key in capitals counts: `project_key`
+    // names a project, `APP_KEY` opens an app.
+    let settings = SETTINGS.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?P<key>\b(?:[A-Z][A-Z0-9_]*_KEY(?:_BASE)?",
+            r"|(?i:[a-z0-9_.-]*(?:pwd|passcode|[_.-](?:pass|auth|otp|pin)",
+            r"|(?:signing|encryption|auth|license|master|session)[_.-]?key(?:_base)?)))",
+            r#"["']?[ \t]*:[ \t]*)(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s,;}\]"']+)"#,
+        ))
+        .expect("named settings")
+    });
     // Signed links open what they point at.
     let queries = QUERIES.get_or_init(|| {
         Regex::new(r#"(?i)(?P<link>\b[a-z][a-z0-9+.-]*://[^\s?#"'<>`]+)[?#][^\s"'<>`]+"#)
@@ -176,6 +189,7 @@ fn command_values(text: &str) -> String {
     });
     let text = users.replace_all(&text, format!("${{key}}{HIDDEN}"));
     let text = flags.replace_all(&text, format!("${{key}}${{gap}}{HIDDEN}"));
+    let text = settings.replace_all(&text, format!("${{key}}{HIDDEN}"));
     queries
         .replace_all(&text, format!("${{link}}?{HIDDEN}"))
         .into_owned()
@@ -335,6 +349,14 @@ mod tests {
                 plain.into(),
             ),
             (format!("unnamed {mixed} in a line"), mixed.clone()),
+            (format!("DB_PASS: {plain}"), plain.into()),
+            (format!("MYSQL_PWD: \"{plain} two\""), plain.into()),
+            (format!("  REDIS_AUTH: {plain}"), plain.into()),
+            (format!("APP_KEY: base64:{plain}"), plain.into()),
+            (format!("SECRET_KEY_BASE: {plain}"), plain.into()),
+            (format!("ENCRYPTION_KEY: {plain}"), plain.into()),
+            (format!("signing_key: '{plain}'"), plain.into()),
+            (format!("{{db_pass: {plain}, port: 1}}"), plain.into()),
         ];
         for (carrier, value) in &cases {
             let nested = json!({ "request": { "lines": ["first", carrier] } });
@@ -383,6 +405,13 @@ mod tests {
                     "{key} left {text}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn what_only_looks_like_a_secret_name_stays_readable() {
+        for line in ["project_key: 8fc8bbaa", "bypass: on", "KEY: Enter", "3 pass: ok"] {
+            assert!(shared_text(line).contains(line), "{}", shared_text(line));
         }
     }
 

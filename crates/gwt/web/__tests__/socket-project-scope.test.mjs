@@ -1171,11 +1171,16 @@ test("a press that changes what runs is refused while disconnected and never rep
   assert.equal(context.notSent, 6, "the person is told each time");
   assert.equal(context.send({ kind: "run_branch_cleanup", id: "pane-a", branches: ["work/issue-1"] }), "unavailable");
   assert.equal(context.send({ kind: "set_project_autonomy", running: false, force_stop: {} }), "unavailable");
+  const quiet = [
+    { kind: "start_overall_pm", request_id: 2 },
+    { kind: "change_container", request_id: 1, action: "stop", folder: ".", service: "app" },
+  ];
+  for (const press of quiet) assert.equal(context.send(press), "unavailable");
   assert.equal(context.notSent, 6, "these say it on their own screens");
   assert.equal(context.send({ kind: "load_logs", id: "pane-a" }), "queued");
   context.connectSocket();
   const next = sockets.at(-1); next.open();
   const kinds = next.sent.map(message => message.kind);
   assert.ok(kinds.includes("load_logs"));
-  for (const press of presses) assert.ok(!kinds.includes(press.kind), press.kind);
+  for (const press of [...presses, ...quiet]) assert.ok(!kinds.includes(press.kind), press.kind);
 });
