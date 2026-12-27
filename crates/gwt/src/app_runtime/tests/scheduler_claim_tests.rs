@@ -367,7 +367,7 @@ fn commit_scheduler_preparations(
                             "failure_kind": gwt::scheduler::MonitorFailureKind::classify(detail).slug(),
                             "has_detail": !detail.is_empty(),
                             "admission_stale": detail.contains(gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE),
-                            "capacity_occupied": lower.contains("roster capacity is occupied"),
+                            "capacity_occupied": lower.contains("as many tasks run now"),
                             "no_idle_member": lower.contains("no idle agent member"),
                             "codex_config_lock": lower.contains("codex") && lower.contains("config") && lower.contains("lock"),
                             "timeout": lower.contains("timeout") || lower.contains("timed out") || lower.contains("deadline"),

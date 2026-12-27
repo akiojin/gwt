@@ -289,6 +289,7 @@ impl LaunchWizardState {
             launch_materialization_pending: self.launch_materialization_pending,
             answered_actions: self.answered_actions,
             one_go: self.one_go.is_some(),
+            from_queue: self.from_queue,
             launch_materialization_message: self.launch_materialization_message.clone(),
             primary_action_label: self.primary_action_label(),
             primary_action_enabled: self.primary_action_enabled(),

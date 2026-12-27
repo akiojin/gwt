@@ -1592,7 +1592,9 @@ pub struct LaunchWizardSession {
     pub(crate) wizard: LaunchWizardState,
     pub(crate) workspace_resume_context: Option<WorkspaceResumeContext>,
     pub(crate) agent_kanban_target: Option<AgentKanbanLaunchTarget>,
-    pub(crate) auto_submit_after_runtime_resolution: bool,
+    /// The page whose one press starts this as soon as its place is known.
+    /// The launch answers that page, as every submitted launch does.
+    pub(crate) auto_submit_after_runtime_resolution: Option<String>,
     pub(crate) scheduler_profile_save: Option<SchedulerProfileSaveContext>,
     pub(crate) scheduler_launch_issue_number: Option<u64>,
     /// Typed front door for the wizard. Manual holder arbitration is allowed
@@ -12490,7 +12492,6 @@ impl AppRuntime {
             | FrontendEvent::AgentSwitch { .. }
             | FrontendEvent::OpenScheduler
             | FrontendEvent::ListScheduler
-            | FrontendEvent::SchedulerLaunchNow { .. }
             | FrontendEvent::SchedulerQueuePush { .. }
             | FrontendEvent::SchedulerQueueRemove { .. }
             | FrontendEvent::SchedulerQueueAdopt { .. }
@@ -13160,7 +13161,6 @@ impl AppRuntime {
                 | FrontendEvent::SchedulerQueueRemove { .. }
                 | FrontendEvent::SchedulerQueueAdopt { .. }
                 | FrontendEvent::SchedulerQueueMove { .. }
-                | FrontendEvent::SchedulerLaunchNow { .. }
                 | FrontendEvent::SchedulerRequeue { .. }
         ) {
             let revocation = matches!(
@@ -14107,7 +14107,14 @@ impl AppRuntime {
             FrontendEvent::LoadStartByHand {
                 request_id,
                 issue_number,
-            } => self.start_by_hand_choices_events(context, client_id, request_id, issue_number),
+                from_queue,
+            } => self.start_by_hand_choices_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                from_queue,
+            ),
             FrontendEvent::StartByHand { ask } => {
                 self.start_by_hand_events(context, &client_id, ask)
             }
@@ -14454,38 +14461,8 @@ impl AppRuntime {
             // Internal agent-listener command. Browser-scoped requests are
             // deliberately inert; the authenticated route below owns it.
             FrontendEvent::AgentSchedulerScanNow { .. } => Vec::new(),
-            FrontendEvent::SchedulerLaunchNow {
-                issue_number,
-                linked_issue_kind,
-            } => {
-                let mut events = self.open_scheduler_launch_wizard_events(
-                    context,
-                    &client_id,
-                    issue_number,
-                    linked_issue_kind.unwrap_or(gwt::LinkedIssueKind::Issue),
-                );
-                // github-api-budget FR-006: the same answer `launch_now` gives
-                // the PM. When it resets stands in the Hub state.
-                if self.refresh_github_limit() {
-                    events.push(self.hub_state_broadcast());
-                }
-                if self.github_limit.borrow().is_some() {
-                    events.push(OutboundEvent::reply(
-                        client_id,
-                        BackendEvent::SchedulerToast {
-                            host_notice: false,
-                            notification_transition: None,
-                            notification_transition_id: None,
-                            level: "warn".to_string(),
-                            message: "GitHub's request limit is reached. This issue may not start until it resets.".to_string(),
-                            issue_number: Some(issue_number),
-                        },
-                    ));
-                }
-                events
-            }
-            // Issue #3628 (AC-3): the recovery Launch Now never was. The wizard
-            // path only ever offered "start an agent", so an operator who
+            // Issue #3628 (AC-3): the recovery Launch Now never was. That path
+            // only ever offered "start an agent", so an operator who
             // wanted the row back in the queue had to edit the state file.
             FrontendEvent::SchedulerRequeue { issue_number } => {
                 let reason = "operator requeue from Issues surface";
