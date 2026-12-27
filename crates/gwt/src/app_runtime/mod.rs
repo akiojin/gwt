@@ -12445,6 +12445,7 @@ impl AppRuntime {
             | FrontendEvent::DockAgentWindowToIssue { id, .. }
             | FrontendEvent::SetAgentKanbanCardCollapsed { id, .. }
             | FrontendEvent::UpdateTerminalGrid { id, .. }
+            | FrontendEvent::UseTerminalHere { id }
             | FrontendEvent::CloseWindow { id, .. }
             | FrontendEvent::CloseFleetPane { id, .. }
             | FrontendEvent::RecoverRestoredWindow { id, .. }
@@ -13116,6 +13117,7 @@ impl AppRuntime {
             | FrontendEvent::DockAgentWindowToIssue { id, .. }
             | FrontendEvent::SetAgentKanbanCardCollapsed { id, .. }
             | FrontendEvent::UpdateTerminalGrid { id, .. }
+            | FrontendEvent::UseTerminalHere { id }
             | FrontendEvent::CloseWindow { id, .. }
             | FrontendEvent::CloseFleetPane { id, .. }
             | FrontendEvent::RecoverRestoredWindow { id, .. }
@@ -13654,6 +13656,8 @@ impl AppRuntime {
             FrontendEvent::UpdateTerminalGrid { id, cols, rows } => {
                 self.update_terminal_grid_events(&id, cols, rows)
             }
+            // The transport answers it: it owns who sized a pane last.
+            FrontendEvent::UseTerminalHere { .. } => Vec::new(),
             FrontendEvent::ListWindows => {
                 vec![OutboundEvent::reply(
                     client_id,

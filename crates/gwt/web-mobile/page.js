@@ -9,8 +9,15 @@ const root = document.getElementById("page");
 /// Tries in a row before the person is asked, and the pause before each.
 const RETRY_MS = [0, 2_000, 5_000];
 
+/// How long the last screens of a lost connection stay while it comes back.
+const HOLD_MS = 8_000;
+/// And the time a computer that is there again has to send all of them.
+const ENOUGH_MS = 3_000;
+
 let attempt = null;
 let session = null;
+// The connected screens. They outlive a connection that comes back at once.
+let shown = null;
 // What the person typed and has not sent, for as long as the page is open.
 let kept = null;
 // The computer this page connected to, once it is known.
@@ -82,6 +89,7 @@ function screen({ tone = "", mark, title, text = [], checks = [], tips = [], ste
     return button;
   });
   settle();
+  clear();
   root.replaceChildren(
     element("header", { className: "brand" }, "gwt"),
     element("main", { className: "message" }, ...body),
@@ -97,7 +105,16 @@ function settle() {
   scrollTo(0, 0);
 }
 visualViewport?.addEventListener("resize", () => {
-  if (!document.activeElement?.matches("input, select, textarea")) scrollTo(0, 0);
+  const typing = document.activeElement?.matches("input, textarea");
+  // The page ends where the keyboard begins, so that a phone has no reason to
+  // move it. A page that is only drawn larger keeps its height.
+  const keyboard = typing && visualViewport.scale < 1.05 && innerHeight - visualViewport.height > 80;
+  root.classList.toggle("keyboard", Boolean(keyboard));
+  root.style.height = keyboard ? `${visualViewport.height}px` : "";
+  if (keyboard || !document.activeElement?.matches("input, select, textarea")) scrollTo(0, 0);
+  if (!shown) return;
+  shown.view.keyboard = Boolean(keyboard);
+  shown.view.resize();
 });
 
 function stop() {
@@ -106,10 +123,25 @@ function stop() {
   if (session) {
     session.connection.onEnd = () => {};
     session.connection.close();
-    session.asks.end();
-    session.view.dispose();
+    shown?.asks.end();
     session = null;
   }
+}
+
+/// Nothing of the computer stays once another screen is up.
+function clear() {
+  shown?.view.dispose();
+  shown = null;
+}
+
+/// The last screens of a connection that is away: they can be read, and words
+/// can be written, but nothing is sent until the computer is there again.
+function away(is) {
+  if (!shown || shown.away === is) return;
+  shown.away = shown.view.away = is;
+  shown.since = Date.now();
+  shown.project.node.classList.toggle("away", is);
+  shown.notice.hidden = !is;
 }
 
 const isApple = () =>
@@ -356,10 +388,25 @@ async function renew() {
 /// Connect to the remembered computer. A press on "Try again" shows at once
 /// that it was taken, and needs no word from the phone's storage: iOS can leave
 /// a page waiting for that after it changed networks.
+///
+/// The screens of the connection that was lost stay for a moment, as most come
+/// back at once. They go when it takes longer or cannot be.
 async function resume(tries = RETRY_MS) {
   stop();
   const control = (attempt = new AbortController());
-  const progress = step =>
+  let step = "finding";
+  away(true);
+  // From when nothing arrived any more, which is before the connection ended.
+  const left = shown ? HOLD_MS - (Date.now() - shown.since) : 0;
+  let held = left > 0;
+  const hold = held && setTimeout(() => {
+    held = false;
+    if (attempt === control && !control.signal.aborted && !session) progress(step);
+  }, left);
+  control.signal.addEventListener("abort", () => clearTimeout(hold), { once: true });
+  const progress = now => {
+    step = now;
+    if (held) return;
     screen({
       tone: "run",
       mark: "…",
@@ -371,6 +418,7 @@ async function resume(tries = RETRY_MS) {
       ],
       actions: [["Cancel", rest, true]],
     });
+  };
   if (remembered) progress("finding");
   else {
     let asked;
@@ -395,6 +443,7 @@ async function resume(tries = RETRY_MS) {
       if (wait) await new Promise(resolve => setTimeout(resolve, wait));
       control.signal.throwIfAborted();
       const { connection } = await connect(computer, { signal: control.signal, onStage: progress });
+      clearTimeout(hold);
       return await enter(computer, connection);
     } catch (error) {
       if (control.signal.aborted) return;
@@ -439,17 +488,35 @@ async function present(computer, connection) {
   ]);
   kept = wordsFor(kept, computer);
   const asks = new Asks(frame => connection.send(frame));
-  let view;
-  const project = new ProjectScreen(element, {
-    ask: ask => asks.ask(ask),
-    openTerminal: window => (window ? view?.show(window) : view?.resize()),
-    kept: kept.words,
-  });
-  root.replaceChildren(project.node);
-  view = new TerminalScreen(project.terminal, connection, element, kept.words);
-  session = { connection, asks, view };
+  if (shown) {
+    shown.asks = asks;
+    shown.view.follows(connection);
+  } else {
+    shown = build(ProjectScreen, TerminalScreen, connection, asks);
+  }
+  const { project, view } = shown;
+  // What is seen is old until all of it came again, or a moment has passed for
+  // a computer that has nothing more to send.
+  const missing = new Set(["terminal", ...(project.view ? ["project"] : [])]);
+  let silent = false;
+  let enough;
+  const judge = () => session?.connection === connection && away(silent || missing.size > 0);
+  const arrived = event => {
+    if (event.kind === "workspace_state") {
+      enough ??= setTimeout(() => (missing.clear(), judge()), ENOUGH_MS);
+      if (!view.shown) missing.delete("terminal");
+    }
+    if (event.kind === "terminal_snapshot" && event.id === view.shown) missing.delete("terminal");
+    if (event.kind === "mobile_project") missing.delete("project");
+    judge();
+  };
+  session = { connection };
+  attempt = null;
   connection.onEvent = event => {
-    if (event.kind === "mobile_project") return project.receive(event);
+    if (event.kind === "mobile_project") {
+      project.receive(event);
+      return arrived(event);
+    }
     if (event.kind === "mobile_ask_result") return asks.receive(event);
     if (event.kind === "computer") {
       if (typeof event.name !== "string" || !event.name || event.name === computer.hostName) return;
@@ -457,19 +524,50 @@ async function present(computer, connection) {
       return saveComputer(computer).catch(() => {});
     }
     view.receive(event);
+    arrived(event);
     const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
     if (title) project.title.textContent = title;
   };
+  connection.onAway = is => {
+    silent = is;
+    judge();
+  };
   connection.onEnd = () => {
-    asks.end();
-    view.dispose();
     session = null;
+    away(true);
+    asks.end();
     // A phone in a pocket reconnects when it is looked at again.
     if (document.visibilityState === "visible") resume();
-    else rest();
   };
   connection.start();
   connection.send({ type: "project_open" });
+}
+
+function build(ProjectScreen, TerminalScreen, connection, asks) {
+  const notice = element("p", { className: "notice", role: "status", hidden: true },
+    element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
+  const project = new ProjectScreen(element, {
+    ask: ask => shown.asks.ask(ask),
+    openTerminal: window => {
+      if (!shown) return;
+      if (!window) return shown.view.resize();
+      shown.view.show(window);
+      shown.view.use();
+    },
+    kept: kept.words,
+  });
+  // While the computer is away, only what stays on this phone can be pressed.
+  for (const kind of ["click", "submit"]) {
+    project.node.addEventListener(kind, event => {
+      if (!shown?.away || event.target.closest(".tabs") || (kind === "click" && !event.target.closest("button"))) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+  }
+  project.node.append(notice);
+  root.replaceChildren(project.node);
+  const view = new TerminalScreen(project.terminal, connection, element, kept.words);
+  return { project, view, asks, notice, away: false };
 }
 
 const FAILURES = {
@@ -573,7 +671,11 @@ if (window.top === window.self) {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || session) return;
     newest = renew();
-    if (!attempt) {
+    // Its last screens stay as long as after any other loss, from now on.
+    if (shown) shown.since = Date.now();
+    // The storage may not answer after the phone changed networks.
+    if (!attempt && remembered) resume();
+    else if (!attempt) {
       loadComputer().then(computer => computer && resume(), () => {});
     }
   });

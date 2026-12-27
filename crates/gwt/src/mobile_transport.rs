@@ -853,6 +853,12 @@ pub enum MobileCommand {
         data: String,
         sequence: u64,
     },
+    /// The phone uses this terminal and shows this many columns and rows.
+    TerminalSize {
+        window: String,
+        cols: u16,
+        rows: u16,
+    },
     /// The device key's proof that keeps this session (`auth_challenge`).
     AuthProof {
         challenge_id: String,
@@ -877,6 +883,11 @@ enum WireCommand {
         window: String,
         data: String,
         sequence: String,
+    },
+    TerminalSize {
+        window: String,
+        cols: u16,
+        rows: u16,
     },
     AuthProof {
         challenge_id: String,
@@ -918,6 +929,9 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
                 sequence,
             })
         }
+        WireCommand::TerminalSize { window, cols, rows } => {
+            Ok(MobileCommand::TerminalSize { window, cols, rows })
+        }
         WireCommand::AuthProof {
             challenge_id,
             signature,
@@ -941,6 +955,12 @@ pub enum MobileInbound {
     /// Queue for the Host input path. Its sequence is consumed only by the
     /// final dispatch, which repeats every authorization check.
     TerminalInput(MobileInputRequest),
+    /// Give this pane that size.
+    TerminalSize {
+        window: String,
+        cols: u16,
+        rows: u16,
+    },
     /// Check against the challenge this session sent last.
     AuthProof {
         challenge_id: String,
@@ -1001,6 +1021,9 @@ pub fn admit_command(
                     challenge_id,
                     signature,
                 }),
+                MobileCommand::TerminalSize { window, cols, rows } => {
+                    allows_pane(&window).then(|| MobileInbound::TerminalSize { window, cols, rows })
+                }
                 MobileCommand::TerminalInput {
                     window,
                     data,
@@ -1736,6 +1759,18 @@ async fn run_session(
                             }
                             waiting.push_back(request);
                         }
+                        Ok(MobileInbound::TerminalSize { window, cols, rows }) => {
+                            if let Some((cols, rows)) =
+                                hub.take_pane_grid(project, &window, cols, rows)
+                            {
+                                request_project(MobileProjectRequest::Resize {
+                                    project: project.clone(),
+                                    window,
+                                    cols,
+                                    rows,
+                                });
+                            }
+                        }
                         Ok(MobileInbound::SnapshotResync) => resync = true,
                         Ok(MobileInbound::ProjectOpen) => {
                             if !std::mem::replace(&mut project_open, true) {
@@ -2139,6 +2174,13 @@ mod tests {
                     if window == "pane-1" && data == "日本\r" && decoded == sequence
             ));
         }
+        assert!(matches!(
+            decode_command(
+                br#"{"type":"terminal_size","window":"pane-1","cols":45,"rows":28}"#,
+                false
+            ),
+            Ok(MobileCommand::TerminalSize { window, cols: 45, rows: 28 }) if window == "pane-1"
+        ));
     }
 
     #[test]
@@ -2170,6 +2212,8 @@ mod tests {
             r#"{"type":"pane_send_input","id":"pane-1","data":""}"#,
             r#"{"type":"stop_window","id":"pane-1"}"#,
             r#"{"type":"unknown"}"#,
+            r#"{"type":"terminal_size","window":"pane-1","cols":-1,"rows":28}"#,
+            r#"{"type":"terminal_size","window":"pane-1","cols":45,"rows":28,"project":"other"}"#,
             r#"["snapshot_resync"]"#,
             r#"["terminal_input","pane-1","","0"]"#,
         ] {

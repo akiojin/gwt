@@ -2,7 +2,7 @@
 id: runtime-daemon
 title: Runtime Daemon (gwtd) — gwt front door と gwtd の責務分界・bundle 更新・状態語彙
 area: core
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -247,7 +247,7 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **AC-057**: Given the main agent turn finishes successfully, when `Stop` completes without a StopBlock, then the pane shows `Idle`.（原典 US-8 受け入れシナリオ 4。元は ID なし、転記時に付番）
 - **AC-058**: Given a Stop hook is blocked by a managed skill continuation, when the hook returns StopBlock, then the pane remains `Running` instead of ending the turn as `Idle`.（原典 US-8 受け入れシナリオ 5。元は ID なし、転記時に付番）
 - **AC-059**: Given an old runtime sidecar or session file stores `waiting` / `WaitingInput`, when gwt reads it, then gwt treats it as a compatibility alias and does not regress deserialization.（原典 US-8 受け入れシナリオ 6。元は ID なし、転記時に付番）
-- **AC-060**: Given an agent window exists and its PTY/process is live, when no `SessionStart` or later hook state has been received, then user-facing surfaces show `Not Started`, not `Running` or `Idle`.（原典 US-9 受け入れシナリオ 1。元は ID なし、転記時に付番）（一部置き換え、2026-12-27 に明記：`Not Started` ではなく `Starting` と出す。`Running` や `Idle` と出さないことは有効。specs/workspace/work-session-continuation.md US-69・FR-370）
+- **AC-060**: Given an agent window exists and its PTY/process is live, when no `SessionStart` or later hook state has been received, then user-facing surfaces show `Not Started`, not `Running` or `Idle`.（原典 US-9 受け入れシナリオ 1。元は ID なし、転記時に付番）（一部置き換え、2026-12-27 に明記：`Not Started` ではなく `Starting` と出す。`Running` や `Idle` と出さないことは有効。specs/workspace/work-session-continuation.md US-69・FR-370）（例外、2026-12-27：Codex は最初の hook を最初の番と一緒に出す。することを渡さずに開いて入力欄で休んでいる Codex は `Idle` と出す。specs/core/agent-management.md FR-251）
 - **AC-061**: Given `SessionStart` is received, when pane status is rendered, then the pane shows `Idle`.（原典 US-9 受け入れシナリオ 2。元は ID なし、転記時に付番）
 - **AC-062**: Given `UserPromptSubmit`, `PreToolUse`, or `PostToolUse` is received, then the pane shows `Running`.（原典 US-9 受け入れシナリオ 3。元は ID なし、転記時に付番）
 - **AC-063**: Given a completed `Stop` is received without StopBlock, then the pane returns to `Idle`.（原典 US-9 受け入れシナリオ 4。元は ID なし、転記時に付番）
@@ -313,3 +313,4 @@ runtime session の状態は `Not Started`（FR-029〜032）、`Idle`（FR-023�
 - v6 r1（2026-12-26）：意味変更。始まる時に、ほかの gwtd の短い処理を待つ決まり（FR-056、AC-076）を足した。待たずにあきらめ、混んだ Windows で始まれないことがあった。
 - v6 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、廃止または一部置き換えの印を付けた（AC-014、AC-015、AC-046、AC-060）。文面は変えていない。
 - v7 r1（2026-12-27、#8631）：意味変更。`gwtd` が始まる時に読み込む物の決まり（NF-008、AC-077、AC-079）と、使い終わったメモリーを返す決まり（NF-009、AC-078）を足した。担当 5 人の計測で、フックの起動の CPU が本体と gwtd の合計と同じくらいあり、本体のメモリーの約半分が使い終わった物だった（docs/perf/issue-8631/seats.md）。
+- v8 r1（2026-12-27、#1921）：意味変更。AC-060 に、入力欄で休んでいる Codex の例外を足した。

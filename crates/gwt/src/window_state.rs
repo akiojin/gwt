@@ -147,6 +147,9 @@ pub fn directory_trust_prompt_fingerprint(
     if provider != ApprovalPromptProvider::Codex {
         return None;
     }
+    if let Some(fingerprint) = folder_access_prompt_fingerprint(screen) {
+        return Some(fingerprint);
+    }
 
     const TITLE: &str = "doyoutrustthecontentsofthisdirectory?";
     const TITLE_START: &str = "doyoutrustthecontents";
@@ -199,6 +202,48 @@ pub fn directory_trust_prompt_fingerprint(
     Some(fnv1a64(
         b"codex-directory-trust:",
         &normalized.as_bytes()[..footer_start],
+    ))
+}
+
+/// The same question as Codex asks it since 0.156: "Folder access", the
+/// folder, "Trust this folder?" and two choices.
+fn folder_access_prompt_fingerprint(screen: &str) -> Option<u64> {
+    const HEADING: &str = "folderaccess";
+    const TITLE: &str = "trustthisfolder?";
+    const ACCEPT: &str = "1.trustandcontinue";
+    const REJECT: &str = "2.quit";
+    const FOOTERS: &[&str] = &["entercontinue·escquit", "pressentertocontinue"];
+
+    let lines = screen.lines().collect::<Vec<_>>();
+    let normalized_line = |line: &&str| normalize_directory_trust_screen(line);
+    let title_line = lines
+        .iter()
+        .rposition(|line| normalized_line(line).starts_with(TITLE))?;
+    let heading_line = lines[..title_line]
+        .iter()
+        .rposition(|line| normalized_line(line) == HEADING)?;
+    // Nothing but the folder stands between them.
+    let folder = normalize_directory_trust_screen(&lines[heading_line + 1..title_line].join("\n"));
+    if folder.is_empty() {
+        return None;
+    }
+    let block = lines[title_line..].join("\n");
+    let normalized = normalize_directory_trust_screen(&block);
+    let accept = normalized.find(ACCEPT)?;
+    let reject_end = accept
+        + ACCEPT.len()
+        + normalized[accept + ACCEPT.len()..]
+            .strip_prefix(REJECT)
+            .map(|_| REJECT.len())?;
+    let rest = &normalized[reject_end..];
+    if !(rest.is_empty() || FOOTERS.contains(&rest))
+        || !has_selected_choice_in_latest_block(&block, TITLE, &normalized[..reject_end])
+    {
+        return None;
+    }
+    Some(fnv1a64(
+        b"codex-directory-trust:",
+        format!("{folder}\n{}", &normalized[..reject_end]).as_bytes(),
     ))
 }
 
@@ -285,6 +330,15 @@ pub fn choice_is_open(provider: ApprovalPromptProvider, screen: &str) -> bool {
         return numbered && (hint(ENTER) || hint(&["esctocancel"]));
     }
     numbered || hint(ENTER)
+}
+
+/// Whether Codex rests at its input line: it works on nothing and asks nothing.
+/// The input line is the lowest row that starts with its pointer.
+pub fn codex_rests_at_its_input(provider: ApprovalPromptProvider, screen: &str) -> bool {
+    provider == ApprovalPromptProvider::Codex
+        && screen.lines().any(|row| row.trim_start().starts_with('›'))
+        && !choice_is_open(provider, screen)
+        && !gwt_core::usage::limit_notice::shows_work(screen)
 }
 
 fn normalize_approval_screen(screen: &str) -> String {
@@ -563,9 +617,10 @@ fn parse_runtime_status(status: &str) -> Option<WindowState> {
 #[cfg(test)]
 mod tests {
     use super::{
-        approval_prompt_fingerprint, choice_is_open, compose_window_state,
-        compose_window_state_with_active_session, compose_window_state_with_approval_wait,
-        detect_approval_prompt, directory_trust_prompt_fingerprint, has_approval_prompt_evidence,
+        approval_prompt_fingerprint, choice_is_open, codex_rests_at_its_input,
+        compose_window_state, compose_window_state_with_active_session,
+        compose_window_state_with_approval_wait, detect_approval_prompt,
+        directory_trust_prompt_fingerprint, has_approval_prompt_evidence,
         is_approval_resolution_input, runtime_hook_window_state, window_state_from_pane_status,
         ApprovalPromptProvider,
     };
@@ -968,6 +1023,75 @@ Press enter to confirm or esc to cancel
             directory_trust_prompt_fingerprint(ApprovalPromptProvider::Codex, &windows_footer),
             Some(fingerprint),
             "the Windows sandbox footer must preserve prompt identity"
+        );
+    }
+
+    #[test]
+    fn codex_rests_only_at_an_input_line_with_nothing_else_going_on() {
+        let rests = |provider, screen| codex_rests_at_its_input(provider, screen);
+        let codex = ApprovalPromptProvider::Codex;
+        let resumed = "• Everything is merged.\n\n› Ask Codex to do anything\n\n  gpt-6 · 82% left      2 warnings";
+        assert!(rests(codex, resumed));
+        for (other, screen) in [
+            ("still drawing", "OpenAI Codex\n\nLoading"),
+            (
+                "at work",
+                "• Working (12s • esc to interrupt)\n\n› Ask Codex to do anything",
+            ),
+            (
+                "asks",
+                "Update available!\n\n› 1. Update now\n  2. Skip\n\nPress enter to continue",
+            ),
+        ] {
+            assert!(!rests(codex, screen), "{other}");
+        }
+        assert!(!rests(ApprovalPromptProvider::ClaudeCode, resumed));
+        assert!(!rests(ApprovalPromptProvider::Unsupported, resumed));
+    }
+
+    /// The wording of Codex since 0.156, seen on 0.179.
+    #[test]
+    fn codex_folder_access_prompt_is_the_same_directory_trust_question() {
+        let prompt = "  Folder access\n  /Users/alice/project/work/20261227-1127\n\n\
+            \x20 Trust this folder? Codex can read, edit, and run files here, subject to your\n\
+            \x20 permission settings.\n\n\
+            \x20 Folder settings can run code automatically, even without a model request.\n\
+            \x20 Continue only if you trust these files. Your trust decision will be saved.\n\n\
+            › 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit";
+        let codex = |screen: &str| {
+            directory_trust_prompt_fingerprint(ApprovalPromptProvider::Codex, screen)
+        };
+        let fingerprint = codex(prompt).expect("the whole question");
+        for same in [
+            prompt.replace("› 1.", "  1.").replace("  2.", "› 2."),
+            prompt.replace("\n\n  enter continue · esc quit", ""),
+            prompt.replace("Trust and continue", "Trust and\n continue"),
+            format!("$ codex\n{prompt}"),
+        ] {
+            assert_eq!(codex(&same), Some(fingerprint), "{same}");
+        }
+        assert_ne!(codex(&prompt.replace("1127", "1128")), Some(fingerprint));
+        for (other, screen) in [
+            (
+                "partial",
+                prompt.split("  2. Quit").next().unwrap().to_string(),
+            ),
+            ("no choice", prompt.replace('›', " ")),
+            ("answered", format!("{prompt}\nCodex works on the task.")),
+            (
+                "no folder",
+                prompt.replace("  /Users/alice/project/work/20261227-1127\n", ""),
+            ),
+            (
+                "prose",
+                "The docs ask: Trust this folder?\n› 1. Trust and continue\n  2. Quit".to_string(),
+            ),
+        ] {
+            assert_eq!(codex(&screen), None, "{other}");
+        }
+        assert_eq!(
+            directory_trust_prompt_fingerprint(ApprovalPromptProvider::ClaudeCode, prompt),
+            None
         );
     }
 

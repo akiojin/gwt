@@ -272,6 +272,9 @@ pub struct Presence {
     pub connected: usize,
     /// Unix time since when the phone is connected, or when it last was.
     pub last: Option<u64>,
+    /// How often it connected since gwt started.
+    #[serde(skip)]
+    joins: u64,
 }
 
 enum Command {
@@ -469,7 +472,13 @@ impl Link {
                     .into_iter()
                     .map(|(device, last)| {
                         let last = Some(last);
-                        (device, Presence { connected: 0, last })
+                        (
+                            device,
+                            Presence {
+                                last,
+                                ..Presence::default()
+                            },
+                        )
                     })
                     .collect(),
             }),
@@ -621,6 +630,13 @@ impl Link {
         locked(&self.presence).phones.clone()
     }
 
+    fn joins(&self, device_id: &str) -> u64 {
+        locked(&self.presence)
+            .phones
+            .get(device_id)
+            .map_or(0, |phone| phone.joins)
+    }
+
     fn joined(&self, device_id: &str, now: u64) {
         self.note_presence(now, |presence| {
             let phone = presence.entry(device_id.to_owned()).or_default();
@@ -628,6 +644,7 @@ impl Link {
                 phone.last = Some(now);
             }
             phone.connected += 1;
+            phone.joins += 1;
         });
     }
 
@@ -653,6 +670,7 @@ impl Link {
                 *phone = Presence {
                     connected: 0,
                     last: Some(now),
+                    ..*phone
                 };
             }
         });
@@ -1339,6 +1357,12 @@ impl Runner {
         };
         self.last_use = Instant::now();
         let pairing = matches!(purpose, Purpose::Pair { .. });
+        let known = match &purpose {
+            Purpose::Reconnect { device_id } => {
+                Some((device_id.clone(), self.link.joins(device_id)))
+            }
+            Purpose::Pair { .. } => None,
+        };
         if let (true, Some(open)) = (pairing, self.open.as_mut()) {
             open.used = true;
         }
@@ -1421,12 +1445,22 @@ impl Runner {
                 Err(error) => {
                     let (phone, pc) = kinds;
                     tracing::info!(%error, phone, pc, "mobile connection not established");
-                    locked(&link.status).last_failure = Some(match error {
-                        HandshakeError::Unreachable => {
-                            format!("{error} (phone: {phone}; this computer: {pc})")
-                        }
-                        _ => error.to_string(),
-                    });
+                    // The phone may have given this try up for a later one, which connected.
+                    let given_up = matches!(
+                        error,
+                        HandshakeError::Unreachable
+                            | HandshakeError::Timeout
+                            | HandshakeError::Closed
+                    ) && known
+                        .is_some_and(|(device_id, joins)| link.joins(&device_id) > joins);
+                    if !given_up {
+                        locked(&link.status).last_failure = Some(match error {
+                            HandshakeError::Unreachable => {
+                                format!("{error} (phone: {phone}; this computer: {pc})")
+                            }
+                            _ => error.to_string(),
+                        });
+                    }
                     if pairing {
                         *locked(&link.pairing) = Pairing::Failed {
                             reason: error.to_string(),
