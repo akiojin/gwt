@@ -1,7 +1,7 @@
 // Issue #8515: times read as relative + local time, never as raw ISO text.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatObservedTime, formatClockTime, formatElapsed, shortIdentifier } from "../time-format.js";
+import { formatObservedTime, formatClockTime, formatElapsed, shortIdentifier, waitInWords } from "../time-format.js";
 
 const now = new Date("2026-12-11T09:30:00Z");
 
@@ -21,10 +21,22 @@ test("formatObservedTime reads today, yesterday and older times in the given tim
 
 test("formatClockTime tells a moment ahead by the clock alone", () => {
   const at = value => formatClockTime(value, { now, timeZone: "UTC" });
-  assert.deepEqual(at("2026-12-11T14:00:00Z"), { text: "today 14:00", title: "2026-12-11T14:00:00Z" });
-  assert.equal(at("2026-12-12T02:00:00Z").text, "tomorrow 02:00");
-  assert.equal(at("2026-12-14T02:00:00Z").text, "Dec 14, 02:00");
+  assert.deepEqual(at("2026-12-11T14:00:00Z"), { text: "today at 14:00", title: "2026-12-11T14:00:00Z" });
+  assert.equal(at("2026-12-12T02:00:00Z").text, "tomorrow at 02:00");
+  assert.equal(at("2026-12-14T02:00:00Z").text, "Dec 14 at 02:00");
   assert.equal(at("soon").text, "when it resets");
+});
+
+test("waitInWords says in words why an agent waits, and leaves everything else alone", () => {
+  const said = value => waitInWords(value, { now, timeZone: "UTC" });
+  assert.equal(said("claude usage limit reached — resumes after 2026-12-11T14:00:00Z"), "The usage limit of Claude is reached. It goes on today at 14:00.");
+  assert.equal(said("Codex usage limit reached — reset time unknown"), "The usage limit of Codex is reached. It goes on when it resets.");
+  assert.equal(said("Waiting to resume (account resets at 2026-12-11T14:00:00+00:00)"), "Every account it can use is at its limit. It goes on today at 14:00.");
+  assert.equal(said("Waiting to resume (account reset time unknown)"), "Every account it can use is at its limit. It goes on when it resets.");
+  assert.equal(said("Waiting to resume (no signed-in account for this tool)"), "It cannot go on: no signed-in account for this tool.");
+  assert.equal(said("Waiting to resume (other tools only). Start a new conversation to use: Codex."), "It cannot go on: other tools only. Start a new conversation to use: Codex.");
+  assert.equal(said("Resuming with another account"), "It goes on with another account.");
+  assert.deepEqual(["Which format?", "Claude usage limit reached. Your limit will reset at 3pm.", "", undefined].map(said), ["", "", "", ""]);
 });
 
 test("formatElapsed tells how long something has lasted in its largest unit", () => {

@@ -411,14 +411,14 @@ test.describe("Project Index status surface", () => {
     // Issue #7729 AC-3 (SPEC #7007 item 15): the search offers the nine scopes
     // the health summary counts, files and docs outside the default selection.
     const chips = panel.locator(".index-scope-button");
-    await expect(chips).toHaveText(["Issues", /^SPECs/, "Messages", "Discussions", "Work", "Reports", "Memory", /^Files/, "Docs"]);
+    await expect(chips).toHaveText(["Issues", /^Specs/, "Messages", "Discussions", "Work", "Reports", "Memory", /^Files/, "Docs"]);
     await expect(chips.locator("input:checked")).toHaveCount(7);
     await expect(panel.locator('.index-scope-button[data-scope="files"] input')).not.toBeChecked();
     await expect(panel.locator('.index-scope-button[data-scope="files-docs"] input')).not.toBeChecked();
     // A scope that was read without an index says so where it is chosen, and
     // offers the one thing to do about it.
     await expect(panel.locator('.index-scope-button[data-scope="specs"]')).toContainText("not ready");
-    await expect(panel.locator("[data-role='index-not-ready']")).toContainText("SPECs can't be searched until its index is built.");
+    await expect(panel.locator("[data-role='index-not-ready']")).toContainText("Specs can't be searched until its index is built.");
     await summary.locator("[data-action='build-index'][data-scope='specs']").click();
     await expect(summary.locator(".index-panel-row[data-scope='specs']")).toContainText("Building");
     const rebuild = await page.evaluate(() => window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))

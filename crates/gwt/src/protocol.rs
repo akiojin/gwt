@@ -2592,6 +2592,8 @@ pub enum SideTaskState {
     Waiting,
     Error,
     Running,
+    /// gwt goes on with it by itself: a usage limit, or another account.
+    Paused,
     Stopped,
     Idle,
 }
@@ -4160,6 +4162,10 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         automatic: Option<String>,
         branches: Vec<String>,
+        /// While tasks run the branch stays: agents deliver to it. Unset while
+        /// gwt cannot tell.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tasks_running: Option<bool>,
         /// Why a change was refused; the rest is what holds.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
