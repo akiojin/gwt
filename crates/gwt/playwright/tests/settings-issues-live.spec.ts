@@ -97,7 +97,7 @@ async function toggleMonitor(page: Page, enabled: boolean): Promise<void> {
 }
 
 async function setAutoApplyUpdates(page: Page, enabled: boolean): Promise<void> {
-  const control = panel(page, "general").getByLabel("Auto-apply updates", { exact: true });
+  const control = panel(page, "general").getByLabel("Update automatically", { exact: true });
   const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
   // Status broadcasts may restore the old authoritative value between the
   // native click and the save acknowledgement. Wait for that new response.
@@ -305,15 +305,15 @@ test.describe("Issue #5322 Settings", () => {
         // refreshes the other project without changing its project settings.
         await openSettings(page, "general");
         await openSettings(pageB, "general");
-        const updates = panel(page, "general").getByLabel("Auto-apply updates", { exact: true });
-        const updatesB = panel(pageB, "general").getByLabel("Auto-apply updates", { exact: true });
-        await expect(settings(page).getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
-        await expect(issues.getByLabel("Auto-apply updates", { exact: true })).toHaveCount(0);
+        const updates = panel(page, "general").getByLabel("Update automatically", { exact: true });
+        const updatesB = panel(pageB, "general").getByLabel("Update automatically", { exact: true });
+        await expect(settings(page).getByLabel("Update automatically", { exact: true })).toHaveCount(1);
+        await expect(issues.getByLabel("Update automatically", { exact: true })).toHaveCount(0);
         await expect(updates).toBeEnabled();
         await expect(updates).not.toBeChecked();
         await setAutoApplyUpdates(page, true);
         await expect(updatesB).toBeChecked();
-        await expect(updates.locator("..")).toContainText("Auto-apply updates");
+        await expect(updates.locator("..")).toContainText("Update automatically");
         await expect(panel(page, "general")).toContainText(/at least one open project works without asking/);
 
         await expect(panel(page, "general").locator("[data-update-settings-status]")).not.toContainText("Version");
@@ -373,7 +373,7 @@ test.describe("Issue #5322 Settings", () => {
             .some(({ payload }: any) => payload.kind === "workspace_state"));
           await expect(settings(current)).toHaveCount(1);
           await openSettings(current, "general");
-          await expect(panel(current, "general").getByLabel("Auto-apply updates", { exact: true })).toBeChecked();
+          await expect(panel(current, "general").getByLabel("Update automatically", { exact: true })).toBeChecked();
           await expect(current.locator("html")).toHaveAttribute("data-theme", themeFor(info));
         }
         await openSettings(page, "issues");

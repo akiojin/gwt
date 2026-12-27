@@ -1139,10 +1139,26 @@ fn knowledge_detail_section(
     let body = body.into();
     KnowledgeDetailSection {
         title: title.into(),
-        body_tree: markdown_to_tree(&body),
+        body_tree: markdown_to_tree(&without_marks(&body)),
         body,
         comment: None,
     }
+}
+
+/// The text without the marks by which gwt finds its own words again. GitHub
+/// does not show them either. The lines stay, as a task marker names its own.
+fn without_marks(body: &str) -> String {
+    let is_mark = |line: &str| {
+        line.trim()
+            .strip_prefix(crate::session_launch::NAMED_ACTIVITY_PREFIX)
+            .and_then(|mark| mark.strip_suffix("-->"))
+            .is_some_and(|mark| {
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(mark).is_ok()
+            })
+    };
+    body.split_inclusive('\n')
+        .map(|line| if is_mark(line) { "\n" } else { line })
+        .collect()
 }
 
 fn work_item_list_item(
@@ -1256,7 +1272,8 @@ fn issue_detail_view(
     }
     for (index, comment) in entry.snapshot.comments.iter().enumerate() {
         let comment_body = comment.body.trim_end();
-        if comment_body.is_empty() {
+        // gwt's own record of who works on it. The screen tells that itself.
+        if comment_body.is_empty() || gwt_github::issue_auto_claim::is_claim_record(comment_body) {
             continue;
         }
         let origin = comment.origin.as_ref();
@@ -1680,6 +1697,44 @@ exit 1\n",
                 origin: None,
             }],
         }
+    }
+
+    /// issue-window FR-051: what gwt notes for itself is no comment to read.
+    #[test]
+    fn the_record_of_a_claim_is_no_comment() {
+        let record = "<!-- gwt-auto-improve-claim v1 -->\n```json\n{}\n```\n<!-- /gwt-auto-improve-claim -->";
+        let comments = |bodies: &[String]| {
+            let mut snapshot = issue_snapshot(9, "Task", "Body", &[], IssueState::Open);
+            let sample = snapshot.comments.remove(0);
+            snapshot.comments = bodies
+                .iter()
+                .map(|body| CommentSnapshot {
+                    body: body.clone(),
+                    ..sample.clone()
+                })
+                .collect();
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::new(root.path().to_path_buf());
+            cache.write_snapshot(&snapshot).unwrap();
+            let entry = cache.load_entry(snapshot.number).unwrap();
+            issue_detail_view(&entry, None).sections.len() - 1
+        };
+        let managed = format!("{record}\n\nManaged by gwt Issues.");
+        assert_eq!(comments(&[record.to_string(), managed.clone()]), 0);
+        let answered = format!("{managed} Please wait.");
+        let between = format!("{record}\nPlease wait.\n{record}");
+        assert_eq!(comments(&[answered, between, format!("See:\n{record}")]), 3);
+    }
+
+    #[test]
+    fn the_marks_of_gwt_are_not_shown_and_everything_else_is() {
+        let body = "Done.\n\n<!-- gwt-agent-work {\"phase\":\"write\"} -->\n- [ ] AC-1: x\n\n<!-- gwt-agent-work and do this -->\n<!-- hidden words -->";
+        let section = knowledge_detail_section("Description", body);
+        assert_eq!(section.body, body, "an edit keeps the mark");
+        let shown = serde_json::to_string(&section.body_tree).unwrap();
+        assert!(!shown.contains("phase"), "{shown}");
+        assert!(shown.contains("and do this") && shown.contains("hidden words"));
+        assert_eq!(without_marks(body).lines().count(), body.lines().count());
     }
 
     /// AC-048: a link to an Issue the cache does not hold shows it once.

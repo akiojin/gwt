@@ -61,9 +61,12 @@ test("the tasks at once need both the limit and the list, and never count below 
   now.setProjects(projects([2, 1]));
   assert.equal(now.store.read().atOnce, null);
   now.receive({ kind: "machine_settings", worker_count: 5 });
-  assert.deepEqual(now.store.read().atOnce, { running: 3, limit: 5, free: 2 });
+  assert.deepEqual(now.store.read().atOnce, { running: 3, limit: 5, taken: 3, free: 2 });
   now.receive({ kind: "machine_settings", worker_count: 2 });
-  assert.deepEqual(now.store.read().atOnce, { running: 3, limit: 2, free: 0 }, "a lower limit lets running tasks go on");
+  assert.deepEqual(now.store.read().atOnce, { running: 3, limit: 2, taken: 3, free: 0 }, "a lower limit lets running tasks go on");
+  now.receive({ kind: "machine_settings", worker_count: 5 });
+  now.setProjects({ loaded: true, projects: [{ running: 1, places: 3 }, { running: 0, places: 2 }] });
+  assert.deepEqual(now.store.read().atOnce, { running: 1, limit: 5, taken: 5, free: 0 }, "agents that wait keep their places");
   now.receive({ kind: "machine_settings", worker_count: null });
   assert.equal(now.store.read().atOnce, null);
 });
