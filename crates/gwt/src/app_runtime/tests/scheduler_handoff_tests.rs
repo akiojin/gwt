@@ -5565,6 +5565,32 @@ fn app_runtime_scheduler_status_reports_last_settings_source() {
     );
 }
 
+/// Home shows this away from the project, so it says which one and what to do.
+#[test]
+fn a_start_before_the_folder_is_laid_out_names_the_project_and_the_way_on() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let mut tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    tab.migration_pending = true;
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let events = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::SetSchedulerEnabled { enabled: true },
+    );
+    let message = events.iter().find_map(|event| match &event.event {
+        BackendEvent::ProjectStartRefused { message, .. } => Some(message.as_str()),
+        _ => None,
+    });
+    let message = message.expect("the start is refused");
+    assert!(
+        message.starts_with("Repo did not start.") && message.contains("Change the layout"),
+        "{message}"
+    );
+}
+
 /// The settings wizard cannot open while the project migration is pending. The
 /// launch wizard that is already open belongs to the person and must stay.
 #[test]

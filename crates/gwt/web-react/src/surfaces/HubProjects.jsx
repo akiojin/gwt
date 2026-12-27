@@ -8,7 +8,7 @@ const selectState = state => state;
 
 // What the page says above its views: a lost connection, a project that
 // opened, and what went wrong.
-export function HubNotices({ store }) {
+export function HubNotices({ store, onDismissError }) {
   const { offline, opened, error, needs } = useStoreSelector(store, selectState);
   return (
     <>
@@ -18,7 +18,10 @@ export function HubNotices({ store }) {
         <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key}>Go to the project</a>
       </> : null}</p>
       <p className="gwt-hub__notice" role="status" data-hub-needs-project="" hidden={!needs}>{needs}</p>
-      <p className="gwt-hub__error" role="alert" hidden={!error}>{error}</p>
+      <div className="gwt-hub__failure" hidden={!error}>
+        <p className="gwt-hub__error" role="alert" hidden={!error}>{error}</p>
+        {error ? <button type="button" className="text-button" data-hub-action="dismiss-error" onClick={onDismissError}>Dismiss</button> : null}
+      </div>
     </>
   );
 }
