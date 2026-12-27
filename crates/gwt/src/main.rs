@@ -10475,6 +10475,58 @@ mod tests {
     }
 
     #[test]
+    fn orphan_intake_kept_for_a_file_is_not_looked_at_again_until_that_changes() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
+        let repo = temp.path().join("repo");
+        init_git_clone_with_origin(&repo);
+        let manager = gwt_git::WorktreeManager::new(&repo);
+        let orphans = ["untracked", "ignored", "changed"]
+            .map(|name| temp.path().join(format!(".intake-{name}")));
+        for path in &orphans {
+            manager
+                .create_detached("HEAD", path)
+                .expect("intake worktree");
+        }
+        let [untracked, ignored, changed] = &orphans;
+        fs::write(untracked.join("wip.txt"), "unsaved").expect("untracked file");
+        fs::write(repo.join(".git/info/exclude"), "*.secret\n").expect("exclude");
+        fs::write(ignored.join("my.secret"), "unsaved").expect("ignored file");
+        fs::write(changed.join("README.md"), "changed").expect("tracked change");
+        // What one start asks Git about these worktrees.
+        let start = || {
+            let plan = super::plan_orphan_intake_worktree_prune(&repo).expect("plan");
+            let before = gwt_core::process::thread_git_spawn_count();
+            let removed = super::execute_orphan_intake_worktree_prune(plan, 10);
+            (
+                removed,
+                gwt_core::process::thread_git_spawn_count() - before,
+            )
+        };
+
+        assert_eq!(start(), (0, 3));
+        // The tracked change names no file that would tell without Git.
+        assert_eq!(start(), (0, 1));
+
+        // Another file takes over, and the last one gone lets the worktree go.
+        fs::write(untracked.join("more.txt"), "unsaved").expect("second file");
+        fs::remove_file(untracked.join("wip.txt")).expect("first file gone");
+        assert_eq!(start(), (0, 2));
+        assert_eq!(start(), (0, 1));
+        fs::remove_file(untracked.join("more.txt")).expect("second file gone");
+        assert_eq!(start().0, 1);
+        assert!(!untracked.exists());
+        assert!(ignored.join("my.secret").exists() && changed.exists());
+    }
+
+    #[test]
     fn orphan_intake_prune_keeps_worktree_when_codex_trust_revocation_fails() {
         let _env_lock = crate::env_test_lock()
             .lock()

@@ -287,6 +287,32 @@ pub fn branch_tip_committer_times(
         .collect())
 }
 
+/// The commit of every local and remote-tracking branch by its full ref name,
+/// in one `for-each-ref`.
+pub(crate) fn branch_ref_commits(
+    repo_path: &Path,
+) -> Result<std::collections::HashMap<String, String>> {
+    let output = gwt_core::process::run_git_logged(
+        &[
+            "for-each-ref",
+            "--format=%(refname)\t%(objectname)",
+            "refs/heads/",
+            "refs/remotes/",
+        ],
+        Some(&effective_refs_root(repo_path)),
+    )
+    .map_err(|error| GwtError::Git(format!("for-each-ref commits: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(GwtError::Git(format!("for-each-ref commits: {stderr}")));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(name, commit)| (name.to_string(), commit.to_string()))
+        .collect())
+}
+
 /// Immutable identity and display time from the same bulk ref observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchTip {

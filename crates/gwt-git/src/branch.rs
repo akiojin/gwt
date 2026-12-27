@@ -176,6 +176,47 @@ pub fn detect_cleanable_target_with_remote_names(
     gone_branches: &HashSet<String>,
     remote_names: &[String],
 ) -> Result<Option<MergeTargetRef>> {
+    detect_cleanable_targets(repo_path, [(branch, upstream)], gone_branches, remote_names)
+        .map(|mut targets| targets.remove(branch).flatten())
+}
+
+/// [`detect_cleanable_target_with_remote_names`] for all `(branch, upstream)`
+/// pairs of one branch-list scan.
+///
+/// The tips are read once for all of them: asking for each branch whether it
+/// and each base exist, and what they are, took four Git processes per base,
+/// also when the verdict was already known.
+pub fn detect_cleanable_targets<'a>(
+    repo_path: &Path,
+    branches: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    gone_branches: &HashSet<String>,
+    remote_names: &[String],
+) -> Result<HashMap<String, Option<MergeTargetRef>>> {
+    let tips = crate::refs::branch_ref_commits(repo_path)?;
+    let mut targets = HashMap::new();
+    for (branch, upstream) in branches {
+        let target = cleanable_target(
+            repo_path,
+            branch,
+            upstream,
+            gone_branches,
+            remote_names,
+            &tips,
+        )?;
+        targets.insert(branch.to_string(), target);
+    }
+    flush_cleanup_verdict_cache(repo_path);
+    Ok(targets)
+}
+
+fn cleanable_target(
+    repo_path: &Path,
+    branch: &str,
+    upstream: Option<&str>,
+    gone_branches: &HashSet<String>,
+    remote_names: &[String],
+    tips: &HashMap<String, String>,
+) -> Result<Option<MergeTargetRef>> {
     let Some(primary_remote) =
         upstream.and_then(|reference| split_remote_ref(reference, remote_names).0)
     else {
@@ -186,13 +227,13 @@ pub fn detect_cleanable_target_with_remote_names(
     };
 
     let (primary_has_bases, primary_target) =
-        detect_cleanable_target_for_remote(repo_path, branch, &primary_remote)?;
+        cleanable_target_for_remote(repo_path, branch, &primary_remote, tips)?;
     if let Some(target) = primary_target {
         return Ok(Some(target));
     }
 
     if !primary_has_bases && primary_remote != "origin" {
-        let (_, fallback_target) = detect_cleanable_target_for_remote(repo_path, branch, "origin")?;
+        let (_, fallback_target) = cleanable_target_for_remote(repo_path, branch, "origin", tips)?;
         if let Some(target) = fallback_target {
             return Ok(Some(target));
         }
@@ -203,19 +244,25 @@ pub fn detect_cleanable_target_with_remote_names(
     Ok(None)
 }
 
-fn detect_cleanable_target_for_remote(
+/// `tips` holds the commit of every full ref name of the repository.
+fn cleanable_target_for_remote(
     repo_path: &Path,
     branch: &str,
     remote: &str,
+    tips: &HashMap<String, String>,
 ) -> Result<(bool, Option<MergeTargetRef>)> {
+    let branch_tip = tips.get(&format!("refs/heads/{branch}"));
     let mut has_canonical_base = false;
     for (base, target) in CANONICAL_BASE_BRANCHES {
         let refname = format!("{remote}/{base}");
-        if !ref_exists(repo_path, &refname)? {
+        let Some(base_tip) = tips.get(&format!("refs/remotes/{refname}")) else {
             continue;
-        }
+        };
         has_canonical_base = true;
-        if is_branch_merged_into(repo_path, branch, &refname)? {
+        let Some(branch_tip) = branch_tip else {
+            continue;
+        };
+        if is_branch_merged_into_existing_refs(repo_path, branch_tip, base_tip)? {
             return Ok((true, Some(MergeTargetRef::new(*target, refname))));
         }
     }
@@ -234,7 +281,8 @@ pub fn merged_base_target(repo_path: &Path, branch: &str) -> Result<Option<Merge
     if is_protected_branch(branch) {
         return Ok(None);
     }
-    let (_, target) = detect_cleanable_target_for_remote(repo_path, branch, "origin")?;
+    let tips = crate::refs::branch_ref_commits(repo_path)?;
+    let (_, target) = cleanable_target_for_remote(repo_path, branch, "origin", &tips)?;
     Ok(target)
 }
 
@@ -1825,6 +1873,48 @@ mod tests {
                 "team/core/develop"
             ))
         );
+    }
+
+    /// Startup on a host with 1,600 branches spent minutes asking Git, four
+    /// times per branch and base, for tips it had just listed.
+    #[test]
+    fn known_verdicts_of_a_branch_list_cost_one_ref_read() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["update-ref", "refs/remotes/origin/main", "main"], repo);
+        run(&["update-ref", "refs/remotes/origin/develop", "main"], repo);
+        run(&["branch", "work/merged"], repo);
+        let names: Vec<String> = (0..4).map(|n| format!("work/{n}")).collect();
+        for name in &names {
+            run(&["checkout", "-b", name, "main"], repo);
+            make_commit(repo, "work.txt", name, name);
+        }
+        let upstreams: Vec<String> = names.iter().map(|name| format!("origin/{name}")).collect();
+        let branches = || {
+            names
+                .iter()
+                .zip(&upstreams)
+                .map(|(name, upstream)| (name.as_str(), Some(upstream.as_str())))
+                .chain([("work/merged", Some("origin/work/merged"))])
+        };
+        let (gone, remotes) = (HashSet::new(), vec!["origin".to_string()]);
+        let first = detect_cleanable_targets(repo, branches(), &gone, &remotes).unwrap();
+
+        // A restart, not only a second look by the same process.
+        crate::merge_verdict_cache::forget_memoized_file(repo);
+        let before = gwt_core::process::thread_git_spawn_count();
+        let again = detect_cleanable_targets(repo, branches(), &gone, &remotes).unwrap();
+        assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 1);
+
+        assert_eq!(again, first);
+        assert_eq!(
+            again["work/merged"],
+            Some(MergeTargetRef::new(MergeTarget::Develop, "origin/develop"))
+        );
+        assert!(names.iter().all(|name| again[name].is_none()));
     }
 
     #[test]
