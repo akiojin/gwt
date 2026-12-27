@@ -3,7 +3,10 @@ import { createPortal } from "react-dom";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { TaskMark } from "../components/TaskMark.jsx";
+import { Connection, FootCount, ServerUrl } from "../components/FootParts.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { focusMain } from "../hosts/page.js";
+import { useMenu } from "../hosts/useMenu.js";
 import { useSheet } from "../hosts/useSheet.js";
 import { ThemeToggle } from "./ThemeToggle.jsx";
 
@@ -137,7 +140,8 @@ const Badge = ({ project }) => project.needs
 function TaskRow({ task, onFollow }) {
   return (
     <li>
-      <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`} onClick={event => onFollow(task, event)}>
+      <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`}
+        aria-current={task.current ? "page" : undefined} onClick={event => onFollow(task, event)}>
         <ProjectIcon project={task} small />
         <span className="task-mark__label">{task.project}</span>
         <span className="side-row__name">{task.title}</span>
@@ -228,6 +232,7 @@ export function AppHeaderNav({ store, side, onChoose, onFollow, hosts: { head, m
 function SideHead({ model }) {
   return (
     <>
+      <span className="app-side__logo" aria-hidden="true">g</span>
       <span className="app-head__brand">{model.brand}</span>
       {model.device ? <span className="app-head__device" title="This computer">{model.device}</span> : null}
     </>
@@ -266,24 +271,7 @@ export function ProjectScreens({ store, onChoose }) {
   const rest = model.entries.filter(entry => entry.place === "project-more");
   const current = rest.find(entry => entry.current);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const document = moreRef.current.ownerDocument;
-    const onClick = event => {
-      if (!moreRef.current.contains(event.target) && !menuRef.current.contains(event.target)) setOpen(false);
-    };
-    const onKeyDown = event => {
-      if (event.key !== "Escape") return;
-      setOpen(false);
-      focusElement(moreRef.current);
-    };
-    document.addEventListener("click", onClick);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("click", onClick);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  useMenu({ open, close: () => setOpen(false), button: moreRef, menu: menuRef });
 
   const choose = entry => {
     // The menu closes over its focused item, so the focus goes to the tab that
@@ -373,6 +361,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
   );
 }
 
+const selectOwnPm = state => state.ownPm;
 const selectShowNavigation = state => state.showNavigation;
 
 // Brings back a navigation that was hidden to give the page its width.
@@ -399,12 +388,25 @@ function Sharing({ store, onChoose }) {
   ) : null;
 }
 
+// The first thing a Tab reaches on every page; it shows only then.
+const SkipLink = () => <button type="button" className="skip-link" onClick={event => focusMain(event.currentTarget.ownerDocument)}>Skip to the page</button>;
+
+// What the PM of this project does now. A press opens what can be done with it.
+function OwnPm({ store, onChoose }) {
+  const pm = useStoreSelector(store, selectOwnPm);
+  return pm ? (
+    <button type="button" className="app-head__pm" data-project-pm title={pm.title} aria-label={`${pm.label}. ${pm.title}`} onClick={() => onChoose("pm-settings")}>
+      <span className="app-head__project-state" data-state={pm.tone}>{pm.label}</span>
+    </button>
+  ) : null;
+}
+
 // The project of a project page, with its state as a shape and a word, not
 // colour alone.
 export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = useStoreSelector(store, selectProject);
   const label = useStoreSelector(store, selectSwitchLabel);
-  const show = <ShowNavigation store={store} onToggleNavigation={onToggleNavigation} />;
+  const show = <><SkipLink /><ShowNavigation store={store} onToggleNavigation={onToggleNavigation} /></>;
   return project ? (
     <>
       {show}
@@ -415,6 +417,7 @@ export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavi
           <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
         ) : null}
       </span>
+      <OwnPm store={store} onChoose={onChoose} />
       <Sharing store={store} onChoose={onChoose} />
     </>
   ) : show;
@@ -434,16 +437,45 @@ export function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation 
   );
 }
 
-// Hub and not-found pages have no project telemetry.
-export function AppFooter({ store }) {
-  const version = useStoreSelector(store, selectFooterVersion);
-  const connection = useStoreSelector(store, state => state.footer.connection);
+const selectConnection = state => state.footer.connection;
+const selectConnected = state => state.footer.connected;
+const selectUrl = state => state.footer.url;
+const selectOpensTasks = state => state.footer.opensTasks;
+const selectVersionTitle = state => state.footer.versionTitle;
+const selectCounts = state => state.counts;
+
+// The tasks of all projects by state, from the list that the navigation draws.
+// Until it has arrived there is no number, never a zero.
+function TaskCounts({ side, onOpen }) {
+  const counts = useStoreSelector(side, selectCounts);
+  if (!counts) return null;
+  return (
+    <button type="button" className="op-status-strip__tasks" data-foot-tasks aria-label={counts.label} title={counts.label} onClick={onOpen}>
+      <FootCount kind="running" mark="running" label="Running" count={counts.running} />
+      <FootCount kind="waiting" mark="waiting" label="Needs you" count={counts.waiting} alert={counts.waiting > 0} />
+      <FootCount kind="error" mark="error" label="Error" count={counts.error} alert={counts.error > 0} />
+    </button>
+  );
+}
+
+// The same bar on a page without a project: only what reaches that page.
+export function AppFooter({ store, side, onChoose }) {
+  const version = useStoreSelector(store, selectFooterVersion), versionTitle = useStoreSelector(store, selectVersionTitle);
+  const connection = useStoreSelector(store, selectConnection), connected = useStoreSelector(store, selectConnected);
+  const url = useStoreSelector(store, selectUrl), opensTasks = useStoreSelector(store, selectOpensTasks);
   return (
     <footer className="app-foot">
       <div className="op-status-strip" role="status" aria-label="Operator status strip">
-        <span className="op-status-strip__label">{connection}</span>
+        <ServerUrl url={url} />
+        <span className="op-status-strip__space" />
+        {opensTasks ? <TaskCounts side={side} onOpen={() => onChoose("tasksAtWork")} /> : null}
+        <Connection connected={connected} label={connection} />
       </div>
-      <div className="app-foot__info">{version ? <span className="app-foot__version">{version}</span> : null}</div>
+      <div className="app-foot__info">
+        {!version ? null : versionTitle
+          ? <button type="button" className="app-foot__version" title={versionTitle} onClick={() => onChoose("updates")}>{version}</button>
+          : <span className="app-foot__version">{version}</span>}
+      </div>
     </footer>
   );
 }

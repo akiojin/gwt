@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
+import { printFixtureState, startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
 import { openAgent } from "./_helpers/agent-entry";
@@ -48,6 +48,7 @@ test.describe("Issue queue real backend launch", () => {
   test.skip(process.env.GWT_PLAYWRIGHT_QUEUE_LAUNCH !== "1", "requires checkout binaries and isolated provider fixture");
   test.setTimeout(240_000);
   test.use({ viewport: { width: 1600, height: 1100 } });
+  test.afterEach(({}, info) => printFixtureState(info));
 
   test("Issue #3788 Continue resolves a cloned Work with legacy history", async ({ page }, info) => {
     const errors: string[] = [];
@@ -3323,7 +3324,7 @@ request.catch(() => {});
     // The shared budget's own refusal, as each project's Host recorded it.
     const capacityRefusals = async (number: number) =>
       (await logRows(row => row.fields.issue_number === number
-        && String(row.fields.reason ?? "").startsWith("Machine Agent capacity is occupied;")))
+        && String(row.fields.reason ?? "").startsWith("Limit of work at once reached:")))
         .map(row => row.timestamp);
     // Issue #7758 AC-1: where each daemon control's time to ACK went on this host.
     const controlTimings = async () =>
@@ -3437,7 +3438,11 @@ request.catch(() => {});
       expect(held.inbox.find((row: any) => row.issue_number === 45)?.state).not.toBe("launched");
       expect(await fixture.launchIssues()).toEqual([43]);
       expect(liveProcesses("original owner still live", sourceProcess)).toEqual([sourceProcess]);
-      expect(await projectAssignments(fixture.home, fixture.second.key)).toEqual({});
+      // A member is named before the slot is asked for, so a refused try still
+      // holds its assignment until it is taken back. It must not stay.
+      await expect.poll(() => projectAssignments(fixture.home, fixture.second.key), { timeout: 60_000,
+        message: "a refused launch gives its member back" }).toEqual({});
+      expect(await fixture.launchIssues()).toEqual([43]);
       await shots("occupied");
 
       // 3. The original owner returns the slot; its Issue stays held.

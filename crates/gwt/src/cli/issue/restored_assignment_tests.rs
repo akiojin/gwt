@@ -479,6 +479,48 @@ fn a_refused_seat_keeps_its_member_until_restored_or_released() {
     assert!(release(PM, "third").is_err());
 }
 
+/// work-slots FR-011: a conversation that waits uses no slot, so as many
+/// others as before can work beside it.
+#[test]
+fn a_place_is_kept_beside_every_conversation_that_waits() {
+    let project = Project::new();
+    let size = || project.roster().members.len();
+    // The two seats of the Issue work, and one more is idle.
+    assert!(crate::agent_names::ensure_places(3).unwrap());
+    assert_eq!(size(), 3);
+
+    project.restart();
+    project.roster();
+    assert!(crate::agent_names::ensure_places(3).unwrap());
+    assert_eq!(size(), 5);
+    let started: Vec<_> = (7..10)
+        .map(|issue| project.reserve(&format!("next-{issue}"), issue))
+        .collect();
+    assert!(started.iter().all(Result::is_ok), "{started:?}");
+    assert!(project.reserve("one-more", 10).is_err());
+    assert_eq!(project.holds(&["first", "second"]), [true, true]);
+}
+
+/// work-slots FR-007: a computer without a project has no list yet that could
+/// hold the places, so they are made once there is one.
+#[test]
+fn places_wait_for_the_first_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    assert!(!crate::agent_names::ensure_places(2).unwrap());
+    let root = temp.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let places = || {
+        crate::agent_names::read_project_roster(&root, &sessions)
+            .unwrap()
+            .enabled_count()
+    };
+    assert_eq!(places(), 1);
+    assert!(crate::agent_names::ensure_places(2).unwrap());
+    assert_eq!(places(), 2);
+}
+
 /// Issue #8986 AC-1 / AC-2: the Session of another member ends the wait of
 /// every seat of its Issue. The conversations stay on record as past windows.
 #[test]

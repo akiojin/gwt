@@ -227,6 +227,11 @@ test("AC-24: + Task adds a task with its words, its theme and its place in the q
   answer({ kind: "task_added", request_id: 2, task: { number: 12, title: "Search the logs", theme: 70, warnings: ["A warning."] } });
   assert.equal(backdrop.classList.contains("open"), false);
   assert.equal(body.querySelector(".issue-queue-feedback").textContent, "Added #12 to “Refresh”. A warning.");
+  // The new task opens, and its number in the list opens it again.
+  const opened = () => sent.filter(({ kind }) => kind === "select_knowledge_bridge_entry").map(({ number }) => number);
+  assert.deepEqual(opened(), [12]);
+  body.querySelector(".tasks-screen .issue-queue-feedback button").click();
+  assert.deepEqual(opened(), [12, 12]);
 
   body.querySelector('[data-action="issue-new"]').click();
   assert.equal(field("title").value, "", "the dialog opens empty again");
@@ -641,7 +646,9 @@ test("Issue #7729 AC-2: the detail opens the current terminal and reaches past s
   surface.renderKnowledgeBridge("win-1");
 
   const sessions = body.querySelector('.issue-detail-operations [data-operation="sessions"]');
-  const open = sessions.querySelector('[data-action="open-terminal"]');
+  // The agent has the button in its own row, so it does not stand here again.
+  assert.equal(sessions.querySelector('[data-action="open-terminal"]'), null);
+  const open = body.querySelector('.issue-detail-agents [data-action="open-agent-terminal"]');
   assert.equal(body.querySelectorAll('.knowledge-detail-pane [data-action="open-window"]').length, 1,
     "the action band keeps the only open-window control");
   assert.equal(open.textContent, "Open terminal");
@@ -926,7 +933,7 @@ test("T-7a: explanation styling extends the shared popover with Operator tokens"
   const block = css.match(/\/\* SPEC-4777 T-7a explanations \*\/([\s\S]*?)\/\* \/SPEC-4777 T-7a \*\//)?.[1];
   assert.ok(block, "the targeted explanation styling exists");
   assert.match(block, /var\(--font-body\)/);
-  assert.match(block, /var\(--type-sm\)/);
+  assert.match(block, /var\(--type-base\)/);
   assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|position:\s*fixed/);
   const tokens = readFileSync(resolve(here, "../styles/tokens.css"), "utf8")
     + readFileSync(resolve(here, "../styles/typography.css"), "utf8");

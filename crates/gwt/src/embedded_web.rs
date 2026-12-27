@@ -157,6 +157,7 @@ root_js_modules! {
     "team-settings.js" => "createTeamSettings",
     // SPEC settings-and-profiles FR-039/FR-040: Settings > PM. app.js imports it.
     "pm-overview.js" => "createPmOverview",
+    "project-cleanup.js" => "createProjectCleanup",
     "project-containers.js" => "createProjectContainers",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
@@ -190,6 +191,8 @@ root_js_modules! {
     // Issue #6476 — Settings: connect a phone. app.js imports it.
     "phone-connection.js" => "createPhoneConnection",
     // gwt's GitHub App. app.js imports it.
+    // gwt's settings, updates and bug report with no project open.
+    "hub-machine-screens.js" => "createHubMachineScreens",
     "github-apps.js" => "createGithubApps",
     "github-sign-in.js" => "createGithubSignIn",
     "supported-agents.js" => "createSupportedAgents",
@@ -244,8 +247,6 @@ root_js_modules! {
     // The notices of every project; hub-app.js imports it at top level.
     "all-notices.js" => "createAllNotices",
     "notice-list.js" => "createNoticeList",
-    "home-tasks.js" => "createHomeTasks",
-    "home-tasks-model.js" => "createHomeTasksModel",
     // Issue #7731 — host of the first-run setup. hub-app.js and
     // settings-surface.js import this at module top level, so the asset
     // MUST be registered or the ES module load 404s.
@@ -263,6 +264,7 @@ root_js_modules! {
     "project-execution-environments.js" => "renderProjectExecutionEnvironments",
     "project-specs.js" => "createProjectSpecs",
     "project-themes.js" => "createProjectThemes",
+    "project-requests.js" => "createProjectRequests",
     // SPEC #7007 — host of the Branches screen. app.js and
     // branches-cleanup-surface.js import this at module top level.
     "repository-screen.js" => "createRepositoryScreen",
@@ -315,6 +317,7 @@ root_js_modules! {
     "monitor-issues.js" => "issueRecord",
     // Imported by knowledge-kanban-surface.js at module top level.
     "start-notes.js" => "createStartNotes",
+    "issue-talk.js" => "createIssueTalk",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
 }

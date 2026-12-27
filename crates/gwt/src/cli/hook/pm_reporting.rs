@@ -486,25 +486,40 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
     // The overall PM has no Issues to keep these in; its conversation is
     // recorded as a whole (#8152).
         && !crate::overall_pm::is_home_worktree(worktree);
+    // An answer is the person's own words, so instructions may rest on it. The
+    // decision queue already keeps it: it is no new request to take in, and
+    // there is nothing to remind the PM to record.
+    let recorded_answer = requires_qa
+        && prompt.as_deref().is_some_and(|text| {
+            let text = crate::pm_registry::split_provider_paste_envelope(text)
+                .filter(|(_, rest)| rest.trim().is_empty())
+                .map_or(text, |(pasted, _)| pasted);
+            gwt_core::decision_queue::is_answer_to_the_pm(&project_store(worktree), text)
+                .unwrap_or(false)
+        });
     with_receipt_lock(worktree, &session_id, || {
         let identity = QaTurn {
             session_id: session_id.clone(),
             turn_id: uuid::Uuid::new_v4().to_string(),
         };
         let receipt = TurnReceipt {
-            unverified_intake_candidate_id: requires_qa.then(|| identity.turn_id.clone()),
+            unverified_intake_candidate_id: (requires_qa && !recorded_answer)
+                .then(|| identity.turn_id.clone()),
             identity,
             requires_qa,
             qa_report_id: None,
-            stop_reminder_sent: false,
+            stop_reminder_sent: recorded_answer,
             theme_recorded: false,
-            theme_reminder_sent: false,
+            theme_reminder_sent: recorded_answer,
             prompt_sha256: prompt
                 .as_deref()
                 .filter(|_| requires_qa)
                 .map(|text| gwt_core::pm_authorization::digest(text.as_bytes())),
         };
-        if let Some(original) = prompt.as_deref().filter(|_| requires_qa) {
+        if let Some(original) = prompt
+            .as_deref()
+            .filter(|_| requires_qa && !recorded_answer)
+        {
             write_unverified_intake_candidate(worktree, &receipt, original)?;
         }
         write_receipt(worktree, &receipt)
@@ -638,7 +653,7 @@ pub(crate) fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput 
         // stop_hook_active flag. This is not a successful report or authority.
         receipt.stop_reminder_sent = true;
         write_receipt(worktree, &receipt)?;
-        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report. Post the user's question and your answer with JSON operation `pm.report.post`, `kind:\"qa\"`, before stopping. This reminder is issued once per turn; an unresolved report does not prevent the next Stop."))
+        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report. Post the user's question and your answer with JSON operation `pm.report.post`, `kind:\"qa\"`, `question`, `body` and the `instruction` object, before stopping. This reminder is issued once per turn; an unresolved report does not prevent the next Stop."))
     });
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, "PM reporting Stop reminder failed open");

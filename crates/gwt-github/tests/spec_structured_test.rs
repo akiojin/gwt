@@ -111,6 +111,23 @@ fn merge_keeps_every_text_the_patch_does_not_name() {
     );
 }
 
+/// Three backticks around a word are code inside the text and open no block,
+/// so the headings after it are still headings.
+#[test]
+fn code_inside_a_line_does_not_hide_the_headings_after_it() {
+    let existing =
+        "# T\n\n## Notes\n\n```gwt``` is the command.\n\n## Background\n\nold\n\n## Tail\n\nkept\n";
+    let patch = parse_structured_spec_json(r#"{"background":"new"}"#).unwrap();
+    let merged = merge_structured_spec(existing, &patch);
+    assert!(merged.contains("```gwt``` is the command."), "{merged}");
+    assert_eq!(merged.matches("## Background").count(), 1, "{merged}");
+    assert!(
+        merged.contains("new") && !merged.contains("old"),
+        "{merged}"
+    );
+    assert!(merged.contains("## Tail\n\nkept"), "{merged}");
+}
+
 #[test]
 fn merge_removes_canonical_section_when_patch_renders_empty() {
     let existing = "# Title\n\n## Edge Cases\n\n- old edge\n";

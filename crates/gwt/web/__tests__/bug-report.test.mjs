@@ -78,6 +78,7 @@ test("AC-1/AC-2: every public character is shown, and nothing is sent until the 
   assert.equal(q("[data-bug-send]").disabled, true);
   assert.match(q("[data-bug-blocked]").textContent, /Write what happened/);
   await write("The list of secret-app stays empty\nSecond line", { removed: ["project and repository identifiers"] });
+  assert.equal(q(".bug-report__words mark").textContent, "[REDACTED PROJECT]");
   const text = publicText("The list of secret-app stays empty\nSecond line");
   assert.equal(q("[data-bug-preview] .bug-report__exact").textContent, `${text.title}\n\n${text.body}`);
   assert.match(q("[data-bug-removed]").textContent, /project and repository identifiers/);

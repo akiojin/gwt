@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { settle } from "./settings-harness.mjs";
 import { parseHTML } from "linkedom";
 import { loadProfileWindowSurface, typeInto as type } from "./profile-window-fixture.mjs";
 
@@ -138,6 +139,21 @@ test("setting a value of this computer saves nothing until it is typed", async (
   assert.deepEqual(saved().env_vars, [API, { key: "PATH", value: "" }], "a cleared value is saved as empty");
   button(pane.querySelector('[data-env-key="PATH"]'), "Reset").click();
   assert.deepEqual(saved().env_vars, [API]);
+});
+
+test("a variable of this computer is found by a part of its name", async (t) => {
+  const computer = Array.from({ length: 12 }, (_, index) => ({ key: `NAME_${index}`, value: "v" }));
+  const { pane } = await mountProfile(t, [API], [], [...computer, { key: "HTTPS_PROXY", value: "p" }]);
+  open(pane);
+  const names = () => [...pane.querySelectorAll(".profile-computer [data-env-key]")].map(row => row.dataset.envKey);
+  assert.equal(names().length, 13);
+  const search = pane.querySelector(".profile-computer-search");
+  type(search, "proxy");
+  await settle();
+  assert.deepEqual(names(), ["HTTPS_PROXY"]);
+  type(search, "nothing like it");
+  await settle();
+  assert.match(pane.querySelector(".profile-computer").textContent, /No variable of this computer has that in its name\./);
 });
 
 test("a variable of this computer moves between passed and not passed", async (t) => {

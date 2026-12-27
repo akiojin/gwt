@@ -291,6 +291,11 @@ test.describe("Machine settings", () => {
       waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
       window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
       problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+      port: {
+        ...base,
+        link: { ...base.link, last_failure: "the phone and this PC could not reach each other directly on these networks (phone: IPv4 and IPv6; this computer: IPv4)",
+          udp_port: 24817, udp_port_problem: "Another program on this computer uses this port." },
+      },
       stopped: {
         ...base, enabled: false, devices: [],
         stopped: { unsaved: "ended_access", cause: "No space left on device (os error 28)" },
@@ -306,7 +311,7 @@ test.describe("Machine settings", () => {
         await openSettingsTab(settings, "system");
         // Stopped, gwt cannot read its phones, so it lists none.
         await expect(phone.getByText(name === "stopped" ? "No space left on device (os error 28)" : "Allowed phones (1)")).toBeVisible();
-        const turnOn = { off: "Turn on", stopped: "Turn on again" }[name];
+        const turnOn = { off: "Turn on", port: "Stop using it: Fixed port: UDP 24817", stopped: "Turn on again" }[name];
         if (turnOn) await expect(phone.getByRole("button", { name: turnOn, exact: true })).toBeVisible();
         else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
         await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);
@@ -623,7 +628,7 @@ test.describe("Machine settings", () => {
     await openSettingsTab(page, "work");
     const panel = page.locator('[data-settings-panel="work"]'), scroller = page.locator(".settings-body");
     const tasks = panel.getByRole("spinbutton", { name: "Tasks at once", exact: true });
-    const preset = panel.getByLabel("Resource preset", { exact: true });
+    const preset = panel.getByLabel("How tasks share this computer", { exact: true });
     await expect(tasks).toHaveValue("3");
     await tasks.selectText();
     await tasks.pressSequentially("12");
@@ -645,7 +650,7 @@ test.describe("Machine settings", () => {
     await expect(tasks).toHaveValue("12");
     expect(await kept(tasks), "the field stays, with the keyboard in it").toBe(true);
     expect(await scroller.evaluate(node => node.scrollTop)).toBe(scrolled);
-    await expect(panel.getByRole("switch", { name: "Trust gwt-managed Codex hooks", exact: true })).not.toBeChecked();
+    await expect(panel.getByRole("switch", { name: "Let Codex run gwt's checks", exact: true })).not.toBeChecked();
     await tasks.press("Enter");
     await expect.poll(() => sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worker_count: 12 }]);
     await expect(tasks).toHaveValue("12");

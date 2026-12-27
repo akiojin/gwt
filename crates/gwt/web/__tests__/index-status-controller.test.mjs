@@ -280,6 +280,7 @@ test("the default is exact words first over seven scopes, and typing waits for a
   fire(mode, 'change');
   t.mock.timers.tick(300);
   assert.equal(searches().at(-1).match_mode, 'semantic');
+  answer(searches().at(-1), []);
   click('[data-action="clear-scopes"]');
   assert.match(text('.index-search-empty'), /No scope is selected/);
   t.mock.timers.tick(300);
@@ -404,8 +405,8 @@ test("in one column one press opens a result, or unfolds one that has no screen"
 });
 
 test("the last six searches are kept per project and can be run again", async t => {
-  const { body, submit, saved, sent, click, activateProject } = await indexHealthFixture(t);
-  for (const words of ['one', 'two', 'three', 'four', 'five', 'six', 'two', 'seven']) submit(words);
+  const { body, submit, saved, sent, click, activateProject, answer } = await indexHealthFixture(t);
+  for (const words of ['one', 'two', 'three', 'four', 'five', 'six', 'two', 'seven']) answer(submit(words), []);
   assert.deepEqual(JSON.parse(saved['gwt:recent-searches:/repo']), ['seven', 'two', 'six', 'five', 'four', 'three']);
   submit('');
   assert.deepEqual([...body.querySelectorAll('[data-action="search-again"]')].map(chip => chip.textContent),
@@ -612,4 +613,49 @@ test("the Index window offers no Open Project action", () => {
   for (const source of [indexSurfaceSource, surfaceWindow]) {
     assert.doesNotMatch(source, /open-project|Open Project/);
   }
+});
+
+// semantic-search-infrastructure AC-055, AC-347.
+test("One search runs at a time, and only the latest words follow it", async t => {
+  const { controller, body, sent, flush, submit, answer, type } = await indexHealthFixture(t);
+  const searches = () => sent.filter(message => message.kind === 'search_project_index');
+  const first = submit('alpha');
+  submit('beta');
+  submit('gamma');
+  assert.deepEqual(searches().map(search => search.query), ['alpha']);
+
+  answer(first, [{ scope: 'issues', issue_number: 1, title: 'Alpha result' }]);
+  flush();
+  assert.deepEqual(searches().map(search => search.query), ['alpha', 'gamma']);
+  const page = () => body.textContent;
+  assert.doesNotMatch(page(), /Alpha result/);
+  // An answer that comes twice, or late, starts nothing.
+  answer(first, [{ scope: 'issues', issue_number: 1, title: 'Alpha result' }]);
+  answer(searches()[1], [{ scope: 'issues', issue_number: 3, title: 'Gamma result' }]);
+  flush();
+  assert.match(page(), /Gamma result/);
+  assert.equal(searches().length, 2);
+
+  // Clearing the field does not free the place of a search that still runs,
+  // and a search that ends in an error does.
+  const third = submit('delta');
+  type('');
+  submit('epsilon');
+  assert.equal(searches().length, 3);
+  controller.handleProjectIndexSearchError({ id: 'index-1', request_id: third.request_id, message: 'busy' });
+  flush();
+  assert.deepEqual(searches().map(search => search.query), ['alpha', 'gamma', 'delta', 'epsilon']);
+
+  // Nothing waits any more once the field is empty.
+  submit('zeta');
+  type('');
+  answer(searches()[3], []);
+  flush();
+  assert.equal(searches().length, 4);
+
+  // A lost connection takes its answer with it.
+  submit('eta');
+  controller.resyncProjectIndexSearch(['index-1']);
+  assert.equal(searches().at(-1).query, 'eta');
+  assert.equal(searches().length, 6);
 });

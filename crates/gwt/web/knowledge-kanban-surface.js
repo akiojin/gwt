@@ -5,11 +5,12 @@ import { cleanupBlockedTitle, closeBlockedText } from "./issue-other-surface.js"
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
+import { createIssueTalk } from "./issue-talk.js";
 import { howItRuns } from "./task-sessions.js";
-import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView } from "./tasks-view.js";
+import { TASK_GROUPS, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -236,10 +237,11 @@ export function issueQueueColumn(entry, work = null, localLive = false) {
 function issueWaitReason({ entry, state, status, counts, at = value => value }) {
   const github = Object.values(status?.github_budget || {}).filter(resource => resource?.throttled === true)
     .map(resource => resource.backoff_until).filter(Boolean).sort().at(-1);
-  const project = text => ({ scope: "project", text });
+  // `code` is the scheduler's name of the same reason, where it has one.
+  const project = (text, code = "") => ({ scope: "project", text, code });
   if (status?.drain) return project("The project is stopping. Agents finish their work, and nothing new starts.");
-  if (state === "disabled" && status?.enabled !== true) return project("The project is stopped. Start it, and the queue goes on from the top.");
-  if (state === "auth_required") return project("An AI tool needs you to sign in again. The queue goes on after that.");
+  if (state === "disabled" && status?.enabled !== true) return project("The project is stopped. Start it, and the queue goes on from the top.", "auto_start_stopped");
+  if (state === "auth_required") return project("An AI tool needs you to sign in again. The queue goes on after that.", "tool_sign_in");
   if (state === "update_drain") return project("gwt is getting ready to update. The queue goes on after the update.");
   if (state === "github_budget_hold") {
     return project(github ? `GitHub's request limit is reached. The queue goes on ${at(github)}.`
@@ -247,16 +249,16 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
   }
   if (state === "quota_hold") {
     const { provider, reset_at: until } = status?.quota_hold ?? {};
-    return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`);
+    return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`, "usage_limit");
   }
-  if (state === "settings_required") return project("No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this off and on again.");
+  if (state === "settings_required") return project("No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this off and on again.", "settings_missing");
   if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
   if (entry?.monitor_state === "not_ready") {
     return { scope: "issue", text: startWaitLabel(startWaitsOf(entry)[0]) || String(entry.exclusion_reason || entry.error_message || "").trim()
       || "The issue has no acceptance criteria or plan yet. It starts once they are written." };
   }
   if (counts?.maxActive > 0 && counts.active >= counts.maxActive) {
-    return { ...project(`${counts.maxActive === 1 ? "The one place is" : `All ${counts.maxActive} places are`} in use. The next task starts when ${counts.maxActive === 1 ? "its task" : "one of them"} finishes.`), code: "slots_full" };
+    return project(`${counts.maxActive === 1 ? "The one place is" : `All ${counts.maxActive} places are`} in use. The next task starts when ${counts.maxActive === 1 ? "its task" : "one of them"} finishes.`, "slots_full");
   }
   return null;
 }
@@ -268,6 +270,9 @@ const ISSUE_STOPPED_MONITOR_STATES = new Set([
 // `agentStatuses` are the reported states of the windows of the live agents.
 function issueListGroup(entry, work = null, localLive = false, agentStatuses = []) {
   const column = issueQueueColumn(entry, work, localLive);
+  // The window of an agent stays open after the merge, and holds no work.
+  if (["merged", "released"].includes(entry?.monitor_state) && !(entry.own_checks > 0) && !entry.human_attention
+    && agentStatuses.length > 0 && agentStatuses.every(status => status === "idle")) return "done";
   if (column === "active") {
     if (issueEntryStateKey(entry) === "closed") return "active";
     if (entry?.human_attention || agentStatuses.includes("waiting")) return "needs";
@@ -734,7 +739,7 @@ function issuePullRequestFacts(work, record) {
     const named = suffix => checks.split(", ").filter(check => check.endsWith(suffix)).map(check => check.slice(0, -suffix.length));
     const failed = named(" (failed)"), waiting = [...named(" (pending)"), ...named(" (not reported)")];
     facts.push(["Checks", [failed.length ? `Failed: ${failed.join(", ")}` : "", waiting.length ? `Not finished: ${waiting.join(", ")}` : ""]
-      .filter(Boolean).join(". ") || checks]);
+      .filter(Boolean).join(". ") || checks, failed.map(check => ({ name: check, url: record.gate_hold.failed_checks?.[check] })).filter(({ url }) => /^https:\/\//.test(url))]);
   } else if (passed || (record.gate_hold && !closed.has("branch protection"))) facts.push(["Checks", "Passed"]);
   if (record.review_failure) {
     const { criteria = [], findings = [] } = record.review_failure;
@@ -766,6 +771,9 @@ export function createKnowledgeKanbanSurface({
   startNoteModel,
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
+  // What the person asked the PM: its record, as `project-requests.js` reads it.
+  requests = () => ({ overview: null, problem: null }),
+  openRequest = () => {},
   finishedWork = createFinishedWork({ send: () => {} }),
   todayTokens = () => null,
   // The one project stop/start: what `ProjectAutonomy` needs.
@@ -830,6 +838,9 @@ export function createKnowledgeKanbanSurface({
   openHome = () => {},
   openChat = () => openHome(),
   openDecisions = () => {},
+  // Tools and accounts, where the accounts that work on tasks are kept.
+  openAccounts = () => {},
+  openGithubSignIn = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
   // Opens the task of an issue; false when nobody worked on it yet, which is
@@ -837,6 +848,11 @@ export function createKnowledgeKanbanSurface({
   openTask = () => false,
   // The conversation of an agent that works on no issue.
   openLoneAgent = () => {},
+  // What the scheduler holds of a stop of this task, in words.
+  taskStop = () => null,
+  taskReplies,
+  // The page's own project, whose questions are answered here.
+  projectKey = "",
   // The model that an agent's window was measured to run on, and its account.
   agentModel = () => null,
   agentAccount = () => null,
@@ -1300,11 +1316,17 @@ export function createKnowledgeKanbanSurface({
           state.queueFeedback = held.length ? `Not added. ${held.map(heldElsewhereText).join(" ")}`
             : event.operation === "adopt" ? event.error || action
               : event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+          // An adopted queue names no task; it was asked for on the one in view.
+          state.queueFeedbackFor = event.issue_numbers?.length ? event.issue_numbers : [state.selectedNumber];
           // The offer stands as long as its explanation does.
           state.queueHeld = { feedback: state.queueFeedback, numbers: held.filter(other => !other.working).map(other => other.issue_number) };
           issueWindowViewModel.update(() => ({windowId}));
         }
       }
+
+      // Tasks that wait in another computer's queue can still be added here.
+      const heldOffer = state => state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
+        ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null;
 
       function scheduleSchedulerProjectionRefresh() {
         knowledgeEventRefreshModel.update(model => ({ kind: "monitor", revision: model.revision + 1 }));
@@ -1332,11 +1354,16 @@ export function createKnowledgeKanbanSurface({
           refuseNewIssue(error || "The task could not be added.");
           return;
         }
+        // It opens where it was added from, unless the person went on meanwhile.
+        let opens = newIssueModel.read().open;
         newIssueModel.update(form => ({ ...form, ...NEW_TASK, open: false, adding: false }));
         const theme = task.theme ? ` to “${newIssueModel.read().themes.find(item => item.number === task.theme)?.title ?? `theme #${task.theme}`}”` : "";
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.kind !== "issue") continue;
           state.queueFeedback = [`Added #${task.number}${theme}.`, ...(task.warnings || [])].join(" ");
+          state.queueFeedbackFor = [task.number];
+          if (opens) requestKnowledgeDetail(windowId, "issue", task.number);
+          opens = false;
           issueWindowViewModel.update(() => ({ windowId }));
           requestKnowledgeBridge(windowId, "issue");
         }
@@ -1346,8 +1373,12 @@ export function createKnowledgeKanbanSurface({
       // Before a second Issue for the same work is made. Only the Issues this
       // page already holds are compared, so typing reads nothing.
       function issuesLike(title) {
-        const state = [...knowledgeBridgeStateMap.values()].find(({ kind }) => kind === "issue");
-        return similarIssues(title, state?.baseEntries || state?.entries || []).map(({ number, title }) => ({ number, title }));
+        const [windowId, state] = [...knowledgeBridgeStateMap].find(([, { kind }]) => kind === "issue") ?? [];
+        const similar = similarIssues(title, state?.baseEntries || state?.entries || []), windows = similar.length ? issueProjectWindows(windowId) : [];
+        return similar.map(entry => {
+          const { mark, state: said } = taskState(issueTask(queueProjectedEntry(entry), windows));
+          return { number: entry.number, title: entry.title, mark, state: said };
+        });
       }
 
       function openNewIssue() {
@@ -1408,6 +1439,9 @@ export function createKnowledgeKanbanSurface({
             viewMode: openingViewMode,
             previewHidden: true,
             expandedPairs: new Set(),
+            // The terminals chosen to stand side by side, by window, in the order
+            // they were chosen; null shows the first ones.
+            chosenPairs: null,
             // SPEC #3170 FR-101: independent monotonically increasing
             // explicit-selection generation; 0 means no explicit selection.
             selectionGeneration: 0,
@@ -1442,6 +1476,9 @@ export function createKnowledgeKanbanSurface({
             detailRequestId: 0,
             detailRequestSelectionGeneration: 0,
             detailRequestNumber: null,
+            // The detail's answer went to a connection that is gone.
+            detailInterrupted: false,
+            issueEdits: new Map(),
             searchRequestId: 0,
             inFlightSearchRequestId: 0,
             searchInFlight: false,
@@ -1522,6 +1559,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       function flushVisibleKnowledgeWindows() {
+        issueTalk.shown();
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (!state.autoRefreshDirty || state.revisionPending || !state.refreshEnabled ||
               knowledgeAutoRefreshIsBusy(state) || !knowledgeWindowIsVisible(windowId)) continue;
@@ -1724,12 +1762,15 @@ export function createKnowledgeKanbanSurface({
           state.searchInFlight = false;
           state.inFlightSearchRequestId = 0;
           state.searching = false;
-          state.detailRequestId = 0;
+          // A task opened while offline was asked for on this connection.
+          const detailLost = state.detailInterrupted;
+          if (detailLost || !state.detailLoading) state.detailRequestId = 0;
           state.revisionPending = false;
           state.ownedLoadRequestIds.clear();
           state.loading = false;
-          // The full read includes selected detail; keep query and selection.
+          // Keep query and selection.
           requestKnowledgeBridge(windowId, state.kind, refresh);
+          if (detailLost) dispatchKnowledgeDetailRequest(windowId, state.kind, state.selectedNumber);
         }
       }
 
@@ -2013,7 +2054,11 @@ export function createKnowledgeKanbanSurface({
       // reconnect restarts a degraded still-open window/query at 5 seconds.
       function handleKnowledgeTransportChange(online, recoverSnapshots = false) {
         const disconnected = knowledgeTransportOnline && !online;
-        if (disconnected) startNotes.disconnected();
+        if (disconnected) {
+          startNotes.disconnected();
+          issueTalk.disconnected();
+        }
+        else if (online) issueTalk.shown();
         knowledgeTransportOnline = online;
         // The answer went to the lost connection. gwt finds a task it already
         // added by its words, so the same button is the way on.
@@ -2026,6 +2071,17 @@ export function createKnowledgeKanbanSurface({
             // Repeated offline notifications must not duplicate queued reads.
             state.loadInterrupted = true;
             clearKnowledgeLoadRecoveryTimer(state);
+          }
+          if (disconnected) {
+            const lost = [...state.issueEdits.values()].filter(edit => edit.requestId);
+            for (const edit of lost) {
+              failIssueEdit(edit, "The connection to gwt was lost before it answered. Once it is back, check whether the change is in before you try again.");
+            }
+            state.detailInterrupted ||= state.detailLoading || lost.some(edit => edit.number === state.selectedNumber);
+            if (lost.length > 0) renderKnowledgeDetailOnly(windowId, state);
+          }
+          if (online && !recoverSnapshots && state.detailInterrupted && workspaceWindowById(windowId)) {
+            dispatchKnowledgeDetailRequest(windowId, state.kind, state.selectedNumber);
           }
           // Forced recovery already replaces every read through resyncKnowledge.
           if (online && !recoverSnapshots && state.loadInterrupted && workspaceWindowById(windowId)) {
@@ -2276,7 +2332,7 @@ export function createKnowledgeKanbanSurface({
         state.detailLoading = true;
         const requestId = nextKnowledgeLoadRequestId++;
         state.detailRequestId = requestId;
-        if (issueChange) state.issueEdit = { ...state.issueEdit, requestId };
+        if (issueChange) state.issueEdits.get(number).requestId = requestId;
         state.detailRequestSelectionGeneration = state.selectionGeneration;
         state.detailRequestNumber = number;
         const effectiveKind = knowledgeKind || state.kind;
@@ -2302,12 +2358,13 @@ export function createKnowledgeKanbanSurface({
         if (subtaskChange?.kind === "add") state.subtaskDraftRequest = requestId;
         if (send(message) === "unavailable" && change != null) {
           state.detailLoading = false;
-          if (issueChange) failIssueEdit(state, "gwt is not connected. Try again when it is.");
+          if (issueChange) failIssueEdit(state.issueEdits.get(number), "gwt is not connected. Try again when it is.");
           else state.error = "Could not edit the subtask. Reconnect and try again.";
           renderKnowledgeStatusOnly(windowId, state);
           renderKnowledgeDetailOnly(windowId, state);
           return false;
         }
+        state.detailInterrupted = false;
         return true;
       }
 
@@ -2469,12 +2526,16 @@ export function createKnowledgeKanbanSurface({
         ) {
           return false;
         }
-        send({
+        const sent = send({
           kind: "resume_workspace_agent",
           operation_id: operationId,
           session_id: sessionId,
           agent_session_id: session?.agent_session_id || null,
         });
+        if (sent === "unavailable") {
+          launchPending?.release(knowledgeRelatedWorkPendingKey(sessionId));
+          return false;
+        }
         return true;
       }
 
@@ -2561,7 +2622,8 @@ export function createKnowledgeKanbanSurface({
         };
         try {
           const outcome = send(message);
-          explain(outcome === "unavailable" || outcome === false
+          // The page itself says that nothing was sent without a connection.
+          explain(outcome === "unavailable" ? "" : outcome === false
             ? "Queue change could not be sent. Reconnect and try again."
             : outcome === "queued"
               ? "Queue change is waiting for reconnection; it has not been confirmed."
@@ -2571,6 +2633,12 @@ export function createKnowledgeKanbanSurface({
           explain(`Queue change could not be sent: ${error.message || error}`);
           return false;
         }
+      }
+
+      // The same from a task's own screen, which says there what came of it.
+      function changeQueueOfTask(windowId, state, number, message) {
+        state.queueFeedbackFor = [number];
+        sendIssueQueueChange(windowId, state, message);
       }
 
       // FR-048: what can be done with the selected rows. Every selected issue
@@ -2596,8 +2664,9 @@ export function createKnowledgeKanbanSurface({
         return { windowId, state, entry, work, queue: null, target: faces.inlineWindow || faces.surfaceWindow, ...faces };
       }
 
-      function issuePairView(windowId, state, entry) {
-        const context = issuePairContext(windowId, state, entry);
+      function issuePairView(windowId, state, entry, reviewer = null) {
+        const context = reviewer ? { ...issuePairContext(windowId, state, entry), target: reviewer, inlineWindow: reviewer, surfaceWindow: null }
+          : issuePairContext(windowId, state, entry);
         const { work, target, inlineWindow, surfaceWindow } = context;
         if (!target) return null;
         const { primary, actions, overflow } = issueRowStateModel({
@@ -2607,17 +2676,37 @@ export function createKnowledgeKanbanSurface({
         });
         return {
           number: entry.number, windowId: target.id, title: entry.title || `Issue #${entry.number}`,
-          expanded: state.expandedPairs.has(entry.number),
+          role: reviewer || onReview(entry, target) ? "Review" : "",
+          expanded: state.expandedPairs.has(target.id),
           badge: { ...primary, explained: { text: issueStateExplanation(primary, entry), key: `split-state-${entry.number}` } },
-          elapsed: issueAgentElapsedLabel(target),
+          elapsed: issueAgentElapsedLabel(target), stop: issueStopView(state, entry.number, "pair"),
           output: String(windowActivityDetail?.(target) || "").trim(),
           // The terminal hand-off (Windowize / Focus) belongs to the pair itself,
           // so it is shown among the actions.
-          actions: actions.map(action => issueRowActionView(action, context)),
-          overflow: overflow.map(action => issueRowActionView(action, context)),
+          actions: reviewer ? [] : actions.map(action => issueRowActionView(action, context)),
+          overflow: reviewer ? [] : overflow.map(action => issueRowActionView(action, context)),
           // FR-003a / US-4: a second terminal would double the input path.
           terminal: inlineWindow ? issueTerminalView(inlineWindow) : null,
         };
+      }
+
+      // Every terminal of a task at work, the one of its reviewer as well, and
+      // which of them stand side by side. The rest wait above, one press away.
+      const PAIRS_AT_ONCE = 4;
+      function issuePairs(windowId, state) {
+        const windows = issueProjectWindows(windowId);
+        const all = filteredIssueEntries(state).filter(issueHasLocalAgent).flatMap(entry => {
+          const pair = issuePairView(windowId, state, entry);
+          if (!pair) return [];
+          const reviewers = issueCurrentAgentWindows(windows, entry)
+            .filter(target => target.id !== pair.windowId && onReview(entry, target) && ISSUE_ROW_STOPPABLE_AGENT_STATUSES.has(issuePreviewStatusView(target).status));
+          return [pair, ...reviewers.map(target => issuePairView(windowId, state, entry, target))];
+        });
+        const here = new Set(all.map(pair => pair.windowId));
+        const kept = (state.chosenPairs || []).filter(id => here.has(id));
+        const chosen = kept.length ? kept : all.slice(0, PAIRS_AT_ONCE).map(pair => pair.windowId);
+        return { pairs: all.filter(pair => chosen.includes(pair.windowId)), chosen,
+          choices: all.length < 2 ? [] : all.map(({ number, windowId: id, title, role }) => ({ id, number, title, role, on: chosen.includes(id) })) };
       }
 
       const issueTerminalView = target => ({ key: `${target.id}:${target.session_id || ""}` });
@@ -2627,11 +2716,21 @@ export function createKnowledgeKanbanSurface({
           open: number => requestKnowledgeDetail(windowId, state.kind, number),
           run(number, action) {
             const entry = state.entries.find(item => item.number === number);
-            if (entry) runIssueRowAction(action, issuePairContext(windowId, state, entry));
+            if (entry) runIssueRowAction(action, { ...issuePairContext(windowId, state, entry), at: "pair" });
           },
+          stop: issueTalk.stop,
+          closeStop: () => askToStop(windowId, state, null),
           // The size stays with the window, so a data refresh keeps it.
-          resize(number, expanded) {
-            state.expandedPairs[expanded ? "add" : "delete"](number);
+          resize(id, expanded) {
+            state.expandedPairs[expanded ? "add" : "delete"](id);
+            renderKnowledgeBridge(windowId);
+          },
+          // One always stays. A fifth one takes the place of the first chosen.
+          choose(id) {
+            const { chosen } = issuePairs(windowId, state);
+            const next = chosen.includes(id) ? chosen.filter(other => other !== id) : [...chosen, id].slice(-PAIRS_AT_ONCE);
+            if (!next.length) return;
+            state.chosenPairs = next;
             renderKnowledgeBridge(windowId);
           },
           // FR-003: this is one of the two faces that may take input.
@@ -2665,16 +2764,27 @@ export function createKnowledgeKanbanSurface({
       }
 
       // One change a person makes to an Issue on GitHub: its title, a comment
-      // or a close. `state.issueEdit` holds the change on its way and the
-      // refusal of the last one; the drafts stay until GitHub took them.
+      // or a close. `state.issueEdits` holds, by Issue, the change on its way or
+      // the refusal of the last one; the drafts stay until GitHub took them.
       function issueDraft(state, field, number) {
         return state.issueDrafts?.get(`${field}:${number}`);
       }
 
       function setIssueDraft(state, field, number, value) {
         state.issueDrafts ??= new Map();
-        if (value === undefined) state.issueDrafts.delete(`${field}:${number}`);
-        else state.issueDrafts.set(`${field}:${number}`, value);
+        if (value === undefined) {
+          state.issueDrafts.delete(`${field}:${number}`);
+          state.issueDraftBases?.delete(`${field}:${number}`);
+        } else state.issueDrafts.set(`${field}:${number}`, value);
+      }
+
+      // What GitHub held when the person began to edit the title or description.
+      // `seen` is the text a Save may replace: that one, or a newer one that the
+      // person was told about.
+      const issueDraftBase = (state, field, number) => state.issueDraftBases?.get(`${field}:${number}`);
+
+      function setIssueDraftBase(state, field, number, text) {
+        (state.issueDraftBases ??= new Map()).set(`${field}:${number}`, { begun: text, seen: text });
       }
 
       // The note for the agent, kept on this computer. Its draft goes once it
@@ -2687,20 +2797,62 @@ export function createKnowledgeKanbanSurface({
         }
       } });
 
+      const issueDescription = detail => String((detail.sections || []).find(section => section.title === "Description" && !section.comment)?.body || "");
+      // Trailing blanks and the kind of line end are no change.
+      const asShown = text => text.replace(/\r\n/g, "\n").trimEnd();
+
+      const issueTalk = createIssueTalk({ send, project: projectKey, repliesModel: taskReplies, isShown: () => [...knowledgeBridgeStateMap.keys()].some(knowledgeWindowIsVisible), onChange(number) {
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.drawing && (state.viewMode === "split" || state.selectedNumber === number)) renderKnowledgeBridge(windowId);
+        }
+      } });
+
+      // `at` is where the choice is open: on the Issue, or on its pair beside it.
+      const stopAsked = (state, number, at) => state.stopAsked?.number === number && state.stopAsked.at === at;
+      function askToStop(windowId, state, number, at) {
+        state.stopAsked = number === null ? null : { number, at };
+        renderKnowledgeBridge(windowId);
+      }
+      function issueStopView(state, number, at) {
+        const recorded = schedulerModel.read().status.task_stops?.some(stop => stop?.issue_number === number) ? taskStop(number) : null;
+        return { asking: stopAsked(state, number, at), state: issueTalk.stopOf(number, recorded) };
+      }
+
       function submitIssueEdit(windowId, state, number, field, change, stopWindows = []) {
-        state.issueEdit = { number, field, change, stopWindows, error: "" };
+        state.issueEdits.set(number, { number, field, stopWindows, requestId: null, error: "" });
         dispatchKnowledgeDetailRequest(windowId, "issue", number, { issueChange: change });
       }
 
-      function failIssueEdit(state, message) {
-        state.issueEdit = { ...state.issueEdit, requestId: null, error: message };
+      function failIssueEdit(edit, message) {
+        edit.requestId = null;
+        edit.error = message;
+        edit.unread = true;
+      }
+
+      // The task was read again after a change failed. GitHub may have taken it
+      // even though the answer never came.
+      function reviewFailedEdit(state) {
+        const { detail } = state, edit = state.issueEdits.get(detail?.number);
+        if (!edit?.unread) return null;
+        edit.unread = false;
+        const { number, field } = edit, draft = String(issueDraft(state, field, number));
+        const taken = field === "title" ? detail.title === draft.trim()
+          : field === "body" ? asShown(issueDescription(detail)) === asShown(draft)
+            : field === "close" && detail.state?.toLowerCase() === "closed";
+        if (taken) return settleIssueEdit(state, edit, detail);
+        const base = issueDraftBase(state, field, number), now = field === "title" ? detail.title : issueDescription(detail);
+        if (base && asShown(now) !== asShown(base.seen)) {
+          base.seen = now;
+          edit.error = field === "title" ? `The title on GitHub is "${now}" now. Press Save again to replace it with yours.`
+            : "The description on GitHub was changed meanwhile. The newer one is below. Press Save again to replace it with yours.";
+        }
+        return null;
       }
 
       // GitHub took the change: drop its draft and carry the new title and
       // state to the list rows, which are only read again on the next refresh.
-      function settleIssueEdit(state, detail) {
-        const { number, field, stopWindows } = state.issueEdit;
-        state.issueEdit = null;
+      function settleIssueEdit(state, { number, field, stopWindows }, detail) {
+        state.issueEdits.delete(number);
         setIssueDraft(state, field, number, undefined);
         const updated = rows => Array.isArray(rows) ? rows.map(row =>
           row?.number === number ? { ...row, title: detail.title, state: detail.state } : row) : rows;
@@ -2710,16 +2862,17 @@ export function createKnowledgeKanbanSurface({
       }
 
       function issueEditError(state, number, field) {
-        const edit = state.issueEdit;
-        return edit?.number === number && edit.field === field ? edit.error : "";
+        const edit = state.issueEdits.get(number);
+        return edit?.field === field ? edit.error : "";
       }
 
       function issueEditPending(state, number, field = null) {
-        const edit = state.issueEdit;
-        return Boolean(edit?.requestId) && edit.number === number && (!field || edit.field === field);
+        const edit = state.issueEdits.get(number);
+        return Boolean(edit?.requestId) && (!field || edit.field === field);
       }
 
       function closeIssuePreview(windowId, state) {
+        state.queueFeedbackFor = null;
         state.previewHidden = true;
         renderKnowledgeBridge(windowId);
         const element = windowMap.get(windowId);
@@ -2794,7 +2947,8 @@ export function createKnowledgeKanbanSurface({
             busy: issueEditPending(context.state, number), error: issueEditError(context.state, number, "title") },
           status: {
             group: groupName === row.primary.label ? null : { key: group, label: groupName },
-            badge: { ...row.primary, explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
+            // Beside the state of the task, "Idle" alone reads as its opposite.
+            badge: { ...row.primary, ...(group === "active" && row.primary.key === "agent:idle" ? { label: "Agent is idle" } : null), explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
             reason: waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label
               : [stuck?.label, stuck?.reason].filter(Boolean).join(": "),
             pr: work?.pr_number ? `PR #${work.pr_number}${prState ? ` · ${prState}` : ""}` : "",
@@ -2811,6 +2965,7 @@ export function createKnowledgeKanbanSurface({
               ? { id: action, label: "Open PR", href: work.pr_url } : issueRowActionView(action, context)),
             overflow: band.overflow.map(action => issueRowActionView(action, context)),
           },
+          github: detail.url || "",
           home: { answer: entry.monitor_state === "needs_human" && issueStopReason(entry) === null, close: open && !closing },
         };
       }
@@ -2818,7 +2973,7 @@ export function createKnowledgeKanbanSurface({
       // Issue #7729 (SPEC #7007 N-2): the operations an Issue takes from its
       // detail, in one place whatever its state. Priority is the launch queue
       // order. Session controls open current and past sessions.
-      function issueDetailOperations(context, detail) {
+      function issueDetailOperations(context, detail, listed) {
         const { entry, queue } = context;
         const past = (detail.related_works || []).flatMap(work => work.agents || [])
           .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
@@ -2836,7 +2991,8 @@ export function createKnowledgeKanbanSurface({
             status: `${live ? "Current session" : "No current session"} · ${past === 0 ? "No past sessions"
               : `${past} past session${past === 1 ? "" : "s"}`}`,
             // Its own id: the action band above already carries "open-window".
-            open: live ? { ...issueRowActionView("open-window", context), id: "open-terminal", label: "Open terminal",
+            // An agent of the list below has the button in its own row.
+            open: live && !listed ? { ...issueRowActionView("open-window", context), id: "open-terminal", label: "Open terminal",
               aria: `Open the terminal of the current session for task #${entry.number}` } : null,
             past: past > 0,
           },
@@ -2891,6 +3047,9 @@ export function createKnowledgeKanbanSurface({
         const agents = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
         const related = issueDetailRelatedWorks(detail);
         const others = texts.filter(section => section !== description);
+        const base = open ? issueDraftBase(state, "body", number) : null;
+        if (base && asShown(issueDescription(detail)) !== asShown(base.begun)) others.unshift({ title: "Newer description on GitHub", open: true,
+          content: description?.content ?? { type: "markdown_tree", nodes: [], body: "It is empty now." } });
         const comments = sections.filter(section => section.comment);
         const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;
         const view = {
@@ -2900,9 +3059,10 @@ export function createKnowledgeKanbanSurface({
           agents: agents.map(issueDetailAgent),
           pullRequest: work?.pr_number ? { number: work.pr_number, url: String(work.pr_url || "").trim(),
             facts: issuePullRequestFacts(work, issueAutonomousRecord(number)) } : null,
+          together: open ? sharedAgentOf(number, schedulerModel.read().inboxByIssue) : [],
           run: howItRuns(detail.work, { open, toolName, formatTime,
             agents: agents.map(target => ({ id: target.id, name: windowDisplayTitle?.(target) || target.title || "Agent", account: agentAccount(target.id) })) }),
-          operations: issueDetailOperations(context, detail),
+          operations: issueDetailOperations(context, detail, agents.length > 0),
           loading: Boolean(state.detailLoading),
           theme: theme ? { number: theme.number, title: theme.title, url: theme.url,
             done: Math.min(theme.completed, theme.total), total: theme.total } : null,
@@ -2913,7 +3073,7 @@ export function createKnowledgeKanbanSurface({
             content: description?.content, editable: open, draft: open ? issueDraft(state, "body", number) : undefined,
             busy, saving: issueEditPending(state, number, "body"), error: issueEditError(state, number, "body"),
           } : null,
-          sections: others.map((section, index) => ({ title: section.title, content: section.content, open: index === 0 && !description })),
+          sections: others.map((section, index) => ({ title: section.title, content: section.content, open: section.open ?? (index === 0 && !description) })),
           // A preview made from the list row has not read the comments yet.
           comments: !entry.is_spec && sections.length > 0 ? {
             items: comments.map(({ comment, title, body, content }) => ({
@@ -2930,20 +3090,23 @@ export function createKnowledgeKanbanSurface({
       }
 
       // Everything that holds a queued task, or what comes next when nothing
-      // does (scheduler FR-072). Gates the row has no code for come first.
+      // does (scheduler FR-072), each with its way out. Gates the row has no
+      // code for come first.
       function issuePlaceWaits(entry, next) {
-        const waits = startWaitsOf(entry), held = queuedIssueWaitReason(entry)?.text;
-        if (!waits.length) return [held || next];
-        const drain = schedulerModel.read().status?.drain ? held : "";
-        return [...new Set([drain, ...waits.map(wait => wait.code === "not_ready" && wait.detail
-          ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait))])].filter(Boolean);
+        const waits = startWaitsOf(entry), held = queuedIssueWaitReason(entry);
+        if (!waits.length) return [{ text: held?.text || next, help: startWaitHelp({ code: held?.code }) }];
+        const drain = schedulerModel.read().status?.drain && held ? [{ text: held.text, help: null }] : [];
+        return [...drain, ...waits.map(wait => ({ help: startWaitHelp(wait),
+          text: wait.code === "not_ready" && wait.detail ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait) }))]
+          .filter(({ text }, index, all) => text && all.findIndex(item => item.text === text) === index);
       }
 
-      // What a person can do about a reason that does not lift by itself.
-      function issuePlaceHelp(entry) {
-        const waits = startWaitsOf(entry), protection = waits.find(wait => wait.code === "branch_protection" && wait.link);
-        if (waits.some(wait => wait.code === "criteria_missing")) return { kind: "ask", label: "Ask the PM to write it" };
-        return protection ? { kind: "link", label: "Open the branch settings on GitHub", href: protection.link } : null;
+      function helpWithWait(windowId, state, number, { to, here }) {
+        if (here?.message) changeQueueOfTask(windowId, state, number, here.message);
+        else if (to === "limit") document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "work" } }));
+        else if (to === "github") openGithubSignIn();
+        else if (to === "accounts") openAccounts();
+        else if (to === "needs") openDecisions();
       }
 
       // Where a task that did not begin stands: its turn, why it waits, and the
@@ -2954,12 +3117,12 @@ export function createKnowledgeKanbanSurface({
         if (group === "active") return null;
         if (!queue) {
           return group === "backlog"
-            ? { title: "Not in the queue yet", waits: ["The PM decides when it joins the queue. If it is urgent, add it here."], near: [] } : null;
+            ? { title: "Not in the queue yet", waits: [{ text: "The PM decides when it joins the queue. If it is urgent, add it here.", help: null }], near: [] } : null;
         }
         const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;
         const from = Math.max(0, Math.min(queue.index - 1, queued.length - 3));
         return {
-          help: issuePlaceHelp(entry),
+          autonomy: projectAutonomy(),
           title: first ? "Next to start" : `${queue.index + 1} in line to start`,
           waits: issuePlaceWaits(entry, first ? "It starts as soon as a place is free."
             : "It starts once the tasks before it have started and a place is free."),
@@ -2971,7 +3134,7 @@ export function createKnowledgeKanbanSurface({
       function issueDetailView(windowId, state, { wholePage, notice }) {
         if (wholePage && state.previewHidden === true) return { view: { hidden: true } };
         const { detail } = state;
-        const shell = { head: wholePage, notice, begun: wholePage && openTask(state.selectedNumber, { probe: true }) };
+        const shell = { head: wholePage, aside: !wholePage, notice, begun: wholePage && openTask(state.selectedNumber, { probe: true }) };
         if (!detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select a task" } };
         const context = issueDetailContext(windowId, state);
         const { entry } = context;
@@ -2983,6 +3146,8 @@ export function createKnowledgeKanbanSurface({
         return { context, view: { ...shell, issue: {
           number,
           ...issueDetailHeaderView(context, detail, at),
+          stop: issueStopView(state, number, "issue"),
+          queueAnswer: state.queueFeedback && state.queueFeedbackFor?.includes(number) ? { text: state.queueFeedback, held: heldOffer(state) } : null,
           place: open ? issuePlaceView(windowId, context) : null,
           startNote: detail.state?.toLowerCase() === "open" && ["queued", "backlog"].includes(issueListGroupForEntry(entry, windowId))
             ? { ...startNotes.view(number), draft: issueDraft(state, "start-note", number) } : null,
@@ -3000,17 +3165,21 @@ export function createKnowledgeKanbanSurface({
         const draftOf = field => issueDraft(state(), field, number());
         const redraw = () => renderKnowledgeDetailOnly(windowId, state());
         const submit = (field, change, stop) => submitIssueEdit(windowId, state(), number(), field, change, stop);
-        const description = () => String((detail().sections || []).find(section => section.title === "Description" && !section.comment)?.body || "");
+        const seen = field => issueDraftBase(state(), field, number()).seen;
         const cancel = field => {
           setIssueDraft(state(), field, number(), undefined);
-          if (state().issueEdit?.field === field) state().issueEdit = null;
+          if (state().issueEdits.get(number())?.field === field) state().issueEdits.delete(number());
           redraw();
         };
         return {
+          talk: issueTalk.actions,
           closePreview: () => closeIssuePreview(windowId, state()),
           openNotice: ({ key, message }) => showIssueNotice(key, message),
           renderFailed: message => issueRenderFailed(windowId, message),
           run: action => runIssueRowAction(action, drawing.context),
+          stop: options => issueTalk.stop(number(), options),
+          changeQueue: message => changeQueueOfTask(windowId, state(), number(), message),
+          closeStop: () => askToStop(windowId, state(), null),
           openAgent(id) {
             const target = issueProjectWindows(windowId).find(item => item.id === id);
             if (target) runIssueRowAction("open-window", { ...drawing.context, target,
@@ -3018,8 +3187,10 @@ export function createKnowledgeKanbanSurface({
           },
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
-          askForCriteria: () => askProjectManager({ number: number(), title: drawing.context.entry.title,
-            request: "Please write what counts as done for this task." }),
+          askToSeparate: others => askProjectManager({ number: number(), title: drawing.context.entry.title,
+            request: `Please give this task an agent of its own, apart from ${others.map(other => `#${other}`).join(", ")}.` }),
+          askForHelp: request => askProjectManager({ number: number(), title: drawing.context.entry.title, ...(request ? { request } : {}) }),
+          helpWith: help => helpWithWait(windowId, state(), number(), help),
           askForChange: () => askProjectManager({ number: number(), title: drawing.context.entry.title, request: "Please change how this task runs: " }),
           showResults: () => { closeIssuePreview(windowId, state()); showTasksView("results"); },
           openTheme: theme => openTheme(theme),
@@ -3029,22 +3200,23 @@ export function createKnowledgeKanbanSurface({
           draft: (field, value) => setIssueDraft(state(), field, number(), value),
           // Focus goes to the field, or to the answer that changes nothing.
           edit(field) {
-            setIssueDraft(state(), field, number(), field === "title" ? detail().title
-              : field === "body" ? description().replace(/\r\n/g, "\n") : true);
+            const text = field === "title" ? detail().title : field === "body" ? issueDescription(detail()) : null;
+            setIssueDraft(state(), field, number(), text?.replace(/\r\n/g, "\n") ?? true);
+            if (text !== null) setIssueDraftBase(state(), field, number(), text);
             redraw();
             focusElement(windowMap.get(windowId)?.querySelector(field === "close" ? '[data-action="cancel-close-issue"]' : `[data-issue-draft="${field}:${number()}"]`));
           },
           cancel,
           saveTitle() {
-            const title = draftOf("title").trim();
+            const title = draftOf("title").trim(), previous = seen("title");
             if (!title || issueEditPending(state(), number())) return;
-            if (title === detail().title) cancel("title");
-            else submit("title", { kind: "rename", title, previous: detail().title });
+            if (title === previous) cancel("title");
+            else submit("title", { kind: "rename", title, previous });
           },
           saveDescription() {
-            const body = draftOf("body"), previous = description();
+            const body = draftOf("body"), previous = seen("body");
             if (!body.trim() || issueEditPending(state(), number())) return;
-            if (body.trimEnd() === previous.replace(/\r\n/g, "\n").trimEnd()) cancel("body");
+            if (asShown(body) === asShown(previous)) cancel("body");
             else submit("body", { kind: "body", body, previous });
           },
           saveStartNote() {
@@ -3121,6 +3293,10 @@ export function createKnowledgeKanbanSurface({
         const wholePage = state.viewMode !== "split";
         const { view, context } = issueDetailView(windowId, state, { wholePage, notice });
         state.drawing.context = context;
+        // Once somebody worked on it, its conversation shows what is on record.
+        issueTalk.follow(view.issue && !view.begun && !view.hidden && wholePage ? view.issue.number : null);
+        if (view.issue) view.issue.record = issueTalk.recordOf(view.issue.number);
+        if (view.issue?.record?.question) view.issue.home.answer = false;
         return { detail: view, detailHidden: state.previewHidden, selected: wholePage && state.previewHidden ? null : state.selectedNumber };
       }
 
@@ -3154,20 +3330,6 @@ export function createKnowledgeKanbanSurface({
         syncIssueWindowErrorReport(windowId, state);
       }
 
-      // A failed load is not "no items", so an error says nothing here.
-      function knowledgeLoadingText(state) {
-        if (state.error) return "";
-        if (state.loading) {
-          if (state.loadSlow) return "Loading cache-backed work items (taking longer than usual)";
-          return state.refreshing && state.entries.length > 0
-            ? "Refreshing cached work items" : "Loading cache-backed work items";
-        }
-        if (state.entries.length === 0 && !state.searching) {
-          return state.emptyMessage || "No cached work items";
-        }
-        return "";
-      }
-
       function canonicalQueuedKnowledgeEntries(state) {
         if (Array.isArray(schedulerModel.read().status.terminal_queue)) return schedulerModel.read().status.terminal_queue;
         const source = Array.isArray(state.baseEntries) && state.baseEntries.length > 0
@@ -3191,14 +3353,14 @@ export function createKnowledgeKanbanSurface({
         const index = queued.findIndex((entry) => entry.number === issueNumber);
         const targetIndex = index + direction;
         if (index < 0 || targetIndex < 0 || targetIndex >= queued.length) return;
-        send({ kind: "issue_monitor_queue_move", issue_number: issueNumber, position: targetIndex });
+        changeQueueOfTask(windowId, state, issueNumber, { kind: "issue_monitor_queue_move", issue_number: issueNumber, position: targetIndex });
       }
 
       function moveQueuedKnowledgeEntryToTop(windowId, state, issueNumber) {
         const queued = canonicalQueuedKnowledgeEntries(state);
         const index = queued.findIndex((entry) => entry.number === issueNumber);
         if (index <= 0) return;
-        send({ kind: "issue_monitor_queue_move", issue_number: issueNumber, position: 0 });
+        changeQueueOfTask(windowId, state, issueNumber, { kind: "issue_monitor_queue_move", issue_number: issueNumber, position: 0 });
       }
 
       // SPEC #3885 T-004 (FR-006): every Issue action the row can offer, keyed by
@@ -3228,8 +3390,8 @@ export function createKnowledgeKanbanSurface({
         }),
         // SPEC #3885 FR-015: the only place an agent can be stopped from.
         "stop-agent": Object.freeze({
-          label: "Stop agent",
-          aria: "Stop the agent for",
+          label: "Stop…",
+          aria: "Stop",
         }),
         // Issue #3628 (AC-3): release the failure hold without launching.
         "requeue-issue": Object.freeze({
@@ -3250,7 +3412,7 @@ export function createKnowledgeKanbanSurface({
       // even before the Work projection reports the agent's window id.
       const windowizedAgentWindowIds = new Set();
 
-      function runIssueRowAction(action, { windowId, state, entry, work, target, inlineWindow, surfaceWindow }) {
+      function runIssueRowAction(action, { windowId, state, entry, work, target, inlineWindow, surfaceWindow, at = "issue" }) {
         if (action === "focus-surface-window" && surfaceWindow) target = surfaceWindow;
         switch (action) {
           case "launch-now":
@@ -3261,16 +3423,10 @@ export function createKnowledgeKanbanSurface({
             });
             return;
           case "queue-push":
-            send({
-              kind: "issue_monitor_queue_push",
-              issue_numbers: [entry.number],
-            });
+            changeQueueOfTask(windowId, state, entry.number, { kind: "issue_monitor_queue_push", issue_numbers: [entry.number] });
             return;
           case "queue-remove":
-            send({
-              kind: "issue_monitor_queue_remove",
-              issue_numbers: [entry.number],
-            });
+            changeQueueOfTask(windowId, state, entry.number, { kind: "issue_monitor_queue_remove", issue_numbers: [entry.number] });
             return;
           case "move-up":
             moveQueuedKnowledgeEntry(windowId, state, entry.number, -1);
@@ -3313,9 +3469,7 @@ export function createKnowledgeKanbanSurface({
             }
             return;
           case "stop-agent":
-            if (target?.id) {
-              send({ kind: "stop_window", id: target.id });
-            }
+            askToStop(windowId, state, entry.number, at);
             return;
           // Issue #3628 (AC-3): identity-free by design — the rows this exists
           // for have no launch left to name. The driver refuses any row a live
@@ -3401,6 +3555,8 @@ export function createKnowledgeKanbanSurface({
         return {
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
           idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting"].includes(status)),
+          // How it goes back into the queue, when a person can put it there.
+          putBack: ["requeue-issue", "queue-push"].find(action => issueRowActionAvailable(action, { entry, work })) ?? null,
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
           who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
@@ -3451,21 +3607,26 @@ export function createKnowledgeKanbanSurface({
         for (const number of state.queueSelection) if (!movable.has(number)) state.queueSelection.delete(number);
         const queue = canonicalQueuedKnowledgeEntries(state).map(entry => entry.number);
         const themes = issueThemes(), { status, statusObserved } = schedulerModel.read();
+        const unread = state.loading && !tasks.length && knowledgeEntriesAreEmpty(state);
         const split = state.viewMode === "split";
         const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue });
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
-          ready: !state.loading && !state.error, searchGap: state.semanticGap });
-        return { ...list, loose, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
+          ready: !state.loading && !state.error, unread, searchGap: state.semanticGap });
+        const left = split || state.query.trim() || !["open", "active"].includes(state.issueListFilter) ? null : notResumedView({ tasks, windows, issueOf: windowIssue,
+          left: windowCatalogModel?.read().catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []),
+          busy: isKnowledgeRelatedResumePending, shown: state.tasksShown.left });
+        const asked = split || state.viewMode === "results" ? null : askedView({ ...requests(), filter: state.issueListFilter, query: state.query, folded: state.taskFolds.asked, shown: state.tasksShown.asked });
+        return { ...list, loose, asked, notResumed: left, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           // A task keeps its place in line while its agent works; it no longer waits.
           run: issueRunView(queue.filter(number => !tasks.some(task => task.number === number && task.group === "active")).length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
-          held: state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
-            ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null,
+          held: heldOffer(state),
           otherNames: statusObserved ? otherNameNotes(status.queued_under_other_names) : [],
           failure: state.error ? "The tasks could not be read · Details" : "",
-          progress: state.loading && state.loadSlow && knowledgeEntriesAreEmpty(state) ? knowledgeLoadingText(state) : "",
+          // Nothing was read yet, so there is nothing to count and nothing is "empty".
+          progress: !unread ? "" : state.loadSlow ? "Reading the tasks is taking longer than usual." : "Reading the tasks…",
           themeNote: themes.truncated && !list.list && list.sections.length ? "This repository has more open issues than one read covers, so some themes may be missing." : "",
           reloaded: state.refreshedAt ? `Last read ${formatRefreshedTime(state.refreshedAt)}` : "",
           reloading: !state.refreshEnabled || (state.loading && !knowledgeEntriesAreEmpty(state)),
@@ -3481,6 +3642,11 @@ export function createKnowledgeKanbanSurface({
             || requestKnowledgeDetail(windowId, state.kind, number),
           openTheme, openShell, openReports, openWindow, openLoneAgent,
           closeWindow: id => send({ kind: "close_window", id }),
+          resume: change(session => resumeKnowledgeRelatedSession({ session_id: session })),
+          putBack: change(({ number, putBack }) => {
+            if (putBack === "requeue-issue") send({ kind: "issue_monitor_requeue", issue_number: number });
+            else sendIssueQueueChange(windowId, state, { kind: "issue_monitor_queue_push", issue_numbers: [number] });
+          }),
           startByHand,
           create: () => openNewIssue(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
@@ -3500,16 +3666,18 @@ export function createKnowledgeKanbanSurface({
           },
           openFailure: () => openNotice(issueWindowErrorKey(windowId),
             () => reportSurfaceError({ key: issueWindowErrorKey(windowId), title: "Tasks", message: state.error })),
+          retry: () => { requestKnowledgeBridge(windowId, state.kind); renderKnowledgeBridge(windowId); },
           reload: () => { requestKnowledgeBridge(windowId, state.kind, true); renderKnowledgeBridge(windowId); },
           search: query => { state.query = query; state.tasksShown = {}; scheduleKnowledgeSearch(windowId, state.kind); },
           loadFinished: finishedWork.load,
           setFilter: change(filter => { state.issueListFilter = filter; state.tasksShown = {}; if (filter === "finished") finishedWork.load(); }),
           setView: change(view => { state.viewMode = view; if (view === "results") finishedWork.load(); }),
+          openRequest,
           fold: change((id, folded) => { state.taskFolds[id] = folded; }),
           show: change((id, count) => { state.tasksShown[id] = count; }),
           pick: change(number => { if (!state.queueSelection.delete(number)) state.queueSelection.add(number); }),
           clearPicked: change(() => state.queueSelection.clear()),
-          change: message => { if (sendIssueQueueChange(windowId, state, message)) state.queueSelection.clear(); issueWindowViewModel.update(() => ({ windowId })); },
+          change: message => { state.queueFeedbackFor = null; if (sendIssueQueueChange(windowId, state, message)) state.queueSelection.clear(); issueWindowViewModel.update(() => ({ windowId })); },
           leaveEmpty: kind => {
             if (kind === "none" || kind === "closed") { openHome(); return; }
             if (kind === "search") {
@@ -3527,10 +3695,9 @@ export function createKnowledgeKanbanSurface({
         const split = state.viewMode === "split";
         renderKnowledgeStatusOnly(windowId, state);
         const tasks = issueScreenView(windowId, state);
-        const pairs = split ? filteredIssueEntries(state).filter(issueHasLocalAgent)
-          .map(entry => issuePairView(windowId, state, entry)).filter(Boolean) : null;
+        const { pairs, choices } = split ? issuePairs(windowId, state) : { pairs: null, choices: null };
         renderOtherWork(state.drawing.otherHost, windowId);
-        drawIssueWindow(state, { tasks, pairs, notice: null, ...issueWindowDetail(windowId, state),
+        drawIssueWindow(state, { tasks, pairs, pairChoices: choices, notice: null, ...issueWindowDetail(windowId, state),
           // Work without an Issue stands under the whole list only.
           listHidden: !split && (state.issueListFilter !== "open" || Boolean(state.query.trim())) });
       }
@@ -3585,26 +3752,23 @@ export function createKnowledgeKanbanSurface({
             }
             if (windowCatalogModel) {
               state.monitorSubscriptions.push(windowCatalogModel.subscribeFrame(model =>
-                JSON.stringify(model.catalog.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
+                JSON.stringify([model.catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []), model.catalog.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
                   .map(windowData => [windowData.id, windowData.session_id, windowData.linked_issue_number, windowData.purpose_title,
                     windowData.placement?.kind === "issue_preview" ? windowData.placement.issue_number : null,
                     Object.hasOwn(model.catalog.runtimeStates, windowData.id)
-                      ? model.catalog.runtimeStates[windowData.id] : windowData.status])), () => {
+                      ? model.catalog.runtimeStates[windowData.id] : windowData.status])]), () => {
                 if (mounted) renderKnowledgeBridge(windowData.id);
               }));
             }
             mounted = true;
           }
           const pendingIndexTarget = pendingIndexOpenTargetsByPreset.get(windowData.preset);
-          if (
-            pendingIndexTarget
-            && pendingIndexTarget.knowledgeKind === knowledgeKind
-          ) {
-            state.selectedNumber = pendingIndexTarget.number;
-            state.previewHidden = false;
-            pendingIndexOpenTargetsByPreset.delete(windowData.preset);
-          }
           mountIssueWindow(windowData.id, state, body);
+          if (pendingIndexTarget?.knowledgeKind === knowledgeKind) {
+            pendingIndexOpenTargetsByPreset.delete(windowData.preset);
+            // The list carries no detail, and need not hold the task.
+            requestKnowledgeDetail(windowData.id, knowledgeKind, pendingIndexTarget.number);
+          }
           send({ kind: "list_issue_monitor" });
           if (!state.loading && (!state.detail || knowledgeEntriesAreEmpty(state))) {
             requestKnowledgeBridge(
@@ -3793,11 +3957,15 @@ export function createKnowledgeKanbanSurface({
           renderCompletion();
           return;
         }
-        const editRequest = state.issueEdit?.requestId;
-        const editReceipt = [errorReceipt, detailReceipt].find(event => event && editRequest && event.request_id === editRequest);
-        if (editReceipt && editReceipt === errorReceipt) {
-          failIssueEdit(state, errorReceipt.message);
-          state.detailLoading = false;
+        let settled = null;
+        const answered = (errorReceipt || detailReceipt)?.request_id;
+        const edit = answered && [...state.issueEdits.values()].find(({ requestId }) => requestId === answered);
+        if (edit && errorReceipt) {
+          failIssueEdit(edit, errorReceipt.message);
+          // The person may be waiting for another Issue meanwhile.
+          if (answered === state.detailRequestId) state.detailLoading = false;
+          // Refused because it changed there: only the newer text shows by what.
+          if (issueDraftBase(state, edit.field, edit.number)) dispatchKnowledgeDetailRequest(windowId, "issue", edit.number);
           renderKnowledgeDetailOnly(windowId, state);
           return;
         }
@@ -3880,9 +4048,9 @@ export function createKnowledgeKanbanSurface({
         if (detailReceipt) {
           const event = detailReceipt;
           if (normalizeKnowledgeKind(event.knowledge_kind) !== normalizeKnowledgeKind(state.kind) ||
-              !(editReceipt || knowledgeDetailRequestMatches(state, event))) return;
-          if (editReceipt) {
-            for (const id of settleIssueEdit(state, event.detail)) send({ kind: "stop_window", id });
+              !(edit || knowledgeDetailRequestMatches(state, event))) return;
+          if (edit) {
+            for (const id of settleIssueEdit(state, edit, event.detail)) send({ kind: "stop_window", id });
             // The person may have opened another Issue meanwhile.
             if (event.detail.number !== state.selectedNumber) {
               renderKnowledgeBridge(windowId);
@@ -3907,6 +4075,8 @@ export function createKnowledgeKanbanSurface({
             finishKnowledgeLoad(state, event.id, event.knowledge_kind);
           }
           state.detailLoading = false;
+          settled = edit ? null : reviewFailedEdit(state);
+          for (const id of settled || []) send({ kind: "stop_window", id });
         }
         if (searchReceipt) {
           const event = searchReceipt;
@@ -3957,7 +4127,7 @@ export function createKnowledgeKanbanSurface({
         }
         if (detailReceipt) {
           // A new title or a closed Issue changes its row as well.
-          if (editReceipt) renderKnowledgeBridge(windowId);
+          if (edit || settled) renderKnowledgeBridge(windowId);
           renderKnowledgeSelection(windowId, state, previousNumber);
           return;
         }
@@ -4022,6 +4192,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       return {
+        taskNotesChanged: issueTalk.changed,
         isFinished,
         taskStates,
         waitingTasks,

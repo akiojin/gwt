@@ -18,7 +18,7 @@ test("a computer that knew registered agents is told until it was read", () => {
   const { container, notice, sent, items } = mount();
   notice.receive({ kind: "machine_settings", registration_notice: true, worker_count: 3, earlier_personalities: [{ name: "Cedar", text: "Measure first." }] });
   assert.match(container.textContent, /You no longer register agents/);
-  assert.match(items().join(" "), /Up to 3 tasks run at once.*Settings, under Work/);
+  assert.match(items().join(" "), /Up to 3 tasks run at once.*Settings, under Tasks/);
   assert.match(items().join(" "), /stay in the history/);
   assert.match(items().join(" "), /no longer used\. You can read and copy it/);
   container.querySelector("button").click();

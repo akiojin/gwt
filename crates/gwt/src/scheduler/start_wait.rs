@@ -35,6 +35,8 @@ pub enum IssueStartWaitCode {
     Unassigned,
     /// Starting by itself is off for the project.
     AutoStartStopped,
+    /// Something of the project is broken, and new starts wait for its end.
+    Incident,
     /// The project window is not open.
     WindowClosed,
     /// The project has no agent settings.
@@ -210,6 +212,16 @@ impl SchedulerState {
     /// Issue itself first. Empty while it runs, starts, or is not queued.
     pub fn start_waits_at(&self, number: u64, now: &str) -> Vec<IssueStartWait> {
         self.start_waits_in(&SharedPrefs::new(), number, now)
+    }
+
+    /// Every queued Issue with what holds it now.
+    pub(crate) fn queued_start_waits(&self, now: &str) -> Vec<(u64, Vec<IssueStartWait>)> {
+        let prefs = SharedPrefs::new();
+        self.inbox
+            .iter()
+            .map(|item| item.issue.number)
+            .map(|number| (number, self.start_waits_in(&prefs, number, now)))
+            .collect()
     }
 
     /// The same reasons for the agents' status. The row's
@@ -476,6 +488,12 @@ impl SchedulerState {
             waits.push(IssueStartWait::new(
                 Code::WindowClosed,
                 "Open the project to start tasks.",
+            ));
+        }
+        if let Some(incident) = self.incident_holding(number) {
+            waits.push(IssueStartWait::new(
+                Code::Incident,
+                incident.start_wait_sentence(),
             ));
         }
         if !self.has_launch_profile() {

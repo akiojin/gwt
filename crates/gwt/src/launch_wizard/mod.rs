@@ -150,10 +150,6 @@ pub struct SchedulerAgentChoices {
     pub name: String,
     pub is_custom: bool,
     pub models: Vec<SchedulerModelChoices>,
-    /// Issue #9052: the model of each proficiency level, `null` where the
-    /// tool does not list one. Empty when gwt does not choose its model.
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub level_models: std::collections::BTreeMap<String, Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_catalog_warning: Option<String>,
     pub model_suggestions: Vec<String>,

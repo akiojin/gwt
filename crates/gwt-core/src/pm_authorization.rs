@@ -7,6 +7,7 @@
 use crate::timestamp::UtcTimestamp;
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -20,7 +21,6 @@ use sha2::{Digest, Sha256};
 /// No generic command, credential, arbitrary-repository or destructive API grant.
 pub const OPERATIONS: &[&str] = &[
     "discussion.create",
-    "board.config.set",
     "repository.required_checks.update",
     "update.settings.set",
     "actions.release_policy.add",
@@ -86,15 +86,10 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
 /// Neither autonomous authority, an instruction nor a stored approval replaces
 /// it.
 pub fn needs_confirmation(operation: &str) -> bool {
-    operation == BOARD_COPY
-        || HOST_OPERATIONS
-            .iter()
-            .any(|(name, confirm)| *name == operation && *confirm)
+    HOST_OPERATIONS
+        .iter()
+        .any(|(name, confirm)| *name == operation && *confirm)
 }
-
-/// Copies Board posts to the repository's Discussions, where everybody who can
-/// open the repository reads them, so only the user allows it.
-pub const BOARD_COPY: &str = "board.config.set";
 
 fn is_supported(operation: &str) -> bool {
     OPERATIONS.contains(&operation) || HOST_OPERATIONS.iter().any(|(name, _)| *name == operation)
@@ -216,6 +211,10 @@ struct Store {
     /// Decide cards whose approval already ran once.
     #[serde(default)]
     consumed_confirmations: Vec<String>,
+    /// The settings each waiting Decide card showed as the current ones, as a
+    /// digest by card.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    confirmed_settings: BTreeMap<String, String>,
 }
 
 fn store_path(repo: &Path) -> PathBuf {
@@ -597,8 +596,25 @@ pub enum ConfirmedAuthorization {
     Declined(String),
 }
 
+/// What the card that asks for an approval says.
+#[derive(Debug, Clone, Default)]
+pub struct ConfirmationText {
+    /// The exact text of what is allowed.
+    pub materials: String,
+    /// What gwt does with the answer.
+    pub note: String,
+    /// What the run does, in one or two sentences.
+    pub effect: String,
+    /// Why the PM asks for it.
+    pub reason: Option<String>,
+    /// What the card names beside the parameters.
+    pub about: Vec<crate::pm_change::ChangeRow>,
+}
+
 /// Spend the user's approval of this exact operation, or ask for it.
 ///
+/// `settings` are the ones the run changes, as they are now. An approval given
+/// while the card showed other ones is spent without running anything.
 /// `describe` supplies the card text only when a new card is needed. The
 /// approval is checked and spent under one lock, so two calls racing on it run
 /// the effect once.
@@ -607,7 +623,8 @@ pub fn authorize_confirmed(
     intent: &OperationIntent,
     caller: &str,
     before: Value,
-    describe: impl FnOnce() -> (String, String),
+    settings: Option<&Value>,
+    describe: impl FnOnce() -> ConfirmationText,
 ) -> io::Result<ConfirmedAuthorization> {
     use crate::decision_queue::{self as queue, OperationConfirmation};
     let scope = intent.scope()?;
@@ -616,9 +633,31 @@ pub fn authorize_confirmed(
             "a confirmed operation and a PM Session identity are required",
         ));
     }
+    let settings = settings
+        .map(|settings| serde_json::to_vec(&canonical_value(settings)))
+        .transpose()?
+        .map(|settings| digest(&settings));
     locked(repo, |store| {
         match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
+            // The user approved a change to settings that are no longer there.
+            // The approval is spent, and the card that follows shows today's.
+            OperationConfirmation::Approved(id)
+                if !store.consumed_confirmations.contains(&id)
+                    && store
+                        .confirmed_settings
+                        .get(&id)
+                        .is_some_and(|shown| settings.as_ref() != Some(shown)) =>
+            {
+                store.confirmed_settings.remove(&id);
+                store.consumed_confirmations.push(id.clone());
+                audit(
+                    repo,
+                    serde_json::json!({"event":"confirmation_outdated", "at":UtcTimestamp::now(),
+                        "decision_id":id, "scope":scope, "caller_session":caller}),
+                )?;
+            }
             OperationConfirmation::Approved(id) if !store.consumed_confirmations.contains(&id) => {
+                store.confirmed_settings.remove(&id);
                 store.consumed_confirmations.push(id.clone());
                 let attempt = Attempt {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -639,14 +678,32 @@ pub fn authorize_confirmed(
             OperationConfirmation::Declined(id) => return Ok(ConfirmedAuthorization::Declined(id)),
             OperationConfirmation::Approved(_) | OperationConfirmation::None => {}
         }
-        let (materials, reason) = describe();
-        let item = queue::register_operation_confirmation(repo, &scope, &materials, &reason)
-            .map_err(io::Error::other)?;
+        let text = describe();
+        let mut card = crate::pm_change::ChangeCard::new(&scope.operation, 0);
+        card.effect = Some(text.effect);
+        card.add(crate::pm_change::asked(
+            &scope.operation,
+            &intent.params,
+            &before,
+            text.reason.as_deref(),
+            text.about,
+        ));
+        let item = queue::register_operation_confirmation(
+            repo,
+            &scope,
+            &text.materials,
+            &text.note,
+            Some(card),
+        )
+        .map_err(io::Error::other)?;
         audit(
             repo,
             serde_json::json!({"event":"confirmation_requested", "at":UtcTimestamp::now(),
                 "decision_id":item.id, "scope":scope, "caller_session":caller}),
         )?;
+        if let Some(settings) = settings {
+            store.confirmed_settings.insert(item.id.clone(), settings);
+        }
         Ok(ConfirmedAuthorization::Waiting(item.id))
     })
 }
@@ -768,6 +825,13 @@ impl Attempt {
                 repo,
                 &self.scope.operation,
                 &format!("- {at}: {} (attempt {})", self.target(), self.id),
+                crate::pm_change::done(
+                    at,
+                    &self.id,
+                    &self.scope.operation,
+                    &self.params,
+                    &self.before,
+                ),
             ) {
                 tracing::warn!(attempt = %self.id, %error, "PM operation Decide card was not registered");
             }
@@ -1459,6 +1523,9 @@ mod tests {
         assert_eq!(card.waiters, vec![Waiter::Pm]);
         assert_eq!(card.options.len(), 2);
         assert_eq!(card.materials.lines().count(), 2);
+        let changed = card.changed.as_ref().unwrap();
+        assert_eq!(changed.changes.len(), 2);
+        assert_eq!(changed.changes[0].rows[0].label, "Update gwt by itself");
         assert_eq!(decision_queue::snapshot(&repo).unwrap().waiting_count, 1);
 
         // The owner's answer decides keep or undo and reaches the PM.
@@ -1474,5 +1541,11 @@ mod tests {
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].waiter, Waiter::Pm);
         assert!(deliveries[0].message.contains("Undo"));
+        assert!(deliveries[0].message.contains("`update.settings.set`"));
+        for change in &changed.changes {
+            assert!(deliveries[0]
+                .message
+                .contains(change.attempt_id.as_deref().unwrap()));
+        }
     }
 }

@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -20,7 +21,7 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed`,
+  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed · ${Math.max(0, total - completed)} left`,
   back: "Tasks",
   kind: total => `Theme · ${plural(total, "task")} under it`,
   github: number => `This theme is a GitHub Issue: #${number}`,
@@ -172,7 +173,7 @@ function Ending({ view, theme, actions }) {
   );
 }
 
-function Action({ title, lead, children }) {
+export function Action({ title, lead, children }) {
   return (
     <div className="project-themes__progress">
       <div className="project-themes__row-text">
@@ -294,7 +295,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
 
 // A question over the page. Escape and the first button leave everything as it
 // is, and the focus goes back to the button that opened it.
-function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst = "[data-dialog-cancel]", onCancel, onConfirm, children, ...marks }) {
+export function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst = "[data-dialog-cancel]", onCancel, onConfirm, children, ...marks }) {
   const ref = useRef(null);
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
@@ -314,7 +315,7 @@ function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst 
   return (
     <div className="modal-backdrop open" {...marks}>
       <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={id} ref={ref}>
-        <div className="modal-header"><h2 id={id}>{title}</h2></div>
+        <div className="modal-header"><h2 id={id}>{title}</h2><SheetClose disabled={busy} onClose={onCancel} /></div>
         <div className="modal-body">
           {children}
           {error ? <p className="project-themes__error" role="alert">{error}</p> : null}

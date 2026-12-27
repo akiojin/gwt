@@ -47,7 +47,7 @@ const COPY = {
 const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git", python: "Python" };
 
 const toolName = id => NAMES[id] || id;
-const isTool = id => !["github", "git", "python"].includes(id);
+const isTool = id => !["github", "git", "node", "docker", "python"].includes(id);
 
 // What installing does, said before the person agrees to it.
 export function planText(plan) {
@@ -203,6 +203,7 @@ function setupView(state) {
   }));
   return {
     brand: COPY.brand,
+    computer: state.computer || "",
     status: state.connected ? "" : COPY.offline,
     error: state.error,
     title: state.checks ? COPY.title : COPY.checking,
@@ -442,5 +443,6 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   return {
     element, applyView, connected, connectionLost,
     leave: closeLogin,
+    setComputer: computer => set({ computer }),
   };
 }

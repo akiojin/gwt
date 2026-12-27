@@ -11,21 +11,56 @@ import { createIslandContainer, mountIsland, removeIslandContainer } from "./rea
 
 export const CONNECTION_OVERLAY_GRACE_MS = 1500;
 
+// Presses that start, stop, order or remove work, and the switches that let
+// work start by itself. Held back until the page is connected again, they would
+// act on a state the person has not seen, so they are refused instead
+// (issue-monitor-autonomous-mode FR-065, launch-flow-responsiveness AS-6.1c).
+const LIVE_ONLY = new Set([
+  "set_project_autonomy", "set_issue_monitor_autonomous_mode", "set_issue_monitor_delivery_limits", "set_issue_monitor_tier",
+  "issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move", "issue_monitor_queue_adopt",
+  "reorder_issue_monitor_issues", "issue_monitor_launch_now", "issue_monitor_requeue",
+  "start_by_hand", "continue_work", "resume_workspace_agent", "close_work",
+  "stop_window", "close_window", "restart_window", "restart_pm_agent", "set_pm_auto_start", "set_pm_loop_interval",
+  "run_branch_cleanup", "run_workspace_cleanup",
+]);
+// The screens of these say themselves that nothing was sent.
+const SAID_THERE = new Set(["start_by_hand", "restart_pm_agent", "run_branch_cleanup", "run_workspace_cleanup"]);
+export const NOT_SENT = "gwt is not connected, so nothing changed. Try again once it is connected.";
+
+// What to do with `message` on a lost connection: "refuse", "refuse-aloud"
+// (nobody else tells the person) or "wait".
+export function whileDisconnected(message) {
+  if (!LIVE_ONLY.has(message.kind)) return "wait";
+  return SAID_THERE.has(message.kind) || message.force_stop ? "refuse" : "refuse-aloud";
+}
+
+// An outage that lasts says since when, and what to do. The chat and the
+// overlay say the same.
+export const LONG_OUTAGE_MS = 60_000;
+export const stillLost = lostAt => ({
+  title: "gwt is still not connected",
+  text: `Reconnecting by itself since ${new Date(lostAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. gwt may have stopped.`,
+  steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."],
+});
+
 export function createConnectionOverlay({
   document: documentRef,
   setTimeoutFn = (callback, ms) => setTimeout(callback, ms),
   clearTimeoutFn = (timer) => clearTimeout(timer),
   onInputDropped = () => {},
+  now = () => Date.now(),
 } = {}) {
-  let graceTimer = null;
-  const store = createUiStateStore({ visible: false });
+  let graceTimer = null; // Then the one of a long outage.
+  let lostAt = null;
+  let long = null;
+  const store = createUiStateStore({ visible: false, long: null });
   let container = null;
   let island = null;
   let inputDropped = false;
   let disposed = false;
   let quiet = false;
   let lost = false;
-  const draw = () => store.update(() => ({ visible: lost && !quiet }));
+  const draw = () => store.update(() => ({ visible: lost && !quiet, long }));
 
   function reportInputDropped() {
     inputDropped = true;
@@ -36,6 +71,11 @@ export function createConnectionOverlay({
   function show() {
     graceTimer = null;
     if (disposed || !documentRef?.body) return;
+    graceTimer = setTimeoutFn(() => {
+      graceTimer = null;
+      long = stillLost(lostAt);
+      draw();
+    }, LONG_OUTAGE_MS);
     if (!island) {
       container = createIslandContainer(documentRef.body);
       island = mountIsland("connection-overlay", container, { store });
@@ -56,6 +96,7 @@ export function createConnectionOverlay({
     if (connected) {
       cancelGraceTimer();
       lost = false;
+      long = null;
       draw();
       if (inputDropped) {
         inputDropped = false;
@@ -64,6 +105,7 @@ export function createConnectionOverlay({
       return;
     }
     if (lost || graceTimer !== null) return;
+    lostAt = now();
     graceTimer = setTimeoutFn(show, CONNECTION_OVERLAY_GRACE_MS);
   }
 

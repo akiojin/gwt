@@ -70,6 +70,7 @@ function createFixture(createLogsSurface, options = {}) {
   const surface = createLogsSurface({
     send(message) {
       sent.push(message);
+      return options.delivery?.();
     },
     windowMap: new Map([["logs-1", windowElement]]),
     focusWindowLocally() {},
@@ -107,7 +108,7 @@ test("Logs process selector reflects the model and changes the visible entries",
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const selector = body.querySelector(".logs-process-kind-select");
   assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
-    ["", "All processes"], ["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+    ["", "All processes"], ["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"],
   ]);
   assert.equal(selector.value, "git");
   assert.equal(body.querySelector(".logs-entry-message").textContent, "git");
@@ -150,6 +151,20 @@ test("Logs scope selector exposes Project and Global and sends its state in load
   assert.equal(sent.at(-1)?.kind, "load_logs");
   assert.equal(sent.at(-1)?.id, "logs-1");
   assert.equal(sent.at(-1)?.scope, "global");
+});
+
+// logs-window FR-010, AC-007.
+test("what asks for gwt's own log gets it, in a new window and in an open one", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const shown = [];
+  const { body, sent, surface } = createFixture(createLogsSurface, { focusOrSpawnPreset: preset => shown.push(preset) });
+  surface.openMachineLog();
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  assert.deepEqual(shown, ["logs"]);
+  assert.equal(sent.find(message => message.kind === "load_logs").scope, "global");
+  assert.equal(surface.ensureLogState("logs-2").scope, "project", "only that window");
+  surface.openMachineLog();
+  assert.equal(surface.ensureLogState("logs-2").scope, "global");
 });
 
 test("Project and Global modes accept mutually exclusive live log scopes", async () => {
@@ -329,9 +344,9 @@ test("scope composes with severity, query, and process filters", async () => {
 test("Logs chrome is backed by Operator tokens", () => {
   const rule = appCssSource.match(/\n\.logs-search-input\s*\{([^}]*)\}/)?.[1];
   assert.ok(rule, "the Logs input chrome must remain defined");
-  assert.match(rule, /border-radius:\s*var\(--radius-md\)/);
+  assert.match(rule, /border-radius:\s*var\(--radius-sm\)/);
   assert.match(rule, /border:\s*1px solid var\(--color-border-strong\)/);
-  assert.match(rule, /background:\s*var\(--color-surface\)/);
+  assert.match(rule, /background:\s*var\(--color-field\)/);
   assert.match(rule, /color:\s*var\(--color-text\)/);
 });
 
@@ -628,7 +643,7 @@ test("each alert counts once however its file and live copies interleave", async
       }),
       live: (second) => receive("log_entry_appended", { entry: entry((liveId += 1), second) }),
       gap: () => receive("log_stream_gap"),
-      read: () => surface.jumpToUnreadLogs("logs-1"),
+      read: () => { while (state.unreadAlerts) surface.jumpToUnreadLogs("logs-1"); },
       refresh: () => surface.requestLogs("logs-1"),
       notice: (second) => receive("log_entry_appended", { entry: {
         ...entry((liveId += 1), second),
@@ -734,10 +749,29 @@ test("the jump to an unread alert opens it even when the filters hide it", async
   state.severity = "error";
   state.query = "nothing like this";
   receive("log_entry_appended", { entry: record(2, "warn") });
-  assert.equal(body.querySelector(".logs-unread-button").textContent, "1 unread alert");
+  assert.equal(body.querySelector(".logs-unread-button").textContent, "Next unread: 1 warning");
   click(".logs-unread-button");
   assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "2");
   assert.deepEqual([state.severity, state.query, state.unreadAlerts], ["debug", "", 0]);
+});
+
+// FR-019: one press, one alert.
+test("the unread alerts are counted by kind and opened one by one, the oldest first", async () => {
+  const { receive, record, click, body, state } = await recordsFixture();
+  receive("log_entries", { entries: [record(1, "error")] });
+  for (const [id, severity] of [[2, "warn"], [3, "info"], [4, "error"], [5, "error"]]) receive("log_entry_appended", { entry: record(id, severity) });
+  const button = body.querySelector(".logs-unread-button");
+  const opened = () => body.querySelector(".logs-entry.selected").dataset.logId;
+  assert.equal(button.textContent, "Next unread: 2 errors, 1 warning");
+  click(".logs-unread-button");
+  assert.equal(opened(), "2");
+  assert.equal(button.textContent, "Next unread: 2 errors");
+  click(".logs-unread-button");
+  assert.equal(opened(), "4");
+  click(".logs-unread-button");
+  assert.equal(opened(), "5");
+  assert.equal(button.hidden, true);
+  assert.equal(state.unreadAlerts, 0);
 });
 
 test("no records, no match and a failed read say different things", async () => {
@@ -910,4 +944,27 @@ test("the records are exported as the file gwt made, and nothing is saved withou
   assert.match(save.getAttribute("href"), /^blob:/);
   panel().querySelector("button").click();
   assert.equal(panel(), null);
+});
+
+test("an export that the lost connection took says so and can be asked again", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  let delivery = "sent";
+  const { body, sent, surface } = createFixture(createLogsSurface, { delivery: () => delivery });
+  surface.mountLogsWindow({ id: "logs-1" }, body);
+  const press = () => {
+    surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+    body.querySelector('[data-action="export-logs"]').click();
+  };
+  const asked = () => sent.filter(message => message.kind === "export_logs").length;
+  press();
+  surface.resyncLogs(["logs-1"]);
+  assert.match(body.querySelector(".logs-export").textContent, /connection was lost/i);
+  press();
+  assert.equal(asked(), 2);
+  surface.applyLogsReceiveEvent({ kind: "logs_export", id: "logs-1", request_id: sent.at(-1).request_id, file_name: "a.txt", text: "x", records: 1 });
+  delivery = "queued";
+  press();
+  surface.resyncLogs(["logs-1"]);
+  press();
+  assert.equal(asked(), 3, "one that waited for the connection is on its way now");
 });

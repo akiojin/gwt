@@ -10,7 +10,7 @@
 //! count. The records of a project are never read for it.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
@@ -136,9 +136,10 @@ pub enum NoticeSignal {
         blackout: Option<String>,
     },
     /// The merged tasks of a project that wait for the person's own checks.
+    /// `None` when the project has no task at all, or none was read yet.
     Checks {
         project_key: String,
-        tasks: Vec<(u64, String)>,
+        tasks: Option<Vec<(u64, String)>>,
     },
     Window {
         project_key: String,
@@ -160,6 +161,17 @@ impl NoticeSignal {
     /// What `event` tells a project or every page. How something ended that a
     /// page of a project asked for belongs to the project as well;
     /// `project_of_page` finds it. The rest of a reply is that page's own.
+    /// Something a person should know about a project, without an issue.
+    pub fn project_info(project_key: String, message: String) -> Self {
+        Self::Issues {
+            project_key: Some(project_key),
+            level: "info".into(),
+            transition: None,
+            message,
+            issue_number: None,
+        }
+    }
+
     pub(crate) fn of(
         target: &DispatchTarget,
         event: &BackendEvent,
@@ -200,11 +212,13 @@ impl NoticeSignal {
             }),
             BackendEvent::SchedulerInbox { items } => Some(Self::Checks {
                 project_key: project_key?,
-                tasks: items
-                    .iter()
-                    .filter(|item| item.own_checks > 0)
-                    .map(|item| (item.issue.number, item.issue.title.clone()))
-                    .collect(),
+                tasks: (!items.is_empty()).then(|| {
+                    items
+                        .iter()
+                        .filter(|item| item.own_checks > 0)
+                        .map(|item| (item.issue.number, item.issue.title.clone()))
+                        .collect()
+                }),
             }),
             BackendEvent::WindowState { window_id, state } => Some(Self::Window {
                 project_key: project_key?,
@@ -294,8 +308,10 @@ pub struct NoticeList {
     windows: HashMap<String, (WindowProcessStatus, Option<String>)>,
     /// What each project's Issues said last, with the row it made.
     standing: HashMap<String, Standing>,
-    /// The merged tasks each project had for the person to check.
-    checks: HashMap<String, Vec<u64>>,
+    /// The merged tasks each project was told to have for the person to check.
+    checks: BTreeMap<String, Vec<u64>>,
+    /// The projects whose tasks were read since gwt started.
+    checks_read: HashSet<String>,
     sent: Option<Sent>,
     saver: Option<Saver>,
 }
@@ -312,12 +328,18 @@ struct SavedNotices {
     version: u32,
     dropped: u64,
     notices: Vec<Notice>,
+    /// So that a check is told once, also when gwt starts again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    checks: BTreeMap<String, Vec<u64>>,
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
 
 /// The dialog that opened or closed already answers the press.
-const ANSWERS_ON_SCREEN: [&str; 2] = ["Issues settings opened", "Issues settings saved"];
+const ANSWERS_ON_SCREEN: [&str; 2] = [SETTINGS_OPENED, SETTINGS_SAVED];
+/// What gwt says when the scheduler's settings open and are saved.
+pub const SETTINGS_OPENED: &str = "Scheduler settings opened";
+pub const SETTINGS_SAVED: &str = "Scheduler settings saved";
 
 /// Times, durations and the number of a repeated request vary between
 /// occurrences of one cause. The page's `normalizeMonitorText` follows the
@@ -353,15 +375,130 @@ fn scan_went_on(text: &str) -> bool {
         })
 }
 
+/// What a closed window left behind (launch-flow-responsiveness AC-075). The
+/// window's title stands before these words and the cause after them.
+pub const CLOSED_PROGRAM_MAY_RUN: &str = "was closed, but gwt could not confirm that its program ended. It may still be running on this computer.";
+pub const CLOSED_CLEANUP_FAILED: &str =
+    "was closed and its program ended, but the clean-up after it failed.";
+
+/// The words of such a notice, and the cause that stands in its details.
+fn closed_window(text: &str) -> Option<(&str, &str)> {
+    let (said, cause) = [CLOSED_PROGRAM_MAY_RUN, CLOSED_CLEANUP_FAILED]
+        .iter()
+        .find_map(|said| Some(text.split_at(text.find(said)? + said.len())))?;
+    let cause = cause.trim();
+    let inner = cause
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'));
+    Some((said, inner.unwrap_or(cause)))
+}
+
+/// Why an agent waits when it asks nothing. Both come from the detail that gwt
+/// writes for its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitReason {
+    Limit,
+    SignIn,
+}
+
+impl WaitReason {
+    fn of(detail: &str) -> Option<Self> {
+        if sign_in_reason(detail).is_some() {
+            return Some(Self::SignIn);
+        }
+        detail
+            .contains(" usage limit reached")
+            .then_some(Self::Limit)
+    }
+
+    /// Nobody can answer a limit, so it is no decision.
+    fn category(self) -> NotificationCategory {
+        match self {
+            Self::Limit => NotificationCategory::Info,
+            Self::SignIn => NotificationCategory::Decision,
+        }
+    }
+
+    fn level(self) -> &'static str {
+        match self {
+            Self::Limit => "warn",
+            Self::SignIn => "error",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Limit => "At its usage limit",
+            Self::SignIn => "Sign in again",
+        }
+    }
+
+    /// `name` is the agent's, and `task` says whether it works on one.
+    fn message(self, name: Option<&str>, task: bool) -> String {
+        let name = name.unwrap_or("The task");
+        let next = if task {
+            "open the task and put it back in the queue"
+        } else {
+            "tell it to go on"
+        };
+        match self {
+            Self::Limit => format!("{name} waits until the usage limit ends."),
+            Self::SignIn => format!(
+                "{name} stopped because its tool is signed out. Sign in again, then {next}."
+            ),
+        }
+    }
+}
+
+/// The part of `text` that says a tool has to be signed in to again.
+fn sign_in_reason(text: &str) -> Option<&str> {
+    let at = text.find(" reauthentication required")?;
+    let start = text[..at].rfind(": ").map_or(0, |colon| colon + 2);
+    Some(text[start..].trim())
+}
+
 fn failure_message(text: &str) -> String {
+    if let Some((said, _)) = closed_window(text) {
+        return said.to_owned();
+    }
     let words = if text.starts_with("Issues scan stalled") {
         "gwt has not checked the tasks for a while. The task list may be out of date."
     } else if text.to_ascii_lowercase().contains("scan failed") {
         "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself."
+    } else if let Some(reason) = plain_reason(text) {
+        return format!("Something gwt did for the tasks failed: {reason}");
     } else {
         "Something gwt did for the tasks failed. Open the details to see what went wrong."
     };
     words.to_owned()
+}
+
+/// The text itself where it is one short sentence written for a person: those
+/// start with a capital letter, the messages of gwt's parts do not. The
+/// page's `plainReason` follows the same rules (fixture
+/// `issue-notice-causes.json`).
+fn plain_reason(text: &str) -> Option<String> {
+    let text = text.trim();
+    let words = text.split(' ').count();
+    let internal = |mark: char| "{}[]<>|=_\\`\n".contains(mark);
+    let plain = text.chars().count() <= 160
+        && words >= 4
+        && text.starts_with(|first: char| first.is_ascii_uppercase())
+        && !text.contains(internal)
+        && !text.contains("::")
+        && text.matches(": ").count() <= 1
+        && !text.contains("://")
+        && !text
+            .split(' ')
+            .any(|word| word.starts_with('/') || word.starts_with("~/"));
+    plain.then(|| {
+        let end = if text.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        format!("{text}{end}")
+    })
 }
 
 const MACHINE: &str = "machine";
@@ -400,12 +537,20 @@ impl NoticeList {
                 None
             }
         };
-        let (rows, dropped) =
-            saved.map_or_else(Default::default, |saved| (saved.notices, saved.dropped));
+        Self {
+            saver: Saver::spawn(path),
+            ..Self::from_saved(saved)
+        }
+    }
+
+    fn from_saved(saved: Option<SavedNotices>) -> Self {
+        let (rows, dropped, checks) = saved.map_or_else(Default::default, |saved| {
+            (saved.notices, saved.dropped, saved.checks)
+        });
         Self {
             rows,
             dropped,
-            saver: Saver::spawn(path),
+            checks,
             ..Self::default()
         }
     }
@@ -428,6 +573,7 @@ impl NoticeList {
         SavedNotices {
             version: FILE_VERSION,
             dropped: self.dropped,
+            checks: self.checks.clone(),
             notices: self
                 .rows
                 .iter()
@@ -461,7 +607,7 @@ impl NoticeList {
                 blackout,
             } => self.observe_standing(project_key, last_error, blackout, now),
             NoticeSignal::Checks { project_key, tasks } => {
-                self.observe_checks(&project_key, &tasks, now)
+                self.observe_checks(&project_key, tasks.as_deref(), now)
             }
             NoticeSignal::Window {
                 project_key,
@@ -491,6 +637,24 @@ impl NoticeList {
             return;
         }
         let waits = transition == Some(MonitorNotificationTransition::NeedsHuman);
+        // The agent's own row tells it, with what to do.
+        if let (true, Some(reason), Some(project_key), Some(_)) =
+            (waits, sign_in_reason(text), &project_key, issue_number)
+        {
+            let mut row = Notice::new(
+                agent_row_id(project_key, "", issue_number, "waiting"),
+                Some(project_key.clone()),
+                NotificationCategory::Decision,
+                "error",
+                WaitReason::SignIn.message(None, true),
+                now,
+            );
+            row.title = Some(WaitReason::SignIn.title().to_owned());
+            row.set_details(Some(reason));
+            row.issue_number = issue_number;
+            self.record_wait(row);
+            return;
+        }
         let message = match (failed, waits) {
             (true, true) => {
                 "A decision is needed. Work is waiting for your input. Open the issue to review it."
@@ -513,7 +677,8 @@ impl NoticeList {
             now,
         );
         row.title = waits.then(|| "Needs your attention".to_owned());
-        row.set_details(failed.then_some(text));
+        let details = closed_window(text).map_or(text, |(_, cause)| cause);
+        row.set_details(failed.then_some(details));
         row.issue_number = issue_number;
         // The same stall, and one more try to start the same issue, are no
         // news once they were read.
@@ -528,7 +693,23 @@ impl NoticeList {
 
     /// One row for each merged task with a check that only the person makes. It
     /// is read when nothing is left to check. The list arrives often.
-    fn observe_checks(&mut self, project_key: &str, tasks: &[(u64, String)], now: UtcTimestamp) {
+    ///
+    /// `None` is a project without any task. That is also what a project says
+    /// before its first scan, so it ends no notice until tasks were read, and
+    /// it never makes one that was told before news again.
+    fn observe_checks(
+        &mut self,
+        project_key: &str,
+        tasks: Option<&[(u64, String)]>,
+        now: UtcTimestamp,
+    ) {
+        if tasks.is_some() {
+            self.checks_read.insert(project_key.to_owned());
+        } else if !self.checks_read.contains(project_key) {
+            return;
+        }
+        let scanned = tasks.is_some();
+        let tasks = tasks.unwrap_or_default();
         let id_of = |number: u64| row_id(Some(project_key), &["checks", &number.to_string()]);
         let over: Vec<_> = self
             .rows
@@ -543,6 +724,9 @@ impl NoticeList {
             .collect();
         for id in over {
             self.resolve(&id);
+        }
+        if !scanned {
+            return;
         }
         let now_open = tasks.iter().map(|(number, _)| *number).collect();
         let told = self.checks.insert(project_key.to_owned(), now_open);
@@ -565,6 +749,23 @@ impl NoticeList {
             row.issue_number = Some(*number);
             self.record(row);
         }
+    }
+
+    /// An agent has one row for what it waits for. A better word on the same
+    /// wait takes the row's place, and is not one more wait.
+    fn record_wait(&mut self, row: Notice) {
+        if let Some(kept) = self
+            .rows
+            .iter()
+            .find(|kept| kept.id == row.id && !kept.resolved)
+        {
+            if kept.title == row.title {
+                return;
+            }
+            let id = row.id.clone();
+            self.remove(|kept| kept.id == id);
+        }
+        self.record(row);
     }
 
     /// A state that lasts: it makes one row when it begins, and reads it when
@@ -618,11 +819,30 @@ impl NoticeList {
             }
         }
         standing.blackout = blackout;
+        if first {
+            // A failure from before gwt started again is over unless it is
+            // reported now.
+            let still = last_error.as_deref();
+            self.update(|row| {
+                let ends = row.state == Some(NoticeState::IssuesFailure)
+                    && row.project_key.as_ref() == Some(&project_key)
+                    && !row.resolved
+                    && !still.is_some_and(|text| {
+                        row.id == row_id(Some(&project_key), &["issues", "error", "", &cause(text)])
+                    });
+                row.resolved |= ends;
+                row.unread &= !ends;
+                ends
+            });
+        }
         if standing.last_error.as_deref().map(cause) != last_error.as_deref().map(cause) {
             if let Some(row) = standing.error_row.take() {
                 self.resolve(&row);
             }
-            if let Some(text) = last_error.as_deref().filter(|text| !scan_went_on(text)) {
+            if let Some(text) = last_error
+                .as_deref()
+                .filter(|text| !scan_went_on(text) && sign_in_reason(text).is_none())
+            {
                 let id = row_id(Some(&project_key), &["issues", "error", "", &cause(text)]);
                 // The same failure usually arrived as a notice of its own.
                 let told = self.rows.iter().find(|row| {
@@ -678,15 +898,28 @@ impl NoticeList {
         }
         let waiting_id = agent_row_id(project_key, window_id, agent.issue_number, "waiting");
         let failed_id = agent_row_id(project_key, window_id, agent.issue_number, "failed");
+        // The state alone comes with no reason, and takes none back.
+        let waits_on = ended.is_none()
+            && status == WindowProcessStatus::Waiting
+            && self
+                .windows
+                .get(window_id)
+                .is_some_and(|(before, _)| *before == status);
+        if waits_on {
+            return;
+        }
         let end = ended.unwrap_or(WindowEnd {
             detail: None,
             retryable: false,
         });
         let failed = failed && !end.retryable;
+        let reason = (status == WindowProcessStatus::Waiting)
+            .then(|| end.detail.as_deref().and_then(WaitReason::of))
+            .flatten();
         let detail = end
             .detail
             .map(|detail| detail.trim().to_owned())
-            .filter(|detail| failed && !detail.is_empty());
+            .filter(|detail| (failed || reason.is_some()) && !detail.is_empty());
         let now_is = (status, detail.clone());
         // gwt tries again by itself, so the next failure is news.
         let before = if end.retryable {
@@ -737,17 +970,23 @@ impl NoticeList {
                 format!("{} hit an error.", agent.name),
             )
         } else if status == WindowProcessStatus::Waiting {
-            // After a restart of gwt the same wait is reported again.
-            if before.is_none() && self.is_open(&waiting_id) {
-                return;
-            }
-            (
-                waiting_id,
-                NotificationCategory::Decision,
-                "warn",
-                "Waiting for input",
-                format!("{} is waiting for your input.", agent.name),
-            )
+            let (category, level, title, message) = match reason {
+                Some(reason) => (
+                    reason.category(),
+                    reason.level(),
+                    reason.title(),
+                    reason.message(Some(agent.name), agent.issue_number.is_some()),
+                ),
+                // After a restart of gwt the same wait is reported again.
+                None if before.is_none() && self.is_open(&waiting_id) => return,
+                None => (
+                    NotificationCategory::Decision,
+                    "warn",
+                    "Waiting for input",
+                    format!("{} is waiting for your input.", agent.name),
+                ),
+            };
+            (waiting_id, category, level, title, message)
         } else {
             return;
         };
@@ -763,13 +1002,26 @@ impl NoticeList {
         row.set_details(detail.as_deref());
         row.issue_number = agent.issue_number;
         row.window_id = Some(window_id.to_owned());
-        self.record(row);
+        if reason.is_some() {
+            self.record_wait(row);
+        } else {
+            self.record(row);
+        }
     }
 
     /// The window is gone, and its failure with it.
     pub fn forget_window(&mut self, window_id: &str) {
         self.windows.remove(window_id);
         self.remove(|row| row.level == "error" && row.window_id.as_deref() == Some(window_id));
+        // Nobody waits in it any more.
+        self.update(|row| {
+            let ends = row.category == NotificationCategory::Decision
+                && row.window_id.as_deref() == Some(window_id)
+                && !row.resolved;
+            row.resolved |= ends;
+            row.unread &= !ends;
+            ends
+        });
     }
 
     fn is_open(&self, id: &str) -> bool {

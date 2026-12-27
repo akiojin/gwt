@@ -47,11 +47,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createExecutionEnvironments } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
+      import { createProjectRequests } from "/project-requests.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
+      import { taskOf } from "/task-sessions.js";
+      import { firstRunSetupUrlPath } from "/first-run-setup.js";
       import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -66,14 +69,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/launch-pending-controller.js";
       import { createConfirmSheet } from "/confirm-sheet.js";
       import { createStartByHand } from "/start-by-hand.js";
-      import { createConnectionOverlay } from "/connection-overlay.js";
+      import { createConnectionOverlay, NOT_SENT, whileDisconnected } from "/connection-overlay.js";
       import { createChatNotices, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
       import { formatObservedTime, formatClockTime } from "/time-format.js";
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
-      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
+      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateDoneNotice, updateCheckLabel } from "/update-cta.js";
       import { createAgentCompletionNotifier, projectNoticeName } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
       import { createGuide } from "/guide.js";
@@ -92,13 +95,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
       import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createProjectCleanup } from "/project-cleanup.js";
       import { createProjectContainers } from "/project-containers.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
+      import { createNoticeStack } from "/toast-host.js";
       import { createGithubSignIn } from "/github-sign-in.js";
-      import { createToastStack } from "/toast-host.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
@@ -169,6 +173,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       import { surfaceForWindow } from "/surface-rail.js";
       import { createSplitSurfaces } from "/split-surfaces.js";
+      import { knownToolName } from "/agent-avatar.js";
       import { createAgentsSurface } from "/agents-surface.js";
       import { createBrowserEnv } from "/theme-manager.js";
       import { createTerminalLinkProvider, opensLink } from "/terminal-links.js";
@@ -262,6 +267,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             .map(surface => [surface, () => surface === "issues" ? openTasks() : openSurface(surface)])),
           settings: () => openSettingsScreen("machine"),
           "project-settings": () => openSettingsScreen("project"),
+          "pm-settings": () => openToolSettings("pm"),
           team: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "team" } })),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
@@ -366,10 +372,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let readIssueThemes;
+      let projectRequests = null;
       let updateThemeConnection = () => {};
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
       let taskScreen = null;
+      let readTaskStop = () => null;
       let taskTerminalId = null, terminalToFocus = null;
       // What an ended agent left, while the task's screen shows it.
       let lastOutput = null;
@@ -1007,18 +1015,27 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login", "start_github_sign_in"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
-            message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
+            message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
             (message.kind === "get_hook_doctor" && message.repair === true) || message.kind === "update_user_hooks") {
           if (!socket || socket.readyState !== WebSocket.OPEN || socketProjectKey !== activeProjectKey()) return "unavailable";
           try { socket.send(JSON.stringify(message)); return "sent"; } catch (_err) { return "unavailable"; }
         }
+        const offline = whileDisconnected(message);
         if (socket && socket.readyState === WebSocket.OPEN
           && socketProjectKey === activeProjectKey()) {
-          socket.send(JSON.stringify(message));
-          return "sent";
+          try {
+            socket.send(JSON.stringify(message));
+            return "sent";
+          } catch (error) {
+            if (offline === "wait") throw error;
+          }
+        }
+        if (offline !== "wait") {
+          if (offline === "refuse-aloud") reportNotSent();
+          return "unavailable";
         }
         // Keystrokes depend on the program's current prompt. Never replay
         // them after reconnecting into a potentially different prompt (#4941).
@@ -1084,6 +1101,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         setVersionState,
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
+        showLog: () => openMachineLog(),
         findTask: windowId => appChrome.taskInWindow(windowId),
         openTask: task => openWaitingTask(task),
       });
@@ -1210,6 +1228,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (connected) projectsFolder.connected();
         if (connected) projectHooks.connected();
         if (connected) projectMemory.connected();
+        if (connected) messageStorageConnected();
         if (connected) requestDecisionCounts();
         if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
@@ -1761,52 +1780,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return labels[preset] || presetLabel(preset);
       }
 
-      const AGENT_ROLE_LABELS = Object.freeze({
-        claude: "Claude Code",
-        "claude-code": "Claude Code",
-        claudecode: "Claude Code",
-        "claude code": "Claude Code",
-        claude_code: "Claude Code",
-        codex: "Codex",
-        grok: "Grok Build",
-        "grok-build": "Grok Build",
-        "grok build": "Grok Build",
-        grok_build: "Grok Build",
-        agy: "Antigravity CLI",
-        antigravity: "Antigravity CLI",
-        "antigravity-cli": "Antigravity CLI",
-        "antigravity cli": "Antigravity CLI",
-        antigravity_cli: "Antigravity CLI",
-        opencode: "OpenCode",
-        "open-code": "OpenCode",
-        open_code: "OpenCode",
-        openclaw: "OpenClaw",
-        "open-claw": "OpenClaw",
-        open_claw: "OpenClaw",
-        hermes: "Hermes Agent",
-        "hermes-agent": "Hermes Agent",
-        "hermes agent": "Hermes Agent",
-        hermes_agent: "Hermes Agent",
-        gh: "GitHub Copilot",
-        copilot: "GitHub Copilot",
-        "github-copilot": "GitHub Copilot",
-        "github copilot": "GitHub Copilot",
-        github_copilot: "GitHub Copilot",
-        muse: "Muse Code",
-        musecode: "Muse Code",
-        "muse-code": "Muse Code",
-        "muse code": "Muse Code",
-        muse_code: "Muse Code",
-        qwen: "Qwen Code",
-        qwencode: "Qwen Code",
-        "qwen-code": "Qwen Code",
-        "qwen code": "Qwen Code",
-        qwen_code: "Qwen Code",
-        zcode: "ZCode",
-        "z-code": "ZCode",
-        "z code": "ZCode",
-      });
-
       const GENERIC_AGENT_ROLE_LABELS = new Set(["agent", "window"]);
 
       function normalizedAgentRoleKey(value) {
@@ -1822,11 +1795,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function agentRoleLabel(windowData) {
-        const agentIdLabel =
-          AGENT_ROLE_LABELS[normalizedAgentRoleKey(windowData?.agent_id)] || "";
+        const agentIdLabel = knownToolName(windowData?.agent_id);
         if (agentIdLabel) return agentIdLabel;
-        const presetLabel =
-          AGENT_ROLE_LABELS[normalizedAgentRoleKey(windowData?.preset)] || "";
+        const presetLabel = knownToolName(windowData?.preset);
         if (presetLabel) return presetLabel;
         const launchTitle = String(windowData?.title || "").trim();
         if (launchTitle && !isGenericAgentRoleLabel(launchTitle)) return launchTitle;
@@ -1859,6 +1830,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function windowDisplayTitle(windowData) {
         if (windowData?.preset === "profile") return presetRoleLabel("profile");
+        // A window saved by an earlier version still holds the old name.
+        if (windowData?.preset === "index") return "Search";
         const candidates = [
           windowData?.dynamic_title,
           windowData?.purpose_title,
@@ -2725,14 +2698,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return "sent";
         },
         sendToProject: message => send(message),
-        onOpenThemes: () => openTasks(),
-        onOpenTask: (_key, issue) => openTask({ issue }),
+          onOpenTask: (_key, issue, windowId = null) => openTask({ issue, windowId, terminal: Boolean(windowId) }),
         onAskPm: () => openSurface("chat"),
         onOpenNeeds: () => openSurface("needs"),
         // What puts a PM right that does not answer (pm-conversation-home FR-042).
         onPmAction: (id, { windowId }, { refused }) => {
           if (id === "github-app-install") appGuide.open();
           else if (id === "github-app-later") appGuide.dismiss();
+          else if (id === "github-app-retry") githubApps.recheck(answer => chatNotices.setAppCheck(answer));
           else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
           else if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
           else if (id === "pm-accounts") openExecutionEnvironments();
@@ -2782,7 +2755,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // usage card, and Settings usage link live in
       // /provider-usage-surface.js. app.js keeps the receive() and Settings
       // call sites and wires them through this factory.
-      const { applyProviderUsageUi, getAccountUsage, renderUsagePanel, usageModel } = createProviderUsageSurface({
+      const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({
         renderWorkspaceWindows: () => workspaceOverviewSurface.renderWindows(),
         // Issue #3862 — name popover session rows by their window title.
         sessionLabel: (sessionId) => {
@@ -2970,7 +2943,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function syncSurfaceRail() {
         if (splitSurfaces) {
           selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId()) || {});
-          screenHistory.seen(currentPlace());
+          const place = currentPlace();
+          screenHistory.seen(place);
+          appChrome.setOpenTask(place.screen === "task" ? { issue: place.issue, lone: place.lone, title: place.title } : null);
           return;
         }
         const focusedWindow = focusedId
@@ -3030,6 +3005,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const {
         writeClipboardText,
         copyTerminalOutput,
+        pasteIntoTerminal,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,
@@ -3678,6 +3654,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // entries, the drawer chrome wiring, and the window-cleanup call
       // sites, wired through this factory.
       const {
+        taskNotesChanged,
         isFinished,
         issueContextForNumber,
         schedulerModel,
@@ -3717,13 +3694,20 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         finishedWork, startNoteModel,
         todayTokens: () => worksTelemetryModel.read().today_tokens,
         issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
+        requests: () => projectRequests?.view() ?? { overview: null, problem: null },
+        openRequest: key => {
+          openSurface("request");
+          projectRequests.open(key);
+        },
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
         openLoneAgent: id => openTask({ windowId: id }),
+        taskStop: number => readTaskStop(number),
+        taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
-        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+        toolName: knownToolName,
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false, title } = {}) => {
           if (!taskScreen?.has(issue)) return false;
@@ -3791,6 +3775,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openHome: () => window.location.assign(HUB_URL_PATH),
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
+        openAccounts: () => openExecutionEnvironments(),
+        openGithubSignIn: () => window.location.assign(firstRunSetupUrlPath("tools")),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.
@@ -3814,7 +3800,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       windowCatalogModel.subscribe(model => model.catalog, () =>
         requestAnimationFrame(refreshVisibleKnowledgeWindows));
 
-      const { receive: applyProjectMessagesConfig, mount: mountMessageStorage } = createMessageStorage({ send, projectRoot: () => activeProjectTab()?.project_root || "" });
+      const { receive: applyProjectMessagesConfig, mount: mountMessageStorage, connected: messageStorageConnected } = createMessageStorage({ send,
+        projectRoot: () => activeProjectTab()?.project_root || "", onSharingChanged: () => teamSettings.askSharing() });
       const {
         logStateMap,
         ensureLogState,
@@ -3822,6 +3809,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderLogs,
         resyncLogs,
         focusLogMessage,
+        openMachineLog,
         appendLiveLogEntry,
         jumpToUnreadLogs,
         mountLogsWindow,
@@ -4040,9 +4028,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         else alertsToasts.dismiss(id);
       }
 
-      function sendProjectAutonomy(running, force_stop, automatic) {
+      function reportNotSent() {
+        alertsToasts.push({ id: "not-sent", level: "warn", title: "Not sent", message: NOT_SENT });
+      }
+
+      function sendProjectAutonomy(running, force_stop, automatic, now) {
         alertsToasts.dismiss("project-start-refused");
-        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) });
+        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) });
       }
 
       // What the project stop/start of this page's own screens works on.
@@ -4159,6 +4151,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const updateApplyResultModel = createUiStateStore(null);
       updateApplyResultModel.subscribe(result => result, result => {
         recordUpdateFailureNotice(updateApplyResultNotice(result));
+        const done = updateDoneNotice(result, { storage: window.localStorage });
+        if (done) notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: UPDATES_SCREEN, ...done });
       });
       // Issue #7248 AC-1: the CTA modal opens only for the flow it is
       // showing; every failure, in any CTA status, is recorded in the
@@ -4186,21 +4180,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // completion / attention / board mention). The pure controllers still
       // own firing/dedup/gating; these only render. CSS lives in app.css
       // (.toast-alerts*), so no styleText is injected here.
-      const alertsToasts = createToastStack({
-        document,
-        className: "toast-alerts",
-        ariaRole: "status",
-        ariaLive: "polite",
-        ariaLabel: "Agent notifications",
-        newestOnTop: true,
-        animateDismiss: true,
-        // The oldest card leaves first; the history keeps every notice.
-        maxRetained: 5,
-        levels: ["neutral", "info", "warn", "error", "done"],
-        defaultLevel: "neutral",
-      });
-      const operatorNoticeStack = document.getElementById("operator-notice-stack");
-      alertsToasts.mount(operatorNoticeStack || document.body);
+      const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
       createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
         show: (card, notice) => {
@@ -4317,7 +4297,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return parts.join("");
       }
 
-      const { requestPmReports, readPmWindowState, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, subscribePmWindowState } = createPmWindowModel();
+      const { requestPmReports, readPmWindowState, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, subscribePmWindowState,
+        requestPmTaskDetail, requestPmTaskComplete, requestPmTaskUpdate, requestPmTaskCancel, requestPmTaskReopen,
+        markPmTaskDetailUnavailable, markPmTaskMutationUnavailable } = createPmWindowModel();
       subscribePmWindowState(state => state.resyncRequest, recovery => {
         if (!recovery) return;
         const request = requestPmReports(recovery.windowId);
@@ -4420,7 +4402,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const teamSettings = createTeamSettings({ send, replies: teamReplyModel, inProject: () => Boolean(socketProjectKey), openTask: issue => openTask({ issue }) });
       teamReplyModel.subscribe(reply => reply, reply => { if (reply && (reply.repository || !reply.error)) appChrome.setSharing(sharingMark(reply)); });
       const pmOverviewReplyModel = createUiStateStore(null);
-      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
+      const overallPmStartModel = createUiStateStore(null);
+      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, starts: overallPmStartModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),
         open: {
           home: () => window.location.assign(HUB_URL_PATH),
@@ -4431,6 +4414,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const containersReplyModel = createUiStateStore(null);
       const projectContainers = createProjectContainers({ send, replies: containersReplyModel });
+      const pmStatusModel = createUiStateStore({ kind: "loading", text: "" });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4464,11 +4448,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } = createSettingsSurface({
         confirm: confirmSheet.ask,
         onOpenTools: toolActions.tools,
+        onOpenLogs: () => openMachineLog(),
         send,
         focusWindowLocally,
         activeProjectTab,
         focusOrSpawnPreset,
-        renderUsagePanel,
+        onOpenAccounts: () => document.dispatchEvent(new CustomEvent("environments:open", { detail: { view: "accounts" } })),
+        onOpenProjectChat: () => openSurface("chat"),
+        onCloseProject: () => closeProjectController.request(routeProjectKey),
+        pmStatusModel,
+        projectCleanup: createProjectCleanup({ send, repliesModel: repositoryRepliesModel }),
         mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
         projectHooks,
         projectMemory,
@@ -4786,6 +4775,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       schedulerModel.subscribe(model => model.statusObserved ? model.status : null,
         status => pmSettingsPanel.applyMonitorStatus(status));
       pmSettingsPanel.subscribeProjectStatus(projectStatus => {
+        pmStatusModel.update(() => projectStatus);
         projectPageMetadata.applyMonitor(schedulerModel.read(), projectStatus);
         pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
         syncAppChromeProject();
@@ -4840,6 +4830,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // typed presentation (impact + next action) is the headline; the
         // original travels as history details.
         const presentation = windowCommandErrorPresentation(event);
+        // One card under one id, however many keys were pressed.
+        if (presentation.passing) {
+          showNoticeCard({ id: presentation.key, level: "info", title: presentation.title, message: presentation.message, timeoutMs: 10_000 });
+          return;
+        }
         notificationCenter.recordError({ key: presentation.key, category: "info", title: presentation.title, message: presentation.message, details: presentation.details, id: presentation.key,
           target: { type: "window", id: event.id } });
         // A failure stays until it is read or dismissed (notification-toast-center FR-030).
@@ -4910,6 +4905,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         receiveHubState(catalog);
         chatNotices.setGithubLimit(catalog.github_limit);
         chatNotices.setGithubSignIn(catalog.github_sign_in);
+        chatNotices.setAppStop(catalog.github_app_stop?.projects.includes(routeProjectKey) ? catalog.github_app_stop : null);
         updatePmLauncher(activeWorkspace());
       });
 
@@ -5061,6 +5057,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "containers":
             containersReplyModel.update(() => event);
             break;
+          case "overall_pm_start":
+            overallPmStartModel.update(() => event);
+            break;
           case "standing_instructions":
             standingReplyModel.update(() => event);
             break;
@@ -5119,6 +5118,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "issue_monitor_queue_result":
             applySchedulerQueueResult(event);
+            taskReplyModel.update(() => event);
             break;
           case "issue_monitor_inbox":
             applyKnowledgeSchedulerInbox(event.items);
@@ -5403,6 +5403,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "project_pictures":
             applyProjectPictures(event);
             break;
+          case "projects_folder_look": projectsFolder.looked(event); break;
           case "machine_settings":
             // The folder's own row says what became of it.
             applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
@@ -5490,6 +5491,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
             message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
         },
+        // Only where the browser lets a page read the clipboard at all.
+        pasteText: navigator.clipboard?.readText ? async id => {
+          if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: "Nothing was pasted",
+            message: "The clipboard is empty, or the browser did not let gwt read it.", timeoutMs: 4000 });
+        } : null,
+        // The key that selects text while the agent's tool takes the mouse.
+        selectKey: /Mac/i.test(navigator.platform || "") ? "Option" : "Shift",
         attachFiles(id) {
           chooseFiles(document, files => { void sendDroppedFileAttachments(id, files); });
         },
@@ -5502,6 +5510,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       };
       projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
       pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, renderAllKnowledgeBridgeWindows);
+      // A PM that starts or stops says so in its chat at once, not at the next read.
+      pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, () => projectChat?.pmChanged());
       function stopAgentWindow(id, { holdIssue = null } = {}) {
         // Out of the queue first, so the stop cannot bring the issue back.
         if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
@@ -5543,8 +5553,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!Number.isSafeInteger(event.request_id) || event.request_id <= current.applied) return current;
         const projects = event.projects || [];
         const known = projects.filter(project => Number.isSafeInteger(project.waiting_count) && project.waiting_count >= 0);
-        // A merged task with a check that only the person makes waits as well.
-        const waitingIn = project => project.waiting_count + (project.checks_count || 0);
+        // A merged task with a check that only the person makes waits as well,
+        // and so does an agent that asks in its terminal (decision-queue FR-019).
+        const waitingIn = project => project.waiting_count + (project.checks_count || 0) + (project.asking_count || 0);
         const own = known.find(project => project.project_key === routeProjectKey);
         const atLeast = known.reduce((sum, project) => sum + waitingIn(project), 0);
         return {
@@ -5702,7 +5713,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       updateThemeConnection = connected => {
         projectThemes.updateConnection(connected);
         projectSpecs.updateConnection(connected);
+        projectRequests.updateConnection(connected);
       };
+      projectRequests = createProjectRequests({
+        document, window, send, getPmWindowId: () => pmWindowId,
+        pm: { readPmWindowState, subscribePmWindowState, requestPmTaskDetail, requestPmTaskComplete, requestPmTaskUpdate, requestPmTaskCancel,
+          requestPmTaskReopen, markPmTaskDetailUnavailable, markPmTaskMutationUnavailable },
+        onChange: () => renderAllKnowledgeBridgeWindows(),
+        onClose: () => openSurface("issues"),
+      });
+      const setRequestHost = hostedScreen(projectRequests.element, projectRequests.setShown);
       // Progress is GitHub's, read each time the screen opens.
       let themesShown = false;
       const setThemesHost = hostedScreen(projectThemes.element, shown => { themesShown = shown; if (shown) projectThemes.reload(); });
@@ -5715,7 +5735,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC #7007: the Branches screen reads the repository each time it opens
       // and after a cleanup, never on a timer.
       const repositoryScreen = createRepositoryScreen({
-        document, send, repliesModel: repositoryRepliesModel,
+        document, send, repliesModel: repositoryRepliesModel, side: appChrome.side,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenWindow: requestWindowFrame,
         onStart: branch => startByHand.open({ branch }),
@@ -5733,25 +5753,36 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
+      const readTaskSources = () => ({
+        projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
+        roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
+        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+        themeOf: projectThemes.parentTheme, finishedOf: isFinished,
+        // Known once the Tasks screen has read its finished tasks; nothing is read for it.
+        finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
+        toolName: knownToolName,
+      });
+      readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
         document, send, project: routeProjectKey,
-        read: () => ({
-          projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
-          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
-          works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
-          themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
-        }),
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
+        read: readTaskSources,
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onOpenFact: { Branch: () => openSurface("branches"), "Tool and account": () => openExecutionEnvironments() },
+        onOpenTask: issue => openTask({ issue }),
+        onReport: context => bugReport.open(context),
+        onAskPm: projectChat && (text => projectChat.continueDraft(text)),
+        onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
+          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
-      decisionCountsModel.subscribe(state => state.own, () => taskScreen.receive({ kind: "task_notes_changed" }));
+      decisionCountsModel.subscribe(state => state.own, () => { taskScreen.receive({ kind: "task_notes_changed" }); taskNotesChanged(); });
       // The terminal moves here from its agent's window and goes back when the
       // screen is done with it. An ended agent shows what it left, read-only.
       function openTaskTerminal({ id, root, output }) {
@@ -5787,6 +5818,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onAgentsHost: setRosterHost,
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
+        onRequestHost: setRequestHost,
         onUpdatesHost: setUpdatesHost,
         onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,

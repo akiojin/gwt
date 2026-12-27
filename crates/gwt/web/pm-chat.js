@@ -3,12 +3,12 @@ import { createUiStateStore } from './ui-state-store.js';
 
 // Only adapt diagnostics from the request-task protocol. Titles, history,
 // user input and transport keys are passed through unchanged.
-function themeError(message) {
+function requestWords(message) {
   if (typeof message !== 'string') return message;
-  return message.replace(/\bRequest task details\b/g, 'Theme details')
-    .replace(/\bRequest tasks\b/g, 'Themes')
-    .replace(/\brequest task\b/g, 'theme')
-    .replace(/\btask(?= (?:store|snapshot|changed)\b)/g, 'theme');
+  return message.replace(/\bRequest task details\b/g, 'The request')
+    .replace(/\bRequest tasks\b/g, 'Requests')
+    .replace(/\brequest task\b/g, 'request')
+    .replace(/\btask(?= (?:store|snapshot|changed)\b)/g, 'request');
 }
 
 // One decision of the gwtd decision queue (Issue #7742), in the one shape
@@ -34,9 +34,24 @@ export function decisionItemFromQueue(item) {
     effects: item.option_effects || [],
     // gwtd asks the user to allow one exact operation.
     confirms: item.confirms != null,
+    // What a PM operation changed or would change, in words (decision-queue
+    // FR-033). Cards from before it have only their text.
+    changed: item.changed ?? null,
     // How it ended before the user took that back, the oldest first.
     earlier: item.earlier || [],
   };
+}
+
+// The newest run of a PM operation in lines; an approval has only that one, and
+// every value of it is named.
+export function changeLines({ effect, older = 0, changes = [] }) {
+  const [newest] = changes, times = changes.length + older;
+  return [
+    effect,
+    ...(newest?.rows || []).map(({ label, before, after }) => `${label}: ${before != null && before !== after ? `${before} → ` : ''}${after}`),
+    newest?.reason ? `Why: ${newest.reason}` : null,
+    times > 1 ? `Changed ${times} times. Needs you shows each change.` : null,
+  ].filter(Boolean);
 }
 
 // A decision reads as a PM message: what happened, the question, the
@@ -45,7 +60,7 @@ export function decisionItemFromQueue(item) {
 export function decisionMessageLines(item) {
   if (item.detailText) return [item.detailText];
   return [
-    item.result && item.result !== item.question ? item.result : null,
+    ...(item.changed ? changeLines(item.changed) : [item.result && item.result !== item.question ? item.result : null]),
     item.question,
     item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : null,
     item.against ? `Speaks against it: ${item.against}` : null,
@@ -54,7 +69,7 @@ export function decisionMessageLines(item) {
   ].filter(Boolean);
 }
 
-// PM status, themes, decisions and raw terminal packets share one immutable window
+// PM status, requests, decisions and raw terminal packets share one immutable window
 // version. The report ledger never expires, so it is not held (SPEC #5016 AC-016).
 // The terminal runtime retains responsibility for buffering and snapshot ordering.
 export function createPmWindowModel() {
@@ -137,11 +152,11 @@ export function createPmWindowModel() {
         const taskOverview = event.current?.request_tasks;
         // A newer reports envelope can carry an older TaskStore snapshot.
         let taskError = null;
-        if (!taskOverview) taskError = event.error || 'Themes are unavailable. Reload this page to try again.';
-        else if (taskOverview.state === 'error') taskError = themeError(taskOverview.message);
+        if (!taskOverview) taskError = event.error || 'Your requests to the PM are unavailable. Reload this page to try again.';
+        else if (taskOverview.state === 'error') taskError = requestWords(taskOverview.message);
         else if (taskOverview.state === 'ready' && (!Number.isSafeInteger(taskOverview.revision)
           || taskOverview.revision < (previous.requestTasks?.revision ?? 0))) {
-          taskError = 'The theme list is older than expected or has an invalid revision. Reload themes to try again.';
+          taskError = 'The list of requests is older than what was read before. It is read again by itself.';
         }
         // A Current-card failure fences only that card; decisions still apply (#6950).
         const currentFailed = Boolean(event.error || event.current_error);
@@ -179,7 +194,7 @@ export function createPmWindowModel() {
           if (!recorded && result?.state !== 'error') return state;
           next = { ...next, taskMutation: { ...mutation, status: recorded ? 'recorded' : 'error',
             receiptRevision: recorded ? result.receipt.revision : null,
-            error: recorded ? null : themeError(result.message) || 'The theme change was not confirmed. Reload details before trying again.' },
+            error: recorded ? null : requestWords(result.message) || 'The change was not confirmed. Read the request again before you try once more.' },
             taskDetail: selected?.key === mutation.key ? { ...selected, stale: true } : selected };
           return { ...state, windows: { ...state.windows, [event.id]: { ...next, revision: next.revision + 1 } }, changedWindowId: event.id };
         }
@@ -192,14 +207,14 @@ export function createPmWindowModel() {
           if (!Number.isSafeInteger(result.revision)
             || result.revision < Math.max(previous.requestTasks?.revision || 0, selected.revision || 0, receiptRevision || 0)) {
             next = { ...next, taskDetail: { ...selected, status: 'error', stale: true,
-              error: 'The theme changed during this read. Reload details to get the current snapshot.' } };
+              error: 'The request changed while it was read.' } };
           } else {
             next = { ...next, taskDetail: { ...selected, status: 'ready', stale: false,
               updatedAt: Date.now(), revision: result.revision, data: result.detail, error: null } };
           }
         } else if (result?.state === 'error') {
           next = { ...next, taskDetail: { ...selected, status: 'error', stale: Boolean(selected.data),
-            error: themeError(result.message) || 'Theme details could not be read. Reload details to try again.' } };
+            error: requestWords(result.message) || 'The request could not be read.' } };
         } else return state;
       } else if (event.kind === 'pm_conversation') {
         // The host already resolved the session's native record and drops reads
@@ -331,7 +346,7 @@ export function createPmWindowModel() {
     if (selected?.status !== 'loading' || (requestId !== null && requestId !== selected.requestId)) return;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
       taskDetail: { ...selected, status: 'error', stale: Boolean(selected.data),
-        error: 'The read was not confirmed. Reconnect, then reload details.' },
+        error: 'gwt did not answer in time.' },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
   }
   function requestPmTaskMutation(windowId, reason, action, evidence = null) {
@@ -367,7 +382,7 @@ export function createPmWindowModel() {
     const previous = model.read().windows[windowId], mutation = previous?.taskMutation;
     if (mutation?.status !== 'pending' || mutation.requestId !== requestId) return;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
-      taskMutation: { ...mutation, status: 'error', error: 'The theme change was not confirmed. Reconnect, then reload details before trying again.' },
+      taskMutation: { ...mutation, status: 'error', error: 'gwt did not answer, so it is not known whether the change was recorded. Read the request again before you try once more.' },
       taskDetail: previous.taskDetail?.key === mutation.key ? { ...previous.taskDetail, stale: true } : previous.taskDetail,
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
   }

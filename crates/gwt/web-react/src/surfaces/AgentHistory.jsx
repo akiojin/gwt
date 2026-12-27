@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { focusElement, focusWithoutScroll, revealBlock } from "../hosts/focus.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberPlans } from "./MemberPlans.jsx";
+import { knownToolName } from "../../../web/agent-avatar.js";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
 // agent history and planned assignments. History lists every member's
@@ -60,7 +61,7 @@ export function historyRows(members = []) {
     issue: issueLabel(item),
     issueNumber: item.other_repository ? null : item.issue_number || null,
     environment: item.environment
-      || (item.provider ? `${item.provider} (not one of this project's tools)` : "Unknown"),
+      || (item.provider ? `${knownToolName(item.provider) || item.provider} (not one of this project's tools)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
     reasoning: item.reasoning || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
@@ -326,8 +327,8 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
       <ol>
         <li className="roster-now">
           <small>Now</small>
-          <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number}` : "—"} {title}</button>
-          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started}`}</small>
+          <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number} ` : ""}{title}</button>
+          <small className="roster-current-start">{started === "—" ? "Started: not recorded" : `Started: ${started}`}</small>
           <small className="roster-current-config">{recordedConfig(record)}</small>
           <small className="roster-current-role">{recordedRole(record)}</small>
           <span>Current work</span>
@@ -335,6 +336,13 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
       </ol>
     </>
   );
+}
+
+// A time the session did not record is named, or left out where the other one tells enough.
+function historyPeriod(start, end) {
+  if (start === "—" && end === "—") return "Time not recorded";
+  if (end === "—") return `Started ${start}`;
+  return start === "—" ? `Ended ${end}` : `${start} – ${end}`;
 }
 
 function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
@@ -349,8 +357,8 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
         {entries.length === 0 && <li>No assignment history yet.</li>}
         {entries.map(item => (
           <li key={item.session_id}>
-            <small>{date(item.started_at)} – {date(item.ended_at)}</small>
-            <span>{item.issue_number ? issueNumberLabel(item.issue_number, item.other_repository) : "—"} {item.title || "—"}</span>
+            <small>{historyPeriod(date(item.started_at), date(item.ended_at))}</small>
+            <span>{issueLabel(item)}</span>
             <small className="roster-history-config">{recordedConfig(item)}</small>
             <small className="roster-history-role">{recordedRole(item)}</small>
             <small>{item.result || "—"}</small>

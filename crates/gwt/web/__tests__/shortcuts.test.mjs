@@ -7,12 +7,13 @@ import { installShortcuts } from "../shortcuts.js";
 
 const settled = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-function page({ hub = false, commandKey = true } = {}) {
+function page({ hub = false, commandKey = true, touch = false } = {}) {
   const { document, window } = parseHTML(`<!doctype html><html><body><div id="list"></div><p id="text"></p>
     <textarea id="draft"></textarea><div class="xterm"><textarea id="terminal"></textarea></div>
     <div id="backdrop" aria-hidden="true"><div role="dialog" aria-modal="true"></div></div></body></html>`);
   globalThis.document = document;
   globalThis.window = window;
+  window.matchMedia = () => ({ matches: touch });
   const ran = [];
   const toggle = installShortcuts({ document, container: document.getElementById("list"), hub, commandKey, run: command => ran.push(command) });
   // Presses a key and answers whether gwt took it.
@@ -63,7 +64,7 @@ test("the list opens with / or ?, closes the same way, and leaves for the screen
   assert.equal(press("/"), true);
   await settled();
   assert.equal(shown(), true);
-  assert.deepEqual([...document.querySelectorAll(".op-hotkey-card__row")].at(-1).textContent, "This list⌘/");
+  assert.deepEqual([...document.querySelectorAll(".op-hotkey-card__row")].slice(-3).map(row => row.textContent), ["This list⌘/", "SendEnter", "New lineShiftEnter"]);
   press("?", { shiftKey: true });
   await settled();
   assert.equal(shown(), false);
@@ -82,4 +83,9 @@ test("Home opens a folder itself, names Ctrl where there is no ⌘, and has no a
   const text = document.getElementById("list").textContent;
   assert.match(text, /HomeCtrl1/);
   assert.doesNotMatch(text, /running agent|⌘/);
+});
+
+test("where a person types by touch, the list says that Enter starts a new line", () => {
+  const { document } = page({ hub: true, touch: true });
+  assert.deepEqual([...document.querySelectorAll(".op-hotkey-card__row")].slice(-2).map(row => row.textContent), ["New lineEnter", "Send⌘Enter"]);
 });

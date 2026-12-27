@@ -21,6 +21,9 @@ const TARGET_REMEASURE_MAX_SECS: u64 = 3_600;
 const RAM_FLOOR_BYTES: u64 = 512 * 1024 * 1024;
 const SCAN_ENTRIES_PER_REFRESH: usize = 2_048;
 const SCAN_TIME_PER_REFRESH: Duration = Duration::from_millis(20);
+/// Nobody waits for a target that was measured before, or for one beside the
+/// projects', so those walks take this part of a refresh (Issue #8121).
+const QUIET_SCAN_PART: u32 = 4;
 pub const CAPACITY_TICK_INTERVAL: Duration = Duration::from_secs(5);
 const MACHINE_REFRESH_SECS: u64 = 10;
 const MAX_REASON_CHARS: usize = 512;
@@ -982,8 +985,13 @@ impl RuntimeProbe {
             walk.last_requested_at <= now
                 && now.saturating_sub(walk.last_requested_at) < TARGET_TTL_SECS
         });
-        let deadline = Instant::now() + SCAN_TIME_PER_REFRESH;
-        let mut remaining = SCAN_ENTRIES_PER_REFRESH;
+        let started = Instant::now();
+        let own_targets = project_roots
+            .iter()
+            .map(|root| normalized(root).join("target"))
+            .collect::<BTreeSet<_>>();
+        let mut awaited_entries = SCAN_ENTRIES_PER_REFRESH;
+        let mut quiet_entries = SCAN_ENTRIES_PER_REFRESH / QUIET_SCAN_PART as usize;
         for path in paths {
             if targets.get(&path).is_some_and(|sample| {
                 sample.bytes > 0
@@ -1002,13 +1010,20 @@ impl RuntimeProbe {
                 });
             walk.last_requested_at = now;
             let started_at = walk.started_at;
-            let budget_before = remaining;
-            let measurement = match advance(walk, &mut remaining, deadline) {
+            // Admission waits for the first measurement of a project's own target.
+            let (remaining, time) = if own_targets.contains(&path) && !targets.contains_key(&path) {
+                (&mut awaited_entries, SCAN_TIME_PER_REFRESH)
+            } else {
+                (&mut quiet_entries, SCAN_TIME_PER_REFRESH / QUIET_SCAN_PART)
+            };
+            let budget_before = *remaining;
+            let measurement = match advance(walk, remaining, started + time) {
                 // Missing build output is known zero consumption, not a failed sensor.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(0)),
                 result => result,
             };
-            if remaining < budget_before {
+            let advanced = *remaining < budget_before;
+            if advanced {
                 walk.ticks += 1;
             }
             let walk_ticks = walk.ticks;
@@ -1038,9 +1053,10 @@ impl RuntimeProbe {
                     // completed sample's TTL keeps advancing, keep that sample
                     // published on a short lease; a stalled, failed or
                     // post-expiry walk lets it lapse.
-                    if let Some(sample) = targets.get_mut(&path).filter(|sample| {
-                        remaining < budget_before && started_at < sample.expires_at()
-                    }) {
+                    if let Some(sample) = targets
+                        .get_mut(&path)
+                        .filter(|sample| advanced && started_at < sample.expires_at())
+                    {
                         sample.refreshed_until = now.saturating_add(SNAPSHOT_TTL_SECS);
                     }
                     diagnostics.push(format!(

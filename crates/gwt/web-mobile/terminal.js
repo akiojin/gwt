@@ -4,8 +4,13 @@
 import { Terminal } from "./vendor/xterm.mjs";
 import { fromBase64 } from "./link.js";
 
-const DEFAULT_GRID = { cols: 80, rows: 24 };
+/// The size a new terminal has until the PC's screen shows it. A smaller one
+/// here would push the first lines out of view.
+const DEFAULT_GRID = { cols: 120, rows: 32 };
 const KEPT_BYTES = 512 * 1024;
+/// The windows of a project that are terminals. The others hold gwt's own
+/// screens, of which a phone gets nothing but the name.
+const TERMINALS = ["shell", "claude", "codex", "agent"];
 const KEYS = [
   ["Esc", "\x1b"],
   ["Tab", "\t"],
@@ -18,16 +23,19 @@ const KEYS = [
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
 
 export class TerminalScreen {
-  constructor(root, connection, element) {
+  /// `kept` holds what is typed and not yet sent, see `keptWords`.
+  constructor(root, connection, element, kept) {
     this.connection = connection;
+    this.kept = kept;
     this.panes = [];
     this.shown = null;
-    // What each pane shows: its last snapshot and the output after it.
+    // What each pane shows: its last snapshot and the output after it. `size`
+    // counts that output alone, as a new snapshot can be as long as the last.
     this.content = new Map();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.choose = element("select", { ariaLabel: "Terminal" });
     this.choose.onchange = () => this.show(this.choose.value);
-    this.view = element("div", { className: "terminal" });
+    this.view = element("div", { className: "terminal-view" });
     this.line = element("textarea", {
       rows: 1,
       placeholder: "Type here",
@@ -35,13 +43,17 @@ export class TerminalScreen {
       autocapitalize: "off",
       autocomplete: "off",
       spellcheck: false,
+      // Words belong to one terminal, so there are none before it is there.
+      readOnly: true,
     });
+    this.line.oninput = () => this.kept.lines.set(this.shown, this.line.value);
     const send = element("button", { className: "primary", type: "submit" }, "Send");
     const form = element("form", { className: "typing" }, this.line, send);
     form.onsubmit = event => {
       event.preventDefault();
       this.type(`${this.line.value.replaceAll("\n", "\r")}\r`);
       this.line.value = "";
+      this.kept.lines.delete(this.shown);
     };
     const keys = KEYS.map(([label, data]) => {
       const key = element("button", { type: "button" }, label);
@@ -69,7 +81,7 @@ export class TerminalScreen {
       if (event.id === this.shown) this.draw();
     } else if (event.kind === "terminal_snapshot") {
       pane.chunks = [fromBase64(event.data_base64)];
-      pane.size = pane.chunks[0].length;
+      pane.size = 0;
       if (event.id === this.shown) this.draw();
     } else if (event.kind === "terminal_output") {
       const bytes = fromBase64(event.data_base64);
@@ -94,22 +106,29 @@ export class TerminalScreen {
   project(tab) {
     if (!tab) return;
     this.title.textContent = tab.title;
-    this.panes = tab.workspace.windows;
+    this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset));
     const known = new Set(this.panes.map(pane => pane.id));
-    for (const id of this.content.keys()) if (!known.has(id)) this.content.delete(id);
+    for (const id of this.content.keys()) {
+      if (known.has(id)) continue;
+      this.content.delete(id);
+      this.kept.lines.delete(id);
+    }
     this.choose.replaceChildren(
       ...this.panes.map(pane => new Option(titleOf(pane), pane.id, false, pane.id === this.shown)),
     );
     this.choose.hidden = this.panes.length < 2;
     if (known.has(this.shown)) return;
     const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
-    this.show(latest?.id ?? null);
+    this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
     if (!latest) this.view.textContent = "No terminal is open in this project.";
   }
 
   show(id) {
     this.shown = id;
+    if (id) this.kept.terminal = id;
     this.choose.value = id ?? "";
+    this.line.value = this.kept.lines.get(id) ?? "";
+    this.line.readOnly = !id;
     this.draw();
   }
 
@@ -135,9 +154,13 @@ export class TerminalScreen {
     for (const bytes of chunks) this.terminal.write(bytes);
   }
 
-  /// As large as the whole width allows, and never too small to read.
+  /// The whole width, where letters stay readable that way. A wider terminal
+  /// has to scroll in any case, so its letters keep a comfortable size.
   fontSize(cols) {
-    return Math.min(14, Math.max(10, Math.floor(this.view.clientWidth / cols / 0.61)));
+    const { paddingLeft, paddingRight } = getComputedStyle(this.view);
+    const width = this.view.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+    const whole = Math.floor((width / cols / 0.61) * 2) / 2;
+    return whole < 7 ? 11 : Math.min(14, whole);
   }
 
   resize() {

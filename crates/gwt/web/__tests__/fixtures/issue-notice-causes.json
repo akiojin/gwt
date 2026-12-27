@@ -18,8 +18,15 @@
     "scan continued: candidate-load failed (continued_with_nothing): offline"
   ],
   "messages": {
+    "“Fix the login” was closed, but gwt could not confirm that its program ended. It may still be running on this computer. (owner_close: scan failed)": "“Fix the login” was closed, but gwt could not confirm that its program ended. It may still be running on this computer.",
+    "“Terminal” was closed and its program ended, but the clean-up after it failed. (No space left on device (os error 28))": "“Terminal” was closed and its program ended, but the clean-up after it failed.",
     "Issues scan stalled for 95s (poll interval 15s)": "gwt has not checked the tasks for a while. The task list may be out of date.",
     "scan failed at readback stage: offline": "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.",
-    "control publish refused": "Something gwt did for the tasks failed. Open the details to see what went wrong."
+    "control publish refused": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
+    "Claude Code is signed out on this computer": "Something gwt did for the tasks failed: Claude Code is signed out on this computer.",
+    "The project did not start. Sign in to Codex again.": "Something gwt did for the tasks failed: The project did not start. Sign in to Codex again.",
+    "Issue #2 could not be read from GitHub: launch evidence #2: Git error: no pull requests found.": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
+    "Could not read /home/me/project/agents.json now": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
+    "Launch refused by agent_capacity for this issue": "Something gwt did for the tasks failed. Open the details to see what went wrong."
   }
 }

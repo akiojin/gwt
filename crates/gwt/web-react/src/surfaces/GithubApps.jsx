@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useId, useRef } from "react";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -21,7 +22,7 @@ export function Dialog({ title, onClose, actions, children, ...rest }) {
   return (
     <div className="modal-backdrop open gwt-ghapp" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
       <div ref={dialog} className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} {...rest}>
-        <header className="modal-header"><h2 id={`${id}-title`}>{title}</h2></header>
+        <header className="modal-header"><h2 id={`${id}-title`}>{title}</h2><SheetClose onClose={onClose} /></header>
         <div className="modal-body">{children}</div>
         <footer className="modal-footer">{actions}</footer>
       </div>

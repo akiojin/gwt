@@ -4583,8 +4583,29 @@ fn session_bound_paths_match(left: Option<&Path>, right: Option<&Path>) -> Resul
         resolved_session_bound_path(right)?,
     ) {
         (Some(left), Some(right)) => Ok(left == right),
+        (None, None) => Ok(vanished_session_bound_path(left) == vanished_session_bound_path(right)),
         _ => Ok(left == right),
     }
+}
+
+/// A path that is gone, spelled from the real location of the deepest folder
+/// above it that is still there. One worktree is recorded both as it was given
+/// (through a link, or a Windows 8.3 name) and as it was resolved while it
+/// existed, and only the folder above can tell that they are the same place.
+fn vanished_session_bound_path(path: &Path) -> PathBuf {
+    let mut gone = Vec::new();
+    for folder in path.ancestors() {
+        if let Ok(real) = fs::canonicalize(folder) {
+            let mut real = crate::paths::normalize_windows_child_process_path(&real);
+            real.extend(gone.iter().rev());
+            return real;
+        }
+        let Some(name) = folder.file_name() else {
+            break;
+        };
+        gone.push(name);
+    }
+    path.to_path_buf()
 }
 
 fn canonical_session_bound_path(path: &Path) -> Result<PathBuf> {
@@ -8422,7 +8443,9 @@ fn decompose_legacy_multi_branch_work_items_paths_locked(
     let mut decomposed = 0usize;
     let mut replacement: Vec<WorkItem> = Vec::new();
     let mut pending_events: Vec<WorkEvent> = Vec::new();
-    for item in projection.work_items.drain(..) {
+    // Events that name no branch and follow the last one that did.
+    let mut guessed_events: Vec<WorkEvent> = Vec::new();
+    for mut item in projection.work_items.drain(..) {
         let mut branch_identities: Vec<String> = Vec::new();
         for event in &item.events {
             if let Some(branch) = event
@@ -8448,6 +8471,33 @@ fn decompose_legacy_multi_branch_work_items_paths_locked(
             canonical_work_id(project_root, Some(branch), None).as_deref() == Some(&item.id)
         });
         let session_work = item.id.starts_with("work-session-");
+        // Only the newest events of a long Work are still here; its title, its
+        // owner and what else came before them are kept in the Work itself. It
+        // cannot be built again from the rest, so just the others leave it.
+        if own_branch_work && item.events_compacted_through().is_some() {
+            let id = item.id.clone();
+            let (own, others) = std::mem::take(&mut item.events)
+                .into_iter()
+                .partition::<Vec<_>, _>(|event| {
+                    event
+                        .execution_container
+                        .as_ref()
+                        .and_then(|container| container.branch.as_deref())
+                        .is_none_or(|branch| {
+                            canonical_work_id(project_root, Some(branch), None).as_ref()
+                                == Some(&id)
+                        })
+                });
+            item.events = own;
+            pending_events.extend(others.into_iter().filter_map(|mut event| {
+                let container = event.execution_container.as_ref()?;
+                event.work_item_id =
+                    canonical_work_id(project_root, container.branch.as_deref(), None)?;
+                Some(event)
+            }));
+            replacement.push(item);
+            continue;
+        }
         let mut events = item.events.iter().collect::<Vec<_>>();
         events.sort_by_key(|event| event.updated_at);
         let mut last_branch_work_id = None;
@@ -8471,17 +8521,25 @@ fn decompose_legacy_multi_branch_work_items_paths_locked(
             };
             let mut event = event.clone();
             event.work_item_id = work_id;
-            pending_events.push(event);
+            if branch.is_none() && !own_branch_work {
+                guessed_events.push(event);
+            } else {
+                pending_events.push(event);
+            }
         }
     }
     if decomposed == 0 {
         projection.work_items = replacement;
         return Ok(0);
     }
+    // A Work that has a record of its own knows best whether it is over: a
+    // completion that names no branch does not end it.
+    guessed_events.retain(|event| !replacement.iter().any(|item| item.id == event.work_item_id));
+    pending_events.extend(guessed_events);
     pending_events.sort_by_key(|event| event.updated_at);
     projection.work_items = replacement;
     for event in pending_events {
-        projection.apply_event(event);
+        projection.apply_past_event(event);
     }
     projection.updated_at = UtcTimestamp::now();
     save_workspace_work_items_projection_to_path(work_items_path, &projection)?;

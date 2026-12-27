@@ -15,6 +15,32 @@ use gwt_core::{
 
 use super::*;
 
+/// What the user answered about a task, the oldest first. A record that cannot
+/// be read is told where the waiting question is read.
+fn answers_of(project_root: &Path, issue_number: u64) -> Vec<gwt::TaskAnswer> {
+    let items = gwt_core::decision_queue::list(project_root, Some(issue_number), true);
+    let mut answers: Vec<_> = items
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| {
+            item.status == gwt_core::decision_queue::DecisionStatus::Answered
+                && item.kind.reaches_user()
+        })
+        .filter_map(|item| {
+            let said = item.answer?;
+            Some(gwt::TaskAnswer {
+                id: item.id,
+                question: item.question,
+                answer: said.text,
+                by: said.by,
+                at: said.answered_at,
+            })
+        })
+        .collect();
+    answers.sort_by_key(|answer| answer.at);
+    answers
+}
+
 impl AppRuntime {
     /// The whole history is read, off the event loop (Issue #4406): a task's
     /// first posts can be older than what the Board keeps at hand.
@@ -25,23 +51,27 @@ impl AppRuntime {
         request_id: u64,
         issue_number: u64,
     ) -> Vec<OutboundEvent> {
-        let reply =
-            move |entries, question, (disagreements, conclusions, paused), unsent, error| {
-                OutboundEvent::reply(
-                    &client_id,
-                    BackendEvent::TaskNotes {
-                        request_id,
-                        issue_number,
-                        entries,
-                        question,
-                        disagreements,
-                        conclusions,
-                        paused,
-                        unsent,
-                        error,
-                    },
-                )
-            };
+        let reply = move |entries,
+                          (question, answers),
+                          (disagreements, conclusions, paused),
+                          unsent,
+                          error| {
+            OutboundEvent::reply(
+                &client_id,
+                BackendEvent::TaskNotes {
+                    request_id,
+                    issue_number,
+                    entries,
+                    question,
+                    answers,
+                    disagreements,
+                    conclusions,
+                    paused,
+                    unsent,
+                    error,
+                },
+            )
+        };
         let worker_reply = reply.clone();
         let project_root = context.project_root.clone();
         let proxy = self.proxy.for_project(context.clone());
@@ -70,6 +100,7 @@ impl AppRuntime {
                     None
                 }
             };
+            let answers = answers_of(&project_root, issue_number);
             let settled = match gwt_core::coordination::load_discussion_store(&project_root) {
                 Ok(store) => (
                     open_disagreements(&store, &entries),
@@ -83,14 +114,18 @@ impl AppRuntime {
             };
             let unsent = gwt::board_discussions::unsent(&project_root, &entries);
             proxy.send(UserEvent::Dispatch(vec![worker_reply(
-                entries, question, settled, unsent, error,
+                entries,
+                (question, answers),
+                settled,
+                unsent,
+                error,
             )]));
         });
         match spawn {
             Ok(()) => Vec::new(),
             Err(error) => vec![reply(
                 Vec::new(),
-                None,
+                (None, Vec::new()),
                 Default::default(),
                 Vec::new(),
                 Some(error.to_string()),

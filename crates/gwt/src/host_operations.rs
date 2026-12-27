@@ -12,8 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use gwt_core::pm_authorization::{
-    self as authority, Authorization, ConfirmedAuthorization, OperationIntent,
+    self as authority, Authorization, ConfirmationText, ConfirmedAuthorization, OperationIntent,
 };
+use gwt_core::pm_change::ChangeRow;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -548,6 +549,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
     (
+        "HomePmSend",
+        "Write to the PM on gwt's Home. What arrives there counts as the user's own words, so a PM never sends it.",
+    ),
+    (
         "HomeReopenDecision",
         "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
     ),
@@ -558,7 +563,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("MovePoolAccount", ACCOUNT_ORDER),
     (
         "OwnMachines",
-        "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
+        "Enter or turn off the address the user's own computers share through in gwt's Settings, under Phone & system.",
     ),
     ("PoolAccountLoginInput", SIGN_IN),
     (
@@ -587,6 +592,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "RestartPmAgent",
         "Press Restart in gwt's Settings, under PM. It stops the PM that is running.",
     ),
+    (
+        "ResumeNextPoolAccount",
+        "gwt moves a session on by itself when its account runs out. To do it sooner, press Resume on the next sign-in beside the session on gwt's Accounts screen.",
+    ),
     ("SaveApiKeyAccount", SIGN_IN),
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
@@ -608,6 +617,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     (
         "SetProjectAccounts",
         "Choose the accounts this project uses in gwt's Settings, under This project.",
+    ),
+    (
+        "SetProjectRunsOn",
+        "Choose where this project's tasks run in gwt's Settings, under This project.",
     ),
     (
         "SetSchedulerDeliveryLimits",
@@ -636,6 +649,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "StartMigration",
         "Open the project in gwt and choose Change the layout in the dialog that names the copy it saves first.",
     ),
+    (
+        "StartOverallPm",
+        "Press Start again on gwt's Home, or in its Settings under PM.",
+    ),
     ("StartToolSignIn", SIGN_IN),
     (
         "StopWindow",
@@ -656,6 +673,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
     ("UpdateExecutionEnvironment", ACCOUNT_LIST),
+    (
+        "UpdateProjectBoardConfig",
+        "Bring a project's messages back to this computer in gwt's settings, under Notifications & messages.",
+    ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
@@ -1170,6 +1191,45 @@ fn card(
     lines.join("\n")
 }
 
+/// What an id in the parameters stands for, so that the card names the thing
+/// and not only its id.
+fn about(operation: &HostOperation, params: &Map<String, Value>, before: &Value) -> Vec<ChangeRow> {
+    let named = |label: &str, value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(|value| ChangeRow::about(label, value))
+    };
+    let entry = |list: &str, id: &str, param: &str| {
+        before[list].as_array().and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| Some(&entry[id]) == params.get(param))
+        })
+    };
+    match operation.event {
+        "RestartWindow" => named(
+            "Agent",
+            before
+                .get("purpose_title")
+                .filter(|title| title.as_str().is_some_and(|title| !title.is_empty()))
+                .or_else(|| before.get("title")),
+        ),
+        "DeleteCustomAgent" => named(
+            "Name",
+            entry("agents", "id", "agent_id").and_then(|agent| agent.get("display_name")),
+        ),
+        "SetProjectEnvironmentDocker" => named(
+            "Account name",
+            entry("accounts", "environment_id", "environment_id")
+                .and_then(|account| account.get("name")),
+        ),
+        _ => None,
+    }
+    .into_iter()
+    .collect()
+}
+
 fn required_reason(reason: Option<&str>) -> Result<String, String> {
     let reason = one_line(reason.unwrap_or_default());
     if reason.is_empty() || reason.chars().count() > MAX_REASON_CHARS {
@@ -1282,12 +1342,21 @@ pub fn run(
             &intent,
             &request.session_id,
             before.clone(),
-            || {
-                (
-                    card(operation, params, &before, &reason),
-                    "gwt runs this only after you approve it, and only once with these values."
-                        .into(),
-                )
+            // A change to settings is approved against the ones on the card.
+            // Others show what runs right now, which moves by itself.
+            operation
+                .snapshot
+                .is_some_and(|snapshot| {
+                    snapshot.starts_with("settings.") || snapshot.starts_with("project.")
+                })
+                .then_some(&before),
+            || ConfirmationText {
+                materials: card(operation, params, &before, &reason),
+                note: "gwt runs this only after you approve it, and only once with these values."
+                    .into(),
+                effect: operation.effect.into(),
+                reason: Some(reason.clone()),
+                about: about(operation, params, &before),
             },
         )
         .map_err(|error| error.to_string())?;
@@ -1433,7 +1502,7 @@ mod tests {
         let set = find("settings.board_provider.set").unwrap();
         let event = build_event(set, sample(set.name).as_object().unwrap(), "ja").unwrap();
         assert!(
-            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language == "ja")
+            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language.as_deref() == Some("ja"))
         );
     }
 
@@ -1634,6 +1703,48 @@ mod tests {
         }
     }
 
+    /// decision-queue FR-033: the plain words on the card leave out nothing of
+    /// what the user allows.
+    #[test]
+    fn an_approval_names_every_value_it_allows() {
+        fn leaves(value: &Value) -> usize {
+            match value {
+                Value::Object(fields) if !fields.is_empty() => fields.values().map(leaves).sum(),
+                _ => 1,
+            }
+        }
+        for operation in TABLE
+            .iter()
+            .filter(|operation| operation.access == Access::Confirm)
+        {
+            let params = sample(operation.name);
+            let asked = gwt_core::pm_change::asked(
+                operation.name,
+                &params,
+                &Value::Null,
+                Some("why"),
+                about(operation, params.as_object().unwrap(), &Value::Null),
+            );
+            assert_eq!(
+                asked.rows.len(),
+                leaves(&params),
+                "{}: {:?}",
+                operation.name,
+                asked.rows
+            );
+            for row in &asked.rows {
+                assert!(!row.label.is_empty() && !row.label.contains('_'), "{row:?}");
+            }
+        }
+        let operation = find("pane.restart").unwrap();
+        let rows = about(
+            operation,
+            sample("pane.restart").as_object().unwrap(),
+            &json!({"id":"tab-1::agent-1","title":"Agent","purpose_title":"Fix the import"}),
+        );
+        assert_eq!(rows, [ChangeRow::about("Agent", "Fix the import")]);
+    }
+
     /// AC-005: only the user's own approval of this exact run lets it happen,
     /// and only once.
     #[test]
@@ -1661,7 +1772,15 @@ mod tests {
         );
         let waiting = queue::snapshot(&fixture.repo).unwrap();
         assert_eq!(waiting.waiting_count, 1, "the user sees it in Decide");
-        assert!(waiting.items[0].question.contains("pm.theme.delete"));
+        assert_eq!(
+            waiting.items[0].question,
+            "Allow the PM to delete a theme, just this once?"
+        );
+        let changed = waiting.items[0].changed.as_ref().unwrap();
+        assert_eq!(
+            changed.summary(),
+            "Deletes this theme by closing its GitHub Issue as not planned.\nTheme: #12\nWhy: The theme is finished"
+        );
         assert!(waiting.items[0].materials.contains("- number: 12"));
         assert!(waiting.items[0].materials.contains("The theme is finished"));
         assert_eq!(waiting.items[0].recommendation, None);
@@ -1705,6 +1824,46 @@ mod tests {
         assert!(audit.contains("confirmation_requested") && audit.contains(&other));
         assert!(audit.contains("\"succeeded\""));
         assert!(!audit.contains(authority::AUTONOMOUS));
+    }
+
+    /// Issue #9170 AC-4.
+    #[test]
+    fn an_approval_does_not_reach_settings_that_changed_after_it() {
+        let fixture = fixture();
+        let approve = |response: HostOperationResponse| {
+            assert_eq!(response.status, HostOperationStatus::ConfirmationRequired);
+            let id = response.decision_id.unwrap();
+            queue::answer(
+                &fixture.repo,
+                &id,
+                queue::APPROVE_OPERATION,
+                AnsweredBy::User,
+            )
+            .unwrap();
+            id
+        };
+        let mut sent = Vec::new();
+        let mut call = |enabled: bool| {
+            fixture
+                .call(
+                    "settings.autostart.set",
+                    json!({"enabled":true}),
+                    &mut sent,
+                    json!({"kind":"autostart_status","enabled":enabled}),
+                )
+                .unwrap()
+        };
+        let first = approve(call(false));
+        let second = approve(call(true));
+        assert_ne!(first, second, "the card shows what is set now");
+        assert_eq!(call(true).status, HostOperationStatus::Done);
+        assert_eq!(
+            sent.iter()
+                .filter(|name| **name == "settings.autostart.set")
+                .count(),
+            1
+        );
+        assert!(fixture.audit().contains("confirmation_outdated"));
     }
 
     #[test]

@@ -25,7 +25,7 @@ pub use client::{AIClient, ChatMessage};
 pub use error::AIError;
 pub use issue_classify::{classify_issue, parse_classify_response};
 pub use model_endpoint::{
-    list_company_models, look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook,
+    list_company_models, listed_models, look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook,
     EndpointProblem,
 };
 pub use models_probe::{

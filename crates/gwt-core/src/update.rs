@@ -266,6 +266,11 @@ fn belongs_to_another_install(owner: Option<&Path>) -> bool {
 }
 
 impl PendingUpdateManifest {
+    /// Whether another gwt of this computer downloaded it and applies it.
+    pub fn is_of_another_install(&self) -> bool {
+        belongs_to_another_install(self.target_exe.as_deref())
+    }
+
     pub fn target_for(&self, exe: &Path) -> PendingUpdateTarget {
         let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         match self.target_exe.as_deref() {
@@ -1280,6 +1285,69 @@ pub fn update_log_path() -> PathBuf {
 pub fn update_log_path_for(now: time::OffsetDateTime) -> PathBuf {
     let date = now.date();
     crate::paths::gwt_logs_dir().join(format!("update-{date}.log"))
+}
+
+/// How many days of the update log the Logs window shows.
+const UPDATE_LOG_DAYS: usize = 7;
+/// Above every id of a log file's own records, and still an exact number in
+/// the browser.
+const UPDATE_RECORD_IDS: u64 = 1 << 52;
+
+/// The latest `limit` records of the update log, oldest first, as gwt's own
+/// log shows them (logs-window FR-010).
+pub fn update_log_records(limit: usize) -> Vec<crate::logging::LogEvent> {
+    let Ok(files) = fs::read_dir(crate::paths::gwt_logs_dir()) else {
+        return Vec::new();
+    };
+    let mut days: Vec<PathBuf> = files
+        .filter_map(|file| Some(file.ok()?.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.starts_with("update-") && name.ends_with(".log"))
+        })
+        .collect();
+    days.sort();
+    let mut records = Vec::new();
+    for path in days.iter().rev().take(UPDATE_LOG_DAYS).rev() {
+        let text = fs::read(path).unwrap_or_default();
+        records.extend(
+            String::from_utf8_lossy(&text)
+                .lines()
+                .filter_map(update_log_record),
+        );
+    }
+    records.drain(..records.len().saturating_sub(limit));
+    for (id, record) in (UPDATE_RECORD_IDS..).zip(&mut records) {
+        record.id = id;
+    }
+    records
+}
+
+fn update_log_record(line: &str) -> Option<crate::logging::LogEvent> {
+    use crate::logging::{LogEvent, LogLevel};
+    let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(line).ok()?;
+    let mut take = |key: &str| match fields.remove(key) {
+        Some(serde_json::Value::String(text)) => Some(text),
+        _ => None,
+    };
+    let at = UtcTimestamp::parse_rfc3339(&take("ts")?)?;
+    let stage = take("stage")?;
+    let severity = if stage == "warn" {
+        LogLevel::Warn
+    } else if stage.contains("fail") {
+        LogLevel::Error
+    } else {
+        LogLevel::Info
+    };
+    let what = match take("reason") {
+        Some(reason) => format!("Update {}: {reason}", stage.replace('_', " ")),
+        None => format!("Update {}", stage.replace('_', " ")),
+    };
+    let mut record = LogEvent::new(severity, "gwt.update", what);
+    record.timestamp = at;
+    record.fields = fields;
+    Some(record)
 }
 
 /// Latest project-local observation of a staged update. This is diagnostic
@@ -2396,7 +2464,16 @@ impl UpdateManager {
         let res = self
             .release_request(url, release_token)
             .send()
-            .map_err(|e| format!("Failed to fetch {label}: {e}"))?;
+            .map_err(|error| {
+                log_update_event("release_request_failed", &[("reason", &error.to_string())]);
+                // Nobody who reads this has asked for an address of the API.
+                if error.is_connect() || error.is_timeout() {
+                    "gwt could not reach GitHub. Check the internet connection, then try again."
+                        .to_string()
+                } else {
+                    format!("Failed to fetch {label}: {error}")
+                }
+            })?;
         if !res.status().is_success() {
             let status = res.status();
             let headers = res.headers().clone();
@@ -2489,7 +2566,9 @@ impl UpdateManager {
     fn is_normal_update_candidate(&self, version: &Version) -> bool {
         *version > self.current_version
             && !load_update_apply_result_in(&self.updates_dir).is_some_and(|result| {
-                result.outcome == UpdateApplyOutcome::Failure
+                // The file is one for every gwt of this computer (FR-8211-3).
+                !belongs_to_another_install(result.target_exe.as_deref())
+                    && result.outcome == UpdateApplyOutcome::Failure
                     && parse_tag_version(&result.to_version).as_ref() == Some(version)
             })
     }
@@ -2625,6 +2704,11 @@ fn log_swap<T>(target_exe: &Path, swap: impl FnOnce() -> Result<T, String>) -> R
 fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<(), String> {
     const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
+    // gwt answers `--version` since v9.185.0. An older one, which a person can
+    // still go back to, starts and then ends with this code because it does not
+    // know the option. Its gwtd always answered.
+    const UNKNOWN_OPTION: i32 = 2;
+
     for exe in [new_exe.to_path_buf(), companion_binary_path(new_exe)?] {
         let refused = |reason: String| {
             format!(
@@ -2640,7 +2724,8 @@ fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<
                     .hide_window(true),
             )
             .map_err(refused)?;
-        if !answer.success && !answer.timed_out {
+        let started = exe == new_exe && answer.code == Some(UNKNOWN_OPTION);
+        if !answer.success && !answer.timed_out && !started {
             return Err(refused(answer.status_display));
         }
     }
@@ -4524,6 +4609,18 @@ mod tests {
         })
         .unwrap();
 
+        let version = Version::parse("99.0.0").unwrap();
+        assert!(!mgr.is_normal_update_candidate(&version));
+        let result = load_update_apply_result().unwrap();
+        // What failed for another gwt of this computer says nothing here.
+        persist_update_apply_result(&UpdateApplyResult {
+            target_exe: Some(home.path().join("elsewhere").join("gwt")),
+            ..result.clone()
+        })
+        .unwrap();
+        assert!(mgr.is_normal_update_candidate(&version));
+        persist_update_apply_result(&result).unwrap();
+
         let state = mgr.check_manual_for_executable(None);
         assert!(matches!(state, UpdateState::Available { latest, .. } if latest == "99.0.0"));
         // The one-shot server is now closed. A later explicit check must
@@ -5742,6 +5839,33 @@ mod tests {
         assert_eq!(stages, ["apply_start", "swap_start", "swap_complete"]);
     }
 
+    /// logs-window FR-010: Logs shows what the updater wrote.
+    #[test]
+    fn the_update_log_reads_back_as_log_records() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        assert!(update_log_records(10).is_empty());
+        let logs = crate::paths::gwt_logs_dir();
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("update-2026-12-01.log"),
+            "{\"ts\":\"2026-12-01T00:00:00Z\",\"stage\":\"download_start\",\"version\":\"9.1.0\"}\nnot json\n",
+        )
+        .unwrap();
+        log_update_event("fail", &[("reason", "no space left"), ("version", "9.2.0")]);
+        let records = update_log_records(10);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].message, "Update download start");
+        assert_eq!(records[0].fields["version"], "9.1.0");
+        assert_eq!(records[1].message, "Update fail: no space left");
+        assert_eq!(records[1].severity, crate::logging::LogLevel::Error);
+        assert!(records[1].project_scope.is_none());
+        assert_ne!(records[0].id, records[1].id);
+        let latest = update_log_records(1);
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].message, "Update fail: no space left");
+    }
+
     #[test]
     fn issue_3807_internal_apply_failure_is_recorded_in_the_update_log() {
         let temp = tempfile::tempdir().unwrap();
@@ -5848,6 +5972,13 @@ mod tests {
             assert_eq!(fs::read(target_exe.with_file_name("gwtd")).unwrap(), b"old");
             assert_eq!(reopened, 1, "the old gwt comes back");
         }
+
+        // One from before v9.185.0 does not know `--version`, but it starts.
+        let (result, _) = apply(Ok(ProcessOutput::failed(2)), ProcessOutput::succeeded());
+        result.expect("a person can go back to it");
+        assert_eq!(fs::read(&target_exe).unwrap(), b"new");
+        let refused = apply(Ok(ProcessOutput::failed(2)), ProcessOutput::failed(2)).0;
+        assert!(refused.unwrap_err().contains("does not start"));
 
         // Slow is not broken: a busy device must still get its update.
         let slow = ProcessOutput {

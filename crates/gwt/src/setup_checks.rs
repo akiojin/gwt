@@ -163,7 +163,7 @@ impl SetupTool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupCheck {
-    /// The command of a tool, `github`, `git` or `python`.
+    /// The command of a tool, `github`, `git`, `node`, `docker` or `python`.
     pub id: String,
     pub state: CheckState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -398,7 +398,7 @@ pub fn run(tools: &[&str], probe: Arc<Probe>, known: Arc<dyn Known>) -> Vec<Setu
     let ids: Vec<String> = tools
         .iter()
         .copied()
-        .chain(["github", "git", "python"])
+        .chain(["github", "git", "node", "docker", "python"])
         .map(str::to_owned)
         .collect();
     let running: Vec<_> = ids
@@ -426,6 +426,12 @@ fn check(id: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
     match id {
         "github" => check_github(probe),
         "git" => check_git(probe),
+        // Some tools and some projects need them; neither holds up the setup.
+        "node" | "docker" => match probe(id, &["--version"]) {
+            Ok(output) if output.success() => SetupCheck::ready(id),
+            Ok(_) => SetupCheck::unknown(id, CheckReason::CheckFailed),
+            Err(error) => not_run(id, &error),
+        },
         "python" => match known.python_missing() {
             None => SetupCheck::ready(id),
             Some(found) => SetupCheck {

@@ -642,9 +642,13 @@ pub enum FrontendEvent {
     },
     OpenProjectDialog,
     SelectCloneProjectParent,
+    /// An empty `query` asks for the person's own repositories.
     GithubRepositorySearch {
         query: String,
     },
+    /// Folders under Git beside the projects of this computer (first-run-setup
+    /// FR-049). Reads names and dates only. Hub connections only.
+    FindProjectFolders,
     CloneProjectStart {
         url: String,
         parent_path: String,
@@ -654,6 +658,9 @@ pub enum FrontendEvent {
         /// The branch its work starts from, when the person chose one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_branch: Option<String>,
+        /// The person left "Moves on by itself" off: it opens stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     ReopenRecentProject {
         path: String,
@@ -665,6 +672,9 @@ pub enum FrontendEvent {
         /// The branch its work starts from, when the person chose one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_branch: Option<String>,
+        /// The person left "Moves on by itself" off: it opens stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     PreviewCloseProject {
         project_key: String,
@@ -832,6 +842,13 @@ pub enum FrontendEvent {
     /// How every PM of this computer is, for Settings > PM.
     LoadPmOverview {
         request_id: u64,
+    },
+    /// Start the overall PM again, from Home or from Settings > PM.
+    StartOverallPm {
+        request_id: u64,
+        /// Leave its conversation as it is and begin another one.
+        #[serde(default)]
+        new_conversation: bool,
     },
     /// Read the standing instructions for the settings, add one or withdraw one.
     StandingInstructions {
@@ -1025,6 +1042,7 @@ pub enum FrontendEvent {
     /// agent pane of the same project. Caller identity comes only from the
     /// authenticated WebSocket principal; the general self-only contract of
     /// [`FrontendEvent::PaneSendInput`] is unchanged for every other caller.
+    /// An empty `window_id` asks only whether the caller is that PM.
     PmPaneSendInput {
         operation_id: String,
         window_id: String,
@@ -1497,6 +1515,10 @@ pub enum FrontendEvent {
         automatic: bool,
         #[serde(default)]
         force_stop: Option<crate::scheduler::ProjectForceStop>,
+        /// Without `running`: end the work now instead of letting it finish.
+        /// Each task goes back to the front of the queue.
+        #[serde(default)]
+        now: bool,
     },
     /// SPEC #3200 T-047/FR-024: arm/disarm unattended autonomous mode.
     #[serde(rename = "set_issue_monitor_autonomous_mode")]
@@ -1744,6 +1766,11 @@ pub enum FrontendEvent {
     SetProjectAccounts {
         #[serde(default)]
         account_ids: Option<Vec<String>>,
+    },
+    /// Where the tasks that gwt starts in the current project run
+    /// (runtime-environment-model FR-042).
+    SetProjectRunsOn {
+        target: gwt_agent::LaunchRuntimeTarget,
     },
     /// Issue #4777: set the Docker service and lifecycle one entry of the
     /// current project's list starts its agents with. `null` clears a value;
@@ -2088,7 +2115,10 @@ pub enum FrontendEvent {
     /// replies with [`BackendEvent::SystemSettingsUpdated`] on success or
     /// [`BackendEvent::SystemSettingsError`] on failure.
     UpdateSystemSettings {
-        language: String,
+        /// `None` leaves the persisted language unchanged: another window may
+        /// have changed it since this one read it.
+        #[serde(default)]
+        language: Option<String>,
         #[serde(default)]
         codex_trust_managed_hooks: Option<bool>,
         /// SPEC-2959: Board provider selection (`local` / `slack` / `teams`).
@@ -2105,6 +2135,11 @@ pub enum FrontendEvent {
     GetMachineSettings,
     /// Save the given fields only; the reply carries the saved state and, when
     /// the change was refused, the reason.
+    /// What to know about a folder for new projects before it is saved.
+    /// Nothing is written. Answered by [`BackendEvent::ProjectsFolderLook`].
+    LookAtProjectsFolder {
+        folder: String,
+    },
     UpdateMachineSettings {
         #[serde(flatten)]
         change: crate::machine_settings::MachineSettingsChange,
@@ -2328,6 +2363,12 @@ pub struct RecentProjectView {
     pub path: String,
     pub title: String,
     pub kind: ProjectKind,
+    /// When it was opened last, if gwt knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<String>,
+    /// Its folder was moved, renamed or deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder_gone: bool,
     /// Issue #4538 AC-3: path-free `/p/<key>` link target. `None` until the
     /// runtime has resolved the repository identity off the tao thread.
     #[serde(default)]
@@ -2342,6 +2383,27 @@ pub struct GitHubRepositorySearchResultView {
     pub default_branch: Option<String>,
     pub visibility: Option<String>,
     pub updated_at: Option<String>,
+    /// The project that has it on this computer, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// That project is open now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+/// A folder under Git that could be opened as a project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FoundFolderView {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// The project that it already is, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// That project is open now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2428,6 +2490,9 @@ pub struct SideProjectView {
     pub error: bool,
     /// Its own PM could not start or ended with an error.
     pub pm_error: bool,
+    /// What its own PM does now; none where a project has no PM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm: Option<PmCondition>,
     /// Its backend cannot be reached now.
     pub disconnected: bool,
     /// The first tasks in line, while the project starts tasks by itself.
@@ -2463,6 +2528,16 @@ pub struct TodayCount {
     pub unread_projects: usize,
 }
 
+/// An answered question of one task, for its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskAnswer {
+    pub id: String,
+    pub question: String,
+    pub answer: String,
+    pub by: gwt_core::decision_queue::AnsweredBy,
+    pub at: gwt_core::timestamp::UtcTimestamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PmCondition {
@@ -2489,6 +2564,9 @@ pub struct PmRow {
     /// What the person can do about a start that failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
+    /// What stopped that start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<crate::pm_registry::PmStartBlockKind>,
     /// When its quota is back, if the provider said so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returns_at: Option<gwt_core::timestamp::UtcTimestamp>,
@@ -2565,6 +2643,24 @@ pub struct DecisionCountView {
     pub waiting_count: Option<usize>,
     /// Merged tasks with a check that only the person makes.
     pub checks_count: usize,
+    /// Agents that wait in their terminal for the person.
+    pub asking_count: usize,
+}
+
+/// An agent that waits in its terminal for the person's answer, and not for a
+/// decision of the queue (decision-queue FR-019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AskingAgentView {
+    pub window_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    pub title: String,
+    /// What it waits for, when its tool says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The session, to tell it from one that waits for a decision.
+    #[serde(skip)]
+    pub session_id: Option<String>,
 }
 
 /// A merged task with checks that only the person makes
@@ -2613,6 +2709,8 @@ pub struct HomeProjectConversationView {
     /// Merged tasks that wait for the person's own checks.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<OwnChecksView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asking: Vec<AskingAgentView>,
     /// Cards the PM took back, with when and why. Not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2660,6 +2758,7 @@ impl HomeProjectConversationView {
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             checks: Vec::new(),
+            asking: Vec::new(),
             withdrawn: queue.withdrawn,
             answered: queue.answered,
             answered_count: queue.answered_count,
@@ -2741,6 +2840,10 @@ pub struct HubStateView {
     /// permission, for every project (github-api-budget FR-012).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_sign_in: Option<gwt_core::github_sign_in::SignInProblem>,
+    /// Set while gwt cannot write with the App of these projects
+    /// (github-identity-separation FR-053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_app_stop: Option<crate::github_apps::StoppedApp>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3607,6 +3710,14 @@ pub struct PoolAccountSessionView {
     pub is_pm: bool,
     pub execution_account: PoolExecutionAccountView,
     pub account_switches: Vec<gwt_agent::session::AccountSwitch>,
+    /// The account it goes on with when a person asks for another one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_account_id: Option<String>,
+    /// The task it works on, and the project that has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
 }
 
 /// Issue #7841: whether an account's credential home is signed in.
@@ -3855,6 +3966,9 @@ pub struct ProjectExecutionEnvironmentsView {
     /// What is added to this computer later is used here too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_later: bool,
+    /// Where its tasks run, or nothing while its accounts differ in that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<gwt_agent::LaunchRuntimeTarget>,
     pub entries: Vec<ProjectExecutionEnvironmentView>,
     /// The services of the project's Docker setup, or none without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4159,6 +4273,13 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         overall: Option<PmRow>,
         projects: Vec<PmRow>,
+    },
+    /// Reply to [`FrontendEvent::StartOverallPm`].
+    OverallPmStart {
+        request_id: u64,
+        /// Why it was not started.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// Reply to [`FrontendEvent::StandingInstructions`].
     StandingInstructions {
@@ -4482,6 +4603,10 @@ pub enum BackendEvent {
         /// The project already has its own choice of execution environments.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         environments_chosen: bool,
+        /// Whether its tasks go on by themselves, for a project that gwt has a
+        /// record of from before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs: Option<bool>,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -4825,6 +4950,16 @@ pub enum BackendEvent {
     CloneProjectParentSelected {
         path: String,
     },
+    /// The answer to [`FrontendEvent::FindProjectFolders`].
+    ProjectFolders {
+        folders: Vec<FoundFolderView>,
+    },
+    /// How far reading a project has come, out of the steps of
+    /// [`crate::project_inspection::InspectionStep`].
+    ProjectInspectionStep {
+        request_id: String,
+        step: crate::project_inspection::InspectionStep,
+    },
     GithubRepositorySearchResults {
         query: String,
         repositories: Vec<GitHubRepositorySearchResultView>,
@@ -4921,6 +5056,9 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        /// What was asked about this task before and how it was answered.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<TaskAnswer>,
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
@@ -5276,6 +5414,15 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_resource: Option<AgentResourceSettings>,
     },
+    /// Reply to [`FrontendEvent::LookAtProjectsFolder`], for `folder` as asked.
+    ProjectsFolderLook {
+        folder: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// Why it cannot be used.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
     MachineSettings {
@@ -5369,9 +5516,6 @@ pub enum BackendEvent {
         signed_in: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
-        /// The GitHub Discussions this local Board is copied to, when it is.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        discussion: Option<BoardDiscussionView>,
         /// Sharing the Board of every project on GitHub Discussions, and what
         /// it means for this one.
         sharing: crate::board_discussions::BoardSharingSettings,
@@ -5561,6 +5705,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "pm_overview",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "projects_folder_look",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "overall_pm_start",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -6070,6 +6224,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
+        "project_folders",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "project_inspection_step",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "github_repository_search_results",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -6441,6 +6605,7 @@ impl BackendEvent {
             BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmOverview { .. } => "pm_overview",
+            BackendEvent::OverallPmStart { .. } => "overall_pm_start",
             BackendEvent::StandingInstructions { .. } => "standing_instructions",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
@@ -6474,6 +6639,8 @@ impl BackendEvent {
             BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::ProjectInspected { .. } => "project_inspected",
+            BackendEvent::ProjectInspectionStep { .. } => "project_inspection_step",
+            BackendEvent::ProjectFolders { .. } => "project_folders",
             BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::GithubApps { .. } => "github_apps",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
@@ -6589,6 +6756,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectsFolderLook { .. } => "projects_folder_look",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
             BackendEvent::ProjectBaseBranch { .. } => "project_base_branch",
@@ -6609,18 +6777,6 @@ impl BackendEvent {
         backend_event_policy(self.event_kind())
             .expect("BackendEvent variant must be present in BACKEND_EVENT_POLICIES")
     }
-}
-
-/// Where shareable Board posts are copied, and why the last copy did not reach
-/// GitHub (board-window FR-047). Read from the saved copy state only.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BoardDiscussionView {
-    pub repository: String,
-    /// `signed_out` / `permission` / `disabled` / `rate_limit` / `network` / `other`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
 }
 
 /// Stable machine-readable error code on [`BackendEvent::CustomAgentError`].
@@ -7928,6 +8084,7 @@ mod tests {
             clone_parent: None,
             clone_exists: false,
             environments_chosen: false,
+            runs: None,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(
@@ -8874,6 +9031,8 @@ mod tests {
                 default_branch: Some("develop".to_string()),
                 visibility: Some("public".to_string()),
                 updated_at: Some("2026-05-13T00:00:00Z".to_string()),
+                project_key: None,
+                open: false,
             }],
         };
         let value = serde_json::to_value(results).expect("serialize search results");
@@ -9909,7 +10068,6 @@ mod tests {
             resolved_channel: Some("C-A".to_string()),
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
-            discussion: None,
             sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");

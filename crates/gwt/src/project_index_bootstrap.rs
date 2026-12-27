@@ -1290,13 +1290,36 @@ const REFRESH_BROKER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// How long after the start of one look for changed index sources the next one
 /// starts. Looking lists and stats every file of every open project, so a host
 /// with more files looks less often and the share of a core it costs stays
-/// below 0.3% (Issue #8121). While an index waits for its sources to stay
-/// quiet, or after a look that failed, the wait stays at the quiet period.
-fn source_poll_wait(last_poll: Option<Duration>, settling: bool) -> Duration {
+/// below 0.3% (Issue #8121). After a look that failed the wait stays at the
+/// quiet period.
+fn source_poll_wait(last_poll: Option<Duration>) -> Duration {
     let quiet = gwt_core::index::broker::DEFAULT_REFRESH_QUIET_PERIOD;
-    match last_poll {
-        Some(last_poll) if !settling => (last_poll * 400).clamp(quiet, Duration::from_secs(300)),
-        _ => quiet,
+    last_poll.map_or(quiet, |last_poll| {
+        (last_poll * 400).clamp(quiet, Duration::from_secs(300))
+    })
+}
+
+/// When the sources were looked at.
+struct SourceLooks {
+    /// The last look at all of them, and how long it took if it succeeded.
+    all: (Instant, Option<Duration>),
+    /// The last look of either kind.
+    any: Instant,
+}
+
+impl SourceLooks {
+    /// The look that is due at `now`. While an index waits for its sources to
+    /// stay quiet, those alone are looked at each quiet period: working seats
+    /// change some of them all the time, and the files of every other project
+    /// need not be listed for that.
+    fn due(&self, now: Instant, settling: bool) -> Option<gwt::index_worker::SourceLook> {
+        use gwt::index_worker::SourceLook;
+        let (looked_at, took) = self.all;
+        if now.duration_since(looked_at) >= source_poll_wait(took) {
+            return Some(SourceLook::All);
+        }
+        (settling && now.duration_since(self.any) >= source_poll_wait(None))
+            .then_some(SourceLook::Settling)
     }
 }
 
@@ -1338,20 +1361,28 @@ fn refresh_broker_drain_loop(proxy: AppEventProxy) {
             return;
         }
     };
-    let mut source_poll = Instant::now();
-    let mut last_poll = None;
+    let started = Instant::now();
+    let mut looks = SourceLooks {
+        all: (started, None),
+        any: started,
+    };
     loop {
         thread::sleep(REFRESH_BROKER_POLL_INTERVAL);
         let settling = gwt::index_worker::registered_project_index_is_settling(&broker);
-        if source_poll.elapsed() >= source_poll_wait(last_poll, settling) {
-            source_poll = Instant::now();
-            last_poll = match gwt::index_worker::poll_registered_project_index_sources(&broker) {
-                Ok(()) => Some(source_poll.elapsed()),
+        let now = Instant::now();
+        if let Some(look) = looks.due(now, settling) {
+            let took = match gwt::index_worker::poll_registered_project_index_sources(&broker, look)
+            {
+                Ok(()) => Some(now.elapsed()),
                 Err(error) => {
                     tracing::warn!(target: "gwt::index", %error, "project index source poll failed");
                     None
                 }
             };
+            looks.any = now;
+            if look == gwt::index_worker::SourceLook::All {
+                looks.all = (now, took);
+            }
         }
         let claim = match gwt::index_worker::claim_registered_project_index_refresh(&broker) {
             Ok(Some(claim)) => claim,
@@ -1450,16 +1481,32 @@ mod tests {
 
     #[test]
     fn a_slow_source_poll_waits_longer_before_the_next_one() {
-        let wait = |millis, settling| {
-            super::source_poll_wait(Some(Duration::from_millis(millis)), settling).as_secs()
+        let wait = |millis| super::source_poll_wait(Some(Duration::from_millis(millis))).as_secs();
+        assert_eq!(wait(0), 30);
+        assert_eq!(wait(75), 30);
+        assert_eq!(wait(250), 100);
+        assert_eq!(wait(5_000), 300);
+        assert_eq!(super::source_poll_wait(None).as_secs(), 30);
+    }
+
+    /// Issue #8121: while seats work, some index always waits for its sources
+    /// to stay quiet. Only those are looked at before its deadline.
+    #[test]
+    fn a_settling_index_does_not_hasten_the_look_at_all_sources() {
+        use gwt::index_worker::SourceLook;
+        let start = std::time::Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let looks = |took, any| super::SourceLooks {
+            all: (start, took),
+            any: at(any),
         };
-        assert_eq!(wait(0, false), 30);
-        assert_eq!(wait(75, false), 30);
-        assert_eq!(wait(250, false), 100);
-        assert_eq!(wait(5_000, false), 300);
-        // The sources are looked at before a quiet deadline admits an index.
-        assert_eq!(wait(5_000, true), 30);
-        assert_eq!(super::source_poll_wait(None, false).as_secs(), 30);
+        let slow = Some(Duration::from_secs(5));
+        assert_eq!(looks(slow, 0).due(at(29), true), None);
+        assert_eq!(looks(slow, 0).due(at(30), true), Some(SourceLook::Settling));
+        assert_eq!(looks(slow, 0).due(at(299), false), None);
+        assert_eq!(looks(slow, 280).due(at(299), true), None);
+        assert_eq!(looks(slow, 280).due(at(300), true), Some(SourceLook::All));
+        assert_eq!(looks(None, 0).due(at(30), false), Some(SourceLook::All));
     }
 
     #[test]

@@ -1,3 +1,5 @@
+import { changeLines } from "./pm-chat.js";
+
 // What the Needs you screen shows (pm-conversation-home FR-032 to FR-034): the
 // waiting questions in the queue's own order, what the PM already changed and
 // can put back, then what was answered and what the PM took back. The queue
@@ -40,19 +42,37 @@ function earlierFact({ earlier = [] }) {
 // An option was sent with its number in front; the number means nothing here.
 const said = answer => answer.text.replace(/^\d+\. /, "");
 
+// What a PM operation changed, as rows of words (decision-queue FR-033). The
+// card's text keeps the exact record: runs that are not among the changes are
+// read from there.
+function changesOf(item) {
+  if (!item.changed) return null;
+  const { place, effect, older = 0, changes = [] } = item.changed;
+  const told = line => changes.some(({ attempt_id: id }) => id && line.includes(id));
+  return {
+    place, times: changes.length + older, lead: effect || "",
+    list: changes.map(({ at, attempt_id: id, reason, rows }, index) => ({ id: id || String(index), at: item.confirms ? null : at, reason,
+      rows: rows.map(({ label, before = null, after }) => ({ label, before: before === after ? null : before, after: before === after ? `${after} (no change)` : after })) })),
+    record: item.confirms ? ["Exact request", item.result]
+      : [`${older} older change${older === 1 ? "" : "s"}`, older && ((item.result || "").split("\n").filter(line => !told(line)).join("\n") || "The PM has them on record.")],
+  };
+}
+
 export function cardOf({ id, issue, item, project, projectKey, status, error }) {
   const changed = item.target.startsWith("pm-operation:");
-  const happened = item.result && item.result !== item.question ? item.result : null;
-  const lead = item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
+  const changes = changesOf(item);
+  const happened = !changes && item.result && item.result !== item.question ? item.result : null;
+  const lead = changes ? changes.lead : item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
   return {
     id, issue, project, projectKey, question: item.question, createdAt: item.createdAt, deferred: item.deferred, status, error, lead,
     kind: changed ? "Changed first" : item.confirms ? "Approval" : "Decision",
-    changed,
+    changed, changes,
     balance: facts(balanceOf(item)),
     options: (item.options || []).map((option, index) => optionOf(option, index, item)),
     facts: facts([
       ...[earlierFact(item)].filter(Boolean),
       ["What happened", happened === lead ? null : happened],
+      ...(changes ? [changes.record] : []),
       ["Recommended", recommendation(item)],
       ["Impact", item.impact],
       ["Waiting", item.owner],
@@ -79,7 +99,7 @@ function takenBackRow(item) {
     // A newer question took its place, or it asked for one exact step.
     canReopen: gone !== "replaced" && item.confirms == null, facts: facts([
     ["No longer true", GONE[gone]?.(subject) ?? subject],
-    ["What was asked", item.materials === item.question ? null : item.materials],
+    ["What was asked", item.changed ? changeLines(item.changed).join("\n") : item.materials === item.question ? null : item.materials],
     ["Options", item.options?.join(" / ")],
     ...balanceOf(item),
   ]) };
@@ -88,6 +108,12 @@ function takenBackRow(item) {
 const checksOf = (project, named) => (project.checks || []).map(({ issue_number: issue, title, count }) => ({
   id: `${project.key}:${issue}`, issue, projectKey: project.key, question: title,
   note: [`Merged. ${count === 1 ? "One thing is" : `${count} things are`} left for you to check`, named ? project.title : ""].filter(Boolean).join(" · "),
+}));
+
+// Agents that wait in their terminal for the person (decision-queue FR-019).
+const askingOf = (project, named) => project.asking.map(({ window_id: windowId, issue_number: issue, title, detail }) => ({
+  id: windowId, windowId, issue: issue ?? null, projectKey: project.key, question: title,
+  note: [detail || "Asks in its terminal", named ? project.title : ""].filter(Boolean).join(" · "),
 }));
 
 // `topics` are the waiting decisions, `projects` the ones they come from, and
@@ -104,6 +130,7 @@ export function needsYouView(topics, projects, progress = {}, words = "") {
     find: { words, count: total("answeredCount"), unrecorded: total("unrecorded") },
     waiting: cards.filter(card => !card.changed),
     changed: cards.filter(card => card.changed),
+    asking: projects.flatMap(project => askingOf(project, projects.length > 1)),
     // Merged tasks with a check that only the person makes
     // (issue-completion-settlement FR-034).
     checks: projects.flatMap(project => checksOf(project, projects.length > 1)),

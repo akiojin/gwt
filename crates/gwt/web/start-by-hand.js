@@ -109,9 +109,10 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const current = state.read(), { form } = current;
       if (current.start || current.holder || startByHandHold(current)) return;
       patch({ start: "sent", cancellable: false, message: "", error: "" });
-      send({ kind: "start_by_hand", target: form.target, issue_number: form.target === "task" ? form.issue : null,
+      const sent = send({ kind: "start_by_hand", target: form.target, issue_number: form.target === "task" ? form.issue : null,
         request: form.target === "one_off" ? form.request.trim() : "", tool: form.target === "terminal" ? null : form.tool || null,
         branch: form.branch || null, docker: form.target !== "terminal" && form.docker && current.choices.docker });
+      if (sent === "unavailable") patch({ start: "", error: "gwt is not connected, so nothing was started. Try again once it is connected." });
     },
     // The session that holds the work is stopped or shown once.
     answerHolder(kind) {

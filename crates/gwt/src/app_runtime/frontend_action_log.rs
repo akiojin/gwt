@@ -685,6 +685,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             },
             "execution_environments",
         ),
+        FrontendEvent::SetProjectRunsOn { .. } => {
+            FrontendUserActionLog::new("choose_where_tasks_run", "execution_environments")
+        }
         FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
             FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
                 .target(environment_id.clone())
@@ -767,6 +770,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("update_user_hooks", "settings").mode(match change {
                 gwt::user_hooks::UserHookChange::Register { .. } => "register",
                 gwt::user_hooks::UserHookChange::Remove { .. } => "remove",
+                gwt::user_hooks::UserHookChange::Switch { .. } => "switch",
             })
         }
         // The text of a memory never enters the action log.
@@ -811,7 +815,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             codex_trust_managed_hooks,
             ..
         } => FrontendUserActionLog::new("update_system_settings", "settings")
-            .target(language)
+            .target(language.as_deref().unwrap_or_default())
             .force(codex_trust_managed_hooks.unwrap_or(false)),
         FrontendEvent::DeveloperMode { request, .. } => {
             FrontendUserActionLog::new("developer_mode", "settings").mode(request.name())
@@ -827,6 +831,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::GetMachineSettings => {
             FrontendUserActionLog::new("get_machine_settings", "settings")
+        }
+        FrontendEvent::LookAtProjectsFolder { .. } => {
+            FrontendUserActionLog::new("look_at_projects_folder", "settings")
         }
         FrontendEvent::UpdateMachineSettings { .. } => {
             FrontendUserActionLog::new("update_machine_settings", "settings")
@@ -863,6 +870,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)
+        }
+        FrontendEvent::StartOverallPm { .. } => {
+            FrontendUserActionLog::new("start_overall_pm", "pm")
         }
         FrontendEvent::HomeMessageMove { message_id, .. } => {
             FrontendUserActionLog::new("home_message_move", "pm").target(message_id)
@@ -1110,6 +1120,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks
         | FrontendEvent::InspectProject { .. }
+        | FrontendEvent::FindProjectFolders
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }

@@ -860,6 +860,18 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
             }
             continue;
         }
+        // A notice of the decision queue spans lines.
+        if let Some(length) = gwt_core::decision_queue::notice_length(remaining) {
+            let rest = &remaining[length..];
+            if !rest.is_empty() && !rest.starts_with(['\r', '\n']) {
+                return false;
+            }
+            remaining = rest.trim_start();
+            if remaining.is_empty() {
+                return true;
+            }
+            continue;
+        }
         // Native providers join text blocks with newlines. Consume only
         // complete notifications; any human text leaves the whole turn human.
         // Task envelopes can span lines; all other generated notifications
@@ -885,6 +897,10 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
     }
     false
 }
+
+/// What Claude Code (seen on 2.1.358) types to itself once a limit has ended.
+/// Nobody said it, so the PM owes no answer to it.
+const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."];
 
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
@@ -912,6 +928,7 @@ fn single_internal_prompt(text: &str) -> bool {
     }
     if crate::pm_registry::is_pm_bootstrap_prompt(text)
         || crate::pm_registry::parse_protected_pm_delivery_prompt(text).is_some()
+        || CLAUDE_GOES_ON.contains(&text)
     {
         return true;
     }

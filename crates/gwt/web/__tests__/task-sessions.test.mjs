@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { notesOf, taskOf, withTokens } from "../task-sessions.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
-function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
+function sources({ windows = [], launches = [], agents, members = [], inbox = {}, status, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
   return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches, not_resumed } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
-    activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry };
+    activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry, status };
 }
 const history = (id, started_at, extra = {}) => ({ session_id: id, issue_number: 7, provider: "codex", role: "implementation", started_at, ...extra });
 
@@ -128,8 +128,8 @@ test("a queued task names everything it waits for, until an agent is at work", (
   const start_waits = [{ code: "dependency", message: "Waiting for #5." }, { code: "retry_later", message: "It is tried again later.", until: "2026-12-25T03:00:00Z" }, { code: "slots_full" }];
   const waits = windows => taskOf(7, sources({ windows, inbox: { 7: { state: "queued", start_waits, issue: { state: "open" } } } })).waits;
   assert.equal(waits([]).length, 2);
-  assert.equal(waits([])[0], "Waiting for #5.");
-  assert.match(waits([])[1], /^It is tried again later\. Next try: /);
+  assert.deepEqual(waits([])[0], { text: "Waiting for #5.", help: null });
+  assert.match(waits([])[1].text, /^It is tried again later\. Next try: /);
   assert.deepEqual(waits([window("a")]), []);
 });
 
@@ -183,6 +183,14 @@ test("a session says what it used and what keeps its work open", () => {
   assert.equal(standIn({ substituted_for: "astra" }), "Tool default (instead of astra)");
 });
 
+// FR-005: broken hooks are told where the task is, not only among its facts.
+test("an agent that gwt cannot follow says so while it runs", () => {
+  const works = [{ managed_hook_health: { status: "degraded", issues: ["The hook file is missing."] }, works: [{ agents: [{ session_id: "s-a" }] }] }];
+  assert.deepEqual(taskOf(7, { ...sources({ windows: [window("a")] }), works }).sessions[0].unwatched, { issues: ["The hook file is missing."] });
+  works[0].managed_hook_health.status = "needs_attention";
+  assert.equal(taskOf(7, { ...sources({ windows: [window("a")] }), works }).sessions[0].unwatched, null);
+});
+
 test("an agent says why its check waits, since when, and how the last one ended", () => {
   const said = verification => {
     const [session] = taskOf(7, sources({ windows: [window("a")], agents: [{ window_id: "a", session_id: "s-a", issue_number: 7, verification }] })).sessions;
@@ -234,6 +242,26 @@ test("what was put on record about a task is one line each, with its replies and
     ["Goes to GitHub once it is settled", "Not on GitHub yet", "GitHub did not take it", undefined]);
 });
 
+test("every try that failed is told with its time, its agent and its reason", () => {
+  const members = [{ name: "Mika", history: [history("one", "2026-12-20T00:00:00Z"), history("two", "2026-12-20T02:00:00Z", { provider: "claude" }), history("check", "2026-12-20T02:30:00Z", { role: "review" })] }];
+  const inbox = { 7: { state: "needs_human", error_message: "autonomous attempts exhausted (3/3): tests failed", issue: { state: "open" } } };
+  const tries = [{ number: 1, failed_at: "2026-12-20T01:00:00Z", reason: "build failed" }, { number: 2, failed_at: "2026-12-20T03:00:00Z", reason: "tests failed" },
+    { number: 3, failed_at: "2026-12-20T03:01:00Z", reason: "" }];
+  const failure = kept => taskOf(7, { ...sources({ members, inbox }), status: { autonomous_issues: [{ issue_number: 7, attempts: 3, tries: kept }] } }).failure;
+  assert.deepEqual(failure(tries).tries.map(item => [item.number, item.name, item.reason]),
+    [[1, "Codex", "build failed"], [2, "Claude Code", "tests failed"], [3, "", "gwt recorded no reason."]], "no agent started for the third");
+  assert.equal(failure(tries.slice(0, 1)).tries, undefined, "one try is the reason that already stands there");
+});
+
+test("tasks that share one agent name each other, and an agent on another model says so", () => {
+  const inbox = { 7: { state: "launched", issue: { state: "open" }, dependency: { bundle_with: [8, 9, 10] } }, 8: { state: "bundled_with", dependency: { bundled_with: 7 } }, 9: { dependency: { bundled_with: 7 } }, 10: {} };
+  const together = number => taskOf(number, sources({ inbox })).together;
+  assert.deepEqual([together(7), together(8), together(10)], [[8, 9], [7, 9], []], "one that was not taken in stands alone");
+  const standsIn = measured => taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: measured } } })).sessions[0].standsIn;
+  assert.deepEqual(standsIn({ model: "sonnet", substituted_for: "opus" }), { asked: "opus", runs: "sonnet" });
+  assert.equal(standsIn({ model: "opus" }), null);
+});
+
 test("what a whole task used names the conversations nobody can measure (agent-seat-and-conversation AC-010)", () => {
   const task = { sessions: [{ id: "now", facts: [["Tokens", "today"]] }, { id: "ended", facts: [["Model", "m"]] }, { id: "gone", facts: [] }] };
   const read = (tokens, extra = {}) => withTokens(task, { requestId: null, error: "", tokens, ...extra });
@@ -248,4 +276,19 @@ test("what a whole task used names the conversations nobody can measure (agent-s
   assert.deepEqual(read(nothing).tokens.facts, [["Tokens", "None yet"]]);
   assert.deepEqual(read(null, { requestId: 4 }).tokens, { reading: true, error: "", facts: [] });
   assert.equal(withTokens(task, null), task);
+});
+
+test("a task that waits again has its turn, and the tasks next to it (FR-068)", () => {
+  const issue = (number, extra = {}) => ({ state: "queued", issue: { number, state: "open", title: `Task ${number}` }, ...extra });
+  const inbox = { 4: issue(4), 5: issue(5), 6: issue(6), 7: issue(7), 8: issue(8) };
+  const at = (numbers, extra = {}) => taskOf(7, sources({ inbox, status: { terminal_queue: numbers.map(number => ({ number })) }, ...extra }));
+  const third = at([4, 5, 7, 8]);
+  assert.deepEqual([third.place.title, third.place.position, third.place.length], ["3 in line to start", 3, 4]);
+  assert.deepEqual(third.place.near.map(({ position, number, title, current }) => [position, number, title, current]), [[2, 5, "Task 5", false], [3, 7, "Task 7", true], [4, 8, "Task 8", false]]);
+  assert.match(third.waits[0].text, /once the tasks before it have started/);
+  const next = at([7]);
+  assert.deepEqual([next.place.title, next.place.near, next.waits[0].text], ["Next to start", [], "It starts as soon as a place is free."]);
+  assert.equal(at([4, 5]).place, null);
+  assert.equal(at([7], { windows: [window("a")] }).place, null, "an agent at work has no turn to wait for");
+  assert.equal(at([7], { inbox: { 7: issue(7, { state: "needs_human", error_message: "stuck" }) } }).place, null);
 });

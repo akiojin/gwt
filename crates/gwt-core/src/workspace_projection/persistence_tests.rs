@@ -1233,26 +1233,6 @@ fn detached_foreign_container_stays_detached_after_intake_and_rebuild() {
     assert!(error.to_string().contains("container detachments"));
 }
 
-#[cfg(windows)]
-fn open_directory_for_mtime(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    use std::fs::OpenOptions;
-    use std::os::windows::fs::OpenOptionsExt;
-
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
-
-    OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-}
-
-#[cfg(not(windows))]
-fn open_directory_for_mtime(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
-}
-
 /// Build one Work item carrying `events` inline events, as a legacy
 /// uncompacted projection written before Issue #4508.
 fn legacy_uncompacted_work_item(
@@ -2010,6 +1990,26 @@ fn preserve_workspace_work_event_log_rejects_existing_conflict_before_any_public
     assert_eq!(fs::read(&conflict).unwrap(), conflicting_bytes);
     assert!(!gwt_work_event_shard_path(&events_dir, "event-known-start").exists());
     assert_eq!(fs::read(&source).unwrap(), T820_MIXED_EVENT_LOG.as_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deleted_worktree_is_the_same_place_through_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let same = |left: PathBuf, right: PathBuf| {
+        session_bound_paths_match(Some(&left), Some(&right)).unwrap()
+    };
+
+    assert!(same(link.join("gone/tree"), real.join("gone/tree")));
+    assert!(!same(link.join("gone/tree"), real.join("gone/other")));
+    assert!(!same(link.join("gone"), real.join("gone/tree")));
+    // One side is still there, so the two are not the same worktree.
+    std::fs::create_dir(real.join("kept")).unwrap();
+    assert!(!same(link.join("gone"), real.join("kept")));
 }
 
 #[cfg(unix)]
@@ -15093,6 +15093,108 @@ fn decomposition_keeps_the_branchless_completion_of_an_own_work() {
     }
 }
 
+/// A Work of a Session that once took over another one's branch says nothing
+/// about how far that branch is now.
+#[test]
+fn decomposition_does_not_end_or_set_back_a_work_with_a_record_of_its_own() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_root = temp.path().join("repo");
+    let at = |minute: i64| UtcTimestamp::from_unix_seconds(40_000 + minute * 60).unwrap();
+    let bar_id = canonical_work_id(&project_root, Some("work/bar"), None).unwrap();
+    let work_items_path = temp.path().join("works.json");
+    let mut projection = WorkItemsProjection::empty(at(0));
+    let session = "work-session-abc";
+    for (minute, branch) in [(0, "work/foo"), (1, "work/bar")] {
+        projection.apply_event(legacy_event(
+            session,
+            Some(branch),
+            Some("the old title"),
+            None,
+            at(minute),
+        ));
+    }
+    projection.apply_event(WorkEvent::new(WorkEventKind::Done, session, at(2)));
+    projection.apply_event(legacy_event(
+        &bar_id,
+        Some("work/bar"),
+        Some("bar now"),
+        Some("sess-bar"),
+        at(9),
+    ));
+    let before = projection
+        .work_items
+        .iter()
+        .find(|item| item.id == bar_id)
+        .unwrap()
+        .clone();
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("seed works");
+
+    decompose_legacy_multi_branch_work_items_paths(&work_items_path, &project_root)
+        .expect("decompose");
+    let reloaded = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    let bar = reloaded
+        .work_items
+        .iter()
+        .find(|item| item.id == bar_id)
+        .expect("work/bar item");
+    assert_eq!(bar.status_category, before.status_category, "still open");
+    assert_eq!(bar.title, "bar now");
+    assert_eq!(bar.updated_at, before.updated_at);
+    assert_eq!(bar.completed_at, None);
+    assert_eq!(
+        bar.events.len(),
+        2,
+        "its earlier event is part of its history"
+    );
+}
+
+/// A long Work keeps only its newest events. What the earlier ones said stays
+/// when another branch's event leaves it.
+#[test]
+fn decomposition_keeps_what_a_long_work_no_longer_has_events_for() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_root = temp.path().join("repo");
+    let at = |minute: i64| UtcTimestamp::from_unix_seconds(40_000 + minute * 60).unwrap();
+    let foo_id = canonical_work_id(&project_root, Some("work/foo"), None).unwrap();
+    let bar_id = canonical_work_id(&project_root, Some("work/bar"), None).unwrap();
+    let work_items_path = temp.path().join("works.json");
+    let mut projection = WorkItemsProjection::empty(at(0));
+    for (minute, branch) in [(5, "work/foo"), (6, "work/bar"), (7, "work/foo")] {
+        projection.apply_event(legacy_event(&foo_id, Some(branch), None, None, at(minute)));
+    }
+    let item = &mut projection.work_items[0];
+    item.title = "said long ago".into();
+    item.owner = Some("#42".into());
+    item.created_at = at(0);
+    item.legacy_metadata_authoritative = true;
+    item.legacy_metadata_snapshot = None;
+    item.legacy_metadata_snapshot_at = Some(at(4));
+    assert!(item.events_compacted_through().is_some());
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("seed works");
+
+    let decompose = || {
+        decompose_legacy_multi_branch_work_items_paths(&work_items_path, &project_root)
+            .expect("decompose")
+    };
+    assert_eq!(decompose(), 1);
+    let reloaded = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    let find = |id: &str| reloaded.work_items.iter().find(|item| item.id == id);
+    let foo = find(&foo_id).expect("work/foo item");
+    assert_eq!(foo.title, "said long ago");
+    assert_eq!(foo.owner.as_deref(), Some("#42"));
+    assert_eq!(foo.created_at, at(0));
+    assert!(foo.events_compacted_through().is_some());
+    assert_eq!(foo.events.len(), 2);
+    assert_eq!(find(&bar_id).expect("work/bar item").events.len(), 1);
+    assert_eq!(decompose(), 0, "a second run has nothing to do");
+}
+
 /// SPEC-2359 Phase W-16 (FR-393): single-branch items (the normal
 /// work-session shape) are left untouched by the decomposition.
 #[test]
@@ -15176,7 +15278,7 @@ fn backfill_uses_worktree_mtime_as_baseline_timestamp() {
     let worktree = temp.path().join("repo-old");
     fs::create_dir_all(&worktree).expect("worktree dir");
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000); // 2025-06-15ish
-    let dir = open_directory_for_mtime(&worktree).expect("open dir");
+    let dir = crate::test_support::open_directory_for_times(&worktree).expect("open dir");
     dir.set_times(fs::FileTimes::new().set_modified(old))
         .expect("set mtime");
     let work_items_path = temp.path().join("works.json");

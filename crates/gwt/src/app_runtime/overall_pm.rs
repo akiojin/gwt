@@ -92,6 +92,13 @@ pub(super) fn send_observation(proxy: &AppEventProxy) {
     }
 }
 
+/// What the owner said to a project's PM, and the phone it came from.
+pub(super) struct Said {
+    pub(super) text: String,
+    pub(super) attachments: Vec<gwt::FileAttachment>,
+    pub(super) from: Option<delivery::FromPhone>,
+}
+
 impl ProjectTabRuntime {
     /// Whether this is the overall PM's own place and not a project.
     pub(crate) fn is_overall_pm_home(&self) -> bool {
@@ -332,7 +339,7 @@ impl AppRuntime {
     /// A PM at a permission question must never get text: it could answer the
     /// question. Text the person is typing is left alone too.
     fn pm_takes_input(&self, window_id: &str, overdue: bool) -> bool {
-        if !self.runtimes.contains_key(window_id) || self.person_is_typing(window_id) {
+        if self.keyboard_is_taken(window_id) {
             return false;
         }
         match self.window_status(window_id) {
@@ -340,6 +347,20 @@ impl AppRuntime {
             Some(WindowProcessStatus::Running) => overdue,
             _ => false,
         }
+    }
+
+    /// Whether what gwt types into a window would not reach its agent as a
+    /// message: it asks a question, or a person is typing. An agent without
+    /// hooks stays `Starting` while it works, so that state says nothing here.
+    pub(super) fn keyboard_is_taken(&self, window_id: &str) -> bool {
+        self.person_is_typing(window_id)
+            || self.window_status(window_id) == Some(WindowProcessStatus::Waiting)
+            || self.runtimes.get(window_id).is_none_or(|runtime| {
+                gwt::window_state::choice_is_open(
+                    self.approval_prompt_provider(window_id),
+                    &runtime.screen,
+                )
+            })
     }
 
     pub(super) fn person_is_typing(&self, window_id: &str) -> bool {
@@ -447,6 +468,12 @@ impl AppRuntime {
     pub(super) fn overall_home_request(&self, before: Option<String>) -> Option<HomeRequest> {
         let (pm_state, window) = self.overall_pm_now()?;
         let status = window.as_deref().and_then(|id| self.window_status(id));
+        let pm_limit = window.as_deref().and_then(|id| self.window_quota_wait(id));
+        let root = self.overall_pm_tab().map(|tab| tab.project_root.clone());
+        let pm_hold = match &root {
+            Some(root) if pm_limit.is_none() => self.pm_hold(root, window.as_deref()),
+            _ => None,
+        };
         Some(HomeRequest {
             projects: self
                 .listed_tabs()
@@ -462,7 +489,9 @@ impl AppRuntime {
                 })
                 .collect(),
             pm_state,
-            pm_limit: window.as_deref().and_then(|id| self.window_quota_wait(id)),
+            pm_limit,
+            pm_hold,
+            root,
             replying: status == Some(WindowProcessStatus::Running),
             before,
         })
@@ -475,10 +504,14 @@ impl AppRuntime {
         client_id: ClientId,
         key: String,
         worktree: PathBuf,
-        text: String,
         request_id: u64,
-        attachments: Vec<gwt::FileAttachment>,
+        said: Said,
     ) -> Vec<OutboundEvent> {
+        let Said {
+            text,
+            attachments,
+            from,
+        } = said;
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
@@ -488,8 +521,9 @@ impl AppRuntime {
             } else {
                 stage_home_attachments(&worktree, &uploads, &text, &attachments)
             };
-            let held = words
-                .and_then(|text| delivery::hold(&key, &text).map_err(|error| error.to_string()));
+            let held = words.and_then(|text| {
+                delivery::hold(&key, &text, from.as_ref()).map_err(|error| error.to_string())
+            });
             proxy.send(UserEvent::Dispatch(match held {
                 Ok(held) => vec![OutboundEvent::reply(
                     &reply_to,
@@ -509,6 +543,38 @@ impl AppRuntime {
             Ok(()) => Vec::new(),
             Err(error) => home_send_refusal(&client_id, request_id, &error),
         }
+    }
+
+    /// Start it again on the person's word: at once, whatever pause a failed
+    /// start left (FR-062).
+    pub(super) fn start_overall_pm_events(
+        &mut self,
+        client_id: ClientId,
+        request_id: u64,
+        new_conversation: bool,
+    ) -> Vec<OutboundEvent> {
+        let mut events = Vec::new();
+        let mut error = None;
+        let context = self
+            .overall_pm_tab()
+            .map(|tab| tab.id.clone())
+            .and_then(|tab| self.project_context(&tab));
+        if !self.overall_pm_is_on() {
+            error = Some(OVERALL_PM_OFF.to_string());
+        } else if let Some(context) = context {
+            self.overall_pm.start_asked = Some(Instant::now());
+            match self.restart_pm(&context, new_conversation) {
+                Ok(started) => events = started,
+                Err(reason) => error = Some(reason),
+            }
+        } else {
+            events = self.keep_overall_pm_running(true);
+        }
+        events.push(OutboundEvent::reply(
+            client_id,
+            BackendEvent::OverallPmStart { request_id, error },
+        ));
+        events
     }
 
     pub(super) fn overall_pm_is_on(&self) -> bool {
@@ -625,6 +691,9 @@ pub(super) struct HomeRequest {
     projects: Vec<home::Project>,
     pm_state: PmState,
     pm_limit: Option<gwt::pm_limit::PmLimit>,
+    pm_hold: Option<gwt::pm_hold::PmHold>,
+    /// Where it runs, once it has its place.
+    root: Option<PathBuf>,
     replying: bool,
     before: Option<String>,
 }
@@ -641,6 +710,13 @@ impl HomeRequest {
             self.before.as_deref(),
         );
         view.pm_limit = self.pm_limit;
+        view.pm_hold = self.pm_hold;
+        if let (Some(hold), Some(root)) = (&mut view.pm_hold, &self.root) {
+            let prefs = gwt::pm_registry::load_pm_prefs(
+                &gwt::pm_registry::pm_prefs_path_for_repo_path(root),
+            );
+            hold.explain(prefs.ok().and_then(|prefs| prefs.start_block));
+        }
         for project in projects {
             if let Some(page) = &mut project.conversation {
                 view.tie_to_channel(&project.project_key, page);

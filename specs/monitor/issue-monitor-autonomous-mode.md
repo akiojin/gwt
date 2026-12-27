@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 24
+version: 29
 revision: 2
 status: current
 depends_on: []
@@ -151,7 +151,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 - FR-001: (autonomous_mode 設定と後方互換): `IssueMonitorPrefs`（`crates/gwt/src/issue_monitor.rs:63`）は真偽値の `autonomous_mode` フィールドを MUST 保持し、既定値は MUST `false`（OFF）とする。当該設定は project ローカルに永続化され再起動後も復元されなければならない。さらに本 SPEC が追加する全フィールド（attempt counter / needs-human 関連 state / 各種 timeout・N・backoff 設定）の deserialization は MUST 後方互換でなければならず、フィールド不在の既存 prefs ファイルは serde default によりロードに成功し、`autonomous_mode=false` / attempt counter=0 / needs-human=none / 設定値=規定既定値 に MUST フォールバックしなければならない。（2026-07-31 改訂: `autonomous_mode` の既定は ON。欠落フィールドは ON にフォールバックする）（2026-12-10 のオーナー裁定で置き換え：自律モードの既定は ON（裁定の要点 (3)）。この行のうち、「既定値は MUST `false`（OFF）」と、欠落フィールドを `autonomous_mode=false` へフォールバックさせる部分は置き換え。行末の 2026-07-31 改訂（既定は ON）と同じ向きで、その改訂が現行である。削除せず明記して残す）
 - FR-002: (UI トグルと即時反映 / kill switch): Issue Monitor の UI は `autonomous_mode` を切り替えるトグルを MUST 提供し、現在状態（ON/OFF）を MUST 視認可能にする。トグル操作は prefs への永続化と現行 monitor runtime への反映を MUST 即時に行う。即時反映には、進行中 eligible issue の pending な `skipped(autonomous-mode)` / auto-merge の **中断（kill switch）** を MUST 含み、OFF への切替時は当該 issue を human gate へ復帰させなければならない。（単段化後は唯一の opt-OUT 経路として生存・強化される）
-- FR-003: 無人着手には (i) プロジェクトの `autonomous_mode` が ON、(ii) 当該ホストの起動キューに対象 Issue が存在、(iii) 機械検証可能な受け入れ基準、(iv) 作業を取り込む先のブランチ（workspace-initialization FR-060 の元のブランチ）の保護確認（必須チェック、マージ権限制限、直 push 禁止）、(v) `needs-human` ではなく試行上限未満、の全条件を MUST 要求する。(iii)(iv) の不足は `not_ready` として除外理由を示す。ON 時の手動投入はオーナーが GUI から行う。登録済み PM のキュー投入は OFF 時に限る。自動補充は既存のプロジェクト設定に従う。他ホストだけの登録やラベルでは無人着手を許可しない。登録時に旧ラベルを付与しない。
+- FR-003: 無人着手には (i) プロジェクトの `autonomous_mode` が ON、(ii) 当該ホストの起動キューに対象 Issue が存在、(iii) 機械検証可能な受け入れ基準、(iv) 作業を取り込む先のブランチ（workspace-initialization FR-060 の元のブランチ）の保護確認（必須チェック、マージ権限制限、直 push 禁止。従来のブランチ保護と Rulesets の決まりを合わせて判定する）、(v) `needs-human` ではなく試行上限未満、の全条件を MUST 要求する。(iii)(iv) の不足は `not_ready` として除外理由を示す。ON 時の手動投入はオーナーが GUI から行う。登録済み PM のキュー投入は OFF 時に限る。自動補充は既存のプロジェクト設定に従う。他ホストだけの登録やラベルでは無人着手を許可しない。登録時に旧ラベルを付与しない。
   - **廃止済み（上記の現行要件に置換）** (eligibility 条件): 監視対象 Issue が autonomous-eligible と判定されるのは、以下を **すべて** 満たす場合に MUST 限定する: (i) `autonomous_mode` ON、(ii) `auto-merge` ラベル付与、(iii) 独立レビューが照合可能な machine-checkable acceptance criteria を Issue が保有、(iv) デフォルトブランチに verified branch protection（required status checks の実在 + マージ権限の制限 + デフォルトブランチへの直 push 禁止）が monitor により確認済み、(v) 当該 issue が `needs-human` でなく attempt counter が N 未満。いずれかが欠ける Issue は MUST eligible とみなしてはならず、(iii)(iv) 欠如時は MUST `needs-human` を理由付きで surface する。（2026-07-31 改訂: (i)(ii) は既定で成立する状態となり、eligibility の実質条件は (iii)(iv)(v) の 3 点。登録時の `issue.create` Rust ゲートが同一 parser で (iii) を強制し、Monitor 側の再判定は fail-closed として残る）
 - FR-004: (default OFF / 非対象時の既存ゲート保持): `autonomous_mode` が OFF、または対象 Issue が FR-003 を満たさない場合、monitor は SPEC #3165 が規定する既存の user approval / PR human visual verification / merge gate を MUST すべて従来どおり維持し、本 SPEC の自動 merge 経路へ MUST 進入してはならない。provider tool permission prompt は #3248/#3165 の Forced Skip Permission invariant により通常 Execution でも停止要因として残してはならない。
 - FR-005: (FR-015 緩和の条件限定): SPEC #3165 FR-015（permission/approval/PR gate を bypass してはならない）の緩和は、FR-003 を満たす autonomous-eligible Issue に MUST 限定する。eligible でない Issue に対し、本 SPEC のいかなる経路も #3165 FR-015 の gate を MUST bypass してはならない。
@@ -184,6 +184,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-018: 全プロジェクトで PR の自動マージは各リポジトリの CI と保護規則に委ねる。gwt は独立レビューの前後や再起動後の旧要求の再生時に自動マージを解除・有効化してはならない。裁定70 により、`work/issue-N` の PR に対してローカルのレビュー記録がなければ不明として扱い、対象外の成功を発行しない。他ホストの判定は上書きしない。レビュー結果、CI 失敗時の修正、コメント対応、マージの監視と SHA の照合を維持する。akiojin/gwt では main／develop 向けの akiojin または dependabot[bot] の非 Draft PR を作成時から同一条件で `gh pr merge --auto --merge` の対象とし、Issue の読み取りを必要としない。
   - **廃止済み（上記の現行要件に置換）** (Deliver 経由の auto-merge): verification result が FR-017 により `skipped(autonomous-mode)` に設定された PR の merge は、gwt-manage-pr の Deliver mode（Issue #3197）を MUST 経由して駆動しなければならない。monitor は Deliver を介して `gh pr merge --auto` 有効化・CI 失敗時の Fix loop・reviewer comment 対応・`merged_at` 監視を MUST 利用し、独自の merge 経路を別に実装してはならない。
 - FR-019: (merge-watch timeout): Deliver 受け渡し後、monitor は MUST bounded な merge-watch timeout（`IssueMonitorPrefs` の設定値、既定あり）を適用しなければならない。timeout 内に `merged_at` が確定しない場合（branch protection が人間の approving review を要求、base との conflict、必須 check 不実行 等）は、MUST 理由付きで `needs-human` を surface し、active slot を解放しなければならない。〔原典「E. auto-merge 駆動」節、FR-019 定義の直下の箇条 4 件を引用〕**FR-019 の具体化（Issue #4726）:** 強いゲート（FR-009）は PR の mergeability（`mergeable` / `mergeStateStatus`）を MUST 入力に含める。CONFLICTING / DIRTY / BEHIND の PR に対してゲートは auto-merge を arm せず、bounded な remediation（attempt を 1 消費する再 launch）へ回す。GitHub が計算中の UNKNOWN は拒否理由にしない（Delivering 中に毎 scan 再読する）。 `Delivering` 中の未 merge PR は scan ごとに state と mergeability を再読し、次のいずれかで MUST Delivering を抜け、active slot を解放する: (a) closed-unmerged ⇒ `needs-human`（`user_choice_required`。人が止めた作業を無言で再開しない）、(b) CONFLICTING / BEHIND ⇒ auto-merge を disarm して remediation requeue、(c) `merge_watch_timeout_secs` 超過（Delivering を最初に観測した scan を起点に計測）⇒ auto-merge を disarm して remediation requeue し、PM への steering request と notice を出す。 Issue #3944 との整合: timeout と mergeability 起因の停滞は機械的・再試行可能な原因なので `needs-human` へ park せず、attempt ladder（上限到達時は steering）で扱う。上記 FR-019 本文の「needs-human を surface」は closed-unmerged にのみ適用する。 autonomous mode ON 中の auto-merge disarm 成功は remediation の補償であり、kill switch（FR-002）としての `needs-human` 遷移を MUST 起こさない。
+  - （2026-12-26 追加）取り込みを待つ PR に GitHub の自動の取り込みが付いておらず、取り込める状態のまま 10 分たったら、人の対応待ちにする。理由に PR の番号と、人が取り込むか自動の取り込みを付けることを書く。担当のやり直しはせず、試行の回数も使わない。gwt は自動の取り込みを付けない（FR-018）。後で PR が取り込まれたら、対応待ちは終わる。自動の取り込みが付いている PR の待ち時間は変えない。
 
 ### F. 失敗分類とリトライ
 
@@ -213,7 +214,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 ### K. 可観測性 / 監査
 
-- FR-031: (autonomous merge 監査記録): monitor は各 autonomous マージ判断について MUST 監査記録を永続化しなければならない。記録は MUST ゲート結果（(a)(b)(c) の合否）、独立レビューエージェントの agent / model identity と verdict、reviewed / merged SHA、attempt count、timestamp を含み、inbox / monitor state から参照可能としなければならない。
+- FR-031: (autonomous merge 監査記録): monitor は各 autonomous マージ判断について MUST 監査記録を永続化しなければならない。記録は MUST ゲート結果（(a)(b)(c) の合否）、独立レビューエージェントの agent / model identity と verdict、reviewed / merged SHA、attempt count、timestamp を含み、inbox / monitor state から参照可能としなければならない。（2026-12-27、#3200：記録は、プロジェクトの Issues の設定の隣の `work-results.jsonl` に足す。独立レビューの開始（道具、モデル）、ゲートが全部開いた時（必須の検査の名前、レビューした SHA、試行の回数）、取り込み（取り込まれた先頭の SHA）の 3 行で、取り込んだ後も消えない。`scheduler.merges` で読む。記録できなくても、取り込みは止めない。）
 - FR-032: (能動通知): 無人モードでは人間が常時監視しないため、monitor は MUST `needs-human` エスカレーション時、および各 autonomous マージ完了時に能動通知（Board post / OS 通知 / 設定可能チャネルのいずれか）を発行しなければならない。ゲート FAIL 時は FR-013/FR-015/FR-019/FR-020/FR-023 に従い fail したゲートと理由を MUST inbox（`MonitorInboxState`）に surface しなければならない。
 - FR-034: autonomous mode は eligible issue の主要ライフサイクルイベント（launch / Merged / Released / needs-human エスカレーション / gate fail / stuck 回収 / transient retry）を自律通知として発行しなければならない。無人実行中でもユーザーが完了・要対応を視認できること。既存 `IssueMonitorToast` イベントを拡張する。（2026-07-13 改訂: 表示先は SPEC #3206 v2 の通知センター履歴 + 未読バッジ + Issue Monitor カード内 inline toast とし、右上 floating side-toast surface は廃止する）
 - FR-035: 通知履歴（通知センタードロワー）は通知が蓄積した場合にスクロール可能でなければならず、古い通知が視覚的に切り捨てられて読めなくなってはならない。件数 cap 超過は古いものから落とし dropped 数を保持する。Operator Design System token と共有 primitive を使用し、frontend contract test で scroll/overflow 挙動を固定する。（2026-07-13 改訂: 対象 surface は SPEC #3206 v2 の通知センタードロワー）
@@ -268,7 +269,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-062: Current-state semantics: Autonomous control は現在状態であることが文言から明確な英語ラベルを表示し、toggle button の `aria-pressed` を canonical status の真偽値に一致させる。Start / Stop control も `aria-pressed` で現在の enabled state を公開する。
 - FR-063: Server-authoritative rendering: Issue Monitor status snapshot を唯一の確定状態とする。click handler は確定状態を反転せず、要求対象を pending としてのみ保持する。
 - FR-064: Pending and duplicate suppression: control frame が transport へ書き込まれた後は、次の canonical status snapshot が届くまで対象 control を pending / disabled として表示し、同一状態に対する重複操作を抑止する。pending 表示は現在の確定状態を上書きしない。
-- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。
+- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。同じ扱いにするのは、作業を始める・止める・並べる・外す操作と、作業が自分で始まるようにする切り替えの全部（プロジェクトの開始と停止、「Work without asking」、待ち列の出し入れと順番、続きの開始、担当や窓の停止、PM の開始と見回りの設定、片付け）で、正本は `crates/gwt/web/connection-overlay.js` の一覧（2026-12-27、#8153）。
 - FR-066: Canonical settlement: backend が成功後の新状態または拒否後の旧状態を status snapshot として返した時点で pending を解消し、その snapshot をそのまま描画する。後続の外部 status 更新も常にローカル要求より優先する。
 
 ### Phase 11 addendum: deterministic daemon readiness and scan ownership（#3558）
@@ -352,7 +353,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 \#7007 のドレイン停止の確定フロー（項目179）を統合する。項目164・165・175・191 は、本仕様の既存要件（FR-091／FR-085／FR-089・FR-090／FR-097）に実質を取り込み済みであり、新規付番せず対応付けのみを記録する（対応表は specs/MIGRATION.md）。
 
-- FR-098: ドレイン停止の状態遷移は次のとおりとする。(1) 停止の確認ダイアログで「停止する」を押した時点で「停止待ち」に入り、新しい割り当てと PM の巡回はその場で止まる。動いているセッションは、今の作業を終えるまで続く。(2) 全セッションが終わったら「停止中」へ移る。(3) 停止待ちの間は、停止を取り消して続けられる（2026-12-26 のオーナー決定。「取り消す操作は用意しない」とした #7007 項目179 (3) を置き換え）。押した時点で、新しい割り当てと PM の巡回を戻し、まだ終わっていない席への停止の頼みを取り下げる。その席は今の作業を続ける。取り消しに確認は出さず、自律モードの設定も変えない。すでに保存して終わった席は、待ち行列から続きを始める。停止中になった後は、これまで通り「開始」で再開する。(4) 停止待ちは再起動を跨いで保持する。再起動後はセッションが消えているため、ドレインはそのまま完了して停止中に落ち着く（#7007 項目179）。(5) 停止待ちの期限は停止から 5 分とし、再表示で延長しない。超過した場合は残る Issue と担当の席を示し、人が対象ごとに確認した場合のみ強制停止する。開始済みのプロジェクトや確認後に割り当てが変わった席には適用しない（#8552 AC-2）
+- FR-098: ドレイン停止の状態遷移は次のとおりとする。(1) 停止の確認ダイアログで「停止する」を押した時点で「停止待ち」に入り、新しい割り当てと PM の巡回はその場で止まる。動いているセッションは、今の作業を終えるまで続く。(2) 全セッションが終わったら「停止中」へ移る。(3) 停止待ちの間は、停止を取り消して続けられる（2026-12-26 のオーナー決定。「取り消す操作は用意しない」とした #7007 項目179 (3) を置き換え）。押した時点で、新しい割り当てと PM の巡回を戻し、まだ終わっていない席への停止の頼みを取り下げる。その席は今の作業を続ける。取り消しに確認は出さず、自律モードの設定も変えない。すでに保存して終わった席は、待ち行列から続きを始める。停止中になった後は、これまで通り「開始」で再開する。(4) 停止待ちは再起動を跨いで保持する。再起動後はセッションが消えているため、ドレインはそのまま完了して停止中に落ち着く（#7007 項目179）。(5) 停止待ちの期限は停止から 5 分とし、再表示で延長しない。超過した場合は残る Issue と担当の席を示し、人が対象ごとに確認した場合のみ強制停止する。開始済みのプロジェクトや確認後に割り当てが変わった席には適用しない（#8552 AC-2）（2026-12-26 補足：止める時に人が選んだ場合だけ、動いているタスクを全部、今すぐ止められる。FR-178。全員を止める操作を置かないとした #7007 項目259 (2) は、2026-12-25 にオーナーが選んだ全体のモックで置き換え）
 - FR-099: 強制停止は手動のボタンではなく自動とする。停止指示は、gwtd が型つき steering としてセッションの入力へ入れる（「今の作業を区切って終了せよ」）。活動（活動ドット・Tokens/min）が続いているセッションは終わるまで待ち、活動がスタック判定の時間を超えて途絶えたセッションだけを固着として扱い、自動で強制停止（プロセス側の終了）して停止中へ進める。固着の物差しは、詳細設定にある既存のスタック判定の時間に揃える（#7007 項目179）（一部置き換え、2026-12-25 に明記：固まった席を gwt が自動で終わらせる部分は廃止済み。後の決定（Issue #8541 の裁定を受けた #8552、2026-12-11）で、停止の期限（5 分）を過ぎたら残る Issue と担当の席を示し、人が対象ごとに確認した場合だけ強制停止する形になった。FR-098 (5) を正とする。活動が続いている席を待つことと、型つきの停止指示は有効。specs/core/scheduler.md FR-042 の「固まったセッションだけを自動で終わらせる」も、同じく FR-098 (5) に従って読む。削除せず明記して残す）（2026-12-25 追記、#9165）指示は、担当の交代で使う保存の依頼と返事を使って、席を持つ gwt のプロセスが入れる。`issue.monitor.stop` に `wait_for_save: true` を渡すと、1 つの席だけにも、保存を待つ停止を頼める。保存を確かめるまで席は終わらない。保存した版（コミット）は記録に残る。渡さない停止は、今までどおりすぐ止める。
 
 ### 原典の Addendum・子 Issue の節の ID なしの要件（2026-12-09 追加、原典の出現順）
@@ -435,6 +436,9 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-175: 人は、タスクの画面から、そのタスクを止め方を選んで止められる。(1) 止め方は次の 2 つとする。「保存してから止める」は、FR-099 の保存を待つ停止を 1 つの席に頼む。今の作業を区切り、変更を記録した後に席を終える。「今すぐ止める」は、動いているコマンドも止める。記録していない変更は作業フォルダーに残る。(2) 止めた後は、止めたままにするか、待ち行列の先頭に戻すかを選べる。初めは止めたままにする。止めたままのタスクは、待ち行列から外れ、人か PM が戻すまで始まらない。先頭に戻したタスクは、試した回数と会話を保ち、空きが出たら続きから始まる。(3) 理由を書ける。書かなくても止められる。(4) 保存を待つ間は、停止を取り消せる。席が保存せずに手番を終えた時は、席を動かしたまま、保存できなかったことを示し、今すぐ止めるか続けるかを人が選ぶ。(5) 人が手で始めた席は、gwt から保存を頼めない。その時は止めずに理由を返し、今すぐ止める方だけを受ける。(6) 今すぐ止める時は、同じタスクの確認役の席も止める。待ち行列の扱いを決めてから席を終えるので、席の終わりでタスクが待ち行列へ戻ることはない。
 - FR-176: 止めたタスクには、止めた人（人か PM）、時刻、理由を残す。保存してから止めた時は、保存したコミットも残す。記録は再起動を跨いで残り、タスクが待ち行列に戻る、始まる、取り込まれる、閉じる、のどれかで消える。状態の読み口は、止めたタスク、保存を待っているタスク、保存できなかったタスクを、この記録と一緒に返す。前の版が止めたタスクは、理由だけを返す。PM が `issue.monitor.stop` で止めた時も、同じ記録を残す。
 - FR-177: プロジェクトごとに、取り込みを待つ時間（FR-019 の merge-watch timeout）と、1 つの PR を自動で直す回数の上限（FR-024・FR-166 の deliver_fix_loop_cap）を、人が画面から見て変えられる。既定は 1 時間と 5 回のままとする。待つ時間は 5 分から 7 日、回数は 0 から 20 とし、範囲の外は変えずに断る。0 回は、自動では直さない。変えた値は次の見回りから効き、すでに待っている PR では、待った時間と直した回数をそのまま数える。今の値と既定の値は、スケジューラーの状態の `delivery_limits` と `scheduler.status` に出す。増やすと担当がその分だけ長く働くので、変えるのは人の画面操作に限り、担当の操作には置かない。置く所は、プロジェクトの設定の「How work runs」とし、既定の値と、回数を増やすとプランを多く使うことを、その行に書く（2026-12-26 追記）。
+- FR-178: 動いている担当がいるプロジェクトを止める時は、確認の画面で、終わり方を 2 つから選べる。(1) 「今の作業を終えてから」は FR-098 のドレイン停止で、初めに選ばれている。(2) 「今すぐ全部止める」は、新しい割り当てを止めた後、動いているタスクを FR-175 の「今すぐ止める」と同じ動きで 1 つずつ止め、元の順のまま待ち行列の先頭に戻す。記録していない変更は作業フォルダーに残る。プロジェクトは止まっているので、人が始めるまで戻したタスクは始まらない。FR-098 (5) の、期限を過ぎて残った席を人が確かめて止める動きは変わらない。固まった席を gwt が自動で終わらせることは、これまで通りしない
+- FR-179: 止めたタスク（FR-175・FR-176）を、人か PM が待ち行列へ戻したら、止めた時の保留も一緒に解く。戻したのに始まらない状態を作らない。gwt が自分で足しただけの時は、止まったままにする。
+- FR-180: サインインが切れて人を待っているタスクを人が待ち行列へ戻したら、開いたままの担当に、続きから進むよう伝える。担当の端末は開いたままなので、新しい担当は始まらず、伝えないと誰も動かない。まだサインインできていない時は、また同じ理由で人を待つ。同じプロジェクトの PM も同じ理由で止まっている時は、PM にも見回りを始めさせる（PM を休ませている時を除く）。開いたままの担当が引き受けたら、戻した時の印はそこで消し、起動の記録、レビュー、取り込みの見張りを続ける。
 
 ### 2026-12-10 のオーナー裁定（自律モードの既定値）
 
@@ -498,7 +502,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-043:（原典 SC-018）Gap #4 / 失敗リカバリ。transient failure が bounded backoff 付きで N 回まで auto-retry され（attempt counter に加算）、永続死しないこと、backoff が規定 bounded 方式で増加し上限到達時に SC-017 のエスカレーションへ合流すること、Deliver Fix ループ反復が attempt counter で bounded であることを検証する。
 - AC-044:（原典 SC-019）Gap #5 / stuck/idle 検出と slot 回収。truly stuck（idle / waiting-for-input timeout / heartbeat 喪失）で slot が回収され issue が pending へ戻る（または resume）一方、pipeline-in-flight な idle（open PR / CI 実行中 / auto-merge armed）は回収されないこと、回収が idempotent で 2 重 launch を生まず、回収後に max-active-agents cap が次 Issue を起動できることを検証する。独立レビュー agent の stuck も検知・回収対象であることを含む。
 - AC-045:（原典 SC-020）Gap #6 / 完了品質判定。Merged 遷移が強い自動ゲート通過 + reviewed SHA 一致 + PR merge 完了の後にのみ発生し、ゲート未通過 PR が Merged 扱いにならないことを検証する。
-- AC-046:（原典 SC-021）監査記録。各 autonomous マージについて、ゲート結果・reviewer agent/model id・verdict・reviewed/merged SHA・attempt count・timestamp を含む監査記録が永続化され参照可能であることを検証する。
+- AC-046:（原典 SC-021）監査記録。各 autonomous マージについて、ゲート結果・reviewer agent/model id・verdict・reviewed/merged SHA・attempt count・timestamp を含む監査記録が永続化され参照可能であることを検証する。（検証方法：`a_merge_without_a_person_keeps_what_it_stood_on`）
 - AC-047:（原典 SC-022）能動通知。needs-human エスカレーション時と autonomous マージ完了時に能動通知が発行されることを検証する。
 - AC-048:（原典 SC-023）merge-watch timeout。`merged_at` が timeout 内に確定しない（required human approval / conflict / 必須 check 不在）場合、needs-human が surface され slot が解放されることを検証する。（一部置き換え、2026-12-27 に明記：時間切れと衝突で needs-human にする部分は廃止。上限の中でやり直し、時間切れは PM に知らせる。人を待つのは、PR がマージされずに閉じられた時である。枠を空けることは有効。FR-019、#4726）
 - AC-049:（原典 SC-024）設定パラメータ既定値。N / backoff / stuck timeout / heartbeat interval / merge-watch timeout / Fix ループ上限が `IssueMonitorPrefs` で設定可能・既定値あり・永続化・後方互換ロードされることを検証する。
@@ -536,7 +540,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-077:（原典シナリオ 48）scheduled と non-Unix compatibility path が同じ二相 contract を守る。Given 同じ candidate、profile、capacity、probe outcome、deadline fixture がある／When scheduled fallback と non-Unix local scan をそれぞれ実行する／Then probe frontier、deadline failure、identity rebase、commit budget の判断が一致し、どちらも partial proposal や全件 probe を行わない
 - AC-078:（原典シナリオ 49）accessible current state。Autonomous mode が OFF / ON の各 canonical snapshot を受け取ると、visible label が現在状態を明示し、`aria-pressed` がそれぞれ false / true、visual state も同じ値を示す。（一部置き換え、2026-12-27 に明記：今の状態を名前で示すボタンと `aria-pressed` の形は廃止。プロジェクトの設定の「Work without asking」というスイッチで示す。サーバーが返した状態と同じ値を出すことは有効。FR-084、specs/gui/bug-report-sheet.md FR-014）
 - AC-079:（原典シナリオ 50）pending before confirmation。OFF 状態で ON 要求が transport に書き込まれると、表示上の確定状態は OFF のまま対象 button が pending / disabled になり、ON の canonical snapshot を受け取った後だけ ON 表示へ確定する。
-- AC-080:（原典シナリオ 51）transport failure rollback。OFF 状態で ON 要求を送信できない場合、frame は reconnect queue へ残らず、button は OFF / non-pending に戻り、error surface が失敗を通知する。
+- AC-080:（原典シナリオ 51）transport failure rollback。OFF 状態で ON 要求を送信できない場合、frame は reconnect queue へ残らず、button は OFF / non-pending に戻り、error surface が失敗を通知する。つながり直した後も、その要求は送られない。待ち列、続きの開始、窓の停止、片付けも同じ（検証方法：`socket-project-scope.test.mjs`、`hub-app.test.mjs`、`launch-pending-controller.test.mjs`）。
 - AC-081:（原典シナリオ 52）server state wins。pending 中に backend が拒否または別 writer の更新を表す snapshot を返すと、pending を解消し、その snapshot の enabled / autonomous state が表示を上書きする。Start / Stop control も同じ契約に従う。
 - AC-082:（原典シナリオ 53）watchdog kill 後の stale scan owner。Given a scan process was killed after publishing its owner but before cleanup, when a later sequential scan starts, then the stale owner is reclaimed without reporting overlap; a concurrently live owner still reports overlap.
 - AC-083:（原典シナリオ 54）socket-ready より遅い Issue Monitor projection。Given the daemon socket accepts a client while the Issue Monitor worker is still Starting, when the client requests status, then the request waits for startup resolution and returns the projection published before Ready; RecoveryBlocked or Closed remains fail-closed.
@@ -675,6 +679,11 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-183: 「今すぐ止める」を選ぶと、席の実体が終わり、タスクは待ち行列から外れて、次の走査でも始まらない。先頭に戻す方を選ぶと、待ち行列の先頭に入り、試した回数は変わらず、止めた記録は残らない。人が手で始めた席も同じに止まる。（FR-175 (1)(2)(5)(6)。検証方法：自動テスト）
 - AC-184: 止めた記録は、保存と読み直し、別のプロセスの更新の後も残り、待ち行列へ戻すと消える。理由を書かずに止めた時は、理由の無い記録になる。（FR-175 (3)、FR-176。検証方法：自動テスト）
 - AC-185: 何も変えていないプロジェクトでは、待つ時間が 60 分、直す回数が 5 回と出る。片方だけを変えると、もう片方は変わらない。始め直しても残り、すでに待っている PR も新しい時間で判断される。範囲の外の値では何も変わらない（FR-177。検証方法：`cargo test -p gwt delivery_limits`）。
+- AC-186: 止める確認で「今すぐ全部止める」を選ぶと、プロジェクトが止まり、動いていたタスクが元の順で待ち行列の先頭に戻り、人が始めるまで始まらない。選ばなければ、今まで通り、担当は今の作業を終えてから止まる（FR-178）
+- AC-187: 自動の取り込みが付いていない PR は、合格から 10 分で対応待ちになり、理由に PR の番号が出る。試行の回数は増えず、枠が空く。付いている PR と、取り込めるかを GitHub がまだ答えていない PR は、そのまま待つ。（検証方法：Rust unit）（FR-019）
+- AC-188: Rulesets だけで必須チェックと force push の禁止を決めた枝が、保護ありと判定される。どちらか一方でも欠けると、無人では始まらない。既定ブランチと取り込み先が違うリポジトリでは、取り込み先の枝で判定する。（検証方法：Rust unit）（FR-003）
+- AC-189: 止めたタスクを画面の「Put it back in the queue」で戻すと、止めた記録と保留が消え、保存と読み直し、別のプロセスの更新の後も、始められる状態のままになる。gwt の自動の補充では止まったままになる。（FR-179。検証方法：自動テスト）
+- AC-190: サインイン切れで止まったタスクを戻すと、開いている担当に続きを促す文が1回だけ届き、作業が先へ進む。上限で止まった担当と、ほかのタスクの担当には届かない。同じ理由で止まっていた PM は、見回りを始める。その後に保存と読み直しをしても、担当は起動中のまま、PR のレビューが始まる。（FR-180。検証方法：自動テスト、本物の gwt を通す試験 `crates/gwt/tests/rehearsal`）
 
 ## 非機能要件
 
@@ -703,6 +712,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 ## 変更履歴
 
+- v25 r1（2026-12-26、#7007、全体のモックとの比べ直し）意味変更。プロジェクトを止める時に、動いているタスクを今すぐ全部止める方を選べるようにした（FR-178、AC-186）。初めに選ばれているのは、今まで通りの止め方。
 - 2026-12-04: Issue #3200 から転記（version 1, revision 1）
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B10 として、項目56・141・142・144・145・146・147・148・160・163 と項目140の分解単位 (h) を統合し、FR-080〜FR-097・AC-094〜AC-103 と用語（自律駆動・待ち行列・取り込み・取り込み条件・資格ラベル・除外ラベル・自動補充・再起動後の継続・起動候補）を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目179 を統合し、FR-098・FR-099・AC-104 を追記した。項目164・165・175・191 は既存要件（FR-091／FR-085／FR-089・FR-090／FR-097）への対応付けのみを記録した。対応表は specs/MIGRATION.md を参照。
@@ -735,4 +745,8 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v23 r2（2026-12-26、#7007）FR-177 に、画面の場所を書いた。
 - v23 r3（2026-12-26、#7007）FR-084 に、画面での 2 つの名前を書いた。動きは変えていない。
 - v24 r1（2026-12-26、#3200）意味変更。始める前に保護を確かめるブランチを、作業を取り込む先のブランチと明記した（FR-003 (iv)、AC-004）。
-- v24 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 32 件に、置き換えの印を付けた（AC-006、AC-007、AC-008、AC-009、AC-010、AC-015、AC-018、AC-020、AC-022、AC-026、AC-030、AC-031、AC-032、AC-033、AC-034、AC-035、AC-037、AC-039、AC-040、AC-048、AC-078、AC-091、AC-095、AC-096、AC-097、AC-098、AC-100、AC-101、AC-137、AC-155、AC-159、AC-168）。元の文面は変えていない。
+- v26 r1（2026-12-26、#8526）意味変更。保護の確認に、Rulesets の決まりも合わせて使うようにした（FR-003、AC-188）。自動の取り込みが付いていない PR は、やり直さずに人の対応待ちへ出す（FR-019、AC-187）。
+- v27 r1（2026-12-26、#7007）意味変更。止めたタスクを待ち行列へ戻した時に、止めた時の保留を解くこと（FR-179、AC-189）を足した。それまでは、戻しても始まらなかった。サインイン切れの後に戻した時、開いたままの担当に続きを促すこと（FR-180、AC-190）も足した。
+- v28 r1（2026-12-27、#8153）意味変更。切れている時に押した操作を、つながり直した後に送らない範囲を、作業を始める・止める・並べる・外す操作の全部に広げた（FR-065、AC-080）。
+- v29 r1（2026-12-27、#3200）意味変更。人のいない取り込みの記録を、どこに残し、どう読むかを定め、実装した（FR-031、AC-046）。
+- v29 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 32 件に、置き換えの印を付けた（AC-006、AC-007、AC-008、AC-009、AC-010、AC-015、AC-018、AC-020、AC-022、AC-026、AC-030、AC-031、AC-032、AC-033、AC-034、AC-035、AC-037、AC-039、AC-040、AC-048、AC-078、AC-091、AC-095、AC-096、AC-097、AC-098、AC-100、AC-101、AC-137、AC-155、AC-159、AC-168）。元の文面は変えていない。

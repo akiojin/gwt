@@ -82,6 +82,7 @@ pub(crate) struct RawHookEvent {
     transcript_path: Option<String>,
     prompt: Option<String>,
     cwd: Option<String>,
+    left_work_going: Option<bool>,
     active_skill: Option<String>,
     active_plugin: Option<String>,
 }
@@ -114,6 +115,8 @@ struct RawHookEventWire {
     prompt: Option<String>,
     cwd: Option<String>,
     // Advisory metadata is optional even when a provider cannot describe it.
+    background_tasks: Option<serde_json::Value>,
+    session_crons: Option<serde_json::Value>,
     active_skill: Option<serde_json::Value>,
     #[serde(rename = "activeSkill")]
     active_skill_camel: Option<serde_json::Value>,
@@ -133,9 +136,23 @@ impl From<RawHookEventWire> for RawHookEvent {
             transcript_path: wire.transcript_path.or(wire.transcript_path_camel),
             prompt: wire.prompt,
             cwd: wire.cwd,
+            left_work_going: left_work_going(&wire.background_tasks, &wire.session_crons),
             active_skill: advisory_string(wire.active_skill.or(wire.active_skill_camel)),
             active_plugin: advisory_string(wire.active_plugin.or(wire.active_plugin_camel)),
         }
+    }
+}
+
+/// Claude Code names both lists when a turn ends. A shape gwt does not know is
+/// left out, as from a tool that says nothing.
+fn left_work_going(
+    tasks: &Option<serde_json::Value>,
+    timers: &Option<serde_json::Value>,
+) -> Option<bool> {
+    let any = |list: &Option<serde_json::Value>| Some(!list.as_ref()?.as_array()?.is_empty());
+    match (any(tasks), any(timers)) {
+        (None, None) => None,
+        (tasks, timers) => Some(tasks == Some(true) || timers == Some(true)),
     }
 }
 
@@ -177,6 +194,11 @@ impl RawHookEvent {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
+    }
+
+    /// What the end of a turn said about work that goes on without it.
+    pub(crate) fn left_work_going(&self) -> Option<bool> {
+        self.left_work_going
     }
 
     pub(crate) fn prompt(&self) -> Option<&str> {
@@ -255,6 +277,7 @@ mod tests {
             cwd: None,
             active_skill: None,
             active_plugin: None,
+            left_work_going: None,
         }
     }
 

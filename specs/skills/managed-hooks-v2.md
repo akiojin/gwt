@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 9
+version: 11
 revision: 3
 status: current
 depends_on: []
@@ -169,7 +169,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 
 > 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
 
-> 今の形（2026-12-26 に明記）：自動で進めているタスクの受け入れ基準を、見回りが読んだ課題の本文と、始めた時の基準とで比べる。違いは番号（足した、書き換えた、外した）と時刻で記録し、担当には次の操作の時に 1 度、PM には手が空いた時に 1 度知らせ、`scheduler.status` の行に `criteria_change` として出す。作業は止めず、課題を余分に読まない。取り込みの関門は、今までどおり始めた時の基準と比べる。
+> 今の形（2026-12-26 に明記）：自動で進めているタスクの受け入れ基準を、見回りが読んだ課題の本文と、始めた時の基準とで比べる。違いは番号（足した、書き換えた、外した）と時刻で記録し、担当には次の操作の時に 1 度、PM には手が空いた時に 1 度知らせ、`scheduler.status` の行に `criteria_change` として出す。`criteria_change` には、担当へ渡した時刻（`told_at`）と、今の担当が新しい基準の載った課題を `issue.view` で読んだ時刻（`read_at`）も出す（#9153）。別のセッション、前の担当、古い写しを読んだ時は「読んだ」にしない。次の変更は、どちらも無い所から始まる。時刻は課題ごとの小さいファイルに残し、書けなくても、担当の書き込みと終了を止めない。作業は止めず、課題を余分に読まない。取り込みの関門は、今までどおり始めた時の基準と比べる。基準の写しを新しくするのは、作業を始めた時と、関門が差を見つけて担当に返した時だけとする。読んだことは写しを変えない。変わった基準での審査は、返した時に新しくした写しで行う。
 
 - FR-058: Execution Control Record must store Owner Artifact Snapshots for the Primary owner and all bundled-required owners at launch and after each accepted refresh
 - FR-059: `issue.spec.edit`, Issue/SPEC update operations, and issue cache refresh/pull must produce or expose Artifact Revisions that include updated_at, section/body hashes, labels, acceptance digest, and tasks digest where available.
@@ -262,7 +262,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-120: Approved transport wrappers for `pr.create`, `pr.edit`, `pr.ready`, `pr.draft`, Deliver/auto-merge, future `pr.merge`, issue/spec update, release, and branch push must issue and consume intents, run the mutation, then perform remote readback before reporting success.
 - FR-121: `gh pr merge` / auto-merge enablement, direct merge REST/GraphQL, protected/default branch push, force push, tag push, branch delete, check/status mutation, branch protection/ruleset mutation, and repository content mutation must be denied by default outside trusted wrappers.
 - FR-122: `git push` policy must be ref-aware. It may allow read-only fetch and approved feature branch push only with owner-bound intent or typed non-producing profile; default branch, protected branch, force, delete, and tag pushes require stronger explicit intents and server-side backstop verification.
-- FR-122a: `git push` の決まりは、送り先の ref だけで決める。所有権、記帳、検証の状態は見ない。自分の作業ブランチを送ること（`--force-with-lease` を含む）は止めない。共有のブランチ（`main`、`master`、`develop`、リモートの既定のブランチ）へ別のブランチの中身を送ること、`--force`、リモートのブランチの削除、タグ、全ブランチの一括の送信は止める。共有のブランチを開いている作業場所から、そのブランチ自身を送ることは止めない（リリースの手順が使う）。人が自分の端末で行う送信には関わらない。
+- FR-122a: `git push` の決まりは、送り先の ref だけで決める。所有権、記帳、検証の状態は見ない。自分の作業ブランチを送ること（`--force-with-lease` を含む）は止めない。共有のブランチ（`main`、`master`、`develop`、リモートの既定のブランチ、人が選んだ元のブランチ）へ別のブランチの中身を送ること、`--force`、リモートのブランチの削除、タグ、全ブランチの一括の送信は止める。共有のブランチを開いている作業場所から、そのブランチ自身を送ることは止めない（リリースの手順が使う）。人が自分の端末で行う送信には関わらない。
   - 3 問の判定（specs/core/execution-gate-removal.md FR-034）：満たせる（作業ブランチを送り、`pr.create` で渡す。人が望む送信は、人が自分の端末で行える）。見える（止めた理由と次の手を、その場で担当に返す）。誤爆しない（コマンドの引数として読み、引用された文や、別の語の中の文字には反応しない。変数で書かれた送り先は止めない）。
 - FR-122b: 操作の前の確認の途中で別の確認が失敗しても、コマンドの文だけで決まる拒否はそのまま返す。それ以外の操作は、確認の失敗を理由に止めない（specs/skills/hooks-redesign-gate-triage.md FR-021）。どのツールでも同じ。
 - FR-123: Server-side backstop checks must cover branch protection/rulesets, required checks, restricted merge/direct-push rights, token scope, and auditability for autonomous/high-risk flows. If local hooks cannot prove enforcement, final gates fail closed or require human/admin setup
@@ -306,10 +306,12 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-152: UserPromptSubmit / Intake classifiers must recognize cancel, withdraw, pause, replace, ignore-previous, scope-shrink, scope-expand, split-follow-up, and priority-change directives.
 - FR-153: Action Obligation settlement must support `cancelled`, `superseded`, `scope_update_required`, and `needs-human-conflict` states with `superseded_by`, `cancelled_by`, source, reason, timestamp, and scope delta.
   - 今の形（2026-12-26 に明記）：利用者が頼みを取り下げた時（「やっぱりやめて」「さっきのは取り消して」「never mind」など、ほかの意味に取れない言葉が文の頭にある時だけ）、その席に残っている頼みを `cancelled`、続けて別のことを頼んだ時は `superseded` として記録し、残りの仕事に数えない。一部だけの取り下げ、質問、担当の質問への答えかもしれない「やめて」だけの返事では、頼みは残る。
-    - 止めておく（「いったん止めて」「pause」など）：頼みは残したまま、止めた時刻を記録する。その間は、頼みが残っていても手番を終えてよい。担当には、新しいことを始めず、今ある物を戻さず、スケジューラーが始めたタスクなら `scheduler.wait` を宣言して終えるよう伝える。続けるよう言われるか、新しい作業を頼まれると解ける。gwt が自分で送る文では解けない。`scheduler.wait` の守りは3時間までで、その後の扱いは普通の止まりと同じ。
+    - 止めておく（「いったん止めて」「pause」など）：頼みは残したまま、止めた時刻を記録する。その間は、頼みが残っていても手番を終えてよい。担当には、新しいことを始めず、今ある物を戻さず、スケジューラーが始めたタスクなら `scheduler.wait` を宣言して終えるよう伝える。続けるよう言われるか、新しい作業を頼まれると解ける。gwt が自分で送る文では解けない。止めている間は、`scheduler.wait` の3時間が過ぎても、止まったままの担当として扱わない。
     - 範囲を変える（「範囲を画面だけに絞って」など、作業の範囲か受け入れ基準を名指しした時だけ）：Issue の作業では、Issue へ書くことを残りの仕事に数える（`scope_update_required` に当たる）。`issue.comment` か `issue.spec.edit` で片付く。「英語版はやらなくていい」のように、進め方の注文かもしれない言葉では、伝えるだけで数えない。
     - 取り下げ、止めておく、一部を外す、のどれにも取れる言葉（「止めて」「やめて」「stop」だけ）：何も変えず、会話から決まらなければ、その3つを選択肢にして1度だけ聞き返すよう伝える。PM には、どのタスクのことかも聞くよう伝える。
-    - まだ無い物：頼みの新旧の番号（Directive Epoch）、優先の変更と分けることの見分け、FR-156 の実行の記録の状態。止めている間の PR や完了の操作は、残っている頼みの検査だけが止める。
+    - タスクの担当に「やっぱりやめて」とだけ言った時：頼みを取り下げた記録に加えて、止めておく時と同じ扱いにする。最後に頼んだことだけのつもりかもしれない時は、残りを続けるかを担当が1度だけ聞く。
+    - 止めている間のスケジューラー（FR-154・FR-156）：担当が動いているタスクが止めてある間は、レビューを始めず、合格していても取り込みに進まず、PR の自動の取り込みを1度だけ解く。「続けて」と言われたら、合格した判定はそのままで先へ進み、解いた自動の取り込みを戻すよう PM に頼む。止めたまま担当がいなくなったタスクは、自分では始め直さず、利用者が止めたタスク（「Paused in its terminal」）として残す。もう一度並べるか始めると動く。PR、枝、ファイルは閉じも消しもしない。止めてあるかを読めない回は、何も変えない。
+    - まだ無い物：頼みの新旧の番号（Directive Epoch）、優先の変更と分けることの見分け。止めている間に担当が自分で行う PR や完了の操作は、残っている頼みの検査だけが止める。
 - FR-154: Source Precedence Gate must define conflict handling between explicit user directives, safety gates, Intake artifacts, Issue Monitor, autonomous monitor, and agent prose. Ambiguous contradictions fail closed as `needs-human`
 - FR-155: Action Bundles and Recovery Action Plans must carry Directive Leases bound to directive epoch, owner revision, gate decision id, phase slice, expiry, and required readback. Stale or expired leases cannot settle obligations.
 - FR-156: Execution Control Records must support `paused_by_user`, `cancelled_by_user`, `scope_update_required`, and `directive_conflict` states. PreToolUse, verification acceptance, completion, PR Ready, Deliver, merge, and autonomous monitor gates must respect them.
@@ -969,4 +971,7 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v8 r1（2026-12-26、#8149）：意味変更。廃止した自己改善の仕組みへ送る文と、返事の文を読む検査に、置き換えと廃止を明記した。文面は変えていない。
 - v9 r1（2026-12-26、#8149）：意味変更。`git push` の決まりを、送り先だけで決まる形に定めた（FR-122a・AC-122-1）。確認の失敗と、文だけで決まる拒否の関係を定めた（FR-122b・AC-122-2）。
 - v9 r2（2026-12-26、#8149）：FR-153 の今の形に、止めておく、範囲を変える、どれにも取れる言葉の扱いを書いた（FR-152 の残り）。
-- v9 r3（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 60 件に、廃止または一部置き換えの印を付けた（AC-013、AC-014、AC-016、AC-018、AC-022、AS-0707a-8、AS-0707a-9、AS-0707b-12、AS-0707b-14、AS-0707d-19、AS-0707d-21、AS-0707f-34、AS-0707f-35、AS-0707g-37、AS-0707h-41、AS-0707h-42、AS-0707h-43、AS-0707h-46、AS-0707i-49、AS-0707i-50、AS-0707i-51、AS-0707i-53、AS-0707j-58、AS-0707j-61、AS-0707j-62、AS-0707k-64、AS-0707k-65、AS-0707k-66、AS-0707k-67、AS-0707k-68、AS-0707k-69、AS-0707k-71、AS-0707l-73、AS-0707l-75、AS-0707l-80、AS-0707m-82、AS-0707m-83、AS-0707m-84、AS-0707m-85、AS-0707m-86、AS-0707m-87、AS-0707m-88、AS-0707m-89、AS-0707m-90、AS-0707n-93、AS-0707n-96、AS-0707o-103、AS-0707q-123、AS-0707q-130、AS-0707q-131、AS-0707q-132、AS-0707s-147、AS-0707s-151、AS-0707t-158、AS-0819-239、AS-0819-240、AS-0819-241、AS-0819-242、AS-0819-243、SC-243）。元の文面は変えていない。
+- v10 r1（2026-12-26、#9153）：意味変更。変わった基準を担当へ渡した時刻と、担当が読んだ時刻を分けて出すこと、写しを新しくする時を、FR-058〜FR-066 の「今の形」に書いた。
+- v11 r1（2026-12-27、#8149）：意味変更。止めてあるタスクで、スケジューラーがレビュー、取り込み、始め直しを自分で進めないようにした（FR-154・FR-156、AS-0707r-133・136 の一部）。
+- v11 r2（2026-12-26、#8149）：FR-122a の共有のブランチに、人が選んだ元のブランチ（workspace-initialization FR-070）を加えた。
+- v11 r3（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 60 件に、廃止または一部置き換えの印を付けた（AC-013、AC-014、AC-016、AC-018、AC-022、AS-0707a-8、AS-0707a-9、AS-0707b-12、AS-0707b-14、AS-0707d-19、AS-0707d-21、AS-0707f-34、AS-0707f-35、AS-0707g-37、AS-0707h-41、AS-0707h-42、AS-0707h-43、AS-0707h-46、AS-0707i-49、AS-0707i-50、AS-0707i-51、AS-0707i-53、AS-0707j-58、AS-0707j-61、AS-0707j-62、AS-0707k-64、AS-0707k-65、AS-0707k-66、AS-0707k-67、AS-0707k-68、AS-0707k-69、AS-0707k-71、AS-0707l-73、AS-0707l-75、AS-0707l-80、AS-0707m-82、AS-0707m-83、AS-0707m-84、AS-0707m-85、AS-0707m-86、AS-0707m-87、AS-0707m-88、AS-0707m-89、AS-0707m-90、AS-0707n-93、AS-0707n-96、AS-0707o-103、AS-0707q-123、AS-0707q-130、AS-0707q-131、AS-0707q-132、AS-0707s-147、AS-0707s-151、AS-0707t-158、AS-0819-239、AS-0819-240、AS-0819-241、AS-0819-242、AS-0819-243、SC-243）。元の文面は変えていない。

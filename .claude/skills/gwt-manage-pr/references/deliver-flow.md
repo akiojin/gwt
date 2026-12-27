@@ -119,7 +119,11 @@ Confirm that one of these applies:
 - the repository has a workflow that merges non-Draft PRs once their checks
   pass (read its definition under `.github/workflows/`).
 
-If neither applies, the merge needs a human. Report the clear, gated PR with
+If neither applies and `execution.status` reports `launch_route: autonomous`,
+the Project Manager merges the PR once the independent review of its head
+passed. Go on to Step 6.
+
+If neither applies in any other launch, the merge needs a human. Report the clear, gated PR with
 `Action: NO ACTION` and the reason "no merge automation; a human must merge",
 then stop. Never change branch protection or repository settings to create
 automation.

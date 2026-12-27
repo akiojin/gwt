@@ -29,6 +29,7 @@ const ROOT_MODULES = new Set([
   // Monitor: why work does not start, and addresses in terminal output.
   "monitor-issues.js",
   "start-notes.js",
+  "issue-talk.js",
   "terminal-links.js",
   "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
@@ -55,8 +56,6 @@ const ROOT_MODULES = new Set([
   "chat-notices.js",
   "pm-notices.js",
   "pm-reply.js",
-  "home-tasks.js",
-  "home-tasks-model.js",
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
@@ -68,6 +67,7 @@ const ROOT_MODULES = new Set([
   "registration-notice.js",
   "project-specs.js",
   "project-themes.js",
+  "project-requests.js",
   "repository-screen.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",
@@ -99,6 +99,7 @@ const ROOT_MODULES = new Set([
   // while one or more agent panes are still running.
   "close-project-confirm-modal.js",
   "phone-connection.js",
+  "hub-machine-screens.js",
   "github-apps.js",
   "github-sign-in.js",
   "supported-agents.js",
@@ -161,6 +162,7 @@ const ROOT_MODULES = new Set([
   "developer-mode.js",
   "team-settings.js",
   "pm-overview.js",
+  "project-cleanup.js",
   "project-containers.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.

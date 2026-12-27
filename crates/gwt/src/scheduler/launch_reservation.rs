@@ -679,6 +679,7 @@ impl SchedulerState {
                     .iter()
                     .any(|launch| launch.issue_number == number && launch.reservation_id.is_none())
                 || self.launch_source_exclusion(number).is_some()
+                || self.incident_holding(number).is_some()
                 || self.launch_dependency_exclusion(number).is_some()
             {
                 continue;

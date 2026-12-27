@@ -295,7 +295,8 @@ fn red_73_parse_spec_edit_section() {
         CliCommand::Issue(IssueCommand::SpecEditSection {
             number: 42,
             section: "tasks".into(),
-            file: "/tmp/new.md".into()
+            file: "/tmp/new.md".into(),
+            expected_sha256: None,
         })
     );
 }
@@ -813,6 +814,8 @@ fn red_82_dispatch_spec_edit_section_from_file() {
             "tasks",
             "-f",
             "/virtual/new.md",
+            "--expected-sha256",
+            &gwt_github::section_sha256("old tasks"),
         ]),
     );
     assert_eq!(code, 0);
@@ -1143,6 +1146,8 @@ As a user, I want the old story, so that the old content exists.
             "--replace",
             "-f",
             "/virtual/spec-replace.json",
+            "--expected-sha256",
+            &gwt_github::section_sha256(existing_spec.trim_end()),
         ]),
     );
     assert_eq!(code, 0);

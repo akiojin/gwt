@@ -198,6 +198,7 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
             lifecycle_generation: Some(generation),
             eligibility,
             without_work: false,
+            issue_stopped: None,
         }]
     };
     let eligible = TerminalCloseEligibility::Eligible(TerminalCloseReason::SettledExecution);
@@ -346,6 +347,7 @@ fn a_released_seat_closes_when_its_issue_ends() {
                 lifecycle_generation: None,
                 eligibility,
                 without_work: false,
+                issue_stopped: None,
             }],
             start,
         );
@@ -358,6 +360,77 @@ fn a_released_seat_closes_when_its_issue_ends() {
     ));
     assert!(observe("another-session", ended));
     assert!(!observe("session-1", ended));
+}
+
+/// agent-interruption-lifecycle FR-044: a stop closes the seats that were open
+/// when it was made. One that a person opens on the stopped Issue stays, however
+/// long they take to write.
+#[test]
+fn a_seat_opened_on_a_stopped_issue_stays_open() {
+    use crate::app_runtime::terminal_convergence::{
+        TerminalCloseEligibility, TerminalCloseReason, TerminalWindowObservation,
+    };
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stopped = TerminalCloseEligibility::Eligible(TerminalCloseReason::MonitorStopped);
+    let running = TerminalCloseEligibility::Ineligible("not_terminal");
+    // What the scans saw before the Issue was stopped, and whether the seat
+    // is still there two minutes after.
+    for (before, stays) in [
+        (None, true),
+        (Some(("session-1", 7)), false),
+        // The same window, before a person restarted it.
+        (Some(("session-1", 6)), true),
+        (Some(("session-0", 7)), true),
+    ] {
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let tab = sample_project_tab_with_window(
+            "tab-1",
+            "agent-1",
+            WindowPreset::Agent,
+            WindowProcessStatus::Idle,
+        );
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        let window_id = combined_window_id("tab-1", "agent-1");
+        runtime.active_agent_sessions.insert(
+            window_id.clone(),
+            sample_active_agent_session("tab-1", &window_id),
+        );
+        runtime
+            .window_lifecycle_generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(window_id.clone(), 7);
+        let (spawner, _finalizers) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        let start = Instant::now();
+        let mut observe = |session_id: &str, generation, eligibility, issue_stopped, seconds| {
+            runtime.terminal_convergence_observed_events_at(
+                Duration::from_secs(60),
+                vec![TerminalWindowObservation {
+                    window_id: window_id.clone(),
+                    session_id: session_id.into(),
+                    lifecycle_generation: Some(generation),
+                    eligibility,
+                    without_work: false,
+                    issue_stopped: Some(issue_stopped),
+                }],
+                start + Duration::from_secs(seconds),
+            );
+            runtime.window_lookup.contains_key(&window_id)
+        };
+        if let Some((session_id, generation)) = before {
+            observe(session_id, generation, running, false, 0);
+        }
+        observe("session-1", 7, stopped, true, 15);
+        assert_eq!(
+            observe("session-1", 7, stopped, true, 135),
+            stays,
+            "{before:?}"
+        );
+    }
 }
 
 /// Issue #5078 AC-4: a restored Completed holder with no Workspace identity

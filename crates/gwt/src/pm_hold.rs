@@ -22,6 +22,8 @@ pub enum PmHold {
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// Its tool has to be signed in to again.
+    SignedOut { tool: String },
     /// No account of its tool can carry this conversation on.
     NoAccount { detail: String },
 }
@@ -46,11 +48,25 @@ impl From<PmStartBlock> for HoldBlock {
     }
 }
 
+impl PmHold {
+    /// Say why the last start was refused, where no terminal runs it.
+    pub fn explain(&mut self, refused: Option<PmStartBlock>) {
+        if let Self::Stopped { block } = self {
+            *block = refused.map(Into::into);
+        }
+    }
+}
+
 /// Read a window that waits, and not for its quota.
 pub fn of_waiting_window(detail: Option<&str>) -> PmHold {
     let detail = detail.map(str::trim).filter(|detail| !detail.is_empty());
     if detail == Some(crate::pm_limit::RESUMING_ELSEWHERE) {
         return PmHold::Starting;
+    }
+    if let Some((tool, _)) =
+        detail.and_then(|detail| detail.split_once(" reauthentication required"))
+    {
+        return PmHold::SignedOut { tool: tool.into() };
     }
     match detail.and_then(|detail| detail.strip_prefix(crate::pm_limit::WAITING_TO_RESUME)) {
         Some(rest) => PmHold::NoAccount {
@@ -79,6 +95,12 @@ mod tests {
                 Some("Approval needed"),
                 PmHold::Asking {
                     detail: Some("Approval needed".into()),
+                },
+            ),
+            (
+                Some("Codex reauthentication required; sign in to the provider CLI, then retry the Issue."),
+                PmHold::SignedOut {
+                    tool: "Codex".into(),
                 },
             ),
             (

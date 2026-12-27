@@ -47,7 +47,15 @@ test.describe("Branches", () => {
     const { screen, errors } = await open(page);
     await screen.getByRole("button", { name: "Select 1 merged" }).click();
     await screen.locator('[data-repo-pick="work/issue-127-table-widths"]').check();
-    await screen.getByRole("button", { name: "Clean up 2…" }).click();
+    // The button is in sight from the row that was ticked (FR-098).
+    const cleanUp = screen.getByRole("button", { name: "Clean up 2…" });
+    for (const [width, height] of [[390, 844], [1440, 1000]]) {
+      await page.setViewportSize({ width, height });
+      await screen.locator('[data-repo-pick="work/issue-127-table-widths"]').scrollIntoViewIfNeeded();
+      await expect(cleanUp).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: test.info().outputPath(`branches-picked-${width}.png`) });
+    }
+    await cleanUp.click();
 
     const dialog = page.locator("#branch-cleanup-modal .modal-shell");
     await expect(dialog.getByRole("heading", { name: "Clean up branches" })).toBeVisible();

@@ -81,23 +81,28 @@ pub enum IssueCommand {
         number: u64,
         section: String,
         file: String,
+        expected_sha256: Option<String>,
     },
     SpecEditSectionBody {
         number: u64,
         section: String,
         body: String,
+        /// The SHA-256 of the section text the edit was made from.
+        expected_sha256: Option<String>,
     },
     SpecEditSectionJson {
         number: u64,
         section: String,
         file: Option<String>,
         replace: bool,
+        expected_sha256: Option<String>,
     },
     SpecEditSectionJsonBody {
         number: u64,
         section: String,
         body: String,
         replace: bool,
+        expected_sha256: Option<String>,
     },
     SpecList {
         state: Option<String>,
@@ -289,6 +294,11 @@ pub enum IssueCommand {
         project_root: Option<std::path::PathBuf>,
         action: StartGateAction,
     },
+    /// What is broken for the project's users (pm-agent FR-221).
+    MonitorIncident {
+        project_root: Option<std::path::PathBuf>,
+        action: crate::scheduler::IncidentAction,
+    },
     /// Issue #8951: areas and shared items of the members in one worktree.
     MonitorAssignment {
         project_root: Option<std::path::PathBuf>,
@@ -349,6 +359,15 @@ pub enum IssueCommand {
     },
     /// SPEC #3914 FR-011: read the launch candidate pool and provider holds.
     MonitorProfiles {
+        project_root: Option<std::path::PathBuf>,
+    },
+    /// SPEC #3200 FR-031: what each merge without a person stood on.
+    MonitorMergeRecords {
+        project_root: Option<std::path::PathBuf>,
+        issue_number: Option<u64>,
+    },
+    /// Issue #9161: how long tasks take, from their recorded times.
+    MonitorTiming {
         project_root: Option<std::path::PathBuf>,
     },
     /// SPEC #3914 FR-011: replace the launch candidate pool whole (idempotent).

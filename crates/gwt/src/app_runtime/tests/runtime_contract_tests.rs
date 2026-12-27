@@ -759,7 +759,7 @@ fn browser_pane_close_reports_pending_send_outcomes_once() {
     for client in ["first", "second"] {
         runtime.pane_send_input_to_window_events(client.into(), &id, client, None);
     }
-    runtime.queue_window_close_finalizer(&id, None, None, false, None, None);
+    runtime.queue_window_close_finalizer(&id, None, None, false, None, None, Default::default());
     let AppEventProxy::Stub(events) = &runtime.proxy else {
         panic!("event sink");
     };
@@ -826,6 +826,54 @@ fn browser_pane_send_correlates_success_refusal_and_uncertain_input() {
         serde_json::to_value(&discarded[1].event).unwrap()["request_id"],
         20
     );
+}
+
+/// Its terminal stays open at "Please run /login", so putting the task back
+/// starts no new one: without a word nothing went on after the sign-in.
+#[test]
+fn a_task_put_back_after_a_sign_in_tells_its_open_agent_to_go_on() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    assert!(runtime.tabs[0]
+        .workspace
+        .set_linked_issue_number("agent", Some(42)));
+    // The fixture's agent is the Project Manager; here it works on a task.
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pm_sessions.clear();
+    state.saved_pm_session = None;
+    let told = |runtime: &mut AppRuntime, issue| {
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("queued fixture workers");
+        };
+        let tasks = Arc::clone(tasks);
+        let before = tasks.lock().unwrap().len();
+        assert!(runtime
+            .go_on_after_sign_in_events(&context, issue)
+            .is_empty());
+        let after = tasks.lock().unwrap().len();
+        after - before
+    };
+    runtime.window_details.insert(
+        id.clone(),
+        "claude usage limit reached — reset time unknown".into(),
+    );
+    assert_eq!(told(&mut runtime, 42), 0, "a limit ends by itself");
+    runtime.window_details.insert(
+        id,
+        gwt::scheduler::provider_reauthentication_required_message("claude"),
+    );
+    assert_eq!(told(&mut runtime, 7), 0, "another task");
+    assert_eq!(told(&mut runtime, 42), 1);
+    let failures = drain_browser_owner_input(&mut runtime);
+    assert!(failures.is_empty(), "the agent took it: {failures:?}");
+    // The Project Manager was signed out as well, and no round reaches it.
+    let session = probe.session.as_ref().unwrap().id.clone();
+    let root = context.project_root.clone();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pm_sessions.insert(root, session);
+    assert_eq!(told(&mut runtime, 7), 1);
 }
 
 #[test]
@@ -1650,6 +1698,31 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
     }
 }
 
+/// The session that waits was restarted since: its conversation runs in another
+/// session, and the answer goes there.
+#[test]
+fn a_decision_answer_follows_the_conversation_that_waits() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, _) = owner_browser_input_fixture(temp.path());
+    let repo = temp.path().join("browser-input-project");
+    let mut session = probe.session.as_ref().unwrap().clone();
+    let item = queue::register(&repo, &decision_registration("session-before", "storage"))
+        .unwrap()
+        .item;
+    queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+
+    session.restore_source_session_id = Some("session-before".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+}
+
 /// Issue #7742 AC-2: the answer goes from gwtd straight into the pane of the
 /// session that waits for it. No PM session takes part in the delivery.
 #[test]
@@ -1796,6 +1869,25 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
         .item;
     queue::answer(&repo, &second.id, "Newest first", queue::AnsweredBy::Pm).unwrap();
     assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    // Not while the agent asks something else, or while a person is typing.
+    let screen = std::mem::replace(
+        &mut runtime.runtimes.get_mut(&window_id).unwrap().screen,
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel".into(),
+    );
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    runtime.runtimes.get_mut(&window_id).unwrap().screen = screen;
+    let typing = |runtime: &AppRuntime, typing| {
+        runtime.runtimes[&window_id]
+            .has_unsent_user_input
+            .store(typing, std::sync::atomic::Ordering::Release)
+    };
+    typing(&runtime, true);
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    typing(&runtime, false);
     runtime.scan_decision_answers();
     drain_decision_queue(&mut runtime);
     assert!(queue::pending_deliveries(&repo).unwrap().is_empty());

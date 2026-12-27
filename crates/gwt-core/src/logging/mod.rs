@@ -19,6 +19,7 @@
 //! See GitHub Issue #1924 (SPEC-6) spec/plan sections, Phase 5
 //! for the architectural background.
 
+mod batch;
 pub mod config;
 pub mod console_tee;
 pub mod event;

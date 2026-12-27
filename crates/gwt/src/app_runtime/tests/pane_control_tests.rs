@@ -2088,6 +2088,63 @@ fn queued_close_finalizer_with_unavailable_predecessor_session_preserves_same_id
     control_close(&owner, &successor);
 }
 
+/// launch-flow-responsiveness AC-075: a close that leaves something behind is
+/// told once, names the window and says whether its program may still run. A
+/// window whose program had ended before leaves nothing to tell.
+#[test]
+fn an_unconfirmed_close_is_told_once_and_a_finished_window_closes_quietly() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    init_repo(&project);
+    let close = |status| {
+        let mut tab = sample_project_tab_with_window_at(
+            "tab-project",
+            "agent-1",
+            project.clone(),
+            WindowPreset::Agent,
+            status,
+        );
+        let mut windows = tab.workspace.persisted().clone();
+        windows.windows[0].title = "Fix the login".to_string();
+        windows.windows[0].purpose_title = None;
+        windows.windows[0].linked_issue_number = Some(42);
+        tab.workspace = WindowRegistry::from_persisted(windows);
+        let (mut runtime, recorded) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-project"));
+        let (spawner, finalizers) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        assert!(runtime.close_window_outcome("tab-project::agent-1").closed);
+        drain_queued_blocking_tasks(&finalizers);
+        apply_recorded_window_close_finalized(&mut runtime, &recorded)
+            .into_iter()
+            .filter_map(|event| match event.event {
+                BackendEvent::SchedulerToast {
+                    level,
+                    message,
+                    issue_number,
+                    ..
+                } => Some((level, message, issue_number)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let told = close(WindowProcessStatus::Running);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let (level, message, issue_number) = &told[0];
+    assert_eq!(level, "error");
+    assert_eq!(*issue_number, Some(42));
+    assert!(
+        message.starts_with("“Fix the login” was closed"),
+        "{message}"
+    );
+    assert!(message.contains("may still be running"), "{message}");
+
+    assert!(close(WindowProcessStatus::Stopped).is_empty());
+}
+
 #[test]
 fn close_finalizer_falls_back_when_blocking_spawner_fails() {
     let temp = tempdir().expect("tempdir");
@@ -5548,6 +5605,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
         // Close can arrive after its exact incarnation has been retired.
         #[cfg(not(unix))]
         control_close(&owner, &source);
+        #[cfg(not(unix))]
         let removed = switch_removed_event(&mut events, &source.id);
         let closed = owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bound actual owner close completion; the matching event is the receipt.
@@ -5571,6 +5629,16 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
             .await
             .expect("the exact old owner must publish its close receipt")
         });
+        // The source ended while its turn was still open, so its window stays
+        // until the Switch reports the exit, as it does for every source.
+        #[cfg(unix)]
+        let removed = {
+            owner_fixture_block_on(
+                owner.agent_switch_source_exited(proof.clone(), source.pty.clone()),
+            )
+            .unwrap();
+            switch_removed_event(&mut events, &source.id)
+        };
         let issue = if reuse_session { 43 } else { 44 };
         let mut config = control_launch_config(&project, issue);
         #[cfg(unix)]

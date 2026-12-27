@@ -406,6 +406,26 @@ fn with_tray_icon(builder: TrayIconBuilder, icon: tray_icon::Icon) -> TrayIconBu
     builder.with_icon(icon)
 }
 
+/// Linux finds the tray's library only while gwt runs, and the tray code ends
+/// the process when there is none. gwt then goes on without its icon.
+#[cfg(target_os = "linux")]
+fn tray_library_is_installed() -> bool {
+    [
+        c"libayatana-appindicator3.so.1",
+        c"libappindicator3.so.1",
+        c"libayatana-appindicator3.so",
+        c"libappindicator3.so",
+    ]
+    .iter()
+    // SAFETY: the names are C strings, and the library stays loaded for the tray.
+    .any(|name| unsafe { !libc::dlopen(name.as_ptr(), libc::RTLD_LAZY).is_null() })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tray_library_is_installed() -> bool {
+    true
+}
+
 #[cfg(target_os = "macos")]
 fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
     tray.set_icon_templated(Some(icon))
@@ -987,6 +1007,9 @@ fn request_tray_browser_launch(runtime: &Runtime, url: &str, action: &'static st
 /// case worth recording.
 struct EventLoopDispatchTimer<'a> {
     label: DispatchLabel,
+    /// The owner's terminal output shares one label with everything else it
+    /// sends. Short handlers are counted apart, to show which of them it is.
+    owner_output: bool,
     started: std::time::Instant,
     startup_queued: bool,
     runtime_hook_stages: Option<(u64, u64, usize)>,
@@ -1002,6 +1025,13 @@ impl<'a> EventLoopDispatchTimer<'a> {
     ) -> Self {
         Self {
             label: event_loop_dispatch_label(event),
+            owner_output: matches!(
+                event,
+                Event::UserEvent(UserEvent::ProjectOwnerEvent {
+                    event: gwt::project_runtime::events::OwnerEvent::Output { .. },
+                    ..
+                })
+            ),
             started: std::time::Instant::now(),
             startup_queued: false,
             runtime_hook_stages: None,
@@ -1025,8 +1055,13 @@ impl Drop for EventLoopDispatchTimer<'_> {
         } else {
             None
         };
+        let short_kind = if self.owner_output && !self.startup_queued {
+            "ProjectOwnerOutput"
+        } else {
+            label
+        };
         self.perf
-            .record(label, elapsed, pending, self.started + elapsed);
+            .record_as(label, short_kind, elapsed, pending, self.started + elapsed);
         // Issue #4520 AC-2: a startup dispatch past 100 ms reaches perf.startup.
         gwt::perf::startup::event_loop_stall(label, elapsed.as_secs_f64() * 1_000.0);
         let elapsed_ms = elapsed.as_millis() as u64;
@@ -2072,27 +2107,45 @@ impl UnwatchedRosters {
 const PROJECT_AGGREGATE_REFRESH_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(50);
 
+/// The interval while agents only write to their terminals. What such output
+/// changes in these views (a pane that turned out to wait for a limit) can wait
+/// this long; an agent at work writes all the time, and the walk it caused
+/// twenty times a second found nothing new.
+const PROJECT_AGGREGATE_OUTPUT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Default)]
 struct ProjectAggregateRefreshPacer {
     refreshed: Option<std::time::Instant>,
     deferred: Option<std::time::Instant>,
+    /// Something other than terminal output came since the last refresh.
+    moved: bool,
 }
 
 impl ProjectAggregateRefreshPacer {
+    /// Take note of one event the loop is about to handle.
+    fn observe(&mut self, event: &Event<'_, UserEvent>) {
+        if let Event::UserEvent(event) = event {
+            self.moved |= !app_runtime::only_writes_to_a_terminal(event);
+        }
+    }
+
     /// `true` when the caller refreshes now. `false` defers the refresh to the
     /// end of the interval; [`Self::bound_wait`] makes the loop wake up for it.
     fn admit(&mut self, now: std::time::Instant) -> bool {
+        let interval = if self.moved {
+            PROJECT_AGGREGATE_REFRESH_INTERVAL
+        } else {
+            PROJECT_AGGREGATE_OUTPUT_INTERVAL
+        };
         match self.refreshed {
-            Some(refreshed)
-                if now.saturating_duration_since(refreshed)
-                    < PROJECT_AGGREGATE_REFRESH_INTERVAL =>
-            {
-                self.deferred = Some(refreshed + PROJECT_AGGREGATE_REFRESH_INTERVAL);
+            Some(refreshed) if now.saturating_duration_since(refreshed) < interval => {
+                self.deferred = Some(refreshed + interval);
                 false
             }
             _ => {
                 self.refreshed = Some(now);
                 self.deferred = None;
+                self.moved = false;
                 true
             }
         }
@@ -2600,6 +2653,18 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. }
             | FrontendEvent::LoadToday { .. }
+            | FrontendEvent::StartOverallPm { .. }
+            // gwt's settings, its updates and a report about gwt need no project.
+            | FrontendEvent::LoadPmOverview { .. }
+            | FrontendEvent::StandingInstructions { .. }
+            | FrontendEvent::NativeNotificationPermission { .. }
+            | FrontendEvent::GetUpdateSettings
+            | FrontendEvent::SetAutoApplyUpdates { .. }
+            | FrontendEvent::SetUpdateHours { .. }
+            | FrontendEvent::GetUpdateRestartImpact { .. }
+            | FrontendEvent::ApplyUpdateWhenIdle
+            | FrontendEvent::OpenReleaseNotes { .. }
+            | FrontendEvent::BugReport { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::HomeReopenDecision { .. }
@@ -2634,6 +2699,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
             | FrontendEvent::GetMachineSettings
+            | FrontendEvent::LookAtProjectsFolder { .. }
+            | FrontendEvent::FindProjectFolders
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
@@ -3886,6 +3953,20 @@ mod tests {
                 .expect("Supported Agents is a global read-only Settings request");
         assert!(hub_frontend_event_allowed(&supported_agents));
         assert!(hub_frontend_event_allowed(&FrontendEvent::ApplyUpdateStart));
+        // gwt's settings, its updates and a report about gwt need no project.
+        for message in [
+            r#"{"kind":"get_update_settings"}"#,
+            r#"{"kind":"set_auto_apply_updates","enabled":true}"#,
+            r#"{"kind":"open_release_notes","id":"notes-1"}"#,
+            r#"{"kind":"load_pm_overview","request_id":1}"#,
+            r#"{"kind":"standing_instructions","request_id":1,"action":"status"}"#,
+            r#"{"kind":"native_notification_permission","ask":false}"#,
+            r#"{"kind":"bug_report","request_id":1,"action":"open"}"#,
+            r#"{"kind":"start_overall_pm","request_id":1}"#,
+        ] {
+            let event: FrontendEvent = serde_json::from_str(message).expect(message);
+            assert!(hub_frontend_event_allowed(&event), "{message}");
+        }
         assert!(hub_frontend_event_allowed(
             &FrontendEvent::OpenProjectDialog
         ));
@@ -4477,6 +4558,7 @@ mod tests {
             drain: None,
             task_stops: Vec::new(),
             person_stops: Default::default(),
+            incident: None,
             needs_human_count: Some(0),
             decision_waits: None,
             max_active_agents: 1,
@@ -4608,6 +4690,7 @@ mod tests {
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         };
         let review_payload = gwt::runtime_daemon_events::scheduler_payload(
             "review_dispatch",
@@ -4759,6 +4842,7 @@ mod tests {
                 request_id: None,
                 accounts: None,
                 base_branch: None,
+                stopped: false,
             }
         ));
 
@@ -5689,6 +5773,7 @@ mod tests {
         assert_eq!(settled, ControlFlow::Wait, "nothing is owed yet");
 
         // A burst inside the interval is deferred to one wake-up at its end.
+        pacer.observe(&tao::event::Event::UserEvent(UserEvent::StartupReady));
         assert!(!pacer.admit(start + interval / 4));
         assert!(!pacer.admit(start + interval / 2));
 
@@ -5711,6 +5796,48 @@ mod tests {
         let mut idle = ControlFlow::Wait;
         pacer.bound_wait(&mut idle);
         assert_eq!(idle, ControlFlow::Wait);
+    }
+
+    /// Issue #8121: an agent at work writes to its terminal all the time. That
+    /// alone does not walk every stored window twenty times a second.
+    #[test]
+    fn terminal_output_alone_refreshes_the_aggregates_once_a_second() {
+        use tao::event::Event;
+        use tao::event_loop::ControlFlow;
+        let output = Event::UserEvent(UserEvent::ProjectCompletion {
+            context: refresh_test_context(PathBuf::from("repo"), 1),
+            event: Box::new(UserEvent::DaemonRuntimeOutput {
+                id: "p::agent".into(),
+                data: b"thinking".to_vec(),
+                preview_text: None,
+            }),
+        });
+        let start = std::time::Instant::now();
+        let step = crate::PROJECT_AGGREGATE_REFRESH_INTERVAL;
+        let mut pacer = crate::ProjectAggregateRefreshPacer::default();
+        let mut refreshes = 0;
+        for turn in 0..100 {
+            pacer.observe(&output);
+            refreshes += u32::from(pacer.admit(start + step * turn));
+        }
+        assert_eq!(refreshes, 5, "five seconds of output");
+
+        // What the output changed is still shown without another event.
+        let last = start + crate::PROJECT_AGGREGATE_OUTPUT_INTERVAL * 5;
+        assert!(pacer.admit(last));
+        pacer.observe(&output);
+        assert!(!pacer.admit(last + step));
+        let mut wake = ControlFlow::Wait;
+        pacer.bound_wait(&mut wake);
+        assert_eq!(
+            wake,
+            ControlFlow::WaitUntil(last + crate::PROJECT_AGGREGATE_OUTPUT_INTERVAL)
+        );
+
+        // Anything else is shown as fast as before, also after output.
+        pacer.observe(&Event::UserEvent(UserEvent::StartupReady));
+        pacer.observe(&output);
+        assert!(pacer.admit(last + step));
     }
 
     #[test]
@@ -6188,6 +6315,7 @@ mod tests {
             project_aggregates: Default::default(),
             sent_side_list: None,
             notices: Default::default(),
+            board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),
@@ -6270,6 +6398,7 @@ mod tests {
             decision_answer_sequence: 0,
             waiting_decisions: Default::default(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
@@ -6278,6 +6407,7 @@ mod tests {
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             github_sign_in: Default::default(),
+            github_app_stop: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
             work_known_branch_refs: HashMap::new(),
             work_dirty_branches: HashMap::new(),
@@ -7578,6 +7708,7 @@ mod tests {
                 title: format!("Closed {number}"),
                 kind: ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             })
             .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
@@ -8371,6 +8502,7 @@ mod tests {
                     request_id: None,
                     accounts: None,
                     base_branch: None,
+                    stopped: false,
                 },
             )
             .is_empty());
@@ -9793,12 +9925,14 @@ mod tests {
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
+                opened_at: None,
             },
         ];
 
@@ -12125,8 +12259,11 @@ fn main() -> std::io::Result<()> {
                         gwt::machine_agent_settings::settle_worker_count().and_then(|policy| {
                             let count = policy.worker_count.filter(|count| *count != places);
                             if let Some(count) = count {
-                                gwt::agent_names::ensure_places(count)?;
-                                places = count;
+                                // Before the first project there is no list to
+                                // hold them.
+                                if gwt::agent_names::ensure_places(count)? {
+                                    places = count;
+                                }
                             }
                             Ok(())
                         });
@@ -12285,6 +12422,7 @@ fn main() -> std::io::Result<()> {
         None
     } else {
         tray_icons.icon(&tray_look)
+        .filter(|_| tray_library_is_installed())
         .and_then(|icon| {
             with_tray_icon(TrayIconBuilder::new(), icon)
                 .with_tooltip(tray_look.tooltip())
@@ -12384,6 +12522,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
+        project_aggregate_refresh_pacer.observe(&event);
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         let event = match event {
@@ -12589,6 +12728,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
+        project_aggregate_refresh_pacer.observe(&event);
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         // Keep the tray icon handle alive for the lifetime of the
@@ -12807,6 +12947,9 @@ fn main() -> std::io::Result<()> {
                 clients.dispatch(app.handle_remote_runtime_command_complete(*completion));
             }
             Event::UserEvent(UserEvent::ProjectOwnerSnapshot(completion)) => {
+                if let Some((cols, rows)) = completion.result.as_ref().ok().and_then(|snapshot| snapshot.grid) {
+                    clients.learn_pane_grid(&completion.context.project_key, &completion.id, cols, rows);
+                }
                 clients.dispatch(app.handle_project_owner_snapshot(*completion));
             }
             Event::UserEvent(UserEvent::ProjectOwnerHealth { context, connection_id, identity, health }) => {

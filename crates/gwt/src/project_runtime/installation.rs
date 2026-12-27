@@ -96,6 +96,51 @@ pub(crate) struct OwnerRestoreRefusal {
     pub retryable: bool,
 }
 
+/// Why gwt did not start an agent again after it was opened, in the words the
+/// person reads on its window. The code itself goes to the log.
+pub fn not_started_again(code: &str) -> &'static str {
+    match code {
+        "completed_work_retained"
+        | "landed_worktree"
+        | "empty_landed_worktree"
+        | "closed_work_diagnostic_retained"
+        | "settled_execution" => "The work of this agent is finished, so it was not started again.",
+        "closed_issue" | "closed_issue_bookkeeping_warning" => {
+            "The task of this agent is closed, so it was not started again."
+        }
+        "no_monitor_row" | "restore_wait_ended" => {
+            "This agent does not hold its task any more, so it was not started again. You can still resume it by hand."
+        }
+        "launch_revoked" | "revoked_launch" | "lost_ownership" => {
+            "This agent does not hold its task any more, so it was not started again."
+        }
+        "auto_capacity_hold" | "auto_capacity_reconciliation_required" => {
+            "As many agents as this computer allows were at work already, so this one was not started again."
+        }
+        "window_closed" => "This agent was closed before, so it was not started again.",
+        "unregistered_pm" => "This was an earlier PM. The project has a newer one.",
+        "interrupted_repeatedly" => INTERRUPTED_REPEATEDLY_DETAIL,
+        "monitor_stopped" => {
+            "The project was stopped, so this agent was not started again. Turn on Run automatically to go on."
+        }
+        "failure_hold" => {
+            "The last attempt of this task failed, so the agent was not started again. Open the task to try again."
+        }
+        "needs_human" => {
+            "The task waits for you, so its agent was not started again. Open the task to see what it needs."
+        }
+        "execution_blocked" => {
+            "The task is stuck, so its agent was not started again. Open the task to see what it waits for."
+        }
+        "fresh_session_required" => {
+            "This conversation has ended. The task goes on with a new agent."
+        }
+        _ => {
+            "gwt could not read what this agent was working on, so it did not start it again. It tries again the next time gwt opens."
+        }
+    }
+}
+
 /// Shown on the paused window of a conversation that needs a person now.
 pub const INTERRUPTED_REPEATEDLY_DETAIL: &str =
     "This agent was interrupted again after it had been resumed automatically, \
@@ -385,8 +430,21 @@ fn settle_refused_restore_seat(
     if settled || retried || crate::pm_registry::is_pm_worktree(&restore.source.worktree_path) {
         return Ok(());
     }
-    crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)
-        .map(|_| ())
+    let waits =
+        crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)?
+            && !finished;
+    if waits {
+        // Its place is taken for as long as it waits, and no work is done there.
+        let places = crate::machine_agent_settings::load().and_then(|policy| {
+            policy
+                .and_then(|policy| policy.worker_count)
+                .map_or(Ok(true), crate::agent_names::ensure_places)
+        });
+        if let Err(error) = places {
+            tracing::warn!(%error, "no place was made beside a conversation that waits");
+        }
+    }
+    Ok(())
 }
 
 /// Preserve the existing local landed-worktree refusal without fetching.
@@ -717,11 +775,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             if terminal {
                 remove_restore_placeholders(root, restore, false)?;
             }
-            let error = restore.refuse(
-                reason,
-                format!("Automatic restore refused: {reason}"),
-                !retire_source,
-            );
+            let error = restore.refuse(reason, not_started_again(reason), !retire_source);
             restore
                 .refusal
                 .as_mut()
@@ -739,7 +793,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             if remove_placeholder {
                 remove_restore_placeholders(root, restore, true)?;
             }
-            let error = restore.refuse(code, format!("Automatic restore refused: {code}"), false);
+            let error = restore.refuse(code, not_started_again(code), false);
             restore
                 .refusal
                 .as_mut()
@@ -751,7 +805,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             mark_restore_source_completed_exact(sessions_dir, &restore.source)?;
             return Err(restore.refuse(
                 "completed_work_retained",
-                "Automatic restore refused: completed_work_retained",
+                not_started_again("completed_work_retained"),
                 false,
             ));
         }
@@ -770,11 +824,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
             if !retryable {
                 mark_restore_source_completed_exact(sessions_dir, &restore.source)?;
             }
-            return Err(restore.refuse(
-                code,
-                format!("Automatic restore refused: {code}"),
-                retryable,
-            ));
+            return Err(restore.refuse(code, not_started_again(code), retryable));
         }
         if session.exact_resume_session_id().is_none() {
             return Err(restore.refuse(
@@ -915,7 +965,9 @@ pub(crate) fn prepare_owner_saved_session_restore(
             .filter(|row| {
                 matches!(
                     row.status,
-                    WindowProcessStatus::Stopped | WindowProcessStatus::Error
+                    WindowProcessStatus::Stopped
+                        | WindowProcessStatus::Error
+                        | WindowProcessStatus::Interrupted
                 )
             })
             .find_map(|row| row.agent_name.clone())
@@ -1460,6 +1512,10 @@ pub fn install_agent_launch(
             &input.sessions_dir,
             AdmissionScope::Monitor {
                 unattended: recheck_auto,
+                review: input
+                    .launch_feedback_context
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.scheduler_review_dispatch),
             },
             spawn_pane,
         )
@@ -4112,12 +4168,18 @@ pub(crate) fn prepare_owner_agent_admission(
                         .exact_resume_session_id()
                         .zip(config.resume_session_id.as_deref())
                         .is_some_and(|(saved, requested)| saved == requested);
-                    let same_worktree = config
-                        .working_dir
-                        .as_ref()
-                        .and_then(|path| std::fs::canonicalize(path).ok())
-                        .zip(std::fs::canonicalize(&source.worktree_path).ok())
-                        .is_some_and(|(requested, saved)| requested == saved);
+                    let same_worktree = match &config.working_dir {
+                        Some(path) => std::fs::canonicalize(path)
+                            .ok()
+                            .zip(std::fs::canonicalize(&source.worktree_path).ok())
+                            .is_some_and(|(requested, saved)| requested == saved),
+                        // The worktree was cleaned up. The launch makes it anew
+                        // from its branch.
+                        None => {
+                            !source.worktree_path.exists()
+                                && config.branch.as_deref() == Some(source.branch.as_str())
+                        }
+                    };
                     if source.id != id
                         || source.agent_id != config.agent_id
                         || !same_handle
@@ -4149,7 +4211,7 @@ pub(crate) fn prepare_owner_agent_admission(
             })
             .transpose()?
             .flatten();
-        let member = if let Some(source) = registered_source {
+        let own_member = registered_source.map(|source| {
             crate::agent_names::reserve_project_member_for_session_delivery(
                 input.project_root,
                 input.sessions_dir,
@@ -4160,9 +4222,22 @@ pub(crate) fn prepare_owner_agent_admission(
                 launch_feedback_context
                     .as_ref()
                     .and_then(|feedback| feedback.scheduler_delivery_id.as_deref()),
-            )?
-        } else {
-            crate::agent_names::reserve_project_member_for_agent(
+            )
+        });
+        let member = match own_member {
+            // Its member works on something else since. A conversation that is
+            // opened again by hand then goes on under the next free place.
+            Some(Err(error))
+                if quick_start_source.is_some() && error == crate::agent_names::NO_IDLE_MEMBER =>
+            {
+                None
+            }
+            Some(own) => Some(own?),
+            None => None,
+        };
+        let member = match member {
+            Some(member) => member,
+            None => crate::agent_names::reserve_project_member_for_agent(
                 input.project_root,
                 input.sessions_dir,
                 &reservation_id,
@@ -4179,7 +4254,7 @@ pub(crate) fn prepare_owner_agent_admission(
                     .map(String::as_str),
                 config.agent_id.command(),
                 selected_agent_member_id.as_deref(),
-            )?
+            )?,
         };
         let assignment = member.assignment.as_ref().expect("reserved assignment");
         let worked_issue = scheduler_issue_number.or(config.linked_issue_number);
@@ -4189,10 +4264,20 @@ pub(crate) fn prepare_owner_agent_admission(
             let store = crate::execution_environments::load().ok();
             let own = Some(config.agent_id.command());
             let work = prefs.work_to_start(store.as_ref(), number, own);
-            Some((work, prefs.tools_at_limit()))
+            Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))
         });
         // A session without an Issue has no level to record.
-        record_model_rank(config, work.as_ref().map(|(work, _)| work.level));
+        record_model_rank(config, work.as_ref().map(|(work, _, _)| work.level));
+        if let Some(number) = worked_issue.filter(|_| review_dispatch) {
+            if let Err(error) = crate::work_results::merges::record_review(
+                input.project_root,
+                number,
+                config.agent_id.command(),
+                config.model.as_deref(),
+            ) {
+                tracing::warn!(%error, number, "who reviews this work could not be recorded");
+            }
+        }
         // Only a session that starts work counts: a resumed conversation goes
         // on with its own, and a review judges somebody else's.
         if let Some(number) = worked_issue.filter(|_| {
@@ -4214,10 +4299,13 @@ pub(crate) fn prepare_owner_agent_admission(
             let start = crate::work_results::WorkStart {
                 tool: config.agent_id.command(),
                 model: config.model.as_deref(),
-                kind: work.as_ref().and_then(|(work, _)| work.kind),
-                level: work.as_ref().map(|(work, _)| work.level),
+                kind: work.as_ref().and_then(|(work, _, _)| work.kind),
+                level: work.as_ref().map(|(work, _, _)| work.level),
                 sent_back,
-                limited: work.map(|(_, limited)| limited).unwrap_or_default(),
+                queued_at: work
+                    .as_ref()
+                    .and_then(|(_, _, queued_at)| queued_at.clone()),
+                limited: work.map(|(_, limited, _)| limited).unwrap_or_default(),
             };
             if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
             {
@@ -6343,6 +6431,95 @@ mod owner_admission_tests {
         }
     }
 
+    /// A finished work whose worktree was cleaned up opens again on its branch,
+    /// and under another place when its own one has other work by now.
+    #[test]
+    fn a_cleaned_up_work_opens_again_from_its_branch() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let own = crate::agent_names::reserve_project_member(
+            &root, &sessions, "original", None, None, None, None,
+        )
+        .unwrap();
+        crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            crate::agent_names::AgentRosterAction::Add {
+                model: None,
+                reasoning: None,
+                pm_eligible: false,
+                name: None,
+                agent_id: Some("codex".into()),
+            },
+            None,
+        )
+        .unwrap();
+        let [first, second] = ["first", "second"].map(|name| {
+            let mut session = gwt_agent::Session::new(
+                temp.path().join("cleaned-up"),
+                "work/finished",
+                gwt_agent::AgentId::Codex,
+            );
+            session.repo_hash = Some(gwt_core::paths::project_scope_hash(&root).to_string());
+            session.agent_member_id = Some(own.agent_member_id.clone());
+            session.agent_name = Some(own.name.clone());
+            session.agent_session_id = Some(format!("{name}-native"));
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+            let mut config = crate::session_launch::launch_config_from_persisted_session(&session);
+            config.suppress_execution_control = true;
+            config.working_dir = None;
+            config.branch = Some("work/finished".into());
+            config
+        });
+        crate::agent_names::release_project_member(
+            &root,
+            &sessions,
+            &own.agent_member_id,
+            "original",
+        )
+        .unwrap();
+        let roots = || panic!("a work without an Issue must not scan the host catalog");
+        let runtime_handles = std::collections::HashMap::new();
+        let names = std::collections::HashSet::new();
+        let open = |mut config: gwt_agent::LaunchConfig| {
+            let input = OwnerAgentAdmissionInput {
+                project_root: &root,
+                sessions_dir: &sessions,
+                issue_link_cache_dir: temp.path(),
+                window_id: "restore",
+                materializer_id: "test",
+                load_host_project_roots: &roots,
+                snapshot: crate::SchedulerWindowSnapshot {
+                    project_tab_id: "tab".into(),
+                    observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                    windows: vec![],
+                },
+                snapshot_tabs: Default::default(),
+                runtime_handles: &runtime_handles,
+                known_names: &names,
+                metadata: OwnerLaunchMetadata::default(),
+                is_continue_work: false,
+                restore_source: None,
+            };
+            prepare_owner_agent_admission(input, &mut config)
+                .map(|_| config.env_vars["GWT_AGENT_MEMBER_ID"].clone())
+                .map_err(|error| error.to_string())
+        };
+        let mut elsewhere = first.clone();
+        elsewhere.branch = Some("work/other".into());
+        assert!(open(elsewhere).is_err(), "it was another branch");
+        assert_eq!(open(first).as_ref(), Ok(&own.agent_member_id));
+        let other = open(second).expect("the free place takes it");
+        assert_ne!(other, own.agent_member_id);
+    }
+
     #[test]
     fn owner_admission_refreshes_same_decision_but_preserves_the_target_fence() {
         let _env_lock = crate::env_test_lock()
@@ -6612,5 +6789,33 @@ mod owner_admission_tests {
             });
         });
         assert!(result.is_err_and(|error| error == SCHEDULER_SPAWN_ADMISSION_STALE));
+    }
+}
+
+#[cfg(test)]
+mod not_started_again_tests {
+    #[test]
+    fn a_restart_that_does_not_come_says_why_without_its_code() {
+        for code in [
+            "auto_capacity_hold",
+            "window_closed",
+            "unregistered_pm",
+            "interrupted_repeatedly",
+            "completed_work_retained",
+            "landed_worktree",
+            "closed_issue",
+            "no_monitor_row",
+            "launch_revoked",
+            "monitor_stopped",
+            "failure_hold",
+            "needs_human",
+            "execution_blocked",
+            "fresh_session_required",
+            "session_unreadable",
+        ] {
+            let words = super::not_started_again(code);
+            assert!(words.ends_with('.') && !words.contains('_'), "{words}");
+            assert!(!words.contains(code), "{words}");
+        }
     }
 }

@@ -6,7 +6,10 @@ import type { Locator, Page } from "@playwright/test";
 export async function openSettingsTab(settings: Page | Locator, section: string): Promise<void> {
   const tab = settings.locator(`[data-settings-tab="${section}"]`);
   await tab.waitFor({ state: "attached" });
-  if (!await tab.isVisible()) await settings.locator("[data-settings-switch]").click();
+  // Not isVisible(): the tabs are attached a moment before their window shows,
+  // and switching then would leave the screen that already has this tab.
+  const onOtherScreen = await tab.evaluate(node => (node.closest(".settings-tab-group") as HTMLElement).hidden);
+  if (onOtherScreen) await settings.locator("[data-settings-switch]").click();
   await tab.click();
 }
 

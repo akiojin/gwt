@@ -88,6 +88,10 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     fn repo_path(&self) -> &std::path::Path {
         self.inner.repo_path()
     }
+
+    fn client_repository(&self) -> Option<(String, String)> {
+        self.inner.client_repository()
+    }
     fn deliver_feedback(
         &mut self,
         record: &gwt_core::feedback::PublicFeedback,
@@ -177,6 +181,9 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     }
     fn fetch_pr_head_sha(&mut self, number: u64) -> io::Result<Option<String>> {
         self.inner.fetch_pr_head_sha(number)
+    }
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead> {
+        self.inner.fetch_pr_head(number)
     }
     fn fetch_ci_delivery_snapshot(
         &mut self,

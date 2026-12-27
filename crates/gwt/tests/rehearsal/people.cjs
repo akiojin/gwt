@@ -1,0 +1,178 @@
+// The written parts of a rehearsal: what the Project Manager and the agents do
+// where a model would think. They follow the instructions gwt gives them and
+// use gwt's own operations, so whatever stops them would stop a real one.
+const fs = require("node:fs");
+const path = require("node:path");
+
+const isPm = api => /[/\\]pm[/\\]runtime$/.test(api.cwd);
+const quote = text => `'${text.replace(/'/g, `'\\''`)}'`;
+
+const isReviewer = api => /[/\\]\.intake(-\d+)?$/.test(api.cwd);
+
+exports.answer = (api, text) => (isPm(api) ? pm : isReviewer(api) ? review : agent)(api, text);
+exports.stopping = (api, reason, round) => (isPm(api) ? pmStopping : isReviewer(api) ? async () => false : agentStopping)(api, reason, round);
+
+// ---------------------------------------------------------------------- the PM
+// What the person asks for, in the words of the request.
+const TASK = {
+  title: "Say goodbye as well as hello",
+  body: ["The program only greets. Asked for in the conversation: it should also say goodbye.", "", "## Acceptance Criteria", "- [ ] AC-1: `sh greet.sh --bye` prints `goodbye`", "- [ ] AC-2: `sh greet.sh` still prints `hello`", "", "## Constraints", "- Keep it one shell script, with no new dependency.", "", "## Verification", "- `npm test`"].join("\n"),
+};
+async function pm(api, text) {
+  await part(api, text);
+  // What was typed while it was busy is its next piece of work.
+  for (const more of api.heard()) await pm(api, more);
+}
+async function part(api, text) {
+  if (text.trim() === "$gwt-pm") {
+    await api.gwtd("scheduler.status");
+    await acknowledge(api, "waiting", "Your next request", "A message from you");
+    return;
+  }
+  api.asked = text;
+  if (/^Please make it say goodbye/.test(text)) {
+    const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "A program that greets and says goodbye", summary: "The greeting program also says goodbye.", done_when: ["`--bye` prints goodbye"] });
+    await api.gwtd("issue.spec.list");
+    const made = await api.gwtd("issue.create", { title: TASK.title, body: TASK.body, labels: [], owner_check: { owner_spec: null, search_queries: ["goodbye greeting"] }, theme_check: { theme: theme.theme.number } });
+    const number = made.number ?? Number(/#(\d+)/.exec(JSON.stringify(made))?.[1]);
+    await api.gwtd("scheduler.queue.push", { numbers: [number], kind: "implementation", level: "level_1" });
+    api.say(`I put it down as task #${number}, “${TASK.title}”. It starts as soon as a place is free.`);
+    return;
+  }
+  await round(api, text);
+}
+// One look around, as the resident loop asks for on every wake.
+async function round(api, text) {
+  const now = await api.gwtd("scheduler.status");
+  const pulls = await api.gwtd("pr.list", { refresh: true });
+  api.log("pm-rounds.jsonl", { at: new Date().toISOString(), text, inbox: now.inbox, phases: now.gui_status?.autonomous_issues, pulls: pulls.rows ?? pulls.prs ?? pulls });
+  await api.gwtd("board.show", { all: true });
+  const passed = (now.gui_status?.autonomous_issues ?? []).filter(row => row.phase === "delivering").map(row => row.issue_number);
+  for (const pull of pulls.pull_requests ?? []) {
+    if (pull.lifecycle !== "MERGE-CANDIDATE" || !passed.includes(pull.owner_issue)) continue;
+    await api.gwtd("pr.auto_merge.enable", { number: pull.number, reviewed_head_sha: pull.head_sha });
+  }
+  let news = false;
+  for (const row of now.inbox ?? []) {
+    if (!/issue\.settle/.test(JSON.stringify(row))) continue;
+    const number = row.issue_number;
+    const issue = await api.gwtd("issue.view", { number });
+    const ids = [...new Set([...JSON.stringify(issue).matchAll(/AC-\d+/g)].map(([id]) => id))];
+    const settled = await api.gwtd("issue.settle", { number, criteria: ids.map(id => ({ id, met: true, evidence: "The required check and the independent review passed for the merged change." })) });
+    api.log("settled.jsonl", { at: new Date().toISOString(), row, settled });
+    news = true;
+  }
+  const themes = await api.gwtd("pm.theme.list");
+  for (const theme of themes.themes ?? []) {
+    if (theme.state || !theme.issues_total || theme.issues_completed < theme.issues_total) continue;
+    await api.gwtd("pm.theme.finish", { number: theme.number, met: theme.done_when.map(condition => ({ condition, evidence: "Merged, checked and reviewed." })) });
+    await api.gwtd("pm.report.post", { submission: { schema_version: 1, request_id: `theme-${theme.number}-done`, events: [{ episode_id: `theme-${theme.number}`, event_id: "done", expected_revision: 0, kind: "progress", state: { status: "completed", severity: "routine", impact: "project" }, summary: { result: "The program now says goodbye as well as hello" }, details: "The change is merged. Its check and an independent review passed.", refs: theme.issues.map(number => `Issue #${number}`) }] } });
+    api.say("It is done: the program now says goodbye when you start it with --bye, and it still greets.");
+    return;
+  }
+  api.log("pm-themes.jsonl", { at: new Date().toISOString(), themes });
+  api.say(news ? "I checked the finished work against its criteria." : "no material change");
+}
+async function acknowledge(api, kind, text, next) {
+  await api.gwtd("pm.status.set", { items: [{ kind, text, started_at: new Date().toISOString() }], next_trigger: next, user_action: null });
+}
+async function pmStopping(api, reason) {
+  if (/no successful Q&A report/.test(reason)) {
+    const said = api.past.findLast(row => row.type === "assistant" && row.message.content[0]?.type === "text").message.content[0].text;
+    await api.gwtd("pm.report.post", { kind: "qa", question: api.asked, body: said, instruction: { original: api.asked, kind: "one_off", actions: [said], issue_numbers: [2] } });
+  } else api.say("Noted.");
+}
+
+// ---------------------------------------------------------- the second opinion
+async function review(api, text) {
+  const file = /`([^`]+initial-prompt[^`]*)`/.exec(api.past.map(row => row.message?.content).filter(c => typeof c === "string").join("\n"))?.[1];
+  const task = file ? fs.readFileSync(file, "utf8") : text;
+  await api.gwtd("pane.name");
+  const pr = /gh pr checks (\d+)/.exec(task)[1], sha = /Reviewed commit SHA: (\w+)/.exec(task)[1], number = Number(/"issue_number": (\d+)/.exec(task)[1]);
+  const criteria = [...task.split("=== BEGIN DIFF")[0].matchAll(/^- (AC-\d+): (.*)$/gm)].map(([, id, words]) => ({ id, verdict: "pass", evidence: `The change does what it says: ${words}` }));
+  await api.bash(`gh pr checks ${pr} --required --watch`);
+  await api.gwtd("scheduler.review_verdict", { issue_number: number, reviewed_sha: sha, verdict_raw: JSON.stringify({ schema: "gwt-autonomous-review/v1", overall: "pass", criteria, findings: [] }) });
+  api.say("The review is handed in: pass.");
+}
+
+// ------------------------------------------------------------------- an agent
+// The agent looks at where its work stands and takes the next step, so the
+// same part serves a first start, an answer, "go on" and a restart.
+const notes = api => path.join(api.home, `agent-${path.basename(api.cwd)}.json`);
+const read = api => { try { return JSON.parse(fs.readFileSync(notes(api), "utf8")); } catch { return {}; } };
+const keep = (api, more) => fs.writeFileSync(notes(api), JSON.stringify({ ...read(api), ...more }));
+
+async function agent(api, text) {
+  const number = Number(/issue-(\d+)$/.exec(api.cwd)?.[1]);
+  const at = read(api);
+  // A new session on the same work names itself again before it goes on.
+  if (at.named !== api.session()) {
+    await api.gwtd("pane.name");
+    await api.gwtd("workspace.update", { purpose: "Say goodbye as well as hello", current_focus: "Read the task" });
+    keep(api, { named: api.session() });
+  }
+  await api.gwtd("execution.status");
+  await api.gwtd("issue.view", { number });
+  if (!at.asked) {
+    const asked = await api.gwtd("decision.register", {
+      issue: number, kind: "product", target: "goodbye wording", question: "Which word should it say goodbye with?", materials: "The task says goodbye; the greeting is the informal hello.",
+      options: ["goodbye", "bye"], option_effects: ["It prints goodbye, as the task says", "It prints the shorter bye"], recommendation: "goodbye", reason: "The task uses that word", against: "bye is closer to hello", unknowns: "Looked and found nothing.",
+    });
+    keep(api, { asked: asked.id ?? asked.decision?.id ?? true });
+    api.say("I asked which word to use, and wait for the answer.");
+    return;
+  }
+  if (!at.answer) {
+    const listed = await api.gwtd("decision.list", { issue: number });
+    const mine = [...listed.decisions, ...(listed.not_recorded ?? [])].find(row => row.id === at.asked);
+    if (!mine?.answer) { api.say("Still waiting for the answer."); return; }
+    keep(api, { answer: mine.answer.text });
+    await api.gwtd("decision.record", { id: mine.id, unneeded: "The task already names the word." });
+  }
+  if (!read(api).built) {
+    const word = String(read(api).answer).match(/goodbye|bye/)[0];
+    // Slow enough for the person to stop it half-way.
+    fs.writeFileSync(path.join(api.cwd, "greet.sh"), `#!/bin/sh\nif [ "$1" = "--bye" ]; then echo ${word}; exit 0; fi\necho hello\n`);
+    fs.writeFileSync(path.join(api.cwd, "test.sh"), `#!/bin/sh\nset -e\n[ "$(sh greet.sh)" = hello ]\n[ "$(sh greet.sh --bye)" = ${word} ]\necho ok\n`);
+    await api.bash("npm test");
+    for (let i = 0; i < api.rehearsal.pace; i++) { await api.bash("git diff --stat"); await api.sleep(1000); }
+    await api.bash("git add -A && git commit -qm 'feat: say goodbye as well as hello'");
+    await api.gwtd("workspace.update", { current_focus: "Check the change", progress_summary: "greet.sh prints the goodbye with --bye, and its test covers both.", summary: "Written, being checked" });
+    keep(api, { built: true });
+  }
+  if (!read(api).verified) {
+    await api.gwtd("verify.plan", { commands: ["npm test"] });
+    await api.gwtd("verify.run", { commands: ["npm test"] }, { timeout: 300_000 });
+    keep(api, { verified: true });
+  }
+  if (!read(api).pr) {
+    await api.gwtd("issue.edit", { number, body_replace: { old: "- [ ] AC-1", new: "- [x] AC-1" }, expected_body_version: await version(api, number) });
+    await api.gwtd("issue.edit", { number, body_replace: { old: "- [ ] AC-2", new: "- [x] AC-2" }, expected_body_version: await version(api, number) });
+    await api.bash("git push -q -u origin HEAD");
+    const made = await api.gwtd("pr.create", { base: api.rehearsal.base, title: "feat: say goodbye as well as hello", body: PULL.replaceAll("{number}", number) });
+    keep(api, { pr: made.number ?? Number(/(?:pull\/|#)(\d+)/.exec(JSON.stringify(made))?.[1]) });
+    api.say(`The change is in pull request #${read(api).pr}. I wait for the checks and the review.`);
+  }
+  // Watch it to the merge, as the delivery flow asks, then hand the work over.
+  for (let look = 0; look < 90 && !read(api).merged; look++) {
+    const seen = JSON.stringify(await api.gwtd("pr.view", { number: read(api).pr }));
+    if (/\[MERGED\]/.test(seen)) keep(api, { merged: true });
+    else await api.sleep(10_000);
+  }
+  if (!read(api).merged) { api.say("It is not merged yet."); return; }
+  if (!read(api).done) {
+    await api.gwtd("execution.complete", {});
+    keep(api, { done: true });
+  }
+  api.say("The change is merged, and my part is done.");
+}
+async function version(api, number) {
+  const seen = await api.gwtd("issue.view", { number });
+  return seen.body_version ?? /body_version["']?\s*[:=]\s*["']?([\w:.-]+)/.exec(JSON.stringify(seen))?.[1];
+}
+const PULL = ["## Summary", "", "- `greet.sh` says goodbye with `--bye`, because the task asks for it.", "", "## Changes", "", "- `greet.sh`: the new option", "- `test.sh`: both greetings", "", "## Testing", "", "- [x] `npm test` — ok", "", "User Verification Result: n/a (autonomous)", "Agent Visual Check: n/a (no UI surface)", "", "## PR Readiness", "", "- State: Ready for review", "- Releaseable slice: yes, the option works by itself", "- Known blockers: None", "- Remaining acceptance: None", "", "## Closing Issues", "", "- Closes #{number}", "", "## Related Issues / Links", "", "- None", "", "## Checklist", "", "- [x] Tests added/updated", "- [x] Lint/format passed", "- [x] CHANGELOG impact considered", ""].join("\n");
+async function agentStopping(api, reason, round) {
+  // Told to go on while it waits for the person: it can only say so again.
+  if (!read(api).answer) { api.say("The answer is still open, so I wait."); return; }
+  api.say("I wait for the checks, the review and the merge.");
+}

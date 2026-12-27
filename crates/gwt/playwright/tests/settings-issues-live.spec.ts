@@ -316,8 +316,7 @@ test.describe("Issue #5322 Settings", () => {
         await expect(updates.locator("..")).toContainText("Auto-apply updates");
         await expect(panel(page, "general")).toContainText(/at least one open project works without asking/);
 
-        await expect(panel(page, "general")).toContainText("Saved: On · Effective: On");
-        await expect(panel(page, "general")).toContainText("No update pending");
+        await expect(panel(page, "general").locator("[data-update-settings-status]")).not.toContainText("Version");
         // Update policy is GUI-only; the PM has a dedicated read-only view.
         const cliEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
           !/^(GWT_|CODEX_|CLAUDE_|GIT_)/i.test(key)
@@ -352,7 +351,6 @@ test.describe("Issue #5322 Settings", () => {
         await setAutoApplyUpdates(page, false);
         await expect(updates).not.toBeChecked();
         await expect(updatesB).not.toBeChecked();
-        await expect(panel(page, "general")).toContainText("Saved: Off · Effective: Off");
         // A pending update targets a future version; applied-version holds
         // are deliberately reconciled away by the existing runtime policy.
         const drain = runCli("issue.monitor.config.set", {
@@ -360,10 +358,10 @@ test.describe("Issue #5322 Settings", () => {
         });
         expect(drain.status, drain.stderr).toBe(0);
         await sendLiveGwtEvent(page, { kind: "get_update_settings" });
-        await expect(panel(page, "general")).toContainText(/Update .* pending/);
+        await expect(panel(page, "general")).toContainText(/Version 99\.0\.0 (is ready|waits)/);
         expect(runCli("issue.monitor.config.set", { update_drain: false }).status).toBe(0);
         await sendLiveGwtEvent(page, { kind: "get_update_settings" });
-        await expect(panel(page, "general")).toContainText("No update pending");
+        await expect(panel(page, "general").locator("[data-update-settings-status]")).not.toContainText("Version");
         await setAutoApplyUpdates(page, true);
         await expect(updatesB).toBeChecked();
 

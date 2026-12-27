@@ -2,8 +2,8 @@
 id: work-stall-elimination
 title: 作業停滞の撲滅 — GUI 負荷とバックエンドの待ち・timeout を性能問題として扱う
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -88,6 +88,7 @@ GUI 応答性:
 - **FR-029**: 背景タブの受信蓄積で GUI が停止しないこと。予算超過時の残件処理は残件数に線形、受信 queue は有限とし、overflow／前面復帰で pane および開いている surface の snapshot へ同期し直す。前面復帰 2 秒以内の応答と 200ms 未満の long task を保つ（子 Issue #5531。AC-1〜AC-4 が正本）。
 - **FR-030**: Issue Monitor list の準備（daemon/local prefs、status、inbox snapshots）は既存 blocking worker で行い、GUI thread では現在の結果だけを適用する（latest-wins。古い完了は拒否する）（子 Issue #5537。PR #5578 で配送）。
 - **FR-031**: 50ms を超えた完了 GUI handler だけを種別で 1 分集約し、累積時間・回数・正確な p95・max・完了時の app pending 件数を perf log へ背景書込する。生 event payload は保存しない。容量制限付き転送で GUI を待たせず、書込停滞時は欠落 window 数を後続 row で明示する（子 Issue #5538）。
+- **FR-053**（2026-12-27、#8918、FR-031 の続き）: 50ms 以下の GUI handler は、同じ 1 分の区間ごとに 1 行だけ、まとめて perf log へ書く（種類は `gui_short_dispatch_summary`）。行が持つのは、PID、区間の長さと終わり、全体の回数・累積時間・1 秒あたりの回数・区間に占める割合、種別の数、回数の多い 5 種別、累積時間の長い 5 種別、欠けた区間の数である。担当の端末の出力（`ProjectOwnerOutput`）は、同じ所から来るほかの知らせと分けて数える。GUI がするのは、種別ごとの回数と時間の足し算だけとする。種別は 256 までを覚え、それを超えた分は `Other` にまとめる。この時間は GUI の側で過ぎた時間で、CPU の使用率ではない。50ms を超えた handler の行（FR-031）は、数え方も名前も変えない。
 - **FR-032**: 検索経路は index preparation、runtime/model warm-up、admission、query、result assembly を別々に帰属できなければならない。warm p95 は 2 秒以下、8 並列検索でも GUI は応答する（子 Issue #5539。PR #5577 で配送。warm p95 dark 2947.72→924.74ms）。
 - **FR-033**: readback fan-out が launch reserve を消費しないこと。scan の stage duration を記録し、queue admission を応答可能に保つ。明示 launch_now の admission は full maintenance scan を待たない。共有 deadline の引き上げは starvation を残すため採らない（子 Issue #5557。PR #5576 で配送）。
 - **FR-034**: GUI 再起動後の停止 holder の Active generation を回復する。要件の正本は子 Issue #5535 の AC-1〜AC-4 とし、exact child の OS 不在と successor 識別証拠を分離し、未追跡 Work shard は解放前に機械ローカルへ退避する（子 Issue #5535）。
@@ -130,6 +131,7 @@ GUI 応答性:
 - **AC-007**: pr.list slice B: 特定した原因に対する既存契約の失敗を先に RED とし、最小修正で GREEN、同条件 before/after を残す。新しい deadline/policy/capability が必要なら actual scoped akiojin adoption を PM が確認する。未確認の原因や製品 SLA を捏造しない（原典 AC-PRLIST-4。PR #6477／#6478 で確定）。
 - **AC-008**: pr.list slices A/B 共通: 全 scenario で既存 GitHub budget/reserve/backoff/REST/cache provenance と公開用途、Session/claim/close authority を保持する。公開 API、blocking gate、永続 schema を増やさない（原典 AC-PRLIST-5。両 slice の実証範囲で確定）。
 - **AC-009**: pr.list slices A/B 共通: 各 slice が同 HEAD の導出済み canonical 検証・独立 review・Ready PR・必須 CI・merge/base 包含を実証する。A のみの配送は A 範囲の証明であり、B と親 AC は未完を保持する（原典 AC-PRLIST-6。両 slice の実証範囲で確定）。
+- **AC-010**: 1 分に 2ms の同じ handler が 12,000 回ある時、短い方の行に 12,000 回・24 秒・毎秒 200 回・40% と出て、50ms を超えた方は 0 件のままになる。ちょうど 50ms は短い方だけに入る。書き込みが詰まっても GUI は待たず、次の行に欠けた区間の数が出る。
 
 ## 非機能要件
 
@@ -147,3 +149,4 @@ GUI 応答性:
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #5390（コメント格納型 SPEC、3部構成）から転記。原典 FR-5542-1／2・FR-5597・FR-7331-1 を FR-036／FR-038／FR-027 へ対応づけ、FR 番号のなかった各子の規範内容に FR-001〜FR-052 の残りを付番した。原典 AC-1〜AC-3 を AC-001〜AC-003 へ、pr.list slice の AC-PRLIST-1〜6 を AC-004〜AC-009 へ対応づけた。
+- v2 r1（2026-12-27、#8918）：意味変更。50ms 以下の handler の回数と累積時間を、1 分に 1 行でまとめて残すことを足した（FR-053・AC-010）。FR-031 は変えていない。

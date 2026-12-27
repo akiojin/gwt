@@ -21,15 +21,16 @@ discovery confirmed the scope is right for a SPEC.
 SPEC の作成・更新は JSON operation `issue.spec.*` で行う。
 すべての要約・タイトル・更新説明は current user's language で記述する。
 
-**重要:** create-body transport は body file が
-`<!-- artifact:spec BEGIN/END -->` マーカーを含まないと `extract_sections()`
-が空を返し、spec section が空のまま Issue が作成される (SPEC #2780 で発生)。
-manual 経路では必ず以下の 2 段階で実行する:
+**重要:** `issue.spec.create` には、仕様の本文を全部渡す。題が `SPEC: ` で
+始まらない時、見出しが欠けている時、`FR-` の行が無い時、番号が飛んでいる時、
+`[NEEDS CLARIFICATION]` が残っている時は、Issue を作らずに、足りない所を全部
+並べて断る。直してから、本文全体で作り直す。
 
-1. JSON operation `issue.spec.create` で器を作成
-2. JSON operation `issue.spec.edit` で content を投入
-   (`issue.spec.edit` は section マーカーを自動付与する)
-3. JSON operation `issue.spec.section` で非空を必ず確認
+1. JSON operation `issue.spec.create` に本文を渡して作成
+2. JSON operation `issue.spec.section` で非空を必ず確認
+3. 後から直す時は JSON operation `issue.spec.edit`
+   (section マーカーは自動付与する。空でない section を書き換える時は、
+   `issue.spec.section` の `data.sha256` を `expected_sha256` で渡す)
 
 ### コマンド
 
@@ -60,16 +61,14 @@ JSON
 
 # SPEC セクション更新
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"spec","body":"<full body>"}}
+{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"spec","expected_sha256":"<data.sha256 of issue.spec.section>","body":"<full body>"}}
 JSON
 ```
 
 注意:
 
 - JSON envelope schema in `json_envelope.rs` をフォーマット、JSON スキーマ、入力例の正とする。
-- `issue.spec.create` はファイル内に `<!-- artifact:spec BEGIN/END -->` マーカーを期待する場合がある。
-- マーカーなしの場合は `issue.spec.create` でタイトルだけ作成し、
-  JSON operation `issue.spec.edit` で内容を投入する。
+- マーカーの無い本文は、全体が `spec` section になる。
 
 ### Title convention
 
