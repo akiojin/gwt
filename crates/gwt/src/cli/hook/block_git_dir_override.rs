@@ -37,7 +37,8 @@ pub(super) fn evaluate_bash_command_in(command: &str, worktree_root: &Path) -> O
         .collect();
     let text = without_messages(command);
     // Every pattern needs the name itself. This runs in a new process for each
-    // command an agent runs, and compiling the patterns was a quarter of it.
+    // command an agent runs, and compiling the patterns costs more than the
+    // rest of the checks together.
     let overrides = |name: &str, pattern: fn() -> &'static Regex| {
         std::iter::once(text.as_ref())
             .chain(scripts.iter().copied())
