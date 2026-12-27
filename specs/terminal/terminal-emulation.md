@@ -3,7 +3,7 @@ id: terminal-emulation
 title: ターミナルエミュレーション — vt100 レンダリング、scrollback、選択
 area: terminal
 version: 5
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -46,7 +46,7 @@ supersedes_issues:
 
 1. Shell／Claude／Codex／Agent window が同じ GUI terminal surface を使っているとき、PTY output が連続して到達しても、xterm.js が live rendering の唯一の正本として描画し、出力ごとの geometry fit は発生しない。
 2. GUI が network access のない環境で起動するとき、terminal window を開くと、xterm.js と addon-fit と stylesheet は embedded local asset route から読み込まれ、CDN へ依存しない。
-3. terminal window を resize、minimize、restore するとき、PTY resize と xterm fit は window visibility／size transition によって発生し、通常 output burst では geometry が揺れない。
+3. terminal window を resize、minimize、restore するとき、PTY resize と xterm fit は window visibility／size transition によって発生し、通常 output burst では geometry が揺れない。同じ端末をスマートフォンで使っている間は、mobile-remote-access FR-030 の大きさで描く。
 
 ### US-1: ANSI カラーおよび属性を完全にサポートしたエージェント出力の表示（P0）
 
@@ -403,3 +403,4 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - v4 r3（2026-12-25、#9188）：FR-020 に、端末を覆う表示がもう無いことを書き添えた。動きは変えていない。
 - v5 r1（2026-12-26、#8149）：意味変更。さかのぼれる行の数を、今の形（5,000 行、固定）に合わせた。文面は変えていない。
 - v5 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 11 件に、廃止または置き換えの印を付けた（AC-001、AC-009、AC-010、AC-012、AC-014、AC-017、AC-018、AC-027、AC-030、AC-032、AC-036）。
+- v5 r3（2026-12-27、#6476）：意味を変えない参照の追加。スマートフォンで使っている間の大きさは、mobile-remote-access FR-030 が決める。

@@ -194,6 +194,9 @@ function pythonText({ versions, found = [], install_command: command = "" }) {
 define("../web/time-format.js", (module, require) => {
 var time_format_exports = {};
 __export(time_format_exports, {
+  clockOf: () => clockOf,
+  dateAndClock: () => dateAndClock,
+  dateOf: () => dateOf,
   formatClockTime: () => formatClockTime,
   formatElapsed: () => formatElapsed,
   formatObservedTime: () => formatObservedTime,
@@ -229,6 +232,22 @@ function localTime(date, now, timeZone, before = " ") {
   const day = (offset) => dayKey(parts(new Date(now.getTime() + offset), timeZone));
   const clock = `${at.hour}:${at.minute}`;
   return dayKey(at) === dayKey(today) ? `today${before}${clock}` : dayKey(at) === day(-DAY) ? `yesterday${before}${clock}` : dayKey(at) === day(DAY) ? `tomorrow${before}${clock}` : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}${before === " " ? ", " : before}${clock}`;
+}
+const momentOf = (value) => {
+  const at = new Date(value ?? NaN);
+  return Number.isNaN(at.getTime()) ? null : at;
+};
+function clockOf(value) {
+  const date = momentOf(value), at = date && parts(date);
+  return at ? `${at.hour}:${at.minute}` : "";
+}
+function dateOf(value) {
+  const date = momentOf(value), at = date && parts(date);
+  return at ? `${at.month} ${at.day}, ${at.year}` : "";
+}
+function dateAndClock(value, now = /* @__PURE__ */ new Date()) {
+  const date = momentOf(value), at = date && parts(date);
+  return at ? `${at.month} ${at.day}${at.year === parts(now).year ? "" : `, ${at.year}`}, ${at.hour}:${at.minute}` : "";
 }
 function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
@@ -1419,9 +1438,12 @@ __export(update_impact_exports, {
   runningNow: () => runningNow
 });
 module.exports = __toCommonJS(update_impact_exports);
-const countOf = (impact, kind) => impact?.blocking.filter((item) => item.kind === kind).length ?? 0;
+const TOOL_UPDATE = "agent-maintenance";
+const kindOf = (item) => item.window_id === TOOL_UPDATE ? "tool_update" : item.kind;
+const countOf = (impact, kind) => impact?.blocking.filter((item) => kindOf(item) === kind).length ?? 0;
 const KINDS = [
   ["active_pane", "agent"],
+  ["tool_update", "update of an AI tool", "updates of AI tools"],
   ["pending_acquire_claim", "task about to start", "tasks about to start"],
   ["held_verification_lease", "check of finished work", "checks of finished work"],
   ["active_execution", "change being made", "changes being made"]
@@ -1433,8 +1455,9 @@ function interruption(impact) {
   const agents = countOf(impact, "active_pane");
   const continuing = Math.min(impact?.continuing_agents ?? 0, agents);
   const others = countOf(impact, "pending_acquire_claim") + countOf(impact, "held_verification_lease");
-  const harmless = agents > 0 && continuing === agents && others === 0;
-  return { agents, continuing, others, stopsWork: Boolean(impact?.blocking.length) && !harmless };
+  const toolUpdate = countOf(impact, "tool_update") > 0;
+  const harmless = agents > 0 && continuing === agents && others === 0 && !toolUpdate;
+  return { agents, continuing, others, toolUpdate, stopsWork: Boolean(impact?.blocking.length) && !harmless };
 }
 });
 
@@ -2503,6 +2526,7 @@ define("src/hosts/terminal.js", (module, require) => {
 var terminal_exports = {};
 __export(terminal_exports, {
   focusTerminal: () => focusTerminal,
+  markPhoneGrid: () => markPhoneGrid,
   moveTerminal: () => moveTerminal,
   setPaneHidden: () => setPaneHidden,
   writeTerminal: () => writeTerminal
@@ -2520,6 +2544,9 @@ function setPaneHidden(element, hidden) {
 function moveTerminal(terminal, place) {
   const element = terminal?.element;
   if (element && element.parentElement !== place) place.appendChild(element);
+}
+function markPhoneGrid(root, held) {
+  root?.toggleAttribute("data-phone-grid", held);
 }
 });
 
@@ -3113,6 +3140,7 @@ __export(islands_exports, {
   loadPageModule: () => import_page.loadPageModule,
   markPageRoute: () => import_page.markPageRoute,
   markPageView: () => import_page.markPageView,
+  markPhoneGrid: () => import_terminal.markPhoneGrid,
   mountIsland: () => mountIsland,
   moveTerminal: () => import_terminal.moveTerminal,
   nameMain: () => import_page.nameMain,
@@ -4086,7 +4114,7 @@ const hours = (value) => `${Math.round(value / 3600 * 10) / 10}h`;
 const measured = (value, format) => Number.isFinite(value) ? format(value) : "Not measured";
 function MemberStats({ member, number }) {
   const stats = [
-    ["Assigned issues", measured(member.issue_count, number)],
+    ["Assigned tasks", measured(member.issue_count, number)],
     ["Landed", measured(member.landed_count, number)],
     ["Active time", measured(member.active_seconds, hours)],
     ["Tokens", measured(member.tokens, number)]
@@ -5682,6 +5710,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_time_format = require("../web/time-format.js");
 const COPY = {
   mode: ["Developer Mode", "Adds detailed records to gwt's log: what ran, how long it took and how much was sent to the screen. It changes only what is recorded, not how gwt works. Prompts, terminal text, Issue text, paths and keys are never recorded. It stays on until you turn it off."],
   capture: ["Record for a while", "Keeps the same records in memory, also while Developer Mode is off. You can read them before you save a file."],
@@ -5720,7 +5749,7 @@ function developerModeNotes({ kept_one_in: keptOneIn, cpu_percent_limit: limit, 
 function captureText(capture) {
   if (capture.ended) return `${plural(capture.entries, "record")} kept in memory. ${ENDINGS[capture.ended]} Quitting gwt discards them.`;
   const end = new Date(Date.parse(capture.started_at) + capture.seconds * 1e3);
-  return `${capture.trigger === "startup" ? "Recording this start" : "Recording"} until ${end.toLocaleTimeString("en-US")}. Nothing is written to a file.`;
+  return `${capture.trigger === "startup" ? "Recording this start" : "Recording"} until ${(0, import_time_format.clockOf)(end)}. Nothing is written to a file.`;
 }
 function Switch({ label, checked, disabled, onChange }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -7918,7 +7947,8 @@ function Now({ store, canChange, onChange }) {
         " of ",
         atOnce.limit
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__places", "aria-hidden": "true", children: Array.from({ length: atOnce.limit }, (_, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { "data-on": index < atOnce.running ? "" : void 0 }, index)) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__places", "aria-hidden": "true", children: Array.from({ length: atOnce.limit }, (_, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { "data-on": index < atOnce.running ? "" : void 0, "data-held": index >= atOnce.running && index < atOnce.taken ? "" : void 0 }, index)) }),
+      atOnce.taken > atOnce.running ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-held-places": "", children: `${atOnce.taken - atOnce.running} more ${atOnce.taken - atOnce.running === 1 ? "place is" : "places are"} kept by agents that wait or review` }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: atOnce.free ? `${atOnce.free} more can start` : "No more can start now" }),
       canChange ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-hub-action": "change-at-once", onClick: onChange, children: "Change" }) : null
     ] }) : null
@@ -8454,7 +8484,7 @@ function Header({ view, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Title, { title: view.title, number: view.number, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-status", children: [
       status.group && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-state", "data-group": status.group.key, children: status.group.label }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { badge: status.badge }),
+      status.plain ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { badge: status.badge }),
       status.reason && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-secondary-item", "data-key": "reason", children: status.reason }),
       status.pr && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-secondary-item", "data-key": "pr", children: status.pr }),
       status.labels.map((label) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-chip", children: label }, label))
@@ -10509,6 +10539,7 @@ var import_SettingsControls = require("src/components/SettingsControls.jsx");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useNativeChange = require("src/hosts/useNativeChange.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_time_format = require("../web/time-format.js");
 const RETIRED_PLACES = { slack: "Slack", teams: "Teams" };
 const COPY_PROBLEMS = {
   signed_out: () => "gwt is not signed in to GitHub. Run gh auth login, then open this again.",
@@ -10531,7 +10562,7 @@ const SHARING_PROBLEMS = {
 };
 const selectPlaces = (state) => state;
 const messages = (count) => `${count} message${count === 1 ? "" : "s"}`;
-const time = (value) => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const time = (value) => (0, import_time_format.dateAndClock)(value);
 function DiscussionCopy({ discussion: { repository, problem, detail } }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-help", children: [
@@ -11240,6 +11271,7 @@ module.exports = __toCommonJS(NotificationCenter_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_StateIcon = require("src/components/StateIcon.jsx");
+var import_time_format = require("../web/time-format.js");
 const SEVERITY_BY_LEVEL = { error: "critical", warn: "warning", success: "good" };
 const CATEGORY_ICON = { decision: "decision", report: "done", info: "activity" };
 const COPY = {
@@ -11274,7 +11306,7 @@ function dayLabel(date, now) {
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (dayKey(date) === dayKey(now)) return COPY.today;
   if (dayKey(date) === dayKey(yesterday)) return COPY.yesterday;
-  return date.toLocaleDateString([], {
+  return date.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     weekday: "short",
@@ -11292,7 +11324,6 @@ function groupByDay(rows, now) {
   }
   return [...days.values()].sort((left, right) => right.start - left.start);
 }
-const clock = (value) => new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 function sourceLabel(row) {
   if (row.project === null) return COPY.machine;
   return [row.project, row.issueNumber && `#${row.issueNumber}`].filter(Boolean).join(" ");
@@ -11307,7 +11338,7 @@ function RowDetails({ id, row, expanded }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: COPY.occurrences }),
       row.count > row.occurrences.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.latest(row.occurrences.length, row.count) }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "notification-center__occurrence-list", children: [...row.occurrences].reverse().map((entry, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: entry.at, children: new Date(entry.at).toLocaleString() }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: entry.at, children: (0, import_time_format.dateAndClock)(entry.at) }),
         [entry.title, entry.message, entry.details].filter(Boolean).join("\n")
       ] }, index)) })
     ] }) : null
@@ -11361,7 +11392,7 @@ const NoticeRow = (0, import_react.memo)(function NoticeRow2({ row, categoryLabe
           }
         ),
         row.activatable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__open", onClick: () => activate(row.id), children: content }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-center__open", onClick: () => markRead(row.id), children: content }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { className: "notification-center__time", dateTime: row.latestAt, children: clock(row.latestAt) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { className: "notification-center__time", dateTime: row.latestAt, children: (0, import_time_format.clockOf)(row.latestAt) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "notification-center__row-actions", children: [
           expandable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
             "button",
@@ -14332,6 +14363,7 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
+var import_time_format = require("../web/time-format.js");
 const selectView = (state) => state;
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const COPY = {
@@ -14401,10 +14433,7 @@ const COPY = {
   deleting: "Deleting…",
   cancel: "Cancel"
 };
-function formatDate(value) {
-  const at = new Date(value);
-  return Number.isNaN(at.getTime()) ? value : at.toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" });
-}
+const formatDate = (value) => (0, import_time_format.dateOf)(value) || value;
 function Progress({ theme }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     "div",
@@ -14750,6 +14779,7 @@ __export(ProviderUsage_exports, {
 });
 module.exports = __toCommonJS(ProviderUsage_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_time_format = require("../web/time-format.js");
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
   weekly: "Weekly",
@@ -14807,17 +14837,7 @@ function consumptionTotal(b) {
   if (!b) return 0;
   return (b.input || 0) + (b.output || 0) + (b.cached || 0);
 }
-function usageFmtResetShort(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(void 0, {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit"
-  });
-}
+const usageFmtResetShort = (iso) => iso ? (0, import_time_format.dateAndClock)(iso) : "";
 function usageSessionSeverity(left) {
   if (left <= 10) return "danger";
   if (left <= 25) return "warning";
@@ -15054,6 +15074,7 @@ const COPY = {
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   nothingStops: "Nothing is running now, so updating stops no work.",
   running: (list) => `Running now: ${list}.`,
+  toolUpdate: "gwt cannot restart until the update of the AI tool is done.",
   allContinue: "The agents keep working while gwt restarts.",
   stops: "If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.",
   someStop: (stopping, agents) => `If you update now, ${stopping} of ${agents} agents stop and the others keep working. Before gwt restarts, it asks you and can wait until all of them finish.`,
@@ -15158,8 +15179,8 @@ function restartNotice(impact) {
   if (!impact) return COPY.restart;
   const running = (0, import_update_impact.runningNow)(impact);
   if (!running.length) return COPY.nothingStops;
-  const { agents, continuing, stopsWork } = (0, import_update_impact.interruption)(impact);
-  const effect = !stopsWork ? COPY.allContinue : !continuing ? COPY.stops : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
+  const { agents, continuing, stopsWork, toolUpdate } = (0, import_update_impact.interruption)(impact);
+  const effect = toolUpdate ? COPY.toolUpdate : !stopsWork ? COPY.allContinue : !continuing ? COPY.stops : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
   return `${COPY.running(running.join(", "))} ${effect}`;
 }
 function Notices({ overview, currentVersion, actions }) {
@@ -15464,6 +15485,7 @@ var import_react = require("react");
 var import_scroll = require("src/hosts/scroll.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_time_format = require("../web/time-format.js");
 const selectView = (state) => state;
 const FIRST_ROWS = 50;
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -15569,12 +15591,12 @@ const COPY = {
 function shortDate(value) {
   const at = new Date(String(value || "").replace(/^(\S+) (\S+) ([+-]\d\d):?(\d\d)$/, "$1T$2$3:$4"));
   if (Number.isNaN(at.getTime())) return value || "";
-  return at.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  return (0, import_time_format.dateOf)(at);
 }
 function shortTime(value) {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) return value;
-  return at.toLocaleString("en-US", { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return (0, import_time_format.dateAndClock)(at);
 }
 function ShowAll({ rows, open, onOpen }) {
   if (open || rows.length <= FIRST_ROWS) return null;
@@ -16569,7 +16591,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
 }
 function AutoApplyUpdates({ store, onSwitch }) {
   const { loaded, auto_apply_updates_effective: effective, draft } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSwitch, { "aria-label": "Auto-apply updates", checked: draft ?? effective, disabled: !loaded, onSwitch });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSwitch, { "aria-label": "Update automatically", checked: draft ?? effective, disabled: !loaded, onSwitch });
 }
 function UpdateHours({ store, onChoose }) {
   const { loaded, auto_apply_updates_effective: effective, draft, update_hours: hours, hoursDraft } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
@@ -16750,7 +16772,7 @@ function SettingsGeneral({ id, active, project, theme, setupUrl, stores, actions
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         import_SettingsRow.SettingsRow,
         {
-          title: "Auto-apply updates",
+          title: "Update automatically",
           help: "Applies across all projects when at least one open project works without asking. Updates wait until agents finish.",
           details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { "data-update-settings-status": true, role: "status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateState, { store: stores.update, projectRoot: project.root, onOpenLog: actions.openLogs }) }),
@@ -19471,9 +19493,10 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_time_format = require("../web/time-format.js");
 const selectState = (state) => state;
 const plural = (count2, name) => `${count2} ${name}${count2 === 1 ? "" : "s"}`;
-const when = (value) => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const when = (value) => (0, import_time_format.dateAndClock)(value);
 const Press = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
 const Switch = ({ label, checked, disabled, onChange }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
   "input",
@@ -20047,11 +20070,12 @@ function UpdateSteps({ current }) {
   )) });
 }
 function restartEffect(impact) {
-  const { agents, continuing, others } = (0, import_update_impact.interruption)(impact);
+  const { agents, continuing, others, toolUpdate } = (0, import_update_impact.interruption)(impact);
   if (!impact.blocking.length) {
     return "Restart now installs the update and restarts gwt.";
   }
   const wait = "Apply after all agents finish waits until nothing is running.";
+  if (toolUpdate) return `gwt cannot restart while an AI tool is being updated. ${wait}`;
   if (!continuing) return `Restart now stops them. ${wait}`;
   const kept = continuing === agents ? "The agents keep working while gwt restarts, and their windows come back." : `${continuing} of ${agents} agents keep working while gwt restarts. Restart now stops the others.`;
   return `${kept}${others ? " Tasks about to start and checks are interrupted, and begin again." : ""} ${wait}`;
@@ -20256,8 +20280,9 @@ module.exports = __toCommonJS(WorkspaceStateNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_time_format = require("../web/time-format.js");
 const selectNotice = (notice) => notice;
-const moment = (unix) => new Date(unix * 1e3).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const moment = (unix) => (0, import_time_format.dateAndClock)(unix * 1e3);
 const Press = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
 function Notice({ notice, send }) {
   const [asking, setAsking] = (0, import_react.useState)(false);
@@ -20490,12 +20515,13 @@ __export(time_labels_exports, {
   relativeTimeLabel: () => relativeTimeLabel
 });
 module.exports = __toCommonJS(time_labels_exports);
+var import_time_format = require("../web/time-format.js");
 function relativeTimeLabel(iso) {
   if (!iso) return null;
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return null;
   const diffMs = Date.now() - then;
-  if (diffMs < 0) return iso.slice(0, 10);
+  if (diffMs < 0) return (0, import_time_format.dateOf)(iso);
   const minutes = Math.floor(diffMs / 6e4);
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
@@ -20503,13 +20529,13 @@ function relativeTimeLabel(iso) {
   if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
   const days = Math.floor(hours / 24);
   if (days < 7) return `${days} day${days === 1 ? "" : "s"} ago`;
-  return iso.slice(0, 10);
+  return (0, import_time_format.dateOf)(iso);
 }
 function localTimeLabel(iso) {
   if (!iso) return null;
   const then = new Date(iso);
   if (Number.isNaN(then.getTime())) return null;
-  return then.toLocaleString();
+  return (0, import_time_format.dateAndClock)(then);
 }
 });
 
@@ -20536,6 +20562,7 @@ export const {
   loadPageModule,
   markPageRoute,
   markPageView,
+  markPhoneGrid,
   mountIsland,
   moveTerminal,
   nameMain,

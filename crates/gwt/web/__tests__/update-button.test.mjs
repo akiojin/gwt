@@ -1048,6 +1048,12 @@ test("agents in a seat host are announced as continuing, and only real losses as
   const none = preview({ blocking: [agent], continuing_agents: 0 });
   assert.match(none.text, /Restart now stops them\./);
   assert.deepEqual([none.restart, none.wait], [false, true]);
+
+  const toolUpdate = { kind: "active_pane", window_id: "agent-maintenance", state: "running" };
+  const updating = preview({ blocking: [agent, toolUpdate], continuing_agents: 1 });
+  assert.match(updating.text, /Now: 1 agent, 1 update of an AI tool\./, "it is counted as what it is");
+  assert.match(updating.text, /gwt cannot restart while an AI tool is being updated/);
+  assert.deepEqual([updating.restart, updating.wait], [false, true]);
 });
 
 test("issue #5646: waiting for all agents uses the idle apply route", () => {

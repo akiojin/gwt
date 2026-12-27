@@ -539,13 +539,13 @@ test("an observation timestamp alone preserves roster detail, controls and selec
 test("a row shows this project's assignments only, and opens the exact one", async () => {
   const f = await fixture();
   const summaries = [
-    { project_key: "project", project_name: "Alpha", session_id: "s1", issue_number: 4777, state: "Recorded Running" },
-    { project_key: "project-b", project_name: "Beta", session_id: "foreign", issue_number: null, state: "Recorded Waiting" },
+    { project_key: "project", project_name: "Alpha", session_id: "s1", issue_number: 4777, state: "Running" },
+    { project_key: "project-b", project_name: "Beta", session_id: "foreign", issue_number: null, state: "Waiting" },
   ];
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member =>
     member.member_id === "m1" ? { ...member, active_assignments: summaries } : member) })); f.flush();
   const row = f.surface.element.querySelector('.roster-row[data-member-id="m1"]');
-  assert.deepEqual([...row.querySelectorAll("[data-assignment-project]")].map(node => node.textContent), ["Alpha · #4777 · Recorded Running"]);
+  assert.deepEqual([...row.querySelectorAll("[data-assignment-project]")].map(node => node.textContent), ["Alpha · #4777 · Running"]);
   assert.equal(row.querySelectorAll(".roster-purpose").length, 1, "the current-work control stays distinct");
   row.querySelector('[data-assignment-project="project"]').click();
   assert.deepEqual(f.opened, [current], "it still requires the exact current census");

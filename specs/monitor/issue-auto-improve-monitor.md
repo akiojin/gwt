@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 29
+version: 30
 revision: 1
 status: current
 depends_on: []
@@ -439,7 +439,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4862-R2: A Monitor launch_failed or agent_failed row is displayed as its existing failed state in Backlog with its failure reason, even when cached Work data still claims active agents. Keep the existing four-column layout and controls.（廃止済み：設計正本 #7007 項目 142→167 の決定「「未着手」という区分は作らず、すべて「開始待ち」で出す」により、この行のうち「Backlog」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4862-R3: Reconcile restored persisted missing-pane bindings through the same observation-based recovery on startup scans. Preserve delivered/closed owners and real restored panes.
 - FR-4862-R4: Regression coverage includes restart without a restored pane, ended/blocked missing panes, pre-pane launch failure projection, and cross-Issue duplicate binding repair. Use injected observations, not real agent panes or wall-clock waits.
-- FR-4862-R5（#4862 Deliberate hold）: A reasoned operator stop uses the existing durable stopped marker, displays Held with its reason rather than an error, and by default removes the Issue from this host launch queue, retaining other hosts and failure diagnostics. Existing deliberate stops are recognized after reload.
+- FR-4862-R5（#4862 Deliberate hold）: A reasoned operator stop uses the existing durable stopped marker, displays Stopped with its reason rather than an error, and by default removes the Issue from this host launch queue, retaining other hosts and failure diagnostics. Existing deliberate stops are recognized after reload.
 - FR-4862-R6: Launch diagnostics distinguish lineage, Work owner mismatch, window creation timeout and other launch failure; show a concrete recovery operation and the original reason. The existing bounded retry ladder parks repeated unchanged launch failures after its configured attempt cap; normalize variable timeout detail without erasing distinct failures. No new retry subsystem.
 - FR-4862-R7: issue.monitor.stop exposes remove_from_queue (default true; explicit false retains this host queue membership while still holding launch). Queue removal and accepted stop persist atomically; refused identity checks mutate neither. Idempotent accepted stops apply the requested queue disposition.
 - FR-5642-2: Recovery of a pending launch delivery must establish that the current canvas pane belongs to the same Issue before adopting, acknowledging, or closing it. A raw window ID can be reused after removal and is not proof of ownership. Preserve valid same-Issue adoption and the existing exact claim/delivery guards. A pane with explicit conflicting ownership is never mutated by the old delivery.
@@ -655,7 +655,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AC-4862-R2: Windowless launch/agent failures show failed badges and reasons outside Active despite stale Work counts.
 - AC-4862-R3: Restored phantom bindings recover while live processes/panes and provenance guards remain protected.
 - AC-4862-R4: Four incident families have regression evidence and headed Chromium dark/light assertions report no console/page errors.
-- AC-4862-R5: Reasoned stops display Held with the original reason and remove this host queue membership by default.
+- AC-4862-R5: Reasoned stops display Stopped with the original reason and remove this host queue membership by default.
 - AC-4862-R6: Launch failures show category and recovery guidance; unchanged repeated failures stop retrying at the existing cap.
 - AC-4862-R7: The stop queue option defaults to removal, supports explicit retention, persists atomically and leaves refused identities unchanged.
 - AC-3165-AR1: 既存exact Session/runtime incarnation/writer/ordinary-input revisionと実activity traceで、phaseごとの正常source provider・登録済idle toolと実未完jobを区別する。checkpoint前にsource自身の存在だけでHost保存要求へ到達不能になる期待REDを再現し、最小GREENを証明。名前やcwdだけの一括除外、unknown identityのclear扱いをしない。
@@ -1061,6 +1061,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v30 r1（2026-12-27、#7007、オーナー決定）：意味変更。人が画面で並べた順を、PM の操作でも勝手に変えないことを FR-007 と FR-158 に書いた（specs/pm/pm-agent.md FR-016）。
 - v21 r1（2026-12-25、#7007、オーナー決定）：意味変更。ラベルで自動の対象を決める所を外した。FR-4158-8・AC-4158-6 を足し、FR-4158-1・2・4〜6、AC-4158-1〜4 に、実装から外したことを書いた。前の版で保存した値は消さない。
 - v20 r1（2026-12-25、#8526）：意味変更。FR-107 に、受け入れ基準の下の小見出しも読む決まりを足した（オーナー決定）。
 - v19 r1（2026-12-25、#9165）：意味変更。FR-8006-R2 に、止めるための保存の終わり方を足した。
@@ -1093,4 +1094,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v27 r1（2026-12-27、#8526）：意味変更。まとめた課題の PR の独立レビューが、Primary だけでなく member の受け入れ条件も判定するようにした（FR-091）。
 - v28 r1（2026-12-26、#7007）：意味変更。タスクの行から起動の設定を開く規則（FR-177）が、タスクの内容の「How it runs」に置き換わったことを明記した。
 - v28 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 71 件に、廃止または一部置き換えの印を付けた（AC-001、AC-019、AC-023、AC-026、AC-027、AS-BASE-1、AS-D0707a-14、AS-D0707a-17、AS-D0707b-20、AS-D0707c-22、AS-D0707c-24、AS-D0707c-25、AS-D0707c-26、AS-D0707c-27、AS-D0708-28、AS-D0722a-33、AS-D0722a-34、AS-D0722a-35、AS-D0722a-36、AS-D0722a-37、AS-D0722a-38、AS-D0722a-39、AS-D0722a-40、AS-D0722a-42、AS-D0722a-43、AS-D0722b-44、AS-D0722b-47、AS-D0722b-48、AS-D0722b-49、AS-D0722b-50、AS-D0722b-51、AS-D0722b-52、AS-D0722b-53、AS-D0727-57、AS-D0727-59、AS-3736-73、AS-3747-90、AS-3747-95、AS-3785-114、AS-3785-115、AS-3821a-117、AS-3821a-118、AS-3821a-119、AS-3821a-122、AS-3821b-123、AS-3821b-124、AS-3821b-125、AS-D0910-125、AC-050、AC-051、AC-052、AC-053、AC-055、AC-056、AC-057、AC-058、AC-062、AC-063、AC-064、AC-065、AC-066、AC-067、AC-068、AC-072、AC-073、AC-082、AC-106、AC-110、AC-115、AC-118、AC-150）。文面は変えていない。
-- v29 r1（2026-12-27、#7007、オーナー決定）：意味変更。人が画面で並べた順を、PM の操作でも勝手に変えないことを FR-007 と FR-158 に書いた（specs/pm/pm-agent.md FR-016）。
+- v29 r1（2026-12-27、#7007）：意味変更。止めたタスクの状態の語を「Held」から、ほかの画面と同じ「Stopped」にした（FR-4862-R5、AC-4862-R5）。止めた後の動きは変えていない。

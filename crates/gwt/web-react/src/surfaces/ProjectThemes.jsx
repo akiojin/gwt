@@ -5,6 +5,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
 import { TaskMark } from "../components/TaskMark.jsx";
+import { dateOf } from "../../../web/time-format.js";
 
 // One theme of a project (Issue #7643, SPEC #7007 T-025), opened from the
 // Tasks screen, which lists the themes. The store carries the view the host
@@ -82,12 +83,8 @@ const COPY = {
   cancel: "Cancel",
 };
 
-// The day a theme was recorded, in the viewer's locale; an unreadable time
-// shows as it was given.
-function formatDate(value) {
-  const at = new Date(value);
-  return Number.isNaN(at.getTime()) ? value : at.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
+// The day a theme was recorded; an unreadable time shows as it was given.
+const formatDate = value => dateOf(value) || value;
 
 function Progress({ theme }) {
   return (

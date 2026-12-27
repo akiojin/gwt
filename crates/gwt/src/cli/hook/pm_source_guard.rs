@@ -120,7 +120,7 @@ Notes and checklists stay possible in `$GWT_PM_SCRATCH_DIR`, and so do the runti
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use gwt_core::test_support::ScopedGwtHome;
@@ -128,7 +128,7 @@ pub(super) mod tests {
 
     use super::*;
 
-    pub(in crate::cli::hook) fn git(dir: &Path, args: &[&str]) {
+    pub(crate) fn git(dir: &Path, args: &[&str]) {
         let status = gwt_core::process::hidden_command("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)

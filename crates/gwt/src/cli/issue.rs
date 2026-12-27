@@ -6125,7 +6125,7 @@ fn refuse_person_stop(
     enabled: Option<bool>,
     autonomous_mode: Option<bool>,
 ) -> io::Result<()> {
-    match prefs.person_stops.refusal(enabled, autonomous_mode) {
+    match prefs.switch_on_refusal(enabled, autonomous_mode) {
         Some(reason) => Err(io::Error::new(io::ErrorKind::PermissionDenied, reason)),
         None => Ok(()),
     }

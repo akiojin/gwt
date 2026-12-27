@@ -6229,7 +6229,10 @@ impl OwnerState {
                         gwt_core::daemon::RuntimeTarget::Host,
                     )
                     .map_err(|error| error.to_string())?;
-                    if scope.repo_hash != project_key {
+                    // Without an `origin`, each worktree has a hash of its own.
+                    if scope.repo_hash != project_key
+                        && !super::continuation::worktree_matches_project_state(path, &root)
+                    {
                         return Err("shell worktree belongs to another project".into());
                     }
                 }
