@@ -66,6 +66,8 @@ pub struct GitHubState {
     pub too_broad: bool,
     pub expiring_tokens: bool,
     pub down: bool,
+    /// The PC used up its hourly allowance: seconds until GitHub answers again.
+    pub limited: Option<u64>,
     /// The person has not approved the phone at GitHub yet.
     pub undecided: bool,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
@@ -149,6 +151,10 @@ async fn admit(
         .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
         .map(str::to_owned);
     let open = path.starts_with("/login/") || path == "/credentials/revoke";
+    let limited = github
+        .lock()
+        .limited
+        .filter(|_| token.as_deref() == Some(PC_TOKEN));
     let refused = {
         let state = github.lock();
         let phone = token
@@ -156,6 +162,8 @@ async fn admit(
             .is_some_and(|token| state.tokens.contains(token));
         if state.down {
             Some(StatusCode::BAD_GATEWAY)
+        } else if limited.is_some() {
+            Some(StatusCode::TOO_MANY_REQUESTS)
         } else if open || token.as_deref() == Some(PC_TOKEN) {
             None
         } else if !phone {
@@ -168,10 +176,15 @@ async fn admit(
             Some(StatusCode::NOT_FOUND)
         }
     };
-    let response = match refused {
+    let mut response = match refused {
         Some(status) => status.into_response(),
         None => next.run(request).await,
     };
+    if let Some(seconds) = limited {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    }
     github
         .lock()
         .calls

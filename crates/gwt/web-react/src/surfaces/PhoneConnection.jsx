@@ -7,6 +7,9 @@ const selectState = state => state;
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 const day = unix =>
   new Date(unix * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+const clockTime = unix => new Date(unix * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+/// The clock time alone for today, with the day before that.
+const moment = (unix, now) => day(unix) === day(now) ? clockTime(unix) : `${day(unix)}, ${clockTime(unix)}`;
 
 const Outside = ({ href, children }) => <a className="phone-link" href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
 const Press = ({ primary = false, onClick, children, ...rest }) =>
@@ -110,11 +113,18 @@ function Stopped({ stopped: { unsaved, cause }, actions }) {
   </>;
 }
 
-function Phones({ devices, link, actions }) {
+/// Whether an allowed phone is here now, or when it last was. A phone that was
+/// not connected since gwt keeps this says nothing.
+function presenceOf(presence, now) {
+  if (!presence?.last) return "";
+  return presence.connected ? `Connected since ${moment(presence.last, now)}. ` : `Last connected ${moment(presence.last, now)}. `;
+}
+
+function Phones({ devices, presence, link, now, actions }) {
   const allowed = devices.filter(device => !device.revoked);
   return <>
     <h4>Allowed phones ({allowed.length})</h4>
-    {allowed.map(device => <Guarded key={device.device_id} title={device.name} help={`Access ends on ${day(device.expires_at)}.`}
+    {allowed.map(device => <Guarded key={device.device_id} title={device.name} help={`${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`}
       question="End this phone’s access? It is cut off at once and needs a new code to connect again."
       label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
     {allowed.length === 0 && <Help>None yet.</Help>}
@@ -137,18 +147,28 @@ function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, action
   </>;
 }
 
+/// GitHub carries only the first word of a new connection. The person can have
+/// it asked again at once, but not before the time GitHub itself set.
+function GithubProblem({ link, now, actions }) {
+  const until = link.github_wait_until > now ? link.github_wait_until : null;
+  return <div className="phone-problem phone-again" role="status">
+    <p>{link.github_problem}.{until && ` gwt asks again at ${moment(until, now)}.`} New connections wait until this is solved; phones already connected keep working.</p>
+    {!until && <Press onClick={actions.lookAgain} aria-disabled={link.looking_again || undefined}>{link.looking_again ? "Trying…" : "Try again now"}</Press>}
+  </div>;
+}
+
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const idle = pairing.stage === "none" || pairing.stage === "paired";
   return <>
-    {link.github_problem && <p className="phone-problem" role="status">{link.github_problem}. New connections wait until this is solved; phones already connected keep working.</p>}
+    {link.github_problem && <GithubProblem link={link} now={now} actions={actions} />}
     <Row title="Add a phone" help="Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.">
       {idle && <Press primary onClick={() => actions.pair()}>Show QR code</Press>}
     </Row>
     {!idle && <div className="phone-pairing" role="group" aria-label="Add a phone">
       <Pairing pairing={pairing} page={view.page} qr={qr} now={now} actions={actions} />
     </div>}
-    <Phones devices={view.devices} link={link} actions={actions} />
+    <Phones devices={view.devices} presence={view.presence} link={link} now={now} actions={actions} />
     {link.last_failure && <Help>Last connection that did not work: {link.last_failure}.</Help>}
     <FixedPort link={link} actions={actions} />
     {link.repository && <Row title="GitHub repository" help={`${link.repository}, private. Your phone and this computer use it to find each other.`}>
@@ -170,7 +190,7 @@ export function PhoneConnection({ store, actions }) {
       : !view.enabled ? <><Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
           <Press primary onClick={actions.turnOn}>Turn on</Press>
         </Row>
-        {view.devices.length > 0 && <Phones devices={view.devices} link={view.link} actions={actions} />}</>
+        {view.devices.length > 0 && <Phones devices={view.devices} presence={view.presence} link={view.link} now={now} actions={actions} />}</>
       : <Connections view={view} qr={qr} now={now} actions={actions} />}
   </div>;
 }

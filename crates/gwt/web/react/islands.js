@@ -11875,6 +11875,8 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectState = (state) => state;
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 const day = (unix) => new Date(unix * 1e3).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+const clockTime = (unix) => new Date(unix * 1e3).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const moment = (unix, now) => day(unix) === day(now) ? clockTime(unix) : `${day(unix)}, ${clockTime(unix)}`;
 const Outside = ({ href, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "phone-link", href, target: "_blank", rel: "noopener noreferrer", children });
 const Press = ({ primary = false, onClick, children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button${primary ? " primary" : ""}`, onClick, ...rest, children });
 function Guarded({ title, help, question, label, keep, onConfirm }) {
@@ -12006,7 +12008,11 @@ function Stopped({ stopped: { unsaved, cause }, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: unsaved === "ended_access" ? "Stopped. When you turn it on again, gwt first saves that the access ended. If you quit gwt before that, the phone is allowed again." : "Stopped. Turn it on again and add the phone once more.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on again" }) })
   ] });
 }
-function Phones({ devices, link, actions }) {
+function presenceOf(presence, now) {
+  if (!presence?.last) return "";
+  return presence.connected ? `Connected since ${moment(presence.last, now)}. ` : `Last connected ${moment(presence.last, now)}. `;
+}
+function Phones({ devices, presence, link, now, actions }) {
   const allowed = devices.filter((device) => !device.revoked);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
@@ -12018,7 +12024,7 @@ function Phones({ devices, link, actions }) {
       Guarded,
       {
         title: device.name,
-        help: `Access ends on ${day(device.expires_at)}.`,
+        help: `${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`,
         question: "End this phone’s access? It is cut off at once and needs a new code to connect again.",
         label: "End access",
         keep: "Keep",
@@ -12050,17 +12056,26 @@ function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, action
     ] })
   ] });
 }
+function GithubProblem({ link, now, actions }) {
+  const until = link.github_wait_until > now ? link.github_wait_until : null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem phone-again", role: "status", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      link.github_problem,
+      ".",
+      until && ` gwt asks again at ${moment(until, now)}.`,
+      " New connections wait until this is solved; phones already connected keep working."
+    ] }),
+    !until && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.lookAgain, "aria-disabled": link.looking_again || void 0, children: link.looking_again ? "Trying…" : "Try again now" })
+  ] });
+}
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const idle = pairing.stage === "none" || pairing.stage === "paired";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "phone-problem", role: "status", children: [
-      link.github_problem,
-      ". New connections wait until this is solved; phones already connected keep working."
-    ] }),
+    link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GithubProblem, { link, now, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.", children: idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
     !idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "phone-pairing", role: "group", "aria-label": "Add a phone", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairing, { pairing, page: view.page, qr, now, actions }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, link, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link, now, actions }),
     link.last_failure && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
       "Last connection that did not work: ",
       link.last_failure,
@@ -12087,7 +12102,7 @@ function PhoneConnection({ store, actions }) {
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: error }),
     !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : view.stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stopped, { stopped: view.stopped, actions }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
-      view.devices.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, link: view.link, actions })
+      view.devices.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
   ] });
 }

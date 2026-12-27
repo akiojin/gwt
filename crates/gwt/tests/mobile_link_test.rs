@@ -1168,6 +1168,117 @@ async fn phones_stay_listed_while_turned_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pc_shows_which_phone_is_connected_and_when_it_last_was() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let stage = stage(now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (first, first_line) = stage.paired().await;
+    let (second, mut second_line) = stage.paired().await;
+    let of =
+        |view: &Value, phone: &Phone| view["presence"][phone.device_id.as_ref().unwrap()].clone();
+    let start = stage
+        .view(|view| {
+            let first = of(view, &first);
+            (first["connected"] == 1 && of(view, &second)["connected"] == 1)
+                .then(|| first["last"].as_u64().unwrap())
+        })
+        .await;
+
+    AHEAD.store(60, Ordering::Release);
+    first_line.hang_up();
+    drop(first_line);
+    let left = stage
+        .view(|view| {
+            let phone = of(view, &first);
+            (phone["connected"] == 0).then(|| phone["last"].as_u64().unwrap())
+        })
+        .await;
+    assert!(
+        left >= start + 60,
+        "{left} is the end, not the start {start}"
+    );
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(of(&view, &second)["connected"], 1);
+
+    // Turned off, and on again as after a restart, the times are still known.
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    second_line.ended().await;
+    stage
+        .view(|view| {
+            let (first, second) = (of(view, &first), of(view, &second));
+            (first["last"] == left
+                && second["connected"] == 0
+                && second["last"].as_u64() >= Some(left))
+            .then_some(())
+        })
+        .await;
+    stage.pc.turn_off_and_on().await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(of(&view, &first), json!({"connected": 0, "last": left}));
+
+    // An ended access takes its time along.
+    stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": first.device_id}))
+        .unwrap();
+    let line = stage.dial(&second).await.unwrap();
+    let mut line = line;
+    line.authenticate(&second).await;
+    let view = stage
+        .view(|view| (of(view, &second)["connected"] == 1).then(|| view.clone()))
+        .await;
+    assert!(of(&view, &first).is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_can_have_github_asked_again_but_not_before_github_allows_it() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let stage = stage(now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (_phone, _line) = stage.paired().await;
+    // Without a problem there is nothing to ask again.
+    let view = stage.pc.panel(json!({"action": "look_again"})).unwrap();
+    assert_eq!(view["link"]["looking_again"], false);
+
+    stage.github.lock().limited = Some(1800);
+    let until = stage
+        .view(|view| view["link"]["github_wait_until"].as_u64())
+        .await;
+    assert!(until > unix_now() + 1700);
+    let calls = stage.github.lock().calls.len();
+    let view = stage.pc.panel(json!({"action": "look_again"})).unwrap();
+    assert_eq!(view["link"]["looking_again"], false);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(stage.github.lock().calls.len(), calls);
+
+    // That time is over; gwt's own wait still runs, and a press ends it.
+    AHEAD.store(1800, Ordering::Release);
+    stage.pc.panel(json!({"action": "look_again"})).unwrap();
+    stage
+        .view(|view| {
+            let link = &view["link"];
+            (link["looking_again"] == false && link["github_wait_until"].as_u64() > Some(until))
+                .then_some(())
+        })
+        .await;
+    stage.github.lock().limited = None;
+    AHEAD.store(3700, Ordering::Release);
+    stage.pc.panel(json!({"action": "look_again"})).unwrap();
+    stage
+        .view(|view| {
+            let link = &view["link"];
+            (link["github_problem"].is_null() && link["looking_again"] == false).then_some(())
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_is_put_away_when_its_time_is_over() {
     static AHEAD: AtomicU64 = AtomicU64::new(0);
     fn now() -> u64 {

@@ -210,6 +210,45 @@ test("shows gwt's reason and keeps the last state when something fails", async (
   assert.match(screen.container.textContent, /Add a phone/);
 });
 
+test("shows which phone is connected, and when the others last were", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const device = { device_id: "d1", name: "iPhone", project: "p", expires_at: soon(), revoked: false };
+  const old = { ...device, device_id: "d2", name: "Old phone" };
+  const quiet = { ...device, device_id: "d3", name: "New phone" };
+  const presence = { d1: { connected: 1, last: now }, d2: { connected: 0, last: now - 3 * 86_400 } };
+  const screen = setUp(state({ devices: [device, old, quiet], presence }));
+  await screen.open();
+  const line = name => [...screen.container.querySelectorAll(".settings-row")].find(row => row.textContent.includes(name)).textContent;
+  assert.match(line("iPhone"), /Connected since \d+:\d\d [AP]M\. Access ends on/);
+  assert.match(line("Old phone"), /Last connected \w+ \d+, \d{4}, \d+:\d\d [AP]M\. Access ends on/);
+  assert.doesNotMatch(line("New phone"), /onnected/);
+  // Turned off, the times stay.
+  screen.answer(state({ enabled: false, devices: [old], presence }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(line("Old phone"), /Last connected/);
+});
+
+test("asks GitHub again at a press, but not before the time GitHub set", async () => {
+  const problem = { github_problem: "GitHub could not be reached" };
+  const screen = setUp(state({ link: problem }));
+  await screen.open();
+  screen.answer(state({ link: { ...problem, looking_again: true } }));
+  await screen.press("Try again now");
+  assert.deepEqual(screen.asked.at(-1), { action: "look_again" });
+  assert.equal(screen.waits.at(-1), 1_000, "the answer shows soon");
+  assert.ok([...screen.container.querySelectorAll("button")].some(node => node.textContent === "Trying…"));
+  screen.answer(state({ link: { github_problem: "GitHub asked gwt to wait 900 seconds", github_wait_until: soon() + 600 } }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(screen.container.textContent, /gwt asks again at .*\d+:\d\d [AP]M\./);
+  assert.doesNotMatch(screen.container.textContent, /Try again now|Trying/);
+  screen.answer(state());
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.equal(screen.container.querySelector(".phone-problem"), null);
+});
+
 test("says why gwt cut every phone off, and offers to turn it on again", async () => {
   const screen = setUp(state());
   await screen.open();

@@ -8,13 +8,13 @@
 use super::{
     github::MobileApp,
     handshake::{PairingDesk, WaitingPhone},
-    link::{Link, LinkSetup, LinkStatus, Pairing},
+    link::{Link, LinkSetup, LinkStatus, Pairing, Presence},
     DeviceSummary, MobileHost, Stopped,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 use uuid::Uuid;
 
 /// gwt's registered GitHub App: client ID, slug, and the origin of the page the
@@ -78,6 +78,8 @@ pub enum PanelAction {
     Revoke {
         device_id: Uuid,
     },
+    /// Look at GitHub again now, after a problem there.
+    LookAgain {},
     /// Use one UDP port, for a router that the person lets it through.
     FixedPort {
         on: bool,
@@ -96,6 +98,8 @@ pub struct PanelView {
     pub pairing: Pairing,
     pub link: LinkStatus,
     pub devices: Vec<DeviceSummary>,
+    /// By device ID; a phone that never connected is not in it.
+    pub presence: BTreeMap<String, Presence>,
 }
 
 pub struct PanelContext<'a> {
@@ -156,6 +160,11 @@ impl MobileHost {
             PanelAction::Refuse { request_id } => {
                 self.refuse_phone(&request_id).map_err(words)?;
             }
+            PanelAction::LookAgain {} => {
+                if let Some(link) = self.link() {
+                    link.look_again((context.launcher.clock())());
+                }
+            }
             PanelAction::FixedPort { on } => self
                 .link()
                 .ok_or("Turn on phone connections first.")?
@@ -190,6 +199,7 @@ impl MobileHost {
                 Some(link) => link.device_summaries().map_err(words)?,
                 None => Vec::new(),
             },
+            presence: link.map(|link| link.presence()).unwrap_or_default(),
         })
     }
 
