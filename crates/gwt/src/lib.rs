@@ -190,6 +190,8 @@ pub(crate) fn env_test_lock() -> &'static gwt_core::test_support::EnvLock {
 }
 
 #[doc(hidden)]
+pub use account_switch::refuses_conversation_account;
+#[doc(hidden)]
 pub use agent_project_state::{
     adopt_authenticated_execution, apply_authenticated_work_terminalization,
     apply_authenticated_workspace_close_proof_repair, apply_authenticated_workspace_update,

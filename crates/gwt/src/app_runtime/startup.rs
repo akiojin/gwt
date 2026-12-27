@@ -2415,6 +2415,14 @@ impl AppRuntime {
         error: String,
     ) -> Vec<OutboundEvent> {
         let mut events = Vec::new();
+        // The Project Manager starts again with a new conversation, and its
+        // own notice says why.
+        if origin == RestoreOrigin::Automatic
+            && gwt::refuses_conversation_account(&error)
+            && gwt::pm_registry::is_canonical_pm_worktree(&session.worktree_path)
+        {
+            return events;
+        }
         if let Some(context) = self.project_context(tab_id) {
             let event = if origin == RestoreOrigin::Automatic {
                 gwt::BackendEvent::SchedulerToast {
