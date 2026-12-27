@@ -455,9 +455,17 @@ pub struct RuntimePolicyState {
     pub approval: Option<ApprovalPromptState>,
     pub approval_settle_at: Option<std::time::Instant>,
     pub quota_candidate_since: Option<gwt_core::timestamp::UtcTimestamp>,
-    /// The CLI itself reported that the limit ended its turn. The next hook of
-    /// a turn takes it back.
+    /// When the candidate is judged without further output.
+    pub quota_candidate_due: Option<gwt_core::timestamp::UtcTimestamp>,
+    /// The CLI itself reported that a refusal, or another error, ended its turn.
+    /// The next hook of a turn takes both back.
     pub quota_refusal_reported: bool,
+    pub turn_failure: Option<gwt_core::usage::TurnFailure>,
+    /// The model answered in this process, or its CLI reported a failure of it.
+    /// What a resumed conversation shows until then is of the time before.
+    pub heard_of_model: bool,
+    /// The CLI reported that its turn was cut off, until the next hook.
+    pub cut_off: bool,
     pub quota_hold: Option<crate::SchedulerFailure>,
     pub released_quota_notice: Option<gwt_core::usage::ProviderLimitNotice>,
     pub api_error: Option<gwt_core::usage::ProviderApiError>,
@@ -642,17 +650,21 @@ pub fn classify_exit(
             gwt_core::usage::detect_provider_limit_notice(&haystack, input.now)
                 .filter(|notice| notice.provider == quota_provider(input.agent_id))
                 .filter(|notice| state.released_quota_notice.as_ref() != Some(notice))
+                .filter(|_| {
+                    limit_usage(input.accounts, &haystack, input.now, input.now) != LimitUsage::Room
+                })
                 .map(|notice| (notice, haystack))
         } else {
             None
         };
     state.quota_hold = quota_match.as_ref().map(|(notice, screen)| {
-        let evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
-            &input.now.to_rfc3339_millis(),
+        let evidence = refusal_evidence(
+            input.now,
             input.window_id,
             screen,
-        )
-        .with_poller(input.agent_id, input.accounts);
+            input.agent_id,
+            input.accounts,
+        );
         provider_usage_limit_failure(notice, input.agent_id, Some(evidence))
     });
     let keep_recovery = !input.exit_confirmed
@@ -737,11 +749,39 @@ pub fn classify_exit(
     }
 }
 
+/// What the CLI of an agent says about itself, so that the words on its screen
+/// need not.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CliTells {
+    /// It reports each turn that an error ended.
+    pub reports_failures: bool,
+    /// It opened an earlier conversation, and draws it again.
+    pub resumed: bool,
+}
+
+impl CliTells {
+    pub fn of(session: &gwt_agent::Session) -> Self {
+        Self {
+            reports_failures: session.agent_id == gwt_agent::AgentId::ClaudeCode
+                && session.runtime_target == gwt_agent::LaunchRuntimeTarget::Host
+                && session
+                    .tool_version
+                    .as_deref()
+                    .is_some_and(gwt_agent::claude_reports_failed_turns),
+            resumed: session.session_mode != gwt_agent::SessionMode::Normal,
+        }
+    }
+}
+
 pub struct ScreenPolicyInput<'a> {
     pub window_id: &'a str,
     pub preset: crate::WindowPreset,
     pub agent_id: Option<&'a str>,
+    /// What the agent's hooks last said.
+    pub hook_state: Option<crate::WindowProcessStatus>,
+    pub cli: CliTells,
     pub screen: Option<&'a str>,
+    /// The readings of the account the agent runs on.
     pub accounts: &'a [gwt_core::usage::ProviderUsage],
     pub now: gwt_core::timestamp::UtcTimestamp,
     pub monotonic_now: std::time::Instant,
@@ -755,6 +795,159 @@ pub struct ScreenPolicyOutcome {
     pub failure: Option<crate::SchedulerFailure>,
     pub permission_prompt: Option<u64>,
     pub approval_reentered: bool,
+}
+
+/// How long the refusal must stand before it counts when nothing else says so.
+const QUOTA_SETTLE_SECS: i64 = 120;
+/// The same for a tool that does not tell that it stopped, once its account
+/// reads as used up. The screen may not be redrawn yet.
+const QUIET_AT_LIMIT_SECS: i64 = 10;
+/// How long before a refusal a reading may be to speak against it.
+const USAGE_READING_SECS: i64 = 600;
+/// From here an account can fill up between a reading and the refusal.
+const NEARLY_FULL_PERCENT: f32 = 95.0;
+
+const LIMIT_WITH_ROOM: &str = "The tool says that its usage limit is reached, but this account has room left, so gwt neither waits for the limit to end nor changes the account";
+
+/// Whether an agent stopped. A limit is judged only then: a refusal on the
+/// screen of an agent that works belongs to an earlier turn, or to a limit that
+/// its tool lets this turn exceed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandsStill {
+    No,
+    /// Nothing says that the turn ended, and the tool shows no work either.
+    Quiet,
+    Ended,
+    /// The tool named the limit as what ended the turn.
+    Refused,
+}
+
+fn stands_still(state: &RuntimePolicyState, input: &ScreenPolicyInput<'_>) -> StandsStill {
+    use crate::WindowState::{Error, Idle, Stopped, Waiting};
+    if state.quota_refusal_reported {
+        StandsStill::Refused
+    } else if state.turn_failure.is_some()
+        || matches!(input.hook_state, Some(Idle | Waiting | Stopped | Error))
+    {
+        StandsStill::Ended
+    } else if input
+        .screen
+        .is_some_and(gwt_core::usage::limit_notice::shows_work)
+    {
+        StandsStill::No
+    } else {
+        StandsStill::Quiet
+    }
+}
+
+/// What the readings of an account say about its tool's own refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LimitUsage {
+    Full,
+    Room,
+    /// No reading, or one from too long before: the refusal counts by itself.
+    Unknown,
+}
+
+/// The window of a limit that a refusal names; `Err`: gwt reads no such one.
+fn window_of_limit(name: &str) -> Result<gwt_core::usage::WindowKind, ()> {
+    use gwt_core::usage::WindowKind;
+    Ok(match name {
+        "session" | "5-hour" => WindowKind::FiveHour,
+        "weekly" => WindowKind::Weekly,
+        "fable" | "fable weekly" | "weekly fable" => WindowKind::FableWeekly,
+        "opus" | "opus weekly" | "weekly opus" => WindowKind::OpusWeekly,
+        "sonnet" | "sonnet weekly" | "weekly sonnet" => WindowKind::SonnetWeekly,
+        _ => return Err(()),
+    })
+}
+
+/// The windows of single models count like the shared ones, and a refusal on
+/// `screen` that names a limit gwt has no reading of counts by itself.
+fn limit_usage(
+    accounts: &[gwt_core::usage::ProviderUsage],
+    screen: &str,
+    refused_at: gwt_core::timestamp::UtcTimestamp,
+    now: gwt_core::timestamp::UtcTimestamp,
+) -> LimitUsage {
+    let [account] = accounts else {
+        return LimitUsage::Unknown;
+    };
+    let most = account
+        .windows
+        .iter()
+        .filter(|window| window.resets_at.is_none_or(|reset| reset > now))
+        .map(|window| window.used_percent)
+        .reduce(f32::max);
+    if account.limit_reached || most.is_some_and(|most| most.round() >= 100.0) {
+        return LimitUsage::Full;
+    }
+    let named = gwt_core::usage::limit_notice::detect_provider_limit_screen_match(screen, now)
+        .and_then(|refusal| refusal.limit);
+    let reads_it = named.is_none_or(|name| {
+        window_of_limit(&name)
+            .is_ok_and(|kind| account.windows.iter().any(|window| window.kind == kind))
+    });
+    let read_at = account
+        .fetched_at
+        .filter(|_| account.state == gwt_core::usage::UsageState::Ok);
+    let speaks_of_it = read_at.zip(most).is_some_and(|(read_at, most)| {
+        reads_it
+            && (refused_at - read_at).whole_seconds() <= USAGE_READING_SECS
+            && (read_at >= refused_at || most < NEARLY_FULL_PERCENT)
+    });
+    if speaks_of_it {
+        LimitUsage::Room
+    } else {
+        LimitUsage::Unknown
+    }
+}
+
+/// What a refusal rests on. The account it names is the tool's own sign-in,
+/// which another sign-in can replace. One of the further accounts is no such
+/// replacement, so a refusal there names none.
+fn refusal_evidence(
+    now: gwt_core::timestamp::UtcTimestamp,
+    window_id: &str,
+    screen: &str,
+    agent_id: Option<&str>,
+    accounts: &[gwt_core::usage::ProviderUsage],
+) -> crate::SchedulerProviderQuotaHoldEvidence {
+    let mut evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
+        &now.to_rfc3339_millis(),
+        window_id,
+        screen,
+    )
+    .with_poller(agent_id, accounts);
+    if let [account] = accounts {
+        let own = account.provider.agent_command();
+        if account.pool_account_id.as_deref().unwrap_or(own) != own {
+            evidence.account_id = None;
+        }
+    }
+    evidence
+}
+
+/// The readings of the account that `session` runs on, of all of `accounts`.
+pub fn readings_of_session(
+    session: &gwt_agent::Session,
+    accounts: &[gwt_core::usage::ProviderUsage],
+) -> Vec<gwt_core::usage::ProviderUsage> {
+    let Some(provider) = quota_provider(Some(session.agent_id.command())) else {
+        return Vec::new();
+    };
+    let default = provider.agent_command();
+    let runs_on = session
+        .execution_account
+        .as_ref()
+        .map_or(default, |account| account.account_id.as_str());
+    accounts
+        .iter()
+        .filter(|row| row.provider == provider)
+        .find(|row| row.pool_account_id.as_deref().unwrap_or(default) == runs_on)
+        .cloned()
+        .into_iter()
+        .collect()
 }
 
 pub fn observe_screen_policy(
@@ -791,6 +984,7 @@ pub fn observe_screen_policy(
             outcome.recover_account_dialog = true;
         }
         state.quota_candidate_since = None;
+        state.quota_candidate_due = None;
         state.api_error = None;
         if !account_wait {
             outcome.detail = Some(
@@ -877,34 +1071,60 @@ pub fn observe_screen_policy(
     }) {
         outcome.failure = Some(crate::SchedulerFailure::CodexDirectoryTrustPrompt);
     }
+    let mut not_the_limit = None;
     if state.quota_hold.is_none() {
         let notice = input
             .screen
             .and_then(|screen| gwt_core::usage::detect_provider_limit_notice(screen, input.now))
             .filter(|notice| notice.provider == quota_provider(input.agent_id));
+        let stands = stands_still(state, &input);
         match notice {
             None => {
                 state.quota_candidate_since = None;
+                state.quota_candidate_due = None;
                 state.released_quota_notice = None;
             }
             Some(notice) if state.released_quota_notice.as_ref() == Some(&notice) => {}
+            // Codex goes on with a turn it began before the limit, and what the
+            // screen says about an earlier refusal is over then.
+            Some(_) if stands == StandsStill::No => {
+                state.quota_candidate_since = None;
+                state.quota_candidate_due = None;
+            }
             Some(notice) => {
                 state.released_quota_notice = None;
                 let first_seen = *state.quota_candidate_since.get_or_insert(input.now);
-                let corroborated = state.quota_refusal_reported
-                    || input.agent_id.is_some_and(|agent_id| {
-                        crate::scheduler::provider_limit_reached_for_agent(agent_id, input.accounts)
+                let usage = limit_usage(
+                    input.accounts,
+                    input.screen.unwrap_or_default(),
+                    first_seen,
+                    input.now,
+                );
+                let settles = match (stands, usage) {
+                    (StandsStill::Refused, _) | (StandsStill::Ended, LimitUsage::Full) => 0,
+                    (StandsStill::Quiet, LimitUsage::Full) => QUIET_AT_LIMIT_SECS,
+                    _ => QUOTA_SETTLE_SECS,
+                };
+                let due = first_seen + time::Duration::seconds(settles);
+                if input.now < due {
+                    state.quota_candidate_due = Some(due);
+                } else if usage == LimitUsage::Room {
+                    state.quota_candidate_due = None;
+                    not_the_limit = Some(gwt_core::usage::ProviderApiError {
+                        http_status: None,
+                        summary: LIMIT_WITH_ROOM.into(),
+                        transient: false,
                     });
-                if corroborated
-                    || input.now.signed_duration_since(first_seen).whole_seconds() >= 120
-                {
+                } else {
                     state.quota_candidate_since = None;
-                    let evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
-                        &input.now.to_rfc3339_millis(),
+                    state.quota_candidate_due = None;
+                    let evidence = refusal_evidence(
+                        input.now,
                         input.window_id,
                         input.screen.unwrap_or_default(),
-                    )
-                    .with_poller(input.agent_id, input.accounts);
+                        input.agent_id,
+                        input.accounts,
+                    );
                     let failure =
                         provider_usage_limit_failure(&notice, input.agent_id, Some(evidence));
                     outcome.detail = Some(gwt_core::usage::describe_provider_limit_notice(
@@ -932,13 +1152,34 @@ pub fn observe_screen_policy(
             input
                 .screen
                 .and_then(gwt_core::usage::detect_provider_api_error)
-        });
+        })
+        .or(not_the_limit)
+        .or_else(|| Some(state.turn_failure.as_ref()?.error.clone()));
+    if input.cli.reports_failures
+        && input.cli.resumed
+        && !state.heard_of_model
+        && state.turn_failure.is_none()
+        && detected.is_some()
+    {
+        state.released_api_error = detected.clone();
+    }
     if state.released_api_error.is_some() {
         if detected == state.released_api_error {
             detected = None;
             auth_agent = None;
         } else if detected.is_some() {
             state.released_api_error = None;
+        }
+    }
+    // A CLI that tells when a turn failed works until it tells, however long it
+    // thinks after it was told to go on.
+    if input.cli.reports_failures && input.hook_state == Some(crate::WindowState::Running) {
+        if let Some((at, _)) = state
+            .sign_in_notice
+            .as_mut()
+            .and_then(|notice| notice.answered.as_mut())
+        {
+            *at = input.monotonic_now;
         }
     }
     // The agent was told to go on. The old request stays on the screen until it
@@ -961,6 +1202,7 @@ pub fn observe_screen_policy(
     if let Some(agent_id) = auth_agent {
         state.quota_hold = None;
         state.quota_candidate_since = None;
+        state.quota_candidate_due = None;
         outcome.failure = Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
             provider: agent_id.into(),
             lost: None,
@@ -978,6 +1220,38 @@ pub fn observe_screen_policy(
         _ => {}
     }
     outcome
+}
+
+/// Why the turn ended before its end, as far as the tool itself says so. Words
+/// on a screen alone can be of an earlier turn.
+pub fn early_stop(state: &RuntimePolicyState) -> Option<String> {
+    if state.approval.is_some() || state.quota_hold.is_some() || state.sign_in_notice.is_some() {
+        return None;
+    }
+    if state.cut_off {
+        return Some("someone interrupted its turn in its terminal, and says there how it goes on. Leave it until then, unless that was you.".into());
+    }
+    let error = state.api_error.as_ref()?;
+    (state.turn_failure.is_some()
+        || error.is_codex_at_capacity()
+        || error.is_codex_interrupted()
+        || error.summary == LIMIT_WITH_ROOM)
+        .then(|| error.summary.clone())
+}
+
+/// Whether the request that ended the turn may do on a second try, so that the
+/// agent is told once to go on.
+pub fn turn_can_go_on(state: &RuntimePolicyState) -> bool {
+    state.approval.is_none()
+        && state.quota_hold.is_none()
+        && state.api_error.as_ref().is_some_and(|error| {
+            error.is_codex_at_capacity()
+                || error.transient
+                    && state
+                        .turn_failure
+                        .as_ref()
+                        .is_some_and(|failure| failure.passes)
+        })
 }
 
 pub fn release_policy_quota(
@@ -1008,6 +1282,7 @@ pub fn release_policy_quota(
         .and_then(|screen| gwt_core::usage::detect_provider_limit_notice(screen, now));
     state.quota_hold = None;
     state.quota_candidate_since = None;
+    state.quota_candidate_due = None;
     state.quota_refusal_reported = false;
     true
 }
@@ -1031,6 +1306,8 @@ mod tests {
                     window_id: "owner::agent",
                     preset: WindowPreset::Agent,
                     agent_id: Some(agent),
+                    hook_state: None,
+                    cli: Default::default(),
                     screen: Some(screen),
                     accounts: &[],
                     now: gwt_core::timestamp::UtcTimestamp::now(),
@@ -1073,6 +1350,8 @@ mod tests {
                     window_id: "owner::agent",
                     preset: WindowPreset::Agent,
                     agent_id: Some("claude"),
+                    hook_state: None,
+                    cli: Default::default(),
                     screen: Some(&dialog),
                     accounts: &[],
                     now: gwt_core::timestamp::UtcTimestamp::now(),
@@ -1114,6 +1393,8 @@ mod tests {
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some(agent),
+                    hook_state: None,
+                    cli: Default::default(),
                     screen: Some(screen),
                     accounts: &[],
                     now: gwt_core::timestamp::UtcTimestamp::now(),
@@ -1161,6 +1442,8 @@ mod tests {
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
+                    hook_state: None,
+                    cli: Default::default(),
                     screen: Some(screen),
                     accounts: &[],
                     now: gwt_core::timestamp::UtcTimestamp::now(),
@@ -1204,6 +1487,231 @@ mod tests {
             &format!("{asked_again}\n\n❯ go on\n\n⏺ Reading it.")
         ));
         assert!(state.sign_in_notice.is_none());
+    }
+
+    /// Owner's rule of 2026-12-27: a usage limit stopped an agent only when the
+    /// account is used up and the agent stopped, whatever the tool is. Codex goes
+    /// on past 100 % until its turn ends; Claude Code stops in the middle.
+    #[test]
+    fn a_usage_limit_needs_a_full_account_and_an_agent_that_stopped() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        use crate::WindowState::{Idle, Running};
+        use gwt_core::usage::{ProviderUsage, UsageProvider, UsageState, UsageWindow, WindowKind};
+        let start = gwt_core::timestamp::UtcTimestamp::now();
+        let at = |seconds: i64| start + time::Duration::seconds(seconds);
+        let codex = "■ You've hit your usage limit. Upgrade to Pro to purchase more credits.";
+        let claude =
+            "You've hit your weekly limit\n/usage-credits to finish what you are working on.";
+        let working = |screen: &str| format!("{screen}\n\n• Working (3s • esc to interrupt)");
+        let reading = |provider, used: f32, reached, read_at| ProviderUsage {
+            windows: vec![UsageWindow::new(WindowKind::Weekly, used, None)],
+            limit_reached: reached,
+            fetched_at: Some(read_at),
+            ..ProviderUsage::degraded(provider, UsageState::Ok)
+        };
+        // When the agent counts as stopped by the limit; `None`: never.
+        let held_after =
+            |agent: &str, screen: &str, hook, refused, account: Option<ProviderUsage>| {
+                let mut state = RuntimePolicyState {
+                    quota_refusal_reported: refused,
+                    ..Default::default()
+                };
+                let accounts: Vec<_> = account.into_iter().collect();
+                let held = [0, 9, 10, 119, 120, 3600].into_iter().find(|seconds| {
+                    observe_screen_policy(
+                        &mut state,
+                        ScreenPolicyInput {
+                            window_id: "owner::agent",
+                            preset: crate::WindowPreset::Agent,
+                            agent_id: Some(agent),
+                            hook_state: hook,
+                            cli: Default::default(),
+                            screen: Some(screen),
+                            accounts: &accounts,
+                            now: at(*seconds),
+                            monotonic_now: std::time::Instant::now(),
+                        },
+                    );
+                    state.quota_hold.is_some()
+                });
+                assert!(
+                    state.quota_candidate_due.is_none(),
+                    "nothing is left to wait for"
+                );
+                (held, state.api_error.is_some())
+            };
+        for (agent, provider, screen) in [
+            ("codex", UsageProvider::Codex, codex),
+            ("claude", UsageProvider::ClaudeCode, claude),
+        ] {
+            let full = |reached| Some(reading(provider, 100.0, reached, start));
+            let held = |hook, refused, account| held_after(agent, screen, hook, refused, account);
+            // Full, and it still works on its turn.
+            for reached in [false, true] {
+                assert_eq!(
+                    held_after(agent, &working(screen), Some(Running), false, full(reached)),
+                    (None, false),
+                    "{agent} goes on"
+                );
+            }
+            // Full and stopped.
+            assert_eq!(held(Some(Idle), false, full(false)), (Some(0), false));
+            assert_eq!(held(Some(Running), true, full(false)), (Some(0), false));
+            // Full, and nothing tells that the turn ended.
+            assert_eq!(held(Some(Running), false, full(true)), (Some(10), false));
+            // Stopped, and no reading speaks of now.
+            let old = reading(provider, 40.0, false, at(-3600));
+            let nearly = reading(provider, 97.0, false, at(-60));
+            for account in [None, Some(old), Some(nearly)] {
+                assert_eq!(held(Some(Idle), false, account.clone()), (Some(120), false));
+                assert_eq!(held(Some(Running), true, account), (Some(0), false));
+            }
+            // Stopped, but the account is not full: another reason.
+            let room = Some(reading(provider, 40.0, false, at(-60)));
+            assert_eq!(held(Some(Running), true, room.clone()), (None, true));
+            assert_eq!(held(Some(Idle), false, room), (None, true));
+            // One window of all of them is full.
+            let mut model = reading(provider, 40.0, false, at(-60));
+            model
+                .windows
+                .push(UsageWindow::new(WindowKind::FableWeekly, 100.0, None));
+            assert_eq!(held(Some(Idle), false, Some(model)), (Some(0), false));
+            // Stopped and full, but the tool names no limit.
+            assert_eq!(
+                held_after(agent, "● Done.", Some(Idle), true, full(true)),
+                (None, false)
+            );
+        }
+        // A limit that gwt has no reading of counts by the refusal alone.
+        for (name, held) in [
+            ("weekly", None),
+            ("Fable weekly", Some(0)),
+            ("holiday", Some(0)),
+        ] {
+            let screen = claude.replace("weekly", name);
+            let room = Some(reading(UsageProvider::ClaudeCode, 40.0, false, at(-60)));
+            assert_eq!(
+                held_after("claude", &screen, Some(Running), true, room),
+                (held, held.is_none()),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_is_judged_by_the_readings_of_its_own_account() {
+        use gwt_core::usage::{ProviderUsage, UsageProvider, UsageState};
+        let mut session = gwt_agent::Session::new("/work", "main", gwt_agent::AgentId::Codex);
+        let row = |provider, account: Option<&str>, label: &str| ProviderUsage {
+            pool_account_id: account.map(str::to_owned),
+            account_label: Some(label.into()),
+            ..ProviderUsage::degraded(provider, UsageState::Ok)
+        };
+        let rows = [
+            row(UsageProvider::ClaudeCode, Some("codex-2"), "another tool"),
+            row(UsageProvider::Codex, None, "first"),
+            row(UsageProvider::Codex, Some("codex-2"), "second"),
+        ];
+        let read = |session: &gwt_agent::Session| {
+            super::readings_of_session(session, &rows)
+                .into_iter()
+                .map(|row| row.account_label.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(&session), ["first"]);
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "codex-2".into(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        assert_eq!(read(&session), ["second"]);
+
+        // A limit that was met there is still met at the next reading.
+        let of = |account: &str| {
+            let mut rows = super::readings_of_session(&session, &rows);
+            rows[0].account_id = Some(account.into());
+            rows[0].limit_reached = true;
+            rows
+        };
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let evidence = |accounts: &[ProviderUsage]| {
+            super::refusal_evidence(now, "owner::agent", "refused", Some("codex"), accounts)
+        };
+        let mut state = super::RuntimePolicyState {
+            quota_hold: Some(crate::SchedulerFailure::ProviderUsageLimit {
+                provider: "codex".into(),
+                resets_at: None,
+                evidence: Some(Box::new(evidence(&of("person-b")))),
+            }),
+            ..Default::default()
+        };
+        let mut all = rows.to_vec();
+        all[1].account_id = Some("person-a".into());
+        all[2].account_id = Some("person-b".into());
+        assert!(!super::release_policy_quota(&mut state, &all, now));
+        assert!(state.quota_hold.is_some());
+        // The scheduler ties a hold to the tool's own sign-in, as before.
+        assert_eq!(evidence(&of("person-b")).account_id, None);
+        assert_eq!(evidence(&all[1..2]).account_id.as_deref(), Some("person-a"));
+
+        session.execution_account.as_mut().unwrap().account_id = "codex-3".into();
+        assert!(read(&session).is_empty(), "no reading of its account");
+    }
+
+    /// skill-system-and-hooks FR-237: Claude Code draws a conversation again
+    /// when it is opened again, with the errors of the time before, and it can
+    /// think for minutes under an old request to sign in.
+    #[test]
+    fn old_words_on_the_screen_of_a_cli_that_reports_failures_stop_nothing() {
+        use super::{observe_screen_policy, CliTells, RuntimePolicyState, ScreenPolicyInput};
+        use crate::WindowState::{Idle, Running};
+        let notice = "⏺ Please run /login · API Error: 401 OAuth token has expired.\n\n❯ go on";
+        let start = std::time::Instant::now();
+        let look = |state: &mut RuntimePolicyState, resumed, hook, at: u64| {
+            let failure = observe_screen_policy(
+                state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    hook_state: Some(hook),
+                    cli: CliTells {
+                        reports_failures: true,
+                        resumed,
+                    },
+                    screen: Some(notice),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: start + std::time::Duration::from_secs(at),
+                },
+            )
+            .failure;
+            assert_eq!(failure.is_some(), state.api_error.is_some());
+            state.api_error.is_some()
+        };
+        let mut state = RuntimePolicyState::default();
+        assert!(!look(&mut state, true, Idle, 0), "of the time before");
+        assert!(!look(&mut state, true, Running, 1));
+        // Now it says so itself, in the same words.
+        state.turn_failure = Some(gwt_core::usage::TurnFailure::new(
+            "authentication_failed",
+            None,
+        ));
+        state.released_api_error = None;
+        state.heard_of_model = true;
+        assert!(look(&mut state, true, Running, 2));
+
+        // Told to go on, it thinks for longer than the words may stay.
+        let mut state = RuntimePolicyState::default();
+        assert!(look(&mut state, false, Running, 0));
+        let asked = state.sign_in_notice.as_mut().unwrap();
+        asked.answer(start, notice);
+        for at in [1, 50, 100, 3_600] {
+            assert!(!look(&mut state, false, Running, at), "{at}");
+        }
+        assert!(!look(&mut state, false, Idle, 3_601));
+        assert!(look(&mut state, false, Idle, 3_700), "nothing followed");
     }
 
     // Issue #7841 T-301: a limit a session hit belongs to the pool account
