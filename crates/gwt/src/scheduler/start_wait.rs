@@ -642,7 +642,7 @@ mod tests {
         let issue = issue(42, "## Acceptance criteria\n\n- [ ] AC-1: It works.\n");
         scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&issue), NOW);
         let told = |monitor: &SchedulerState| {
-            let waits = monitor.start_waits_at(42, NOW).into_iter();
+            let mut waits = monitor.start_waits_at(42, NOW).into_iter();
             waits.find(|wait| wait.code == IssueStartWaitCode::PullRequestOpen)
         };
         assert_eq!(told(&monitor), None);
