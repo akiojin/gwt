@@ -297,6 +297,23 @@ fn each_project_and_the_whole_have_a_pm_of_their_own_and_a_closed_project_ends_o
     assert_eq!(runtime.hub_state_view().projects.len(), 1);
 }
 
+/// The pause is for a start that failed. Opening its place is the first half
+/// of a start, and the second half follows it at once.
+#[test]
+fn it_starts_as_soon_as_its_place_is_open() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    look(&mut runtime);
+    assert!(runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
+    look(&mut runtime);
+    let load = serde_json::json!({"kind": "load_home_conversation", "request_id": 1});
+    let shown = hub(&mut runtime, load).remove(0);
+    assert_ne!(shown["all"]["pm_hold"]["why"], "stopped", "{shown}");
+}
+
 /// pm-conversation-home FR-065: Home says why it is not running, and the
 /// person starts it again without waiting for the pause a failed start leaves.
 #[test]

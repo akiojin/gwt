@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 17
+version: 18
 revision: 1
 status: current
 depends_on:
@@ -217,7 +217,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-063**: download / replace / verify のいずれかが失敗した場合、backend は `BackendEvent::UpdateApplyError { stage, reason, log_path }` を frontend に送信し、`#update-modal` は `failed` 状態に遷移し、`Stage` / `Reason` / `Log path` を表示し、`[Open log] [Retry] [Close]` を提供しなければならない。
 - **FR-123**（FR-053、FR-058 の補足、2026-12-27）: `#update-modal` は、更新のいまの段を `Download`、`Check`、`Restart` の 3 つで示す。最後のバイトが届いてから `UpdateReady` が来るまでを `Check` とする（取得した物の照合と取り出し）。`Restart now` を押した後は `Restart` の段を出し、操作は `Close` だけを置く（gwt が再起動を先へ延ばすことがあるため）。gwt との接続が切れたら、新しい gwt が起動中で、ページが自分でつながり直すことと、数分たっても戻らない時は gwt を動かすパソコンで開くことを書く。つながり直して gwt が版を答えたら閉じ、このページが覚えていた更新の案内を消す。求めた版と違う時も、取得済みとは言わない（再起動を始めた時に、取得した物の控えは消えている）。失敗、Windows の再起動待ち、次の更新の案内は、gwt の答え（`update_settings`、`update_state`）から出す。段を出すために、取得、適用、再起動の条件と順は変えない。
 - **FR-064**: `apply_update_state_and_exit` は撤去し、`start_update_download` / `commit_update_restart_now` / `commit_update_later_pending` の 3 関数に分割しなければならない。`std::process::exit(0)` は `commit_update_restart_now` 内でのみ呼ばれ、download 中・ready 状態・Later 選択時には親プロセスを終了してはならない。
-- **FR-065**: update stage (`download_start` / `download_progress` / `download_complete` / `persist_pending` / `replace_binary` / `spawn_new` / `cancel` / `fail`) は `~/.gwt/logs/update-<YYYY-MM-DD>.log` に append され、`[Open log]` ボタンは、画面の中の gwt 全体のログ（logs-window FR-010）を開かなければならない。スマホや別のパソコンの画面でも読めるようにするためである。プロジェクトを開いていないページだけは、そのファイルを OS default app (macOS: `open`、Linux: `xdg-open`、Windows: `start`) で開く。
+- **FR-065**: update stage (`download_start` / `download_progress` / `download_complete` / `persist_pending` / `replace_binary` / `spawn_new` / `cancel` / `fail`) は `~/.gwt/logs/update-<YYYY-MM-DD>.log` に append され、`[Open log]` ボタンは、画面の中の gwt 全体のログ（logs-window FR-010）を開かなければならない。スマホや別のパソコンの画面でも読めるようにするためである。プロジェクトを開いていないページ（`/`）でも、同じログをその場の画面で開く（logs-window FR-028）。
 - **FR-066**: completion gate として、CI green だけでは Phase 14 を done にしてはならない。Gate 3 manual smoke (実 GitHub Release を使った往復 1 回の手動検証) を tasks.md の最終 task に必須化し、未通過のままで PR を merge してはならない。
 
 ### 2026-05-28 追補: Update ready modal visual polish
@@ -579,3 +579,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v16 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 16 件に、廃止または置き換えの印を付けた（AC-001、AC-006、AC-009、AC-014、AC-016、AC-019、AC-021、AC-022、AC-026、AC-064、AC-076、AC-077、AC-084、AC-088、AC-090、AC-104）。
 - v16 r3（2026-12-27、#2041）：意味を変えない補足。FR-084 の説明を書く場所を README と明記した。どこにも書かれていなかったためである。
 - v17 r1（2026-12-27、#7007、全体のモックとの比べ直し）：意味変更。更新のいまの段と、再起動の後につながり直すまでの表示を足した（FR-123、AC-124）。
+- v18 r1（2026-12-27、#7007）：意味変更。更新の失敗の `Open log` は、プロジェクトを開いていないページでも、gwt のログをその場の画面で開く（FR-065、AC-025。画面の決まりは logs-window FR-028）。
