@@ -5,6 +5,7 @@ import { SettingsButton, SettingsSwitch } from "../components/SettingsControls.j
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useNativeChange } from "../hosts/useNativeChange.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { dateAndClock } from "../../../web/time-format.js";
 
 // Slack and Teams are no longer offered. A project whose messages are still
 // kept in one of them names it, so that it can be brought back to this computer.
@@ -34,7 +35,7 @@ const SHARING_PROBLEMS = {
 
 const selectPlaces = state => state;
 const messages = count => `${count} message${count === 1 ? "" : "s"}`;
-const time = value => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const time = value => dateAndClock(value);
 
 // The older copy of one project, chosen in its own file.
 function DiscussionCopy({ discussion: { repository, problem, detail } }) {

@@ -61,7 +61,7 @@ test("Issue #4499 source exclusions and legacy states show triage with their act
   }
 });
 
-test("Issue #4862 a deliberate stop stays Held despite stale window activity", async () => {
+test("Issue #4862 a deliberate stop stays Stopped despite stale window activity", async () => {
   const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
   const entry = knowledgeEntry(4862, { monitor_state: "needs_human", error_message: "stopped: PM paused for investigation",
     readiness_diagnosis: "SessionStart readiness pending: stale warning" });
@@ -69,7 +69,7 @@ test("Issue #4862 a deliberate stop stays Held despite stale window activity", a
   for (const status of ["running", "error"]) {
     const context = { entry, work: workRow(), inlineWindow: agentWindow("agent-1", 4862, { status }) };
     const model = issueRowStateModel(context);
-    assert.deepEqual(model.primary, { key: "monitor:held", label: "Held", tone: "idle" });
+    assert.deepEqual(model.primary, { key: "monitor:held", label: "Stopped", tone: "idle" });
     assert.equal(model.secondary[0].label, "PM paused for investigation");
     const prior = issueRowStateModel({ ...context, entry: { ...entry, error_message: null } });
     assert.deepEqual(model.actions, prior.actions, "presentation must not change actions");
