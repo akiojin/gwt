@@ -32,6 +32,11 @@ pub struct SessionWork {
     pub after: Option<String>,
     pub steps: usize,
     pub failed: usize,
+    /// How many commands ran, and how many files were changed and read. A file
+    /// that was opened twice counts once.
+    pub commands: usize,
+    pub changed_files: usize,
+    pub read_files: usize,
     /// Its newest step has no result yet. An ended agent leaves this set, so
     /// read it together with whether the agent is running.
     pub open: bool,
@@ -308,6 +313,13 @@ impl WorkLog {
             })
             .map(|run| {
                 let newest = &run[run.len() - 1];
+                let files = |kind| {
+                    run.iter()
+                        .filter(|step| step.name.kind == kind)
+                        .map(|step| step.name.title.as_str())
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                };
                 SessionWork {
                     id: run[0].id.clone(),
                     after: run[0].after.map(|after| messages[after].id.clone()),
@@ -316,6 +328,12 @@ impl WorkLog {
                         .iter()
                         .filter(|step| step.state == SessionStepState::Failed)
                         .count(),
+                    commands: run
+                        .iter()
+                        .filter(|step| step.name.kind == SessionStepKind::Shell)
+                        .count(),
+                    changed_files: files(SessionStepKind::Edit),
+                    read_files: files(SessionStepKind::Read),
                     open: newest.state == SessionStepState::Open,
                     latest: newest.name.clone(),
                     started_at: run[0].started_at.clone(),

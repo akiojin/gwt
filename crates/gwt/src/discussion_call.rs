@@ -49,8 +49,12 @@ pub struct WaitingThread {
     pub called_by: String,
 }
 
-/// What waits for the agent of `session`, oldest first.
+/// What waits for the agent of `session`, oldest first. A person talks with one
+/// that has no Issue, or it is the Project Manager.
 pub fn waiting_for(store: &BoardDiscussionStore, session: &Session) -> Vec<WaitingThread> {
+    if session.linked_issue_number.is_none() || session.review_dispatch {
+        return Vec::new();
+    }
     store
         .calls_for(&session.id, &session.branch)
         .map(|(thread_id, call)| WaitingThread {
@@ -68,6 +72,31 @@ pub fn recorded(root: &Path) -> Option<BoardDiscussionStore> {
     coordination::load_discussion_store(root)
         .inspect_err(|error| tracing::warn!(%error, "cannot tell who is called into a discussion"))
         .ok()
+}
+
+/// Which of the agents of `sessions` answer a discussion first.
+pub fn paused(root: &Path, sessions: &[String]) -> Vec<crate::PausedAgent> {
+    let Some(store) = recorded(root).filter(BoardDiscussionStore::awaits_anyone) else {
+        return Vec::new();
+    };
+    let folder = gwt_core::paths::gwt_sessions_dir();
+    sessions
+        .iter()
+        .filter_map(|id| {
+            let session = Session::load(&folder.join(format!("{id}.toml"))).ok()?;
+            let thread = waiting_for(&store, &session).into_iter().next()?;
+            let entry = coordination::load_board_entry(root, &thread.thread_id);
+            let about = entry.ok().flatten().map(|entry| {
+                let title = entry.title.filter(|title| !title.trim().is_empty());
+                title.unwrap_or_else(|| entry.body.lines().next().unwrap_or_default().to_string())
+            });
+            Some(crate::PausedAgent {
+                session_id: id.clone(),
+                asked_by: thread.called_by,
+                about: about.unwrap_or_default(),
+            })
+        })
+        .collect()
 }
 
 fn told_path(session_id: &str) -> io::Result<PathBuf> {
@@ -121,10 +150,8 @@ fn check(session_id: &str, turn_ends: bool) -> io::Result<Option<String>> {
     told.index = coordination::coordination_discussion_index_path(&root);
     // Before it is read: what is written meanwhile is read the next time.
     told.read_at = modified(&told.index);
-    // A person talks with one that has no Issue, or it is the Project Manager.
-    let implements = session.linked_issue_number.is_some() && !session.review_dispatch;
     // Without the file nobody ever asked anything here.
-    let waiting = if implements && told.read_at.is_some() {
+    let waiting = if told.read_at.is_some() {
         let store = coordination::load_discussion_store(&root).map_err(io::Error::other)?;
         waiting_for(&store, &session)
     } else {
@@ -282,6 +309,15 @@ mod tests {
             waiting_for(&store, &called)
         };
         assert_eq!(interrupted()[0].thread_id, ask.id);
+        let paused = || paused(worktree.path(), &[person.id.clone(), called.id.clone()]);
+        assert_eq!(
+            paused(),
+            [crate::PausedAgent {
+                session_id: called.id.clone(),
+                asked_by: "codex".into(),
+                about: "Which of the two".into(),
+            }]
+        );
         let reservation = sessions.join(format!("{}.toml", called.id));
         let before = std::fs::read(&reservation).unwrap();
         post(
@@ -292,6 +328,7 @@ mod tests {
             None,
         );
         assert!(interrupted().is_empty(), "the implementation goes on");
+        assert!(paused().is_empty());
         assert!(look(id).is_none());
         assert!(holds_stop(id).is_none());
 

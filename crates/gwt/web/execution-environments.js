@@ -523,7 +523,7 @@ const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detai
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
-  document, projectUrl = null, usageModel, supportedAgents, getAccountUsage,
+  document, projectUrl = null, taskUrl = null, usageModel, supportedAgents, getAccountUsage,
   toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, projectHooks = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
@@ -561,7 +561,8 @@ export function createExecutionEnvironments({
       toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? tools.maintenanceByAgent[""].message : "",
       projectAccounts: projects,
       laterProjects: projects.filter(project => project.later),
-      activeSessions: definitions?.active_sessions || [],
+      activeSessions: (definitions?.active_sessions || []).map(session => ({ ...session,
+        url: taskUrl && session.issue_number && session.project_key ? taskUrl(session.project_key, session.issue_number) : null })),
       providerUsage: providerRows(snapshot),
     };
   };

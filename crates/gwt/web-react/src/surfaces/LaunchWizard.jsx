@@ -55,7 +55,7 @@ const Holder = ({ holder }) => (
   </Section>
 );
 
-function Advisory({ advisory }) {
+function Advisory({ advisory, actions }) {
   if (!advisory.loading && !advisory.results.length) return null;
   return (
     <div className="launch-advisory" id="wizard-work-advisory">
@@ -65,12 +65,13 @@ function Advisory({ advisory }) {
           <span className="launch-advisory-loading-text">Searching related work…</span>
         </div>
       ) : <>
-        <div className="launch-advisory-title">Related prior work — review before starting</div>
+        <div className="launch-advisory-title">Similar work is already there. Open it, or go on to start anew.</div>
         {advisory.results.map((result, index) => (
           <div key={index} className="launch-advisory-item">
-            <span className="launch-advisory-scope">{result.scope || "work"}</span>
-            <span className="launch-advisory-item-title">{result.title || ""}</span>
+            <span className="launch-advisory-scope">{result.kind}</span>
+            <span className="launch-advisory-item-title">{result.title}</span>
             {result.subtitle ? <span className="launch-advisory-item-sub">{result.subtitle}</span> : null}
+            {result.opens ? <button type="button" className="text-button" aria-label={`Open ${result.title}`} onClick={() => actions.openSimilar(index)}>Open</button> : null}
           </div>))}
       </>}
     </div>
@@ -81,7 +82,7 @@ const Request = ({ request, actions }) => (
   <Section title="Register an Issue" copy="Optional — describe the work for the Plan Agent to turn into an Issue or SPEC. You can skip this.">
     <textarea className="launch-intake-input" rows={2} placeholder="e.g. register an issue for the login auth bug" value={request.draft}
       onChange={event => actions.writeRequest(event.target.value)} onBlur={actions.settleRequest} />
-    <Advisory advisory={request.advisory} />
+    <Advisory advisory={request.advisory} actions={actions} />
   </Section>
 );
 

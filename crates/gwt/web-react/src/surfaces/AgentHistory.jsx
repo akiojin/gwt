@@ -60,7 +60,7 @@ export function historyRows(members = []) {
     issue: issueLabel(item),
     issueNumber: item.other_repository ? null : item.issue_number || null,
     environment: item.environment
-      || (item.provider ? `${item.provider} (not registered as an execution environment)` : "Unknown"),
+      || (item.provider ? `${item.provider} (not one of this project's tools)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
     reasoning: item.reasoning || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
@@ -148,7 +148,7 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
         <HistoryScope projectName={model.projectName} repository={model.repository} />
         <p className="roster-description">
           Every session in this project, newest first, with the model and reasoning recorded when it started.
-          {" "}Execution environment is the one this project uses for the session's tool now.
+          {" "}Tool and account is the one this project uses now for the session's tool.
         </p>
         {history.length === 0 ? (
           <p className="agent-history__empty">No sessions are recorded for this project yet.</p>
@@ -159,7 +159,7 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
                 <tr>
                   <th scope="col">Agent</th>
                   <th scope="col">Task</th>
-                  <th scope="col">Execution environment</th>
+                  <th scope="col">Tool and account</th>
                   <th scope="col">Model</th>
                   <th scope="col">Reasoning</th>
                   <th scope="col">Result</th>
@@ -265,7 +265,7 @@ function MemberStats({ member, number }) {
     ["Tokens", measured(member.tokens, number)],
   ];
   return stats.map(([label, value]) => (
-    <div key={label} className="roster-stat"><b>{value}</b><span>{label}</span></div>
+    <div key={label} className={`roster-stat${value === "Not measured" ? " roster-stat--unmeasured" : ""}`}><b>{value}</b><span>{label}</span></div>
   ));
 }
 
@@ -326,8 +326,8 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
       <ol>
         <li className="roster-now">
           <small>Now</small>
-          <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number}` : "—"} {title}</button>
-          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started}`}</small>
+          <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number} ` : ""}{title}</button>
+          <small className="roster-current-start">{started === "—" ? "Started: not recorded" : `Started: ${started}`}</small>
           <small className="roster-current-config">{recordedConfig(record)}</small>
           <small className="roster-current-role">{recordedRole(record)}</small>
           <span>Current work</span>
@@ -335,6 +335,13 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
       </ol>
     </>
   );
+}
+
+// A time the session did not record is named, or left out where the other one tells enough.
+function historyPeriod(start, end) {
+  if (start === "—" && end === "—") return "Time not recorded";
+  if (end === "—") return `Started ${start}`;
+  return start === "—" ? `Ended ${end}` : `${start} – ${end}`;
 }
 
 function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
@@ -349,8 +356,8 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
         {entries.length === 0 && <li>No assignment history yet.</li>}
         {entries.map(item => (
           <li key={item.session_id}>
-            <small>{date(item.started_at)} – {date(item.ended_at)}</small>
-            <span>{item.issue_number ? issueNumberLabel(item.issue_number, item.other_repository) : "—"} {item.title || "—"}</span>
+            <small>{historyPeriod(date(item.started_at), date(item.ended_at))}</small>
+            <span>{issueLabel(item)}</span>
             <small className="roster-history-config">{recordedConfig(item)}</small>
             <small className="roster-history-role">{recordedRole(item)}</small>
             <small>{item.result || "—"}</small>

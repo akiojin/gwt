@@ -27,8 +27,10 @@ const EMPTY = Object.freeze({
   // Names sent in saves whose reply has not switched the set yet.
   sentNames: [],
   sentSignature: null,
-  // Another set was asked for, so nothing more is saved to this one.
+  // Another set was asked for. `leave` is the request, held until this one's
+  // last save is taken; a refused save stays here with its reason instead.
   leaving: false,
+  leave: null,
   // The computer's own variables: the group is open, and the rows whose value
   // the person asked to see.
   computerOpen: false,
@@ -95,7 +97,7 @@ function groupRows(snapshot, draft) {
   };
 }
 
-export function createProfileWindowSurface({ send, focusWindowLocally, sendWindowFocus }) {
+export function createProfileWindowSurface({ send, confirm, focusWindowLocally, sendWindowFocus }) {
   const profileModel = createUiStateStore({});
   const replyModel = createUiStateStore(null);
   const islands = new Map();
@@ -184,7 +186,7 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
       // A read cannot acknowledge an uncertain rename or rebase its draft.
       // Keep the draft/error until a reply or an explicit refresh resolves it.
       if (!state || state.renamePending) continue;
-      merge(windowId, { loading: false });
+      merge(windowId, { loading: false, leaving: false, leave: null });
       requestProfile(windowId);
     }
   }
@@ -192,6 +194,7 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
   function refreshProfile(windowId) {
     change(windowId, state => ({
       ...state, loading: state.loading && !state.renamePending, renamePending: false, error: "",
+      leaving: false, leave: null,
     }));
     requestProfile(windowId);
     change(windowId, state => settle(state, true));
@@ -238,19 +241,32 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
     saveTimers.set(windowId, setTimeout(() => flushProfileSave(windowId), 250));
   }
 
-  // Asks for another set, after what was typed in this one is on its way.
+  // Asks for another set, once what was typed in this one is saved. A rename
+  // on its way is waited for: a save under the old name would be refused.
   function leaveFor(windowId, message) {
-    if (saveIsNeeded(readProfileState(windowId))) flushProfileSave(windowId);
-    else clearSaveTimer(windowId);
-    merge(windowId, { leaving: true, loading: true, error: "" });
+    const state = readProfileState(windowId);
+    if (!saveIsNeeded(state)) {
+      leaveNow(windowId, message);
+      return;
+    }
+    if (!state.renamePending) flushProfileSave(windowId);
+    merge(windowId, { leaving: true, leave: message, error: "" });
+  }
+
+  function leaveNow(windowId, message) {
+    clearSaveTimer(windowId);
+    merge(windowId, { leaving: true, leave: null, loading: true, saving: false, error: "" });
     send(message);
   }
 
-  function deleteProfile(windowId, name) {
+  const notOpened = ({ profile_name: chosen, name = chosen }) =>
+    ` "${name}" was not opened, so your change is still here.`;
+
+  async function deleteProfile(windowId, name) {
     const set = readProfileState(windowId).snapshot?.profiles?.find(profile => profile.name === name);
     const known = set?.assigned_projects || [], others = (set?.assigned_project_count || 0) - known.length;
     const users = known.length ? ` (${known.join(", ")}${others > 0 ? ` and ${others} more` : ""})` : "";
-    if (!window.confirm(`Delete the "${name}" environment variable set? Projects that use it${users} will have no set assigned.`)) {
+    if (!await confirm(`Delete "${name}"?\nProjects that use it${users} will have no set assigned. Its values are gone too.`, { title: "Delete this set", action: "Delete" })) {
       return;
     }
     if (name === readProfileState(windowId).selectedProfile) clearSaveTimer(windowId);
@@ -287,7 +303,10 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
     flush: () => flushProfileSave(windowId),
     refresh: () => refreshProfile(windowId),
     selectSet(name) {
-      if (readProfileState(windowId).selectedProfile === name) return;
+      if (readProfileState(windowId).selectedProfile === name) {
+        if (readProfileState(windowId).leave) merge(windowId, { leaving: false, leave: null });
+        return;
+      }
       leaveFor(windowId, { kind: "select_profile", id: windowId, profile_name: name });
     },
     typeNewSet: newSetName => merge(windowId, { newSetName }),
@@ -295,9 +314,15 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
       const name = readProfileState(windowId).newSetName.trim();
       if (name) leaveFor(windowId, { kind: "create_profile", id: windowId, name });
     },
+    // It also opens that set.
     activateSet(name) {
+      const message = { kind: "set_active_profile", id: windowId, profile_name: name };
+      if (readProfileState(windowId).selectedProfile !== name) {
+        leaveFor(windowId, message);
+        return;
+      }
       merge(windowId, { loading: true, error: "" });
-      send({ kind: "set_active_profile", id: windowId, profile_name: name });
+      send(message);
     },
     deleteSet: name => deleteProfile(windowId, name),
     edit(changes) {
@@ -385,7 +410,8 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
       newSetName: selected && state.newSetName.trim() === selected ? "" : state.newSetName,
     };
     if (selected !== state.selectedProfile) {
-      Object.assign(next, { renamePending: false, sentNames: [], leaving: state.leaving && renamed });
+      Object.assign(next, { renamePending: false, sentNames: [],
+        leaving: state.leaving && renamed, leave: renamed ? state.leave : null });
     }
     if (renamed) {
       const { draft } = state;
@@ -405,14 +431,16 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
     const saving = saveTimers.has(reply.id);
     const keepRows = editing.has(reply.id);
     if (reply.kind === "profile_error") {
-      const next = { ...state, loading: false, saving, error: reply.message, leaving: false };
+      const next = { ...state, loading: false, saving, leaving: false, leave: null,
+        error: state.leave ? `${reply.message.replace(/\.?$/, ".")}${notOpened(state.leave)}` : reply.message };
       change(reply.id, () => settle(next, true, keepRows));
       return;
     }
     const { next, renamed } = receiveSnapshot(state, reply.snapshot || null, { saving, keepRows });
     change(reply.id, () => next);
     // A save sent since the rename used the old name and was refused.
-    if (renamed && !next.leaving) flushProfileSave(reply.id);
+    if (renamed && (next.leave || !next.leaving)) flushProfileSave(reply.id);
+    if (next.leave && !saveIsNeeded(next)) leaveNow(reply.id, next.leave);
   }
   replyModel.subscribe(reply => reply, settleReply);
 

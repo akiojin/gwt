@@ -11,7 +11,7 @@ globalThis.document ??= document;
 const agentWindow = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 
 // The page around the screen: its state, what it was asked, and its terminals.
-function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent" } = {}) {
+function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent", finished = {} } = {}) {
   const frames = new Set();
   const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
   const model = createUiStateStore({ windows, launches, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
@@ -19,11 +19,11 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedAtOf: number => finished[number] }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`), onReport: context => calls.push(context),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -75,7 +75,7 @@ test("the screen reads its task when it is shown, and follows the page while it 
 
   at.model.update(state => ({ ...state, windows: [agentWindow("w1", { status: "waiting" })] }));
   at.flush();
-  assert.match(at.host.querySelector(".task-talk__status").textContent, /Waiting/);
+  assert.match(at.host.querySelector(".task-talk__status").textContent, /Needs you/);
   assert.equal(at.asked("load_session_history").length, 2, "a changed agent is read again");
   at.screen.receive(reply(at.asked("load_session_history")[1]));
 
@@ -119,12 +119,23 @@ test("what agents put on record about the task stands in its conversation, and i
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual([...at.host.querySelectorAll('[data-note="plain"] [data-unsent]')].map(node => node.textContent), ["Not on GitHub yet"]);
   assert.match(at.host.querySelector('[data-note="plain"]').textContent, /about plain.*about named.*about untagged/s, "a thread that names the task once is whole");
+  const asks = paused => at.screen.receive({ kind: "task_notes", request_id: asked().at(-1).request_id, issue_number: 7, entries: [post("tabs", 1)], paused });
+  const line = () => at.host.querySelector("[data-paused]")?.textContent ?? null;
+  at.screen.receive({ kind: "task_notes_changed" });
+  asks([{ session_id: "elsewhere", asked_by: "codex", about: "Another task" }]);
+  assert.equal(line(), null, "another task's agent is not this one's");
+  at.screen.receive({ kind: "task_notes_changed" });
+  asks([{ session_id: "s-w1", asked_by: "codex", about: "Which folder?" }]);
+  assert.match(line(), /^Paused to answer codex: “Which folder\?”/);
+  at.screen.receive({ kind: "task_notes_changed" });
+  asks(undefined);
+  assert.equal(line(), null, "it answered and goes on");
   at.screen.open(8);
   assert.equal(asked().at(-1).issue_number, 8);
   assert.equal(at.screen.receive({ kind: "task_notes", request_id: 2, issue_number: 7, entries: [post("late", 2)] }), false);
   assert.deepEqual(shown(), []);
   at.screen.connected();
-  assert.equal(asked().length, 5, "read again after the connection came back");
+  assert.equal(asked().length, 8, "read again after the connection came back");
   at.close();
 });
 
@@ -140,6 +151,9 @@ test("the question a task waits with is answered under its conversation", () => 
   notes({ question, error: "The messages could not be read." });
   assert.match(box().textContent, /Which tab comes first\?/);
   assert.match(box().querySelector('[data-home-option="1"]').textContent, /Recommended/);
+  at.click("[data-need-ask]");
+  assert.equal(at.calls.at(-1), "pm About “Which tab comes first?” (#7): ", "the PM can be asked first, and nothing is sent");
+  assert.deepEqual(asked(), []);
   at.click('[data-home-option="1"]');
   const { request_id, ...sent } = asked()[0];
   assert.deepEqual(sent, { kind: "answer_decision", id: "p", decision_id: "d1", answer: "2. Logs" });
@@ -174,6 +188,9 @@ test("the question a task waits with is answered under its conversation", () => 
   undone({ ok: true });
   notes({ question });
   assert.ok(box(), "the question waits again");
+  // FR-016: what was answered stays where it was said.
+  notes({ answers: [{ id: "d1", question: "Which tab comes first?", answer: "1. Issue", by: "user", at: "2026-12-26T01:00:00Z" }] });
+  assert.match(at.host.querySelector('[data-item="answer"] [data-given="d1"]').textContent, /Which tab comes first\?Your answer: Issue/);
   at.close();
 });
 
@@ -417,5 +434,111 @@ test("what is written in a finished task becomes the next task, once", () => {
   assert.equal(at.asked("list_issue_monitor").length, 1);
   at.click("[data-action=open-follow-up]");
   assert.ok(at.calls.includes("issue 12"));
+  at.close();
+});
+
+test("what the whole task used is read once its details are opened", async () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })] });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.deepEqual(at.asked("load_task_tokens"), [], "a task on the screen reads nothing more");
+  at.click('[data-action="facts"]');
+  await settle();
+  const [request] = at.asked("load_task_tokens");
+  assert.equal(request.issue_number, 7);
+  const used = () => at.host.querySelector(".task-talk__used")?.textContent ?? "";
+  assert.match(used(), /Adding up/);
+  const tokens = { input: 1200, cached: 0, output: 30, conversations: 1, unknown: 0, restarts: 0, read_again: 0, agents: {} };
+  assert.equal(at.screen.receive({ kind: "task_tokens", request_id: request.request_id + 1, tokens }), false);
+  assert.equal(at.screen.receive({ kind: "task_tokens", request_id: request.request_id, tokens }), true);
+  await settle();
+  assert.match(used(), /1\.2K in · 0 cached · 30 out/);
+  at.click('[data-action="facts"]');
+  await settle();
+  at.click('[data-action="facts"]');
+  await settle();
+  const again = at.asked("load_task_tokens").at(-1);
+  assert.notEqual(again.request_id, request.request_id, "opened again, it is read anew");
+  at.screen.receive({ kind: "task_tokens", request_id: again.request_id, error: "The records could not be read: gone" });
+  await settle();
+  assert.match(used(), /1\.2K in.*could not be read/, "what was read before stays");
+  at.close();
+});
+
+test("the mark at the top says how the task stands, not how its last agent ended (FR-067)", () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], finished: { 7: "2026-12-25T05:30:00Z" } });
+  const says = change => {
+    at.model.update(state => ({ ...state, ...change }));
+    at.flush();
+    const status = at.host.querySelector(".task-talk__head .task-talk__status");
+    return [status.dataset.state, status.textContent];
+  };
+  const row = (state, extra = {}) => ({ 7: { state, issue: { number: 7, state: "open", title: "Tabs" }, ...extra } });
+  const queue = numbers => ({ terminal_queue: numbers.map(number => ({ number })) });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.deepEqual(says({}), ["stopped", "Stopped"], "without a record of the task its agent speaks");
+  assert.deepEqual(says({ inbox: row("queued"), status: queue([5, 7]) }), ["queued", "Queued · 2"]);
+  assert.deepEqual(says({ inbox: row("needs_human", { error_message: "stuck" }), status: queue([]) }), ["waiting", "Needs you"]);
+  assert.deepEqual(says({ inbox: row("agent_failed") }), ["error", "Error"]);
+  assert.deepEqual(says({ inbox: row("awaiting_verification", { own_checks: 1 }) }), ["waiting", "Needs you"]);
+  assert.equal(at.host.querySelector("[data-finished-at]"), null);
+  assert.deepEqual(says({ inbox: row("merged") }), ["done", "Done"]);
+  assert.match(at.host.querySelector("[data-finished-at]").textContent, /^Finished at .*\d\d:\d\d$/);
+  assert.deepEqual(says({ inbox: row("launched"), windows: [agentWindow("w1", { status: "idle" })] }), ["idle", "Idle"], "one agent at work says it better");
+  assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2")] }), ["running", "Running"]);
+  assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2", { status: "waiting" })] }), ["waiting", "Needs you"]);
+  at.close();
+});
+
+test("a task that waits again is moved in the queue from its conversation (FR-068, FR-069)", () => {
+  const issue = (number, extra = {}) => ({ state: "queued", issue: { number, state: "open", title: `Task ${number}` }, ...extra });
+  const start_waits = [{ code: "dependency", message: "Waiting for #5 to finish.", blocked_by: [5] }, { code: "criteria_missing", message: "Nobody has written yet what counts as done." },
+    { code: "slots_full", message: "Waiting for a running issue to finish." }];
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], inbox: { 5: issue(5), 7: issue(7, { start_waits }), 8: issue(8) } });
+  const queue = numbers => { at.model.update(state => ({ ...state, status: { terminal_queue: numbers.map(number => ({ number })) } })); at.flush(); };
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  queue([5, 7, 8]);
+  const place = () => at.host.querySelector('[aria-label="Where this task stands"]');
+  assert.equal(place().querySelector("h2").textContent, "2 in line to start");
+  assert.deepEqual([...place().querySelectorAll("[data-near-task]")].map(node => node.textContent), ["1#5 Task 5", "2#7 Task 7", "3#8 Task 8"]);
+  at.click('[data-help="task"]');
+  at.click('[data-help="ask"]');
+  at.click('[data-help="limit"]');
+  at.click('[data-task-number="5"]');
+  assert.deepEqual(at.calls.slice(1), ["issue 5", "pm About issue #7 “Task 7”:\nPlease write what counts as done for this task.", "go limit", "issue 5"]);
+  at.click('[data-action="queue-top"]');
+  at.click('[data-action="queue-down"]');
+  assert.deepEqual(at.asked("issue_monitor_queue_move"), [{ kind: "issue_monitor_queue_move", issue_number: 7, position: 0 }, { kind: "issue_monitor_queue_move", issue_number: 7, position: 2 }]);
+  const result = extra => at.screen.receive({ kind: "issue_monitor_queue_result", issue_numbers: [7], ...extra });
+  assert.equal(result({ operation: "push" }), false, "the reply to another change says nothing here");
+  assert.equal(result({ operation: "move", error: "The queue changed meanwhile." }), true);
+  assert.match(place().querySelector('[role="alert"]').textContent, /The queue changed meanwhile\./);
+  queue([7, 5, 8]);
+  assert.equal(place().querySelector("h2").textContent, "Next to start");
+  assert.equal(place().querySelector('[data-action="queue-up"]').disabled, true);
+  at.click('[data-action="queue-remove"]');
+  assert.deepEqual(at.asked("issue_monitor_queue_remove"), [{ kind: "issue_monitor_queue_remove", issue_numbers: [7] }]);
+  result({ operation: "remove" });
+  queue([5, 8]);
+  assert.equal(place().querySelector("h2").textContent, "Not in the queue");
+  at.click('[data-action="queue-add"]');
+  assert.deepEqual(at.asked("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [7] }]);
+  result({ operation: "push", held: [{ issue_number: 7, machine: "studio", working: false }] });
+  assert.match(place().querySelector('[role="alert"]').textContent, /Not added\. It is in the queue of studio\./);
+  at.close();
+});
+
+test("a task that could not start is reported as gwt's own problem, with its number and reason (FR-070)", () => {
+  const at = page({ windows: [], inbox: { 8: { state: "launch_failed", error_message: "The disk is full." } } });
+  at.screen.open(8);
+  at.screen.setHost(at.host);
+  at.click('[data-action="report-bug"]');
+  assert.deepEqual(at.calls.at(-1), { message: "Task #8 could not start: The disk is full." });
+  at.model.update(state => ({ ...state, inbox: { 8: { state: "agent_failed", error_message: "The tool ended with code 1." } } }));
+  at.flush();
+  at.click('[data-action="report-bug"]');
+  assert.equal(at.calls.at(-1).message, "Task #8 stopped part-way: The tool ended with code 1.");
   at.close();
 });

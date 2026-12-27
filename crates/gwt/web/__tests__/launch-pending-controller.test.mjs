@@ -14,7 +14,10 @@ import {
   isStrongContinueWorkSuccess,
   launchTimeoutNotice,
   LAUNCH_PENDING_TIMEOUT_MS,
+  workCloseNotice,
+  workClosePendingKey,
 } from "../launch-pending-controller.js";
+import { createUiStateStore } from "../ui-state-store.js";
 
 const APP_SOURCE = await import("node:fs").then(({ readFileSync }) =>
   readFileSync(new URL("../app.js", import.meta.url), "utf8")
@@ -171,6 +174,26 @@ test("launch timeout maps to a sticky visible error toast in the app shell", () 
   );
 });
 
+test("a refused Done or Discard says why, and a close that got through says nothing", () => {
+  const error = "Its agent is still running. Stop the agent first.";
+  assert.deepEqual(workCloseNotice({ work_id: "work-1", error }),
+    { level: "error", title: "The work is not closed", message: error });
+  assert.equal(workCloseNotice({ work_id: "work-1" }), null);
+  assert.equal(launchTimeoutNotice("Close work request timed out; check the connection and retry.").title, "No answer yet");
+
+  // The shell settles the wait either way, so the buttons come back.
+  const settled = [], pushed = [], dismissed = [];
+  const body = sourceBetween(APP_SOURCE, "const workCloseModel = createUiStateStore(null);", "function handleContinueWorkOutcome");
+  const model = new Function("createUiStateStore", "launchPending", "alertsToasts", "workCloseNotice", "workClosePendingKey",
+    `${body}; return workCloseModel;`)(createUiStateStore, { settle: key => settled.push(key) },
+    { push: toast => pushed.push(toast), dismiss: id => dismissed.push(id) }, workCloseNotice, workClosePendingKey);
+  model.update(() => ({ work_id: "work-1", error }));
+  model.update(() => ({ work_id: "work-1" }));
+  assert.deepEqual(settled, ["close:work-1", "close:work-1"]);
+  assert.deepEqual(pushed.map(({ id, message }) => [id, message]), [["close-work-work-1", error]]);
+  assert.deepEqual(dismissed, ["close-work-work-1"]);
+});
+
 test("launch pending changes immediately redraw the Knowledge surface (FR-630)", () => {
   const launchPendingSource = sourceBetween(
     APP_SOURCE,
@@ -192,21 +215,15 @@ test("workspace Resume errors settle exactly before sticky feedback and cache-fi
     'case "workspace_resume_agent_error":',
     'case "workspace_resume_agent_started":',
   );
-  const pickerIndex = errorCase.indexOf("workspaceResumePicker.handleError(event)");
   const settleMatch = errorCase.match(
     /const\s+([A-Za-z_$][\w$]*)\s*=\s*launchPending\.settleAck\(event\)/,
   );
 
-  assert.ok(pickerIndex >= 0, "the picker must receive its exact local error first");
   assert.ok(settleMatch, "the shared exact-settle result must be retained");
   assert.equal(
     errorCase.match(/launchPending\.settleAck\(event\)/g)?.length,
     1,
     "the shared pending entry must settle exactly once",
-  );
-  assert.ok(
-    pickerIndex < settleMatch.index,
-    "picker error handling must run before shared settlement triggers rerender",
   );
 
   const settledName = settleMatch[1];

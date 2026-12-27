@@ -25,6 +25,8 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
     ];
     // A computer with nothing yet, for the pages that ask for it.
     const bare = location.search.includes("bare=1");
+    // Linux: gwt has nowhere to keep the key of its GitHub App.
+    const noStore = location.search.includes("nostore=1");
     const missing = (id: string, reason: string, more = {}) => ({ id, state: "missing", reason, ...more });
     const found = !bare ? checks : [
       missing("claude", "not_installed", { tool: tool("Claude Code", { install: { command: "npm install -g @anthropic-ai/claude-code", source: "npm" } }) }),
@@ -126,14 +128,31 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         if (message.kind === "get_setup_checks") this.reply({ kind: "setup_checks", checks: found, can_continue: !bare });
         if (message.kind === "github_apps") this.reply({ kind: "github_apps", view: {
           repository: "", identity: { kind: "login" }, others: [], leftovers: [],
-          mine: { repository: "", missing_permissions: [], installed_on: [], used_by: [], ...(bare ? { account: "", status: "not_created" }
+          ...(noStore && { unavailable: "This computer has no credential store that gwt can use, so gwt's GitHub App cannot be used here." }),
+          mine: { repository: "", missing_permissions: [], installed_on: [], used_by: [], ...(bare || noStore ? { account: "", status: "not_created" }
             : { account: "example-dev", status: "created", record_id: "a1", name: "gwt-example-dev", bot_login: "gwt-example-dev[bot]" }) },
         } });
+        if (message.kind === "find_project_folders") this.reply({ kind: "project_folders", folders: [
+          { name: "recipe-box", path: "/home/dev/Workspace/recipe-box", updated_at: new Date(Date.now() - 2 * 864e5).toISOString() },
+          { name: "a-folder-with-a-very-long-name-that-has-to-wrap-on-a-phone", path: "/home/dev/Workspace/a-folder-with-a-very-long-name-that-has-to-wrap-on-a-phone" },
+          { name: "garden-log", path: "/home/dev/Workspace/garden-log", project_key: "fedcba9876543210" },
+        ] });
         if (message.kind === "get_machine_settings") this.reply({ kind: "machine_settings", projects_folder: "/home/dev/Workspace" });
         if (message.kind === "start_first_run_setup") this.reply(view({ ...message.crew, created: true }, false));
-        if (message.kind === "inspect_project") {
+        if (message.kind === "inspect_project" && message.path?.endsWith("haiku-note")) {
+          this.reply({ kind: "project_inspected", request_id: message.request_id, inspection: { instructions: [], folder: { shape: "no_git", first_record: {
+            files: 14, more_left_out: 0, left_out: [{ path: ".env", why: "secret" }, { path: "photos/scan-of-the-first-notebook.tiff", why: "large" }, { path: "node_modules/", why: "made_again" }],
+          } } } });
+        } else if (message.kind === "put_under_git") {
+          this.reply({ kind: "project_inspected", request_id: message.request_id, inspection: { instructions: [], base_branch: "main",
+            ...(message.github_name && { repository: `example/${message.github_name}`, can_write: true, required_checks: 0, issues: { open: 0, more: false, outside: 0, unconfirmed: 0 } }),
+            folder: { shape: "checkout", uncommitted: 0, space: { needed_bytes: 4e8, free_bytes: 182e9 } } } });
+        } else if (message.path?.endsWith("recipe-box")) {
+          // Stays at the second step, for its picture.
+          this.reply({ kind: "project_inspection_step", request_id: message.request_id, step: "branches" });
+        } else if (message.kind === "inspect_project") {
           this.reply({ kind: "project_inspected", request_id: message.request_id, clone_parent: "/home/dev/Workspace", inspection: {
-            repository: "example/library-desk", can_write: true, base_branch: "main", required_checks: 2,
+            repository: "example/library-desk", can_write: true, base_branch: message.base_branch ?? "main", branches: ["main", "release/next"], required_checks: 2,
             issues: { open: 9, more: false, outside: 0, unconfirmed: 0 }, instructions: ["AGENTS.md"],
           } });
         }
@@ -195,6 +214,17 @@ test.describe("The first setup", () => {
     expect(started).toEqual([{ kind: "start_first_run_setup", crew: { pm: { name: "Mio" }, agents: [{ name: "Ren" }, { name: "Sora", speed: "fast" }] } }]);
   });
 
+  test("AC-033: a computer that cannot use the App starts without it", async ({ page }, info) => {
+    await openHub(page, info, "?nostore=1");
+    const setup = page.locator("[data-initial-setup]");
+    const app = setup.locator('[data-setup-check="github-app"]');
+    await expect(app).toHaveAttribute("data-state", "skipped");
+    await expect(app).toContainText("gwt writes with your own login.");
+    await expect(app.getByRole("button")).toHaveCount(0);
+    await expect(setup.getByRole("button", { name: "Start" })).toBeEnabled();
+    await picture(page, info, "setup-without-app");
+  });
+
   test("AC-027: what is still needed stands on top, in order", async ({ page }, info) => {
     await openHub(page, info, "?bare=1");
     const setup = page.locator("[data-initial-setup]");
@@ -225,6 +255,12 @@ test.describe("Opening a project", () => {
     await picture(page, info, "open-confirm");
     await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
 
+    // workspace-initialization FR-070: another branch is looked at before Start.
+    const base = open.getByRole("combobox", { name: "Starts from" });
+    await base.selectOption("release/next");
+    await expect(base).toHaveValue("release/next");
+    await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
+
     // tools-and-accounts FR-032: which accounts it uses, before it opens.
     const accounts = open.locator('[data-open-row="accounts"]');
     await expect(accounts).toContainText("Same as this computer · 2 accounts");
@@ -241,8 +277,44 @@ test.describe("Opening a project", () => {
     }
     await page.setViewportSize(size);
     await open.getByRole("button", { name: "Start" }).click();
+    // FR-050.
+    await expect(open.locator('[data-open-steps] [aria-current="step"]')).toContainText("Copy the repository to this computer");
+    await picture(page, info, "open-starting");
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
     expect(started.accounts).toEqual(["claude", "claude-2"]);
+    expect(started.base_branch).toBe("release/next");
+  });
+
+  test("FR-049 and FR-050: a folder is picked from a list, and the step it is at shows", async ({ page }, info) => {
+    await openHub(page, info, "?view=open&from=folder", false);
+    const open = page.locator("[data-open-project]");
+    await expect(open.getByRole("button", { name: /garden-log.*On this computer/ })).toBeVisible();
+    await picture(page, info, "open-folders");
+    await open.getByRole("button", { name: /recipe-box/ }).click();
+    await expect(open.locator('[data-open-steps] [aria-current="step"]')).toContainText("Read the branches");
+    await picture(page, info, "open-looking");
+    await open.getByRole("button", { name: "Cancel" }).click();
+    await expect(open.locator("[data-open-results] li")).toHaveCount(3);
+  });
+
+  // workspace-initialization FR-058 and AC-058.
+  test("FR-031: a folder without Git is kept where the person chooses", async ({ page }, info) => {
+    await openHub(page, info, "?view=open&from=folder", false);
+    const open = page.locator("[data-open-project]");
+    await open.getByRole("textbox").fill("/home/dev/haiku-note");
+    await open.getByRole("textbox").press("Enter");
+    await expect(open.getByRole("heading", { name: "haiku-note is not under Git yet" })).toBeVisible();
+    await expect(open.getByText("It may hold a password or a key")).toBeVisible();
+    await picture(page, info, "open-no-git");
+    await open.getByRole("radio", { name: /^Only on this computer/ }).check();
+    await expect(open.getByRole("textbox")).toHaveCount(0);
+    await open.getByRole("radio", { name: /^Also on GitHub/ }).check();
+    await expect(open.getByRole("textbox", { name: "Name on GitHub" })).toHaveValue("haiku-note");
+    await open.getByRole("button", { name: "Create and continue" }).click();
+    await expect(open.getByRole("heading", { name: "haiku-note is ready to start" })).toBeVisible();
+    const sent = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "put_under_git"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ path: "/home/dev/haiku-note", github_name: "haiku-note" });
   });
 });
 
@@ -261,6 +333,8 @@ test.describe("Agents and accounts of this computer", () => {
     await rows.nth(2).getByRole("button", { name: "Use Claude team@example.com earlier" }).click();
     await expect.poll(order).toEqual(["claude", "claude-2", "codex", "claude-3", "local:1"]);
     await expect.poll(() => rows.evaluateAll(items => items.some(item => item.getAnimations().length > 0))).toBe(false);
+    // The press on the third row can have scrolled the first one away.
+    await rows.nth(0).evaluate(row => row.scrollIntoView({ block: "center" }));
     const handle = await rows.nth(0).locator(".gwt-account__grip").boundingBox();
     const below = await rows.nth(1).boundingBox();
     await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);
@@ -284,7 +358,7 @@ test.describe("Agents and accounts of this computer", () => {
     await picture(page, info, "accounts-add-api-key");
     await page.getByRole("button", { name: "← Choose another" }).click();
     await page.locator('[data-maker="local"]').click();
-    await page.getByLabel("Address").fill("http://localhost:11434");
+    await page.getByLabel("Address", { exact: true }).fill("http://localhost:11434");
     await page.getByRole("button", { name: "Check the connection" }).click();
     await page.getByLabel("Model").selectOption("gpt-oss");
     await picture(page, info, "accounts-add-local-model");

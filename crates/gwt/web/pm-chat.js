@@ -34,9 +34,24 @@ export function decisionItemFromQueue(item) {
     effects: item.option_effects || [],
     // gwtd asks the user to allow one exact operation.
     confirms: item.confirms != null,
+    // What a PM operation changed or would change, in words (decision-queue
+    // FR-033). Cards from before it have only their text.
+    changed: item.changed ?? null,
     // How it ended before the user took that back, the oldest first.
     earlier: item.earlier || [],
   };
+}
+
+// The newest run of a PM operation in lines; an approval has only that one, and
+// every value of it is named.
+export function changeLines({ effect, older = 0, changes = [] }) {
+  const [newest] = changes, times = changes.length + older;
+  return [
+    effect,
+    ...(newest?.rows || []).map(({ label, before, after }) => `${label}: ${before != null && before !== after ? `${before} → ` : ''}${after}`),
+    newest?.reason ? `Why: ${newest.reason}` : null,
+    times > 1 ? `Changed ${times} times. Needs you shows each change.` : null,
+  ].filter(Boolean);
 }
 
 // A decision reads as a PM message: what happened, the question, the
@@ -45,7 +60,7 @@ export function decisionItemFromQueue(item) {
 export function decisionMessageLines(item) {
   if (item.detailText) return [item.detailText];
   return [
-    item.result && item.result !== item.question ? item.result : null,
+    ...(item.changed ? changeLines(item.changed) : [item.result && item.result !== item.question ? item.result : null]),
     item.question,
     item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : null,
     item.against ? `Speaks against it: ${item.against}` : null,

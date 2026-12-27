@@ -13,7 +13,8 @@ const atLeast = ({ count, unread_projects: unread }) => unread ? (count ? `${cou
 function tokensToday(consumption) {
   const known = (consumption || []).filter(entry => entry.today);
   if (!known.length) return null;
-  return AMOUNT.format(known.reduce((sum, { today }) => sum + (today.input || 0) + (today.output || 0) + (today.cached || 0), 0));
+  const amount = AMOUNT.format(known.reduce((sum, { today }) => sum + (today.input || 0) + (today.output || 0) + (today.cached || 0), 0));
+  return known.some(entry => entry.partial) ? `${amount}+` : amount;
 }
 
 function nowView({ tokens, daily, today, limit, running }) {

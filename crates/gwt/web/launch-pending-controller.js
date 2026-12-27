@@ -11,6 +11,7 @@
 // Keys are namespaced strings shared across surfaces:
 //   `session:<gwt session id>` — Work/Session resume (kanban rows, picker)
 //   `branch:<branch name>`     — Branches-row resume
+//   `close:<work id>`          — Done / Discard of one Work
 
 export const LAUNCH_PENDING_TIMEOUT_MS = 20000;
 
@@ -217,12 +218,20 @@ export function createLaunchPendingController({
   };
 }
 
+export const workClosePendingKey = workId => `close:${workId}`;
+
+/// What the page says when a Work was not closed.
+export function workCloseNotice(event) {
+  const message = typeof event?.error === "string" ? event.error.trim() : "";
+  return message ? { level: "error", title: "The work is not closed", message } : null;
+}
+
 export function launchTimeoutNotice(message) {
   const value = typeof message === "string" ? message.trim() : "";
   if (!value) return null;
   return {
     level: "error",
-    title: "Launch timed out",
+    title: value.startsWith("Close work ") ? "No answer yet" : "Launch timed out",
     message: value,
   };
 }

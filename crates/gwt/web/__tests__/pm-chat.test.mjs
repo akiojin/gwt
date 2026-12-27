@@ -360,7 +360,7 @@ async function clipboardFixture(windowId, run) {
       terminalRoot.dispatchEvent(event);
       await new Promise(resolve => setImmediate(resolve));
     };
-    await run({ paste, sent, alerts, pane, tokenRequests: () => tokenRequests });
+    await run({ paste, sent, pane, tokenRequests: () => tokenRequests });
   } finally {
     Object.assign(globalThis, previous);
   }
@@ -380,13 +380,12 @@ test('PM and Agent clipboard paste retry a failed token request without reloadin
 });
 
 test('clipboard failure shows and reports the concrete upload cause', async () => {
-  await clipboardFixture('pm', async ({ paste, sent, alerts, pane }) => {
+  await clipboardFixture('pm', async ({ paste, sent, pane }) => {
     await paste();
-    assert.match(alerts[0], /Could not upload pasted image.*token connection interrupted/);
-    assert.match(pane.querySelector('.attachment-progress').textContent, /token connection interrupted/);
+    assert.match(pane.querySelector('.attachment-progress').textContent, /Could not upload pasted image.*token connection interrupted/);
     assert.equal(sent[0].kind, 'attachment_upload_failed');
     assert.equal(sent[0].id, 'pm');
-    assert.equal(sent[0].message, alerts[0]);
+    assert.match(sent[0].message, /token connection interrupted/);
     assert.match(sent[0].operation_id, /^attachment-/);
   });
 });
@@ -435,6 +434,38 @@ test('a terminal on its task\'s screen owns browser and native file drops and th
     globalThis.window = previous.window;
     globalThis.document = previous.document;
   }
+});
+
+// pm-conversation-home FR-054 (AC-055).
+test('a conversation keeps what is dropped on it, and a terminal shown in one stays the terminal\'s', async () => {
+  await attachmentLifecycleFixture(async ({ flush, sent, uploads, notices }) => {
+    const { document, window } = globalThis;
+    const chat = document.createElement('section');
+    chat.setAttribute('data-takes-files', '');
+    chat.innerHTML = '<p>Said before</p><div class="task-talk__terminal"><div class="terminal-root" data-window-id="agent"></div><footer></footer></div>';
+    // The page keeps both in the window that draws the project's tasks.
+    const page = document.createElement('div');
+    page.className = 'workspace-window';
+    page.dataset.id = 'issues';
+    page.appendChild(chat);
+    document.body.appendChild(page);
+    const drop = (node, kind) => {
+      const event = new window.Event(kind, { bubbles: true, cancelable: true });
+      event.dataTransfer = { types: ['Files'], files: [{ name: 'input.txt', size: 4 }], dropEffect: 'copy' };
+      node.dispatchEvent(event);
+      return event;
+    };
+    let reached = 0;
+    chat.addEventListener('drop', () => { reached += 1; });
+    assert.equal(drop(chat.querySelector('p'), 'dragover').dataTransfer.dropEffect, 'copy');
+    assert.equal(drop(chat.querySelector('p'), 'drop').defaultPrevented, false, 'the conversation takes it itself');
+    assert.deepEqual([reached, uploads, sent, notices], [1, [], [], []]);
+    drop(chat.querySelector('footer'), 'drop');
+    await flush();
+    assert.deepEqual(uploads, ['input.txt'], 'the terminal beside the words takes its own');
+    drop(document.body, 'drop');
+    assert.match(notices.at(-1).message, /on a conversation, or on the terminal/);
+  });
 });
 
 async function attachmentLifecycleFixture(run) {
@@ -524,6 +555,23 @@ test('attachment captures target before upload and refuses a replacement without
     assert.match(f.notices.at(-1).message, /target.*changed/i);
     assert.equal(f.root.querySelector(".attachment-progress").hidden, true);
     assert.equal(f.uploads.length, 1);
+  });
+});
+
+test("the button above a terminal pastes what its own menu would, and only while the terminal is there", async () => {
+  await attachmentLifecycleFixture(async ({ bridge, root }) => {
+    const pasted = [], terminal = { hasSelection: () => false, focus() {}, paste: text => pasted.push(text) };
+    let text = 'cargo test';
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { read: async () => [], readText: async () => text } } });
+    assert.equal(await bridge.pasteIntoTerminal('agent'), false);
+    const cleanup = bridge.installTerminalContextMenuHandlers('agent', root, terminal);
+    assert.equal(await bridge.pasteIntoTerminal('agent'), true);
+    text = '';
+    assert.equal(await bridge.pasteIntoTerminal('agent'), false, 'an empty clipboard says so');
+    cleanup();
+    text = 'late';
+    assert.equal(await bridge.pasteIntoTerminal('agent'), false);
+    assert.deepEqual(pasted, ['cargo test']);
   });
 });
 

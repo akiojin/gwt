@@ -157,6 +157,49 @@ fn a_view_names_the_branches_and_why_a_worktree_stays() {
 }
 
 #[test]
+fn the_pm_s_own_place_is_told_apart_and_stays() {
+    let fixture = Fixture::new();
+    fixture.worktree("pm/resident");
+    fixture.worktree("work/issue-12");
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/pm/resident", "HEAD"],
+    );
+    let view = fixture.view(&[]);
+    let own: Vec<_> = view
+        .branches
+        .iter()
+        .filter(|branch| branch.pm)
+        .map(|branch| (branch.name.as_str(), branch.kept.as_deref()))
+        .collect();
+    assert_eq!(own, [("pm/resident", Some("The PM's own branch"))]);
+    assert_eq!(
+        kept(&view, "pm/resident"),
+        Some("The PM works from this folder")
+    );
+    assert_eq!(
+        view.worktrees
+            .iter()
+            .filter(|worktree| worktree.pm)
+            .map(|worktree| worktree.branch.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("pm/resident")]
+    );
+    // On a computer without it, the one on GitHub is no work to carry on.
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &fixture.listed(&fixture.tmp.path().join("work/pm-resident")),
+        ],
+    );
+    git(&fixture.repo, &["branch", "-q", "-D", "pm/resident"]);
+    assert_eq!(github_names(&fixture.view(&[])), Vec::<&str>::new());
+}
+
+#[test]
 fn a_view_shows_a_missing_folder_and_a_gone_upstream() {
     let fixture = Fixture::new();
     let gone = fixture.worktree("work/issue-1");

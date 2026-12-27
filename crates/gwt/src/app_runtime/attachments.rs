@@ -1160,10 +1160,25 @@ impl AppRuntime {
             })
             .collect();
 
+        let error_target = self
+            .attachment_error_target(&id)
+            .expect("resolved attachment window");
+
         let worker_target = expected_target.clone();
         let failure_operation = operation.clone();
         if spawner
             .try_spawn(move || {
+                let failed = |message: &str| {
+                    record_attachment_failure(error_target.clone(), &worker_operation_id, message);
+                    AttachmentProgressUpdate::new(
+                        worker_window_id.clone(),
+                        worker_operation_id.clone(),
+                        AttachmentProgressPhase::Failed,
+                        file_count,
+                    )
+                    .target(worker_target.clone())
+                    .message(message)
+                };
                 let mut agent_paths = Vec::with_capacity(files.len());
                 for (index, file) in files.iter().enumerate() {
                     let filename = display_name_for_file_attachment(file);
@@ -1179,16 +1194,9 @@ impl AppRuntime {
                     ) {
                         Ok(prepared) => prepared,
                         Err(error) => {
-                            AttachmentProgressUpdate::new(
-                                worker_window_id.clone(),
-                                worker_operation_id.clone(),
-                                AttachmentProgressPhase::Failed,
-                                file_count,
-                            )
-                            .target(worker_target.clone())
-                            .file(index, filename)
-                            .message(error.to_string())
-                            .dispatch(&proxy, &worker_client_id);
+                            failed(&error.to_string())
+                                .file(index, filename)
+                                .dispatch(&proxy, &worker_client_id);
                             return;
                         }
                     };
@@ -1206,16 +1214,9 @@ impl AppRuntime {
                             .dispatch(&proxy, &worker_client_id);
                         })
                     {
-                        AttachmentProgressUpdate::new(
-                            worker_window_id.clone(),
-                            worker_operation_id.clone(),
-                            AttachmentProgressPhase::Failed,
-                            file_count,
-                        )
-                        .target(worker_target.clone())
-                        .file(index, filename)
-                        .message(error.to_string())
-                        .dispatch(&proxy, &worker_client_id);
+                        failed(&error.to_string())
+                            .file(index, filename)
+                            .dispatch(&proxy, &worker_client_id);
                         return;
                     }
                     agent_paths.push(prepared.agent_path);
@@ -1223,16 +1224,9 @@ impl AppRuntime {
 
                 let prompt = format_file_attachment_prompt(&agent_paths);
                 if prompt.is_empty() {
-                    AttachmentProgressUpdate::new(
-                        worker_window_id.clone(),
-                        worker_operation_id.clone(),
-                        AttachmentProgressPhase::Failed,
-                        file_count,
-                    )
-                    .target(worker_target.clone())
-                    .filename(worker_display_filename.clone())
-                    .message("no attachment prompt generated")
-                    .dispatch(&proxy, &worker_client_id);
+                    failed("no attachment prompt generated")
+                        .filename(worker_display_filename.clone())
+                        .dispatch(&proxy, &worker_client_id);
                     return;
                 }
                 proxy.send(UserEvent::AttachmentPromptReady {

@@ -110,14 +110,18 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
         args.extend(own_glob.as_deref());
         git_text(worktree, &args)
     };
-    let mut base_ref = "origin/develop".to_string();
+    let mut base_ref = gwt_git::chosen_base_branch(repo).map_or_else(
+        || "origin/develop".to_string(),
+        |branch| format!("origin/{branch}"),
+    );
     let refs = match read(&base_ref) {
         Ok(refs) => refs,
         Err(error) => {
-            base_ref = gwt_git::integration_base_ref(repo);
-            if base_ref == "origin/develop" {
+            let other = gwt_git::integration_base_ref(repo);
+            if other == base_ref {
                 return Err(error);
             }
+            base_ref = other;
             read(&base_ref)?
         }
     };

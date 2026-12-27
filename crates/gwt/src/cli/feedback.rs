@@ -7,7 +7,8 @@ use gwt_core::feedback::{
 };
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::client::{
-    CreateRepositoryIssue, IssueState, RepositoryIssue, RepositoryIssueKind, ResolutionDeadline,
+    CreateRepositoryIssue, IssueState, RepositoryComment, RepositoryIssue, RepositoryIssueKind,
+    ResolutionDeadline,
 };
 use gwt_github::client::{OwnerMutationError, OwnerRepositoryClient, RepositoryIdentity};
 use std::{

@@ -181,6 +181,56 @@ impl AppRuntime {
         }
     }
 
+    /// Read, or with `change` choose, the branch this project's work starts
+    /// from (workspace-initialization FR-070). Git answers beside the event loop.
+    pub(super) fn project_base_branch_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        change: Option<Option<String>>,
+    ) -> Vec<OutboundEvent> {
+        // A task that runs was told where to deliver, and is checked against it.
+        let running = change.is_some()
+            && self
+                .project_autonomy_view(context)
+                .is_none_or(|view| view.active_agents > 0);
+        let answer = |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
+            branch: gwt_git::known_integration_base_branch(root),
+            automatic: gwt_git::automatic_base_branch(root),
+            branches: gwt_git::base_branch_choices(root),
+            error,
+        };
+        let (root, client) = (context.project_root.clone(), client_id.clone());
+        let proxy = self.proxy.for_project(context.clone());
+        let started = self.blocking_tasks.try_spawn(move || {
+            let error = match change {
+                Some(_) if running => {
+                    Some("Tasks are running. Change the branch after they finish.".to_string())
+                }
+                Some(branch) => gwt_git::choose_base_branch(&root, branch.as_deref())
+                    .err()
+                    .map(|error| error.to_string()),
+                None => None,
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client,
+                answer(&root, error),
+            )]));
+        });
+        match started {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectBaseBranch {
+                    branch: None,
+                    automatic: None,
+                    branches: Vec::new(),
+                    error: Some(error.to_string()),
+                },
+            )],
+        }
+    }
+
     fn save_project_mark(
         &mut self,
         key: &str,
@@ -302,7 +352,7 @@ impl AppRuntime {
                 }
                 let id = combined_window_id(&tab.id, &window.id);
                 let status = status_of(&id).unwrap_or(window.status);
-                if window.is_pm {
+                if self.window_is_pm(&tab.project_root, &id, window) {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }
@@ -374,6 +424,7 @@ impl AppRuntime {
                     .count(),
                 error: tasks.iter().any(|task| task.state == SideTaskState::Error),
                 pm_error,
+                pm: self.pm_row(tab).map(|(row, _)| row.state),
                 disconnected: state
                     .and_then(|state| state.project_owner_health.as_ref())
                     .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged),

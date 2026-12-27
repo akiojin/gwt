@@ -16,3 +16,15 @@ export function copyThroughSelection(document, text) {
     textarea.remove();
   }
 }
+
+// Puts text on the clipboard and says whether it is there.
+export async function copyText(document, text) {
+  const clipboard = document.defaultView?.navigator?.clipboard;
+  if (clipboard?.writeText) {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch { /* A page without the permission can still copy a selection. */ }
+  }
+  return copyThroughSelection(document, text);
+}

@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 27
+version: 28
 revision: 1
 status: current
 depends_on: []
@@ -488,7 +488,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 ### 原典の Addendum・子 Issue の節の ID なしの要件（2026-12-09 追加、原典の出現順）
 
 - FR-176: Add frontend event `IssueMonitorConfigureProfile` with wire kind `issue_monitor_configure_profile`. It opens Issue Monitor Agent settings without an `issue_number` and never represents a per-Issue override.（原典「2026-07-07 Audit Addendum: Agent settings wire contract」の「Public / Wire Contract」。元は ID なし、転記時に付番）
-- FR-177: Keep `IssueMonitorConfigureIssue` / `issue_monitor_configure_issue` as a row shortcut that opens the same project-local profile settings. It may carry `issue_number` only for toast/context, not for storage partitioning.（原典「2026-07-07 Audit Addendum: Agent settings wire contract」の「Public / Wire Contract」。元は ID なし、転記時に付番）
+- FR-177: Keep `IssueMonitorConfigureIssue` / `issue_monitor_configure_issue` as a row shortcut that opens the same project-local profile settings. It may carry `issue_number` only for toast/context, not for storage partitioning.（原典「2026-07-07 Audit Addendum: Agent settings wire contract」の「Public / Wire Contract」。元は ID なし、転記時に付番）（置き換え済み、2026-12-26 に明記：タスクの行からは開かない。タスクの進め方は specs/gui/issue-window-sole-work-surface.md の FR-072。削除せず明記して残す）
 - FR-178: Extend the save context to represent global settings: `IssueMonitorProfileSaveContext.issue_number: Option<u64>` (or equivalent) so global saves can return status without inventing a fake issue number.（原典「2026-07-07 Audit Addendum: Agent settings wire contract」の「Public / Wire Contract」。元は ID なし、転記時に付番）
 - FR-179: Preserve the existing `IssueMonitorPrefs.launch_profile` storage shape. No new per-Issue profile storage key is introduced.（原典「2026-07-07 Audit Addendum: Agent settings wire contract」の「Public / Wire Contract」。元は ID なし、転記時に付番）
 - FR-180: Status payload/copy must distinguish saved profile, unsaved last settings prefill, and missing profile. Missing saved profile must not be reported as launch-ready.（原典「2026-07-07 Audit Addendum: Agent settings wire contract」の「Public / Wire Contract」。元は ID なし、転記時に付番）
@@ -1091,3 +1091,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v25 r1（2026-12-26、#7040）：意味変更。前の名前のパソコンに残った順番を、画面と PM から見つけて引き取れるようにした（FR-7040、AC-158 の追記）。
 - v26 r1（2026-12-26、#8149）：意味変更。繰り返し回数の印と並び（FR-053〜FR-055）の廃止と、Background の置き方（FR-056〜FR-084）と古い設定の画面（FR-027〜FR-052）の後継を明記した。文面は変えていない。
 - v27 r1（2026-12-27、#8526）：意味変更。まとめた課題の PR の独立レビューが、Primary だけでなく member の受け入れ条件も判定するようにした（FR-091）。
+- v28 r1（2026-12-26、#7007）：意味変更。タスクの行から起動の設定を開く規則（FR-177）が、タスクの内容の「How it runs」に置き換わったことを明記した。

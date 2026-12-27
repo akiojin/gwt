@@ -22,7 +22,7 @@ test.describe("Issue #5504 idle panes and status clock", () => {
     "requires scripts/verify-issue-5504.ps1 and its owned fresh-HOME process");
   test.setTimeout(180_000);
 
-  test("eight idle Shells preserve clock behavior and record CPU", async ({ page, browser }, info) => {
+  test("eight idle Shells keep no clock timer and record CPU", async ({ page, browser }, info) => {
     await withLiveGwtBackendLock(base!, info, async () => {
       const errors: string[] = [];
       const created: string[] = [];
@@ -33,7 +33,9 @@ test.describe("Issue #5504 idle panes and status clock", () => {
       await page.bringToFront();
       const theme = info.project.name.includes("light") ? "light" : "dark";
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await expect(page.locator("#op-strip-clock")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+      // The strip shows no clock (gui-full-refresh FR-009), so an idle page has
+      // no timer that wakes every second.
+      if (phase !== "baseline") await expect(page.locator("#op-strip-clock")).toHaveCount(0);
       const cdp = await browser.newBrowserCDPSession();
       try {
         for (let index = 0; index < paneCount; index += 1) {
@@ -93,13 +95,8 @@ test.describe("Issue #5504 idle panes and status clock", () => {
         await writeFile(artifact, JSON.stringify(evidence, null, 2) + "\n");
         await info.attach(`${phase}-${theme}-idle-cpu`, { path: artifact, contentType: "application/json" });
         console.log(`${phase}/${theme}: gwt=${gwtCpuSeconds.toFixed(6)} CPU s, renderer=${rendererCpuSeconds.toFixed(6)} CPU s, clock=${JSON.stringify(callbacks)}`);
-        expect(callbacks.text_changes, "clock seconds continue to update").toBeGreaterThanOrEqual(5);
-        expect(clockAfter.text).toMatch(/^\d{2}:\d{2}:\d{2}$/);
         if (phase !== "baseline") {
-          expect(callbacks.raf, "status clock does not keep a RAF loop alive").toBe(0);
-          expect(callbacks.timeout, "clock wakes about once per second").toBeGreaterThanOrEqual(5);
-          expect(callbacks.timeout).toBeLessThanOrEqual(15);
-          await assertClockVisibilityLifecycle(page);
+          expect(callbacks, "nothing on an idle page follows the second").toEqual({ raf: 0, timeout: 0, text_changes: 0 });
         }
         expect(errors, "console and page errors").toEqual([]);
         const screenshot = info.outputPath(`${theme}-eight-idle-shells.png`);
@@ -172,30 +169,4 @@ async function installClockCounter(page: Page): Promise<void> {
 async function clockCounters(page: Page) {
   return page.evaluate(() => ({ ...(window as any).__gwt5504ClockCounts,
     text: document.getElementById("op-strip-clock")?.textContent }));
-}
-
-async function assertClockVisibilityLifecycle(page: Page): Promise<void> {
-  // Dispatch the browser visibility contract against the actual clock wiring.
-  // A second page would change renderer CPU attribution; the override is used
-  // only after measurement and is always removed before the test finishes.
-  const before = await page.evaluate(() => {
-    Object.defineProperty(document, "hidden", { configurable: true, value: true });
-    document.dispatchEvent(new Event("visibilitychange"));
-    return { ...(window as any).__gwt5504ClockCounts,
-      text: document.getElementById("op-strip-clock")?.textContent };
-  });
-  try {
-    await new Promise(resolve => setTimeout(resolve, 1_500));
-    const hidden = await clockCounters(page);
-    expect(hidden.timeout, "no hidden clock timeout callbacks").toBe(before.timeout);
-    expect(hidden.text, "hidden clock DOM stays untouched").toBe(before.text);
-  } finally {
-    await page.evaluate(() => {
-      delete (document as any).hidden;
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-  }
-  const resumed = await clockCounters(page);
-  await expect.poll(async () => (await clockCounters(page)).text, { timeout: 5_000 }).not.toBe(resumed.text);
-  await expect(page.locator("#op-strip-clock .op-strip-clock__colon")).toHaveCount(2);
 }

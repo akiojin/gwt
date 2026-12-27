@@ -15,13 +15,6 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // - Project Manager: a dedicated member is created before the first project.
 
 const SETUP_STEPS = Object.freeze(["welcome", "tools", "pm", "project", "done"]);
-// Steps Settings links to (design item 203).
-export const SETUP_REVIEW_STEPS = Object.freeze([
-  { step: "welcome", label: "Welcome" },
-  { step: "tools", label: "Tools" },
-  { step: "pm", label: "Project Manager" },
-  { step: "project", label: "Open a project" },
-]);
 export const firstRunSetupUrlPath = step => `/?view=setup&step=${step}`;
 
 const COPY = {
@@ -76,7 +69,7 @@ const COPY = {
     lead: "Setup is complete. The Project Manager starts when a project opens, and you talk to it on Home.",
     tools: count => `${count} tool${count === 1 ? "" : "s"} registered.`,
     pm: name => `${name} serves as Project Manager.`,
-    project: "Open one any time from Projects in the header.",
+    project: "Open one any time with Open a project, under Projects at the left.",
     doneBadge: "Done",
     laterBadge: "Any time",
     home: "Go to Home",

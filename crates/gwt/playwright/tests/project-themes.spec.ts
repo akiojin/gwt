@@ -206,8 +206,16 @@ test.describe("Themes", () => {
     const issues = screen.locator("[data-theme-issues] [data-theme-issue]");
     await expect(issues).toHaveCount(4);
     await expect(issues.nth(2)).toContainText("Completed");
+    // An open task says what its row on the Tasks screen says; one of another repository only that it is open.
+    await expect(issues.nth(0).locator(".task-row__state")).toHaveText("Not queued");
+    await expect(issues.nth(0).locator(".task-mark")).toHaveAttribute("data-state", "idle");
+    await expect(issues.nth(3).locator(".project-themes__badge")).toHaveText("Open");
     await expect(issues.nth(3)).toHaveAttribute("href", "https://github.com/example/design/issues/12");
     await page.screenshot({ path: info.outputPath("theme-detail.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await issues.nth(0).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("theme-tasks-390.png") });
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     // A completed issue opens the same way as an open one.
     await issues.nth(2).click();
@@ -241,7 +249,7 @@ test.describe("Themes", () => {
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
     await expect(dialog).toContainText('"Full screen refresh" leaves the Tasks screen: GitHub Issue #7007 is closed on GitHub as not planned.');
-    await expect(dialog).toContainText("The 4 issues under it stay as they are.");
+    await expect(dialog).toContainText("The 4 tasks under it stay as they are.");
     await expect(dialog).toContainText("Nothing is erased. Reopen the Issue on GitHub to bring the theme back.");
     await page.screenshot({ path: info.outputPath("theme-delete-dialog.png") });
 
@@ -283,7 +291,7 @@ test.describe("Themes", () => {
     const origin = screen.locator("[data-theme-origin]");
     await expect(origin.getByRole("heading", { name: "Source of this theme" })).toBeVisible();
     await expect(origin).toContainText("Recorded automatically from the conversation on Home");
-    await expect(screen.locator("[data-theme-no-issues]")).toContainText("No issues sit under this theme yet.");
+    await expect(screen.locator("[data-theme-no-issues]")).toContainText("No tasks sit under this theme yet.");
     await page.screenshot({ path: info.outputPath("theme-recorded.png"), fullPage: true });
 
     await origin.getByRole("button", { name: "Show in conversation" }).click();
@@ -298,7 +306,7 @@ test.describe("Themes", () => {
     const errors = captureErrors(page);
     const { tasks, screen } = await open(page, THEMES);
     await tasks.locator('[data-open-theme="7007"]').click();
-    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every issue under it is completed.");
+    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is completed.");
     await screen.getByRole("button", { name: "Edit description and conditions" }).click();
     await expect(screen.getByLabel("What this theme is for")).toBeFocused();
     await screen.getByLabel(/^Done when/).fill("Every screen is rebuilt\nThe old screens are gone");

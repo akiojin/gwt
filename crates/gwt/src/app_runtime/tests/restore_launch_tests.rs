@@ -454,9 +454,11 @@ fn automatic_restore_retires_finished_sources_and_keeps_real_errors() {
         assert_eq!(
             events.iter().any(|event| matches!(&event.event,
             BackendEvent::SchedulerToast { level, message, .. }
-                if level == "info" && message.contains(code))),
+                if level == "info"
+                    && message.contains(gwt::project_runtime::installation::not_started_again(code))
+                    && !message.contains(code))),
             !actual_failure,
-            "keep refusal reason in Notifications: {code}; {events:?}"
+            "keep refusal reason in Notifications, in plain words: {code}; {events:?}"
         );
         if actual_failure {
             assert!(events.iter().any(|event| matches!(&event.event,

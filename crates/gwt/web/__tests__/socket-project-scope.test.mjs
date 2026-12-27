@@ -53,7 +53,7 @@ function fixture({ routeProjectKey = null } = {}) {
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
-    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} },
+    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} }, githubSignIn: { connectionLost() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
     requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterShown: false,
     activeWorkspace: () => ({ windows: [{ id: "pane-a" }] }),
@@ -97,7 +97,6 @@ function fixture({ routeProjectKey = null } = {}) {
       dispose() { context.overlayDisposed = true; },
     },
     clearTimeout() {}, hubConnectionLost() {},
-    cloneSearchResyncs: [], resyncCloneProjectSearch: query => context.cloneSearchResyncs.push(query),
     advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
     dispatcherOptions: [],
@@ -154,18 +153,6 @@ test("Hub bootstrap retains its catalog socket while selecting a project", () =>
   assert.equal(sockets.length, 2, "same scope must not reconnect in a loop");
   sockets[0].handlers.close();
   assert.equal(context.reconnectTimer, null, "stale close must not reset the new connection");
-});
-
-test("Project hub reconnect passes the flushed search to its recovery owner", () => {
-  const { context, sockets } = fixture({ routeProjectKey: '0123456789abcdef' });
-  context.connectHubSocket();
-  context.send({ kind: 'github_repository_search', query: 'fixture' });
-  sockets[0].open();
-  assert.equal(JSON.stringify(context.cloneSearchResyncs), JSON.stringify([['fixture']]));
-  sockets[0].close();
-  context.connectHubSocket();
-  sockets[1].open();
-  assert.equal(JSON.stringify(context.cloneSearchResyncs), JSON.stringify([['fixture'], []]), 'a lost sent reply is recovered after a fresh connection');
 });
 
 test("project reconnect refreshes the open Agents registration catalogs without replaying registration", () => {
@@ -490,7 +477,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     resyncKnowledge: knowledge.resyncKnowledge,
     landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {},
-    handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
+    handleLaunchWizardTransportChange() {}, startByHand: { connected() {} }, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
     finishedWork: { disconnected() {} },
     requestDecisionCounts() {}, taskScreen: { connected() {} },
