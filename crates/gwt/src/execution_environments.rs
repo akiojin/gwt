@@ -210,12 +210,12 @@ pub(crate) fn paid_use_reason(tool: &str) -> String {
 /// Who pays for the work that gwt starts by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkIsPaid {
-    ByPlan,
+    Plan,
     /// A plan, and accounts billed by use that the person turned on.
-    ByPlanAndUse,
-    ByUse,
+    PlanAndUse,
+    Use,
     /// Each use is billed, and the person never said that gwt may do that.
-    ByUseUnasked,
+    UseUnasked,
 }
 
 /// Whether gwt gives this tool work without a person who starts it.
@@ -722,10 +722,10 @@ impl Store {
             }
         }
         match (plan, asked) {
-            (true, true) => Some(WorkIsPaid::ByPlanAndUse),
-            (true, false) => Some(WorkIsPaid::ByPlan),
-            (false, true) => Some(WorkIsPaid::ByUse),
-            (false, false) => unasked.then_some(WorkIsPaid::ByUseUnasked),
+            (true, true) => Some(WorkIsPaid::PlanAndUse),
+            (true, false) => Some(WorkIsPaid::Plan),
+            (false, true) => Some(WorkIsPaid::Use),
+            (false, false) => unasked.then_some(WorkIsPaid::UseUnasked),
         }
     }
 
@@ -2550,15 +2550,15 @@ mod tests {
         let mut store = with_plan(&["claude", "codex"]);
         store.delete_account("claude");
         assert!(store.tool_waits_for_a_yes("codex"));
-        assert_eq!(store.how_work_is_paid(), Some(WorkIsPaid::ByUseUnasked));
+        assert_eq!(store.how_work_is_paid(), Some(WorkIsPaid::UseUnasked));
         store.set_account_used("codex", true, &[]).unwrap();
         assert!(!waits(&store));
-        assert_eq!(store.how_work_is_paid(), Some(WorkIsPaid::ByUse));
+        assert_eq!(store.how_work_is_paid(), Some(WorkIsPaid::Use));
 
         // A tool that takes no work by itself is no plan to wait for.
         assert!(!waits(&store_with(&["gh", "codex"])));
         let unasked = store_with(&["gh", "codex"]).how_work_is_paid();
-        assert_eq!(unasked, Some(WorkIsPaid::ByUseUnasked));
+        assert_eq!(unasked, Some(WorkIsPaid::UseUnasked));
 
         // Nor by leaving the plan out in one project.
         let mut store = with_plan(&["claude", "codex"]);
@@ -2604,7 +2604,7 @@ mod tests {
         assert!(!waits(&with_plan(&["claude", "codex"])));
         assert_eq!(
             store_with(&["codex"]).how_work_is_paid(),
-            Some(WorkIsPaid::ByPlan)
+            Some(WorkIsPaid::Plan)
         );
     }
 

@@ -533,12 +533,12 @@ fn first_order_question(project_root: &Path) -> &'static str {
         .ok()
         .and_then(|store| store.used_by(&prefs).how_work_is_paid());
     match paid {
-        Some(WorkIsPaid::ByPlan) => FIRST_ORDER_ON_A_PLAN,
-        Some(WorkIsPaid::ByPlanAndUse) => FIRST_ORDER_ON_A_PLAN_AND_BY_USE,
-        Some(WorkIsPaid::ByUse) => FIRST_ORDER_PAID_BY_USE,
+        Some(WorkIsPaid::Plan) => FIRST_ORDER_ON_A_PLAN,
+        Some(WorkIsPaid::PlanAndUse) => FIRST_ORDER_ON_A_PLAN_AND_BY_USE,
+        Some(WorkIsPaid::Use) => FIRST_ORDER_PAID_BY_USE,
         // A person already pressed Start, so only this answer holds it.
-        Some(WorkIsPaid::ByUseUnasked) if prefs.enabled => FIRST_ORDER_PAID_BY_USE,
-        Some(WorkIsPaid::ByUseUnasked) | None => FIRST_ORDER_BY_HAND,
+        Some(WorkIsPaid::UseUnasked) if prefs.enabled => FIRST_ORDER_PAID_BY_USE,
+        Some(WorkIsPaid::UseUnasked) | None => FIRST_ORDER_BY_HAND,
     }
 }
 
