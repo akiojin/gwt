@@ -627,7 +627,8 @@ fn the_overall_pms_own_question_is_answered_on_home_and_reaches_it_once() {
     let _home = ScopedGwtHome::set(temp.path());
     turn_on();
     let root = overall_pm::home_root();
-    let (mut runtime, probe, _window) = owner_input_fixture_at(temp.path(), root.clone());
+    let (mut runtime, probe, window) = owner_input_fixture_at(temp.path(), root.clone());
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Running;
     let session = probe.session.as_ref().unwrap().id.clone();
     let context = runtime.test_context();
     runtime

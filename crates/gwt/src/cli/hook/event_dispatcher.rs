@@ -9,7 +9,7 @@ use std::{path::Path, time::Instant};
 
 use super::{
     action_obligation_stop_check, autonomous_question_guard, board_reminder, diagnostics,
-    execution_control_stop_check, pm_loop_stop_check, pm_question_guard,
+    execution_control_stop_check, hook_origin::HookOrigin, pm_loop_stop_check, pm_question_guard,
     skill_build_spec_stop_check, skill_discussion_stop_check, skill_plan_spec_stop_check,
     skill_register_spec_stop_check, work_event_settlement_stop_check, workflow_policy,
     workspace_identity, GwtSessionId, HookAgentSessionId, HookError, HookOutput,
@@ -63,9 +63,16 @@ fn handle_with_observation(
     mark_playwright_hook_dispatcher_entry();
     diagnostics::begin_event();
     let _deadline = enter_event_deadline(event, started);
-    let nested = run_value(event, "hook-origin", super::hook_origin::nested_agent);
-    if let Some(agent) = nested {
-        return handle_nested_event(event, input, worktree_root, agent, started);
+    match run_value(event, "hook-origin", super::hook_origin::hook_origin) {
+        HookOrigin::Inner(agent) => {
+            return handle_nested_event(event, input, worktree_root, agent, started);
+        }
+        // Refusing everything here would lose the answers of a session whose
+        // processes can't be seen, so only the end of its turn is marked.
+        HookOrigin::Unknown if event == "Stop" => {
+            diagnostics::record_unattributed_event(worktree_root, event, None);
+        }
+        HookOrigin::Unknown | HookOrigin::Own => {}
     }
     // Claude Code ignores what this event prints, and the person's scripts have
     // no name for it.
@@ -79,6 +86,11 @@ fn handle_with_observation(
             "ok",
             diagnostics::event_metrics(0),
         );
+        return Ok(HookOutput::Silent);
+    }
+    // A session that ends or reloads can cut its own turn off. Nobody says how
+    // that one goes on, so it stays a turn that gwt tells to go on.
+    if event == "Interrupt" && !interrupted_by_a_person(input) {
         return Ok(HookOutput::Silent);
     }
     // Before any turn state is recorded: a dropped prompt starts no turn.
@@ -106,6 +118,11 @@ fn handle_with_observation(
         }
         "PostToolUse" => handle_post_tool_use(event, input, completion),
         "Stop" => handle_stop(event, input, worktree_root, current_session, completion),
+        // The turn is over, and nothing gwt prints can make it go on.
+        "Interrupt" => run_step(event, "runtime-state", || {
+            crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
+        })
+        .map(|()| HookOutput::Silent),
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
     let result = result.map(|output| match IntentBoundaryEvent::from_name(event) {
@@ -263,12 +280,11 @@ fn handle_nested_event(
                 workflow_policy::handle_with_input(input)
             })
         }),
-        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" => {
-            Ok(HookOutput::Silent)
-        }
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure"
+        | "Interrupt" => Ok(HookOutput::Silent),
         other => Err(HookError::InvalidEvent(other.to_string())),
     };
-    diagnostics::record_unattributed_event(worktree_root, event, agent);
+    diagnostics::record_unattributed_event(worktree_root, event, Some(agent));
     if result.is_ok() {
         run_value(event, "user-hooks", || {
             crate::user_hooks::run_for_event(worktree_root, event)
@@ -286,6 +302,13 @@ fn handle_nested_event(
         ),
     );
     result
+}
+
+fn interrupted_by_a_person(input: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input)
+        .ok()
+        .and_then(|input| Some(input.get("source")?.as_str()? == "user"))
+        .unwrap_or(true)
 }
 
 #[cfg(debug_assertions)]
@@ -1682,10 +1705,10 @@ mod tests {
         );
     }
 
-    /// Issue #3616: the report reaches the Host as it came, and neither the
+    /// Issue #3616: the report reaches the Host with its cause, and neither the
     /// runtime sidecar nor a Stop check hears of it.
     #[test]
-    fn a_turn_refused_for_the_usage_limit_is_reported_and_changes_no_state() {
+    fn a_turn_that_an_error_ended_is_reported_and_changes_no_state() {
         use std::io::{Read, Write};
 
         let _env_lock = crate::env_test_lock()
@@ -1741,7 +1764,8 @@ mod tests {
             "hook_event_name": "StopFailure",
             "session_id": "native-usage-limit",
             "cwd": repo,
-            "error": "rate_limit",
+            "error": "server_error",
+            "last_assistant_message": "API Error: 529 Overloaded",
         })
         .to_string();
         let output = handle_with_input("StopFailure", &input, &repo, Some(&session.id));
@@ -1752,7 +1776,45 @@ mod tests {
         assert_eq!(event.source_event.as_deref(), Some("StopFailure"));
         assert_eq!(event.gwt_session_id.as_deref(), Some(session.id.as_str()));
         assert_eq!(event.status, None);
+        let failure = event.turn_failure.unwrap();
+        assert_eq!(failure.cause, "server_error");
+        assert_eq!(failure.said.as_deref(), Some("API Error: 529 Overloaded"));
         assert!(!runtime_path.exists());
+    }
+
+    /// skill-system-and-hooks FR-237: the turn a person cut off is over, and no
+    /// Stop check asks the agent to go on with it.
+    #[test]
+    fn an_interrupted_turn_leaves_the_agent_idle_and_runs_no_stop_check() {
+        super::super::health::browser_preflight_tests::with_source(|input, session, path, _| {
+            let root = &input.worktree_root;
+            let fire = |event: &str, body: &str| {
+                super::handle_with_input(event, body, root, Some(&session.id)).unwrap()
+            };
+            fire(
+                "PreToolUse",
+                r#"{"tool_name":"Read","tool_use_id":"call-1"}"#,
+            );
+            let working = gwt_agent::SessionRuntimeState::load(path).unwrap();
+            assert_eq!(working.status, gwt_agent::AgentStatus::Running);
+
+            // The end of the session cuts its turn off too.
+            for source in ["session", "system"] {
+                let input = format!(r#"{{"source":"{source}","reason":"other"}}"#);
+                assert_eq!(fire("Interrupt", &input), HookOutput::Silent);
+                let state = gwt_agent::SessionRuntimeState::load(path).unwrap();
+                assert_eq!(state.status, gwt_agent::AgentStatus::Running, "{source}");
+            }
+            let output = fire("Interrupt", r#"{"source":"user","reason":"stop"}"#);
+            assert_eq!(output, HookOutput::Silent);
+            let state = gwt_agent::SessionRuntimeState::load(path).unwrap();
+            assert_eq!(state.status, gwt_agent::AgentStatus::Idle);
+            assert_eq!(state.active_tool_calls, Some(Default::default()));
+            assert!(!state.is_current_normal_stop());
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let saved = Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
+            assert!(!saved.cut_off_at_work(), "gwt does not tell it to go on");
+        });
     }
 
     /// Issue #7270: the PM turn receipt is a durable fsync sidecar. On a slow

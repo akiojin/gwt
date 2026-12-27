@@ -89,14 +89,18 @@ test.describe("Branches", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("branches, worktrees and files fit at every width (AC-039, AC-045, AC-046)", async ({ page }, info) => {
+  test("branches, worktrees, saved changes and files fit at every width (AC-039, AC-045, AC-046, AC-053)", async ({ page }, info) => {
     const { screen, errors } = await open(page);
     await screen.locator('[data-repo-file="src"]').click();
     await screen.locator('[data-repo-file="src/main.ts"]').click();
     await expect(screen.locator(".repo-screen__text")).toContainText("createServer({ port: 3000 })");
+    const saved = screen.locator("[data-repo-saved]");
+    await expect(saved.locator("[data-repo-saved-copy]")).toHaveCount(2);
+    await saved.getByText("3 files changed").click();
+    await expect(saved.getByText("src/export/customers.ts")).toBeVisible();
     for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
       await page.setViewportSize({ width, height });
-      for (const [part, target] of [["branches", ".repo-screen__header"], ["github", ".repo-screen__github"], ["worktrees", '[aria-label="Worktrees"]'], ["files", ".repo-screen__files"]]) {
+      for (const [part, target] of [["branches", ".repo-screen__header"], ["github", ".repo-screen__github"], ["worktrees", '[aria-label="Worktrees"]'], ["saved", "[data-repo-saved]"], ["files", ".repo-screen__files"]]) {
         await screen.locator(target).evaluate(node => {
           const root = node.closest(".repo-screen")!;
           root.scrollTop += node.getBoundingClientRect().top - root.getBoundingClientRect().top;

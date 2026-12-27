@@ -2904,7 +2904,7 @@ fn fresh_execution_session_start_via_daemon_fanout_preserves_readiness_nonce() {
     );
     fixture
         .owner
-        .transport_event(gwt::project_transport::TransportEvent::RuntimeHook(event));
+        .transport_event(gwt::project_transport::TransportEvent::RuntimeHook(*event));
     fixture.executor.block_on(async {
         // test-hygiene: allow-wall-clock-deadline Observe completion of the preceding real fanout before authenticating a separate positive HTTP request; no scheduler delay or elapsed-time assertion.
         tokio::time::timeout(Duration::from_secs(30), async {

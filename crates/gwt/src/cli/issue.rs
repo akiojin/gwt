@@ -6169,14 +6169,22 @@ fn validate_monitor_config_set(
              resident PM for this repository",
         ));
     }
-    if let Some(size) = max_active {
-        crate::agent_names::validate_requested_roster_size(size)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    if !caller_is_resident_pm && (max_active.is_some() || max_active_auto) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "how many tasks run at once is changed by the person on the screen, or lowered by \
+             the resident PM for this repository",
+        ));
     }
-    if max_active == Some(0) || (max_active_auto && max_active.is_some()) {
+    if max_active.is_some_and(|count| !crate::machine_settings::valid_worker_count(count))
+        || (max_active_auto && max_active.is_some())
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "max_active must be greater than zero",
+            format!(
+                "max_active must be 1 to {}",
+                crate::machine_settings::MAX_WORKERS
+            ),
         ));
     }
     Ok(())
@@ -6219,6 +6227,11 @@ fn run_monitor_config_set<E: CliEnv>(
             crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
                 .map_err(io_as_api_error)?;
         refuse_person_stop(&prefs, enabled, autonomous_mode).map_err(io_as_api_error)?;
+    }
+    if max_active.is_some() || max_active_auto {
+        // Checked again where it is saved; here the caller learns why.
+        crate::machine_agent_settings::check_unapproved(max_active, None)
+            .map_err(io_as_api_error)?;
     }
     crate::agent_registry::preflight_write(&crate::scheduler_prefs_path_for_repo_path(
         &project_root,
@@ -19105,6 +19118,7 @@ mod tests {
             ..Default::default()
         };
         crate::save_scheduler_prefs(&path, &seed).unwrap();
+        let _pm = pm_of_a_computer_with(&repo, 4);
         let before = std::fs::read(&path).unwrap();
         let super::super::CliCommand::Issue(command) =
             super::super::json_envelope::parse_operation(
@@ -19168,6 +19182,84 @@ mod tests {
         assert_ne!(reply["config_token"], observed);
     }
 
+    /// The project's PM on a computer whose person chose `count` tasks at once.
+    fn pm_of_a_computer_with(
+        repo: &Path,
+        count: usize,
+    ) -> gwt_core::test_support::ScopedEnvOverride {
+        register_test_pm(repo, "pm-session");
+        crate::machine_agent_settings::set(
+            Some(count),
+            crate::scheduler::SchedulerMaxActiveChangeSource::Gui,
+            "2026-10-22T00:00:00Z",
+        )
+        .unwrap();
+        gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session")
+    }
+
+    /// SPEC gui-gwtd-operation-parity FR-021: more tasks at once always need the
+    /// card; the PM alone lowers the number without one.
+    #[test]
+    fn only_the_pm_changes_how_much_runs_at_once_and_only_to_less() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&path, &crate::SchedulerPrefs::default()).unwrap();
+        let pm = pm_of_a_computer_with(&repo, 3);
+        let mut env = crate::cli::TestEnv::new(repo);
+        let mut set = |params: serde_json::Value| {
+            let super::super::CliCommand::Issue(command) =
+                super::super::json_envelope::parse_operation("scheduler.config.set", &params)
+                    .unwrap()
+            else {
+                panic!("expected Issue command")
+            };
+            run(&mut env, command, &mut String::new()).map_err(|error| error.to_string())
+        };
+        let policy = || crate::machine_agent_settings::load().unwrap().unwrap();
+
+        let more = set(serde_json::json!({"max_active": 4})).unwrap_err();
+        assert!(more.contains("settings.machine.set"), "{more}");
+        let most = set(serde_json::json!({"max_active": 33})).unwrap_err();
+        assert!(most.contains("1 to 32"), "{most}");
+        assert_eq!(policy().worker_count, Some(3));
+        set(serde_json::json!({"max_active": 2})).unwrap();
+        assert_eq!(
+            (policy().worker_count, policy().manual_limit),
+            (Some(2), Some(2))
+        );
+
+        // Turning "do less while busy" on is less too, and a number leaves it on.
+        set(serde_json::json!({"max_active_mode": "auto"})).unwrap();
+        assert!(policy().lowers_when_busy());
+        set(serde_json::json!({"max_active": 1})).unwrap();
+        assert_eq!(
+            (policy().worker_count, policy().manual_limit),
+            (Some(1), None)
+        );
+        assert!(policy().lowers_when_busy());
+        assert!(set(serde_json::json!({"max_active": 2})).is_err());
+
+        drop(pm);
+        let _agent = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "an-implementing-agent",
+        );
+        for params in [
+            serde_json::json!({"max_active": 1}),
+            serde_json::json!({"max_active_mode": "auto"}),
+        ] {
+            let refused = set(params).unwrap_err();
+            assert!(refused.contains("resident PM"), "{refused}");
+        }
+        assert_eq!(policy().worker_count, Some(1));
+    }
+
     #[test]
     fn scheduler_config_set_reports_partial_shared_policy_save() {
         let _env_lock = crate::env_test_lock()
@@ -19193,6 +19285,7 @@ mod tests {
         else {
             panic!("expected Issue command")
         };
+        let _pm = pm_of_a_computer_with(&repo, 5);
         let mut env = crate::cli::TestEnv::new(repo);
         let mut out = String::new();
         let error = run(&mut env, command, &mut out).unwrap_err().to_string();
@@ -19237,6 +19330,12 @@ mod tests {
         crate::persist_scheduler_authority_fence(
             &prefs_path,
             &crate::SchedulerAuthorityFence::current_process(),
+        )
+        .unwrap();
+        crate::machine_agent_settings::set(
+            Some(6),
+            crate::scheduler::SchedulerMaxActiveChangeSource::Gui,
+            "2026-10-22T00:00:00Z",
         )
         .unwrap();
         let fence_before = std::fs::read(&marker).unwrap();
@@ -19299,10 +19398,10 @@ mod tests {
         );
         assert_eq!(std::fs::read(marker).unwrap(), fence_before);
         // The emergency path must not grant ON, unrelated writes, or non-PM control.
-        for (session, enabled, auto_close_merged_issues) in [
-            ("pm-session", Some(true), None),
-            ("pm-session", Some(false), Some(true)),
-            ("other-agent", Some(false), None),
+        for (session, enabled, max_active, auto_close_merged_issues) in [
+            ("pm-session", Some(true), Some(1), None),
+            ("pm-session", Some(false), Some(1), Some(true)),
+            ("other-agent", Some(false), None, None),
         ] {
             let _caller = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_ID_ENV,
@@ -19328,7 +19427,7 @@ mod tests {
                     project_root: None,
                     enabled,
                     autonomous_mode: None,
-                    max_active: Some(4),
+                    max_active,
                     max_active_auto: false,
                     auto_close_merged_issues,
                     launch_agent: None,
@@ -19437,6 +19536,7 @@ mod tests {
         seed.terminal_queue_push(&[42], "test", "2026-10-22T00:00:00Z");
         seed.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
         crate::save_scheduler_prefs(&prefs_path, &seed.prefs()).expect("save prefs");
+        let pm = pm_of_a_computer_with(&repo, 4);
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let mut out = String::new();
 
@@ -19481,6 +19581,7 @@ mod tests {
         )
         .expect("RFC3339 change time");
 
+        drop(pm);
         let before = std::fs::read(&prefs_path).expect("prefs bytes");
         out.clear();
         assert!(run(
@@ -19536,12 +19637,7 @@ mod tests {
             },
         )
         .expect("manual preferences");
-        crate::machine_agent_settings::set(
-            Some(7),
-            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
-            "2026-10-22T00:00:00Z",
-        )
-        .expect("shared Manual preference");
+        let _pm = pm_of_a_computer_with(&repo, 7);
         let mut env = crate::cli::TestEnv::new(repo);
         let mut out = String::new();
         run(

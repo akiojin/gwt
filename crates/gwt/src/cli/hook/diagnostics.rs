@@ -144,6 +144,7 @@ fn normalized_event(value: &str) -> &'static str {
         "PostToolUse" => "PostToolUse",
         "Stop" => "Stop",
         "StopFailure" => "StopFailure",
+        "Interrupt" => "Interrupt",
         _ => "invalid",
     }
 }
@@ -263,19 +264,24 @@ pub fn record_stop_gate_decision(worktree: &Path, fields: serde_json::Value) {
     append_project_log(worktree, "WARN", "gwt::hook::stop_gate", fields);
 }
 
-/// Record an event that no session owns, with the reason. It counts for no
-/// session's results.
-pub(super) fn record_unattributed_event(worktree: &Path, event: &str, agent: &str) {
+/// Record an event that is not proven to be the session's own, with the reason:
+/// it came from `agent` inside the session, or nothing shows where from.
+pub(super) fn record_unattributed_event(worktree: &Path, event: &str, agent: Option<&str>) {
+    let (message, reason) = match agent {
+        Some(agent) => (
+            format!("{event} came from a {agent} CLI running inside the session"),
+            "nested_cli",
+        ),
+        None => (
+            format!("{event} came from a process that could not be traced to the session"),
+            "origin_unknown",
+        ),
+    };
     append_project_log(
         worktree,
         "INFO",
         "gwt::hook::unattributed",
-        json!({
-            "message": format!("{event} came from a {agent} CLI running inside the session"),
-            "event": event,
-            "agent": agent,
-            "reason": "nested_cli",
-        }),
+        json!({ "message": message, "event": event, "agent": agent, "reason": reason }),
     );
 }
 

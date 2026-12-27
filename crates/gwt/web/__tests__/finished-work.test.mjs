@@ -55,7 +55,7 @@ test("results stand by kind and the highest level first, and a row without a mod
   assert.equal(rows[0].time, "1h 5m");
   assert.equal(rows[3].model, "Tool default");
   assert.deepEqual(resultsView({ rows: [] }, { tokens: { input: 12_300, cached: null, output: 40 }, verification: { capacity: 4, running: 1, available: 3 } }).measured,
-    ["Tokens used today: 12.3K in · 40 out", "Verification runs on this machine: 1 of 4"]);
+    ["Tokens used today: 12.3K in · 40 out", "Checks running on this computer: 1 of 4"]);
   assert.deepEqual(resultsView({ rows: [] }, { tokens: null, verification: null }).measured, [], "what could not be measured is left out");
   assert.deepEqual(resultsView({ rows: [] }).measured, []);
 });

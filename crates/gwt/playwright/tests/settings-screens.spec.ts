@@ -568,7 +568,7 @@ test.describe("Machine settings", () => {
     const row = (name: string) => panel.locator(".settings-row").filter({ has: page.getByText(name, { exact: true }) });
     await expect(row("Overall PM").getByRole("button", { name: "Open Home", exact: true })).toBeVisible();
     await expect(row("A project with a rather long name")).toContainText("Waiting for you in its terminal: Do you trust the files in this folder?");
-    await expect(row("Relay")).toContainText("At its limit. It goes on Jan 5, 2031, ");
+    await expect(row("Relay")).toContainText("At its limit. It goes on Jan 5, 2031 at ");
     await expect(row("Docs").getByRole("button", { name: "Fix the PM of Docs", exact: true })).toBeVisible();
     const field = panel.getByLabel("New standing instruction");
     for (const [width, height] of WIDTHS) {
@@ -641,7 +641,7 @@ test.describe("Machine settings", () => {
   });
 
   test("a refused save returns to the saved language and says why", async ({ page }, info) => {
-    const language = page.getByLabel("Output Language", { exact: true });
+    const language = page.getByLabel("Language agents write in", { exact: true });
     const status = page.locator('[data-role="system-settings-status"]');
     await expect(language).toHaveValue("auto");
     await language.selectOption("ja");

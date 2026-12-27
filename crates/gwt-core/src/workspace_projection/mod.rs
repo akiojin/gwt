@@ -24,6 +24,7 @@ pub mod io_profile;
 mod lifecycle;
 mod persistence;
 mod projection;
+pub mod readable_copy;
 pub mod store_migration;
 mod work_items;
 
