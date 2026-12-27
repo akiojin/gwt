@@ -24,8 +24,23 @@ pub const PM_SOURCE_EDIT_SUMMARY: &str =
 /// Refuse a file tool that points into a working copy of the PM's project.
 /// The caller already knows that this is a PM session.
 pub fn evaluate(event: &HookEvent, worktree_root: &Path) -> HookOutput {
+    match first_source_target(event, worktree_root, projects_of, |_| false) {
+        Some(path) => denial(&path),
+        None => HookOutput::Silent,
+    }
+}
+
+/// The first file that a file tool would change in a working copy of one of
+/// the `projects`. `open` names the paths, relative to the working copy, that
+/// the caller lets through; a file git ignores is no source either.
+pub(super) fn first_source_target(
+    event: &HookEvent,
+    worktree_root: &Path,
+    projects: impl FnOnce(&Path) -> Vec<PathBuf>,
+    open: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     if !is_file_edit_tool(event) {
-        return HookOutput::Silent;
+        return None;
     }
     let base = event
         .cwd
@@ -41,21 +56,21 @@ pub fn evaluate(event: &HookEvent, worktree_root: &Path) -> HookOutput {
     let copies: Vec<(&PathBuf, &Path)> = targets
         .iter()
         .filter_map(|path| Some((path, working_copy(path)?)))
+        .filter(|(path, copy)| !path.strip_prefix(copy).is_ok_and(&open))
         .collect();
     if copies.is_empty() {
-        return HookOutput::Silent;
+        return None;
     }
-    let projects = projects_of(worktree_root);
-    let source = copies.into_iter().find(|(path, copy)| {
-        projects
-            .iter()
-            .any(|project| gwt_core::repo_hash::same_repository(copy, project))
-            && !is_ignored(copy, path)
-    });
-    match source {
-        Some((path, _)) => denial(path),
-        None => HookOutput::Silent,
-    }
+    let projects = projects(worktree_root);
+    copies
+        .into_iter()
+        .find(|(path, copy)| {
+            projects
+                .iter()
+                .any(|project| gwt_core::repo_hash::same_repository(copy, project))
+                && !is_ignored(copy, path)
+        })
+        .map(|(path, _)| path.clone())
 }
 
 /// The projects this PM answers for: its own, or for the overall PM every open
@@ -105,7 +120,7 @@ Notes and checklists stay possible in `$GWT_PM_SCRATCH_DIR`, and so do the runti
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use gwt_core::test_support::ScopedGwtHome;
@@ -113,7 +128,7 @@ mod tests {
 
     use super::*;
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub(in crate::cli::hook) fn git(dir: &Path, args: &[&str]) {
         let status = gwt_core::process::hidden_command("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)

@@ -112,6 +112,21 @@ fn a_cause_is_one_row_with_its_count_and_the_page_agrees_on_causes() {
     assert_eq!(list.rows()[0].count, 1, "another level is another row");
 }
 
+/// launch-flow-responsiveness AC-075: the row names the window, and its details
+/// hold only the cause.
+#[test]
+fn a_window_that_left_something_behind_is_named() {
+    for said in [CLOSED_PROGRAM_MAY_RUN, CLOSED_CLEANUP_FAILED] {
+        let mut list = NoticeList::default();
+        let text = format!("“Fix the login” {said} (no answer (os error 11))");
+        observe(&mut list, issues("error", &text, Some(42)), 1);
+        let row = &list.rows()[0];
+        assert_eq!(row.message, format!("“Fix the login” {said}"));
+        assert_eq!(row.details.as_deref(), Some("no answer (os error 11)"));
+        assert_eq!(row.issue_number, Some(42));
+    }
+}
+
 #[test]
 fn a_waiting_agent_is_a_decision_until_it_goes_on() {
     let mut list = NoticeList::default();

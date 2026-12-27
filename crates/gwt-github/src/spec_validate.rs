@@ -29,26 +29,65 @@ pub struct ValidationIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationRules {
     pub title_prefix: &'static str,
-    pub required_sections: &'static [&'static str],
+    /// Each heading as the template has it, then the ones that may stand for it.
+    pub required_sections: &'static [&'static [&'static str]],
     pub frbidden_marker: &'static str,
 }
+
+const BACKGROUND: &[&str] = &["## 背景", "## Background"];
+const SCENARIOS: &[&str] = &[
+    "## ユーザーシナリオと受け入れシナリオ",
+    "## User Scenarios and Acceptance Scenarios",
+    "## User Stories",
+];
+const REQUIREMENTS: &[&str] = &["## 機能要件", "## Functional Requirements"];
+const SUCCESS: &[&str] = &["## 成功基準", "## Success Criteria"];
 
 /// Canonical rules: `SPEC: ` prefix, 8 sections, no `[NEEDS CLARIFICATION]`.
 pub fn default_rules() -> ValidationRules {
     ValidationRules {
         title_prefix: "SPEC: ",
         required_sections: &[
-            "## 背景",
-            "## ユビキタス言語",
-            "## ユーザーシナリオと受け入れシナリオ",
-            "## 機能要件",
-            "## 成功基準",
-            "## 受け入れ基準",
-            "## Out of Scope",
-            "## Related Artifacts",
+            BACKGROUND,
+            &["## ユビキタス言語", "## Ubiquitous Language", "## Terms"],
+            SCENARIOS,
+            REQUIREMENTS,
+            SUCCESS,
+            &["## 受け入れ基準", "## Acceptance Criteria"],
+            &["## Out of Scope", "## 対象外"],
+            &["## Related Artifacts", "## 関連資料"],
         ],
         frbidden_marker: "[NEEDS CLARIFICATION]",
     }
+}
+
+/// The rules for a body rendered from the structured input, which has no field
+/// for the other sections.
+pub fn structured_rules() -> ValidationRules {
+    ValidationRules {
+        required_sections: &[BACKGROUND, SCENARIOS, REQUIREMENTS, SUCCESS],
+        ..default_rules()
+    }
+}
+
+/// Refuse a SPEC that is not complete, with everything that is missing at once
+/// (spec-registration-skill AC-002, AC-003).
+pub fn refuse_incomplete_spec(
+    body: &str,
+    title: &str,
+    rules: &ValidationRules,
+) -> Result<(), String> {
+    let issues = validate_spec_body(body, title, rules);
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let list: String = issues
+        .iter()
+        .map(|issue| format!("\n- {}: {}", issue.location, issue.message))
+        .collect();
+    Err(format!(
+        "the SPEC is not complete, so no Issue was created. Put these right and send issue.spec.create again with the whole spec body:{list}"
+    ))
 }
 
 /// Validate the body against the rules. Empty `Vec` means PASS.
@@ -71,11 +110,16 @@ pub fn validate_spec_body(
     }
 
     let expected_h1 = format!("# {title}");
+    // The structured input is rendered under the title without its label.
+    let plain_h1 = format!(
+        "# {}",
+        crate::spec_structured::normalize_spec_heading_from_title(title)
+    );
     let first_h1 = body
         .lines()
         .find(|line| line.starts_with("# "))
         .unwrap_or("");
-    if first_h1 != expected_h1 {
+    if first_h1.trim_end() != expected_h1 && first_h1.trim_end() != plain_h1 {
         issues.push(ValidationIssue {
             severity: Severity::Structural,
             location: "h1".into(),
@@ -83,20 +127,20 @@ pub fn validate_spec_body(
         });
     }
 
-    for required in rules.required_sections {
+    for names in rules.required_sections {
         if !body
             .lines()
-            .any(|line| line == *required || line.starts_with(&format!("{required} (")))
+            .any(|line| names.iter().any(|name| is_heading(line, name)))
         {
             issues.push(ValidationIssue {
                 severity: Severity::Structural,
-                location: (*required).into(),
-                message: format!("required section `{required}` is missing"),
+                location: names[0].into(),
+                message: format!("required section `{}` is missing", names.join("` or `")),
             });
         }
     }
 
-    let fr_section = extract_section(body, "## 機能要件");
+    let fr_section = extract_section(body, REQUIREMENTS);
     let fr_numbers = collect_fr_numbers(&fr_section);
     if fr_numbers.is_empty() {
         issues.push(ValidationIssue {
@@ -135,7 +179,14 @@ pub fn validate_spec_body(
     issues
 }
 
-fn extract_section(body: &str, heading_prefix: &str) -> String {
+/// A remark in parentheses may follow the name, as in `## Out of Scope (v1)`.
+fn is_heading(line: &str, name: &str) -> bool {
+    line.trim_end()
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+}
+
+fn extract_section(body: &str, names: &[&str]) -> String {
     let mut out = String::new();
     let mut inside = false;
     for line in body.lines() {
@@ -145,7 +196,7 @@ fn extract_section(body: &str, heading_prefix: &str) -> String {
             }
             out.push_str(line);
             out.push('\n');
-        } else if line == heading_prefix || line.starts_with(&format!("{heading_prefix} (")) {
+        } else if names.iter().any(|name| is_heading(line, name)) {
             inside = true;
         }
     }
@@ -305,5 +356,39 @@ A story.
             issues.is_empty(),
             "`## Out of Scope` alone should pass, got: {issues:#?}"
         );
+    }
+
+    #[test]
+    fn an_english_spec_and_the_structured_form_pass() {
+        let mut english = good_body();
+        for (japanese, name) in [
+            ("## 背景", "## Background"),
+            ("## ユビキタス言語", "## Ubiquitous Language"),
+            ("## ユーザーシナリオと受け入れシナリオ", "## User Stories"),
+            ("## 機能要件", "## Functional Requirements"),
+            ("## 成功基準", "## Success Criteria"),
+            ("## 受け入れ基準", "## Acceptance Criteria"),
+        ] {
+            english = english.replace(japanese, name);
+        }
+        assert_eq!(
+            refuse_incomplete_spec(&english, "SPEC: Demo Feature", &default_rules()),
+            Ok(())
+        );
+
+        let structured = crate::spec_structured::parse_structured_spec_json(
+            r#"{"background": "Why.", "user_stories": [{"title": "Search", "statement": "As a user, I search."}],
+                "functional_requirements": ["First"], "success_criteria": ["It works"]}"#,
+        )
+        .unwrap();
+        let body = crate::spec_structured::render_structured_spec("Demo", &structured);
+        assert_eq!(
+            refuse_incomplete_spec(&body, "SPEC: Demo", &structured_rules()),
+            Ok(())
+        );
+        let refusal = refuse_incomplete_spec("", "Demo", &structured_rules()).unwrap_err();
+        for missing in ["title", "## 背景", "## 機能要件"] {
+            assert!(refusal.contains(&format!("\n- {missing}:")), "{refusal}");
+        }
     }
 }
