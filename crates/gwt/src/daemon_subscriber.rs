@@ -938,6 +938,42 @@ mod project_owner_tests {
         exercise_explicit_quit(QuitCheckpoint::BeforeConnection);
     }
 
+    /// seat-host FR-025: GWT ends right after it told that it quits, which
+    /// closes the socket. The owner must have read it by then.
+    #[tokio::test]
+    async fn quitting_waits_until_the_owner_has_read_it() {
+        use futures_util::StreamExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (told, reason) = std::sync::mpsc::channel();
+        let owner = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            // It is busy with something else first.
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            while let Some(Ok(message)) = socket.next().await {
+                if let tokio_tungstenite::tungstenite::Message::Close(frame) = message {
+                    let _ = told.send(frame.unwrap().reason.to_string());
+                    return;
+                }
+            }
+        });
+        let (socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let events = socket.map(|message| {
+            message
+                .map(|_| crate::project_runtime::events::OwnerEvent::Invalidated)
+                .map_err(|error| error.to_string())
+        });
+        close_project_owner_for_quit(events).await.unwrap();
+        assert_eq!(
+            reason.try_recv().ok().as_deref(),
+            Some(crate::project_runtime::presence::GUI_QUIT_CLOSE_REASON)
+        );
+        owner.await.unwrap();
+    }
+
     #[test]
     fn explicit_quit_is_not_blocked_by_initial_discovery() {
         exercise_explicit_quit(QuitCheckpoint::BlockedDiscovery);
@@ -1488,10 +1524,27 @@ impl DaemonSubscriber {
     }
 }
 
+/// One GUI's event connection to a project's owner, which it also closes.
+pub(crate) trait GuiEventSocket:
+    futures_util::Stream<Item = Result<crate::project_runtime::events::OwnerEvent, String>>
+    + futures_util::Sink<
+        tokio_tungstenite::tungstenite::Message,
+        Error = tokio_tungstenite::tungstenite::Error,
+    >
+{
+}
+impl<S> GuiEventSocket for S where
+    S: futures_util::Stream<Item = Result<crate::project_runtime::events::OwnerEvent, String>>
+        + futures_util::Sink<
+            tokio_tungstenite::tungstenite::Message,
+            Error = tokio_tungstenite::tungstenite::Error,
+        >
+{
+}
+
 pub(crate) async fn close_project_owner_for_quit<S>(stream: S) -> Result<(), String>
 where
-    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
-    S::Error: std::fmt::Display,
+    S: GuiEventSocket + Unpin,
 {
     close_project_owner(
         stream,
@@ -1503,8 +1556,7 @@ where
 /// Leave an owner for an updated GWT. Its hosted seats go on running.
 pub(crate) async fn close_project_owner_for_update<S>(stream: S) -> Result<(), String>
 where
-    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
-    S::Error: std::fmt::Display,
+    S: GuiEventSocket + Unpin,
 {
     close_project_owner(
         stream,
@@ -1513,12 +1565,14 @@ where
     .await
 }
 
+/// Tell the owner why this GUI leaves, and stay until the owner has read it.
+/// A socket that closes with unread output resets the connection, which can
+/// discard the reason: the owner would then keep its agents for a lost GUI.
 async fn close_project_owner<S>(mut stream: S, reason: &'static str) -> Result<(), String>
 where
-    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
-    S::Error: std::fmt::Display,
+    S: GuiEventSocket + Unpin,
 {
-    use futures_util::SinkExt;
+    use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{
         protocol::{frame::coding::CloseCode, CloseFrame},
         Message,
@@ -1529,7 +1583,9 @@ where
             reason: reason.into(),
         })))
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    while stream.next().await.is_some() {}
+    Ok(())
 }
 
 pub(crate) async fn inspect_project_owner(

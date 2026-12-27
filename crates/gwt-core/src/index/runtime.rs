@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use crate::process_console::RunningCommand;
 use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -1167,26 +1168,25 @@ impl PythonRunnerSpawner {
         // `gwt.process.summary` start event so the Console window's
         // runner tab and the Logs Process facet observe the Python
         // chroma index runner spawn.
-        let spawn_id = RUNNER_SPAWN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let label = format!(
             "{} {} --action index-issues",
             self.python_executable.display(),
             self.runner_script.display(),
         );
+        let running = RunningCommand::start(
+            &crate::process_console::global(),
+            crate::process_console::ProcessKind::IndexRunner,
+            label,
+            None,
+        );
         tracing::info!(
             target: "gwt.process.summary",
             kind = "runner",
-            spawn_id = spawn_id,
-            label = %label,
+            spawn_id = running.spawn_id(),
+            label = %running.label(),
             phase = "start",
             respect_ttl = respect_ttl,
             "process start",
-        );
-        crate::process::push_command_banner_to_hub(
-            crate::process_console::ProcessKind::IndexRunner,
-            spawn_id,
-            &label,
-            None,
         );
 
         let mut cmd = crate::process::hidden_command(&self.python_executable);
@@ -1216,8 +1216,7 @@ impl PythonRunnerSpawner {
                     &repo_hash,
                     &project_root,
                     cmd,
-                    spawn_id,
-                    &label,
+                    running,
                     coordinator_root.as_deref(),
                 );
             })
@@ -1255,11 +1254,70 @@ const ISSUE_INDEX_HEAVY_YIELD_POLL: Duration = Duration::from_millis(200);
 fn run_coordinated_issue_index(
     repo_hash: &str,
     project_root: &Path,
-    mut cmd: std::process::Command,
-    spawn_id: u64,
-    label: &str,
+    cmd: std::process::Command,
+    running: RunningCommand,
     coordinator_root: Option<&Path>,
 ) {
+    let (spawn_id, label) = (running.spawn_id(), running.label().to_string());
+    let end = issue_index_run(repo_hash, project_root, cmd, spawn_id, coordinator_root);
+    for line in end.said.lines().filter(|line| !line.is_empty()) {
+        running.say(line);
+    }
+    running.end(end.exit_code);
+    tracing::info!(
+        target: "gwt.process.summary",
+        kind = "runner",
+        spawn_id = spawn_id,
+        label = %label,
+        phase = "end",
+        success = end.success,
+        "process end",
+    );
+}
+
+/// How the index run ended, for whoever watches its command.
+struct IssueRunEnd {
+    success: bool,
+    /// None when the runner did not run.
+    exit_code: Option<i32>,
+    said: String,
+}
+
+impl IssueRunEnd {
+    /// The runner writes its progress to stderr and then its answer, with the
+    /// reason of a failure, to stdout.
+    fn ran(output: &std::process::Output) -> Self {
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        Self {
+            success: output.status.success(),
+            exit_code: output.status.code(),
+            said: text(&output.stderr) + "\n" + &text(&output.stdout),
+        }
+    }
+
+    fn done(said: impl Into<String>) -> Self {
+        Self {
+            success: true,
+            exit_code: None,
+            said: said.into(),
+        }
+    }
+
+    fn failed(said: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            ..Self::done(said)
+        }
+    }
+}
+
+fn issue_index_run(
+    repo_hash: &str,
+    project_root: &Path,
+    mut cmd: std::process::Command,
+    spawn_id: u64,
+    coordinator_root: Option<&Path>,
+) -> IssueRunEnd {
     use crate::index_coordinator::{
         IndexCoordinator, JobAdmission, JobOutcome, JobPriority, TargetKey,
     };
@@ -1276,8 +1334,7 @@ fn run_coordinated_issue_index(
                 error = %err,
                 "issue index skipped: coordinator unavailable"
             );
-            emit_issue_runner_end(spawn_id, label, false);
-            return;
+            return IssueRunEnd::failed(format!("skipped: coordinator unavailable: {err}"));
         }
     };
     let key = TargetKey::repo_shared(repo_hash, "issues");
@@ -1301,8 +1358,7 @@ fn run_coordinated_issue_index(
                     spawn_id = spawn_id,
                     "issue index skipped: refreshed while waiting for the coordinator"
                 );
-                emit_issue_runner_end(spawn_id, label, true);
-                return;
+                return IssueRunEnd::done("skipped: refreshed while waiting for the coordinator");
             }
             // The TTL is what makes the hold visible to everyone else: it is
             // published in the heavy ticket, so `verify.lease.status` and the
@@ -1322,11 +1378,11 @@ fn run_coordinated_issue_index(
                         error = %err,
                         "issue index skipped: heavy lease unavailable"
                     );
+                    let message = format!("heavy lease unavailable: {err}");
                     let _ = guard.complete(JobOutcome::Failed {
-                        message: format!("heavy lease unavailable: {err}"),
+                        message: message.clone(),
                     });
-                    emit_issue_runner_end(spawn_id, label, false);
-                    return;
+                    return IssueRunEnd::failed(message);
                 }
             };
             heavy.record_runner_context(project_root, "index-issues", "background");
@@ -1356,8 +1412,7 @@ fn run_coordinated_issue_index(
                     let _ = guard.complete(JobOutcome::Failed {
                         message: err.to_string(),
                     });
-                    emit_issue_runner_end(spawn_id, label, false);
-                    return;
+                    return IssueRunEnd::failed(format!("runner thread spawn failed: {err}"));
                 }
             };
             if let Some(reason) = heavy.hold_while(ISSUE_INDEX_HEAVY_YIELD_POLL, || {
@@ -1372,12 +1427,13 @@ fn run_coordinated_issue_index(
                     "issue index handed the host heavy lease back while still running"
                 );
             }
-            let outcome = match runner.join().unwrap_or_else(|_| {
+            let (outcome, end) = match runner.join().unwrap_or_else(|_| {
                 Err(std::io::Error::other("issue index runner thread panicked"))
             }) {
                 Ok(output) if output.status.success() => {
                     tracing::info!(target: "gwt::index", result = %String::from_utf8_lossy(&output.stdout), "issue index runner completed");
-                    JobOutcome::Completed
+                    let end = IssueRunEnd::ran(&output);
+                    (JobOutcome::Completed, end)
                 }
                 Ok(output) => {
                     tracing::warn!(
@@ -1388,9 +1444,9 @@ fn run_coordinated_issue_index(
                         stdout = %String::from_utf8_lossy(&output.stdout),
                         "issue index runner failed"
                     );
-                    JobOutcome::Failed {
-                        message: format!("issue index runner exited with {}", output.status),
-                    }
+                    let message = format!("issue index runner exited with {}", output.status);
+                    let end = IssueRunEnd::ran(&output);
+                    (JobOutcome::Failed { message }, end)
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -1399,22 +1455,13 @@ fn run_coordinated_issue_index(
                         error = %err,
                         "issue index runner spawn failed"
                     );
-                    JobOutcome::Failed {
-                        message: err.to_string(),
-                    }
+                    let message = err.to_string();
+                    let end = IssueRunEnd::failed(format!("the runner did not finish: {message}"));
+                    (JobOutcome::Failed { message }, end)
                 }
             };
-            let completed = matches!(outcome, JobOutcome::Completed);
             let _ = guard.complete(outcome);
-            tracing::info!(
-                target: "gwt.process.summary",
-                kind = "runner",
-                spawn_id = spawn_id,
-                label = %label,
-                phase = "end",
-                success = completed,
-                "process end",
-            );
+            end
         }
         Ok(JobAdmission::Joined(waiter)) => {
             // An equivalent issue index build is already running host-wide;
@@ -1426,7 +1473,7 @@ fn run_coordinated_issue_index(
                         spawn_id = spawn_id,
                         "issue index coalesced into a concurrent equivalent job"
                     );
-                    emit_issue_runner_end(spawn_id, label, true);
+                    IssueRunEnd::done("joined a build that was already running")
                 }
                 Ok(outcome) => {
                     tracing::warn!(
@@ -1435,7 +1482,7 @@ fn run_coordinated_issue_index(
                         outcome = ?outcome,
                         "coalesced issue index job did not complete successfully"
                     );
-                    emit_issue_runner_end(spawn_id, label, false);
+                    IssueRunEnd::failed("the build that was already running did not finish")
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -1444,7 +1491,7 @@ fn run_coordinated_issue_index(
                         error = %err,
                         "waiting on the shared issue index job failed"
                     );
-                    emit_issue_runner_end(spawn_id, label, false);
+                    IssueRunEnd::failed(format!("waiting for the running build failed: {err}"))
                 }
             }
         }
@@ -1455,26 +1502,10 @@ fn run_coordinated_issue_index(
                 error = %err,
                 "issue index skipped: job admission failed"
             );
-            emit_issue_runner_end(spawn_id, label, false);
+            IssueRunEnd::failed(format!("skipped: job admission failed: {err}"))
         }
     }
 }
-
-/// Close the `gwt.process.summary` pair opened at spawn time so the Console
-/// runner tab never shows an orphaned start entry (PR #3301 review).
-fn emit_issue_runner_end(spawn_id: u64, label: &str, success: bool) {
-    tracing::info!(
-        target: "gwt.process.summary",
-        kind = "runner",
-        spawn_id = spawn_id,
-        label = %label,
-        phase = "end",
-        success = success,
-        "process end",
-    );
-}
-
-static RUNNER_SPAWN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[cfg(test)]
 mod tests {

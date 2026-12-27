@@ -11571,6 +11571,7 @@ impl OwnerState {
         if event.source_event.as_deref() == Some(crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT) {
             if let Some(runtime) = self.runtimes.get_mut(&id) {
                 runtime.policy.quota_refusal_reported = true;
+                runtime.policy.released_api_error = None;
             }
             // The notice may be painted already, or arrive with later output.
             self.observe_owner_screen_policy(
@@ -11647,6 +11648,18 @@ impl OwnerState {
         runtime.policy.quota_candidate_since = None;
         runtime.policy.quota_refusal_reported = false;
         runtime.policy.released_quota_notice = None;
+        // Its model answered. Claude Code also tells when a turn fails, so the
+        // words of an earlier error say nothing until then.
+        let answered = matches!(
+            event.source_event.as_deref(),
+            Some("PreToolUse" | "PostToolUse" | "Stop")
+        ) && runtime
+            .agent
+            .as_ref()
+            .is_some_and(|agent| agent.snapshot.agent_id == gwt_agent::AgentId::ClaudeCode);
+        if answered && runtime.policy.api_error.is_some() {
+            runtime.policy.released_api_error = runtime.policy.api_error.take();
+        }
         runtime.hook_status = Some(hook_status);
         if crate::window_state::is_live_agent_hook_state(hook_status) {
             let agent_id = runtime
@@ -16786,7 +16799,7 @@ mod tests {
     /// and signing in again would not start it.
     #[tokio::test]
     async fn an_agent_that_stops_twice_at_the_same_error_still_says_why() {
-        use crate::WindowState::{Idle, Waiting};
+        use crate::WindowState::{Idle, Running, Waiting};
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         let (snapshot, pane) = unbound_fixture(root.path());
@@ -16797,6 +16810,8 @@ mod tests {
             .unwrap();
         let mut active = active_fixture(root.path(), &snapshot);
         active.agent_id = "claude".into();
+        let mut snapshot = snapshot;
+        snapshot.agent_id = gwt_agent::AgentId::ClaudeCode;
         let current = state.runtimes[&id].current.clone();
         state.runtimes.get_mut(&id).unwrap().agent = Some(AgentRuntimeRecord {
             feedback: None,
@@ -16854,9 +16869,20 @@ mod tests {
         hook(&mut state, "UserPromptSubmit", "Running");
         assert_eq!(look(&mut state, signed_out), (Waiting, why.clone()));
         hook(&mut state, "UserPromptSubmit", "Running");
+        assert_eq!(look(&mut state, signed_out), (Waiting, why.clone()));
+        // It went on, and what it said is too short to move the error away.
+        let went_on = format!("{signed_out}● Done.\n");
+        for (source, status, is) in [
+            ("PreToolUse", "Running", Running),
+            ("Stop", "Idle", Idle),
+            ("UserPromptSubmit", "Running", Running),
+        ] {
+            hook(&mut state, source, status);
+            assert_eq!(look(&mut state, &went_on), (is, None), "{source}");
+        }
+        let failed = crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT;
+        hook(&mut state, failed, "Idle");
         assert_eq!(look(&mut state, signed_out), (Waiting, why));
-        hook(&mut state, "Stop", "Idle");
-        assert_eq!(look(&mut state, "● Done.\n"), (Idle, None));
 
         let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
         handle.shutdown().await;
