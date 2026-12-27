@@ -461,6 +461,8 @@ pub fn load_decisions_with(
 pub struct WaitingQueue {
     pub count: usize,
     pub sessions: std::collections::HashSet<String>,
+    /// The tasks they are about.
+    pub issues: std::collections::BTreeSet<u64>,
 }
 
 impl WaitingQueue {
@@ -469,6 +471,7 @@ impl WaitingQueue {
         let sessions = items.iter().flat_map(|item| &item.waiters);
         Self {
             count,
+            issues: items.iter().filter_map(|item| item.issue).collect(),
             sessions: sessions
                 .filter_map(|waiter| match waiter {
                     Waiter::Session { session_id } => Some(session_id.clone()),

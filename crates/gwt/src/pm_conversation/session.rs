@@ -408,11 +408,11 @@ fn put_message(
     messages: &mut Vec<PmConversationMessage>,
     message_indices: &mut HashMap<String, usize>,
 ) -> usize {
-    // gwt starts an agent with one of its own skills. Later ones were asked
-    // for by the person.
+    // gwt starts an agent with one of its own skills, or with the file that
+    // holds a long task. Later ones were asked for by the person.
     if messages.first().is_none_or(|first| first.id == message.id)
         && message.role == PmConversationRole::User
-        && ["$gwt-", "/gwt-"]
+        && ["$gwt-", "/gwt-", crate::launch_runtime::TASK_IN_A_FILE]
             .iter()
             .any(|start| message.text.trim_start().starts_with(start))
     {

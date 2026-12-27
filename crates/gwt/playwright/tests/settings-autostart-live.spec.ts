@@ -262,7 +262,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(panel).toContainText("Updated backend");
       await expect(panel.locator('[data-agent="claudeCode"] .agent-backend-row')).toHaveCount(1);
       reply({ kind: "agent_backend_deleted", agent: "claudeCode", id: profile.id });
-      await expect(panel).toContainText("No Claude Code backend profiles saved.");
+      await expect(panel).toContainText("None is added, so Claude Code uses Anthropic itself.");
       await expect(panel).toContainText("Codex fixture");
       reply({ kind: "agent_backend_error", message: "Fixture backend unavailable" });
       await expect(settings.locator('[data-settings-panel="custom-agents"]')).toContainText("Fixture backend unavailable");
@@ -275,7 +275,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await open();
       await expect.poll(() => requests.length).toBeGreaterThan(reads);
       await expect(panel).toContainText("Codex fixture");
-      await expect(panel).toContainText("No Claude Code backend profiles saved.");
+      await expect(panel).toContainText("None is added, so Claude Code uses Anthropic itself.");
       await info.attach(`agent-backends-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       expect(errors).toEqual([]);
     });
@@ -346,7 +346,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         let renders = 0;
         const observer = new MutationObserver(records => {
           renders += records.flatMap(record => Array.from(record.addedNodes))
-            .filter(node => node instanceof HTMLButtonElement && node.textContent?.startsWith("＋ Add Claude Code backend")).length;
+            .filter(node => node instanceof HTMLButtonElement && node.textContent?.startsWith("Add another provider for Claude Code")).length;
         });
         observer.observe(panel, { childList: true });
         try {
@@ -487,7 +487,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const panel = settings.locator('[data-system-settings-content]');
-      const language = panel.getByLabel("Output Language", { exact: true });
+      const language = panel.getByLabel("Language agents write in", { exact: true });
       const trust = panel.getByLabel("Let Codex run gwt's checks", { exact: true });
       const status = panel.locator('[data-role="system-settings-status"]');
       const show = (tab: string) => openSettingsTab(settings, tab);
@@ -667,7 +667,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const toggle = panel.getByLabel("Launch gwt at login", { exact: true });
       const status = panel.locator('[data-role="autostart-settings-status"]');
       const systemStatus = panel.locator('[data-role="system-settings-status"]');
-      const language = panel.getByLabel("Output Language", { exact: true });
+      const language = panel.getByLabel("Language agents write in", { exact: true });
       const show = (tab: string) => openSettingsTab(settings, tab);
       const saveLanguage = async (value: string) => {
         await show("general");

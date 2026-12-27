@@ -33,6 +33,8 @@ test("a tool goes by its name, and one that never reported its start says what m
 test("an ended agent makes room for the one at work, and stays when nobody is", () => {
   const windows = [window("a", { status: "stopped" }), window("b")];
   assert.deepEqual(taskOf(7, sources({ windows })).sessions.map(session => session.id), ["s-b"]);
+  const atLimit = { windows: [windows[0]], haltDetails: { a: "claude usage limit reached — resumes after 2026-12-27T08:17:00Z" } };
+  assert.equal(taskOf(7, sources(atLimit)).sessions[0].reason, "", "an agent that ended does not go on when its limit resets");
   const ended = taskOf(7, sources({ windows: [windows[0]], haltDetails: { a: "The tool ended with code 1." } })).sessions[0];
   assert.deepEqual([ended.id, ended.running, ended.stateLabel, ended.reason], ["s-a", false, "Stopped", "The tool ended with code 1."]);
 });
