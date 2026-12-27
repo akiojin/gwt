@@ -10,6 +10,11 @@ use gwt_core::timestamp::UtcTimestamp;
 const FIRST_ORDER_SCOPE: &str = "issue.monitor.first_order";
 const OUTSIDE_ISSUE_SCOPE: &str = "issue.monitor.outside_issue";
 const FIRST_ORDER_OPTIONS: [&str; 2] = ["Start in this order", "Change it first"];
+/// What the first order asks, by what a yes does (FR-051). Only a question
+/// that says so starts the work.
+const FIRST_ORDER_ON_A_PLAN: &str = "Start this project's work in this order? As soon as you agree, gwt starts tasks by itself, and they use up your plan.";
+const FIRST_ORDER_PAID_BY_USE: &str = "Start this project's work in this order? As soon as you agree, gwt starts tasks by itself, and you are billed for what they use.";
+const FIRST_ORDER_BY_HAND: &str = "Start this project's work in this order? Nothing starts by itself after you agree. You start it with Start on the project.";
 const OUTSIDE_ISSUE_OPTIONS: [&str; 2] = ["Start this issue", "Do not start it"];
 
 /// The list of people who can write is read again after this long.
@@ -441,6 +446,71 @@ pub fn read_start_gate(project_root: &Path) -> io::Result<StartGateView> {
     })
 }
 
+/// Whether agreeing to the first order may start the project (FR-051): no
+/// person stopped it or turned automatic work off.
+fn nobody_stopped(project_root: &Path, prefs: &SchedulerPrefs) -> bool {
+    let pm_works = crate::pm_registry::load_pm_prefs(
+        &crate::pm_registry::pm_prefs_path_for_repo_path(project_root),
+    )
+    .is_ok_and(|pm| !pm.settings.paused);
+    crate::overall_pm::enabled()
+        && prefs.autonomous_mode
+        && prefs.person_stops.is_empty()
+        && pm_works
+}
+
+/// What the first order asks now. Work does not start with the answer on a
+/// sign-in that is billed by use before the person said to use it.
+fn first_order_question(project_root: &Path) -> &'static str {
+    use execution_environments::WorkIsPaid;
+    let prefs = load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(project_root))
+        .ok()
+        .filter(|prefs| nobody_stopped(project_root, prefs));
+    let paid = prefs.and_then(|prefs| {
+        let store = execution_environments::load().ok()?;
+        Some(store.used_by(&prefs).how_work_is_paid())
+    });
+    match paid {
+        Some(WorkIsPaid::ByPlan) => FIRST_ORDER_ON_A_PLAN,
+        Some(WorkIsPaid::ByUse) => FIRST_ORDER_PAID_BY_USE,
+        Some(WorkIsPaid::ByUseUnasked) | None => FIRST_ORDER_BY_HAND,
+    }
+}
+
+/// Whether this is the first order, still waiting, in a question that says
+/// that the work starts with the answer and still holds. Read before the
+/// answer is given; it can ask the tools about their sign-ins.
+pub fn first_order_that_starts(project_root: &Path, decision_id: &str) -> bool {
+    let waits = load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(project_root))
+        .is_ok_and(|prefs| prefs.start_gate.waits_for_first_order());
+    waits
+        && queue::list(project_root, None, false).is_ok_and(|items| {
+            items.iter().any(|item| {
+                item.id == decision_id
+                    && item
+                        .confirms
+                        .as_ref()
+                        .is_some_and(|scope| scope.operation == FIRST_ORDER_SCOPE)
+                    && item.question != FIRST_ORDER_BY_HAND
+                    && item.question == first_order_question(project_root)
+            })
+        })
+}
+
+/// Whether the user agreed to the first order and the project still waits for
+/// its start.
+pub fn agreed_first_order_waits_for_the_start(project_root: &Path) -> bool {
+    load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(project_root)).is_ok_and(|prefs| {
+        !prefs.enabled
+            && nobody_stopped(project_root, &prefs)
+            && prefs
+                .start_gate
+                .first_order
+                .as_ref()
+                .is_some_and(|order| order.agreed_at.is_some())
+    })
+}
+
 /// Ask the user to agree to the first order, in the PM's words.
 pub fn propose_first_order(project_root: &Path, order: &str) -> io::Result<queue::DecisionItem> {
     let (_, gate) = load_gate(project_root)?;
@@ -450,6 +520,7 @@ pub fn propose_first_order(project_root: &Path, order: &str) -> io::Result<queue
         ));
     }
     let order = order.trim();
+    let question = first_order_question(project_root);
     let scope = OperationScope {
         operation: FIRST_ORDER_SCOPE.into(),
         params_sha256: format!("{:x}", Sha256::digest(order.as_bytes())),
@@ -460,7 +531,7 @@ pub fn propose_first_order(project_root: &Path, order: &str) -> io::Result<queue
             scope: &scope,
             issue: None,
             target: "First order of this project",
-            question: "Start this project's work in this order?",
+            question,
             materials: order,
             options: &FIRST_ORDER_OPTIONS,
             reason: "This project was opened for the first time. Nothing starts until you answer, and this is asked only once.",
@@ -638,6 +709,55 @@ mod tests {
             hold_until_first_order(root, true).unwrap();
             assert_eq!(monitor(root, &written).launch_source_exclusion(41), None);
             assert!(propose_first_order(root, "#41").is_err());
+        });
+    }
+
+    /// FR-051.
+    #[test]
+    fn the_first_order_says_whether_the_work_starts_with_the_answer_and_who_pays() {
+        with_project(true, |root| {
+            hold_until_first_order(root, false).unwrap();
+            let path = scheduler_prefs_path_for_repo_path(root);
+            let change = |change: &dyn Fn(&mut SchedulerPrefs)| {
+                mutate_scheduler_prefs(&path, |prefs| change(prefs)).unwrap();
+            };
+            let asks = |order: &str| {
+                let card = propose_first_order(root, order).unwrap();
+                (card.question, first_order_that_starts(root, &card.id))
+            };
+            let by_hand = (FIRST_ORDER_BY_HAND.to_string(), false);
+            assert_eq!(asks("1"), (FIRST_ORDER_ON_A_PLAN.into(), true));
+
+            // Opened with automatic work off, or stopped since.
+            stop_project_for_person(root).unwrap();
+            assert_eq!(asks("2"), by_hand);
+            change(&|prefs| prefs.person_stops = Default::default());
+            change(&|prefs| prefs.autonomous_mode = false);
+            assert_eq!(asks("3"), by_hand);
+            change(&|prefs| prefs.autonomous_mode = true);
+
+            // A sample sign-in that is billed by use, and nothing else.
+            let codex = gwt_config::home::user_home().unwrap().join(".codex");
+            std::fs::create_dir_all(&codex).unwrap();
+            let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+            std::fs::write(codex.join("auth.json"), by_key).unwrap();
+            execution_environments::mutate(|store| {
+                store.register_account("codex");
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(asks("4"), by_hand, "nobody pressed Use it");
+            execution_environments::set_account_used("codex", true).unwrap();
+            assert_eq!(asks("5"), (FIRST_ORDER_PAID_BY_USE.into(), true));
+
+            // Only a yes to that question leaves the project to be started.
+            assert!(!agreed_first_order_waits_for_the_start(root));
+            let card = propose_first_order(root, "5").unwrap();
+            answer(root, &card, 0, AnsweredBy::User);
+            assert!(agreed_first_order_waits_for_the_start(root));
+            assert!(!first_order_that_starts(root, &card.id), "it is over");
+            change(&|prefs| prefs.enabled = true);
+            assert!(!agreed_first_order_waits_for_the_start(root));
         });
     }
 

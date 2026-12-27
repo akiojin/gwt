@@ -1724,6 +1724,10 @@ pub(super) fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEven
                     project_root,
                     deliveries,
                 }) => events.extend(runtime.deliver_decision_answers(&project_root, deliveries)),
+                Some(UserEvent::FirstOrderAgreed {
+                    project_root,
+                    client_id,
+                }) => events.extend(runtime.start_with_the_first_order(&project_root, client_id)),
                 Some(UserEvent::Dispatch(dispatched)) => events.extend(dispatched),
                 Some(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
                     events.extend(runtime.handle_remote_runtime_command_complete(*completion))
@@ -1754,6 +1758,64 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         session_id: Some(session_id.into()),
         from_pm: false,
     }
+}
+
+/// first-run-setup FR-051, AC-039: the yes to the first order starts the
+/// project, and nothing else does.
+#[test]
+fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let (mut runtime, _, window_id) = owner_browser_input_fixture(temp.path());
+    let repo = temp.path().join("browser-input-project");
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::mutate_scheduler_prefs(&path, |prefs| {
+        prefs.set_launch_profile_pool(vec![claude_scheduler_launch_profile()]);
+    })
+    .unwrap();
+    gwt::hold_until_first_order(&repo, false).unwrap();
+    let enabled = || gwt::load_scheduler_prefs(&path).unwrap().enabled;
+    let mut answer = |option: usize, before: &dyn Fn()| {
+        let card = gwt::scheduler::propose_first_order(&repo, "#41, then #42").unwrap();
+        before();
+        runtime.handle_frontend_event(
+            "origin".into(),
+            FrontendEvent::AnswerDecision {
+                id: window_id.clone(),
+                request_id: 5,
+                decision_id: card.id,
+                answer: card.options[option].clone(),
+            },
+        );
+        drain_decision_queue(&mut runtime);
+        card.question
+    };
+    let said = answer(1, &|| {});
+    assert!(
+        said.contains("As soon as you agree") && said.contains("your plan"),
+        "{said}"
+    );
+    assert!(!enabled(), "another answer is no yes");
+
+    // Stop, pressed while the question waited, wins over the answer.
+    let again = || {
+        gwt::mutate_scheduler_prefs(&path, |prefs| {
+            prefs.start_gate = Default::default();
+            prefs.person_stops = Default::default();
+            prefs.enabled = false;
+        })
+        .unwrap();
+        gwt::hold_until_first_order(&repo, false).unwrap();
+    };
+    answer(0, &|| {
+        gwt::scheduler::stop_project_for_person(&repo).unwrap()
+    });
+    assert!(!enabled());
+
+    again();
+    answer(0, &|| {});
+    assert!(enabled(), "no press of Start is needed");
 }
 
 /// The session that waits was restarted since: its conversation runs in another

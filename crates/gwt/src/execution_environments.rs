@@ -207,6 +207,20 @@ pub(crate) fn paid_use_reason(tool: &str) -> String {
     )
 }
 
+/// Who pays for the work that gwt starts by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkIsPaid {
+    ByPlan,
+    ByUse,
+    /// Each use is billed, and the person never said that gwt may do that.
+    ByUseUnasked,
+}
+
+/// Whether gwt gives this tool work without a person who starts it.
+fn takes_work(tool: &str) -> bool {
+    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.supports_monitor_initial_prompt())
+}
+
 /// A sign-in that is billed by use without the person having added it to gwt
 /// as an API key.
 fn paid_by_use(account: &Account) -> bool {
@@ -683,6 +697,33 @@ impl Store {
         }
     }
 
+    /// Who pays for the work that starts by itself here. A sign-in that is
+    /// billed by use counts as asked only after a word of the person, also
+    /// where it is the only one. It can ask the tools about their sign-ins.
+    pub(crate) fn how_work_is_paid(&self) -> WorkIsPaid {
+        let mut billed = None;
+        for account in &self.accounts {
+            if !takes_work(&account.tool) {
+                continue;
+            }
+            crate::account_homes::learn_how_it_is_billed(account);
+            if crate::account_homes::pool_sign_in(account).is_none() {
+                continue;
+            }
+            if !crate::account_homes::is_billed_by_api_key(account) {
+                return WorkIsPaid::ByPlan;
+            }
+            let asked = !paid_by_use(account) || self.paid_use_is_allowed(&account.id);
+            billed = Some(asked || billed == Some(true));
+        }
+        match billed {
+            // Nothing is signed in: the start says so, and nothing is billed.
+            None => WorkIsPaid::ByPlan,
+            Some(true) => WorkIsPaid::ByUse,
+            Some(false) => WorkIsPaid::ByUseUnasked,
+        }
+    }
+
     fn paid_use_is_allowed(&self, account_id: &str) -> bool {
         self.paid_use_allowed.contains(account_id)
     }
@@ -707,12 +748,11 @@ impl Store {
         let first = order
             .iter()
             .find(|id| {
+                // Nothing starts by itself on the others, so they are no plan
+                // to wait for.
                 self.account(id).is_some_and(|account| {
-                    // Nothing starts by itself on the others, so they are no
-                    // plan to wait for.
-                    let takes_work = gwt_agent::resolve_agent_id(&account.tool)
-                        .is_some_and(|tool| tool.supports_monitor_initial_prompt());
-                    (takes_work || crate::pm_registry::pm_agent_is_supported(&account.tool))
+                    (takes_work(&account.tool)
+                        || crate::pm_registry::pm_agent_is_supported(&account.tool))
                         && !self.was_never_signed_in(account)
                 })
             })
@@ -2505,11 +2545,15 @@ mod tests {
         let mut store = with_plan(&["claude", "codex"]);
         store.delete_account("claude");
         assert!(store.tool_waits_for_a_yes("codex"));
+        assert_eq!(store.how_work_is_paid(), WorkIsPaid::ByUseUnasked);
         store.set_account_used("codex", true, &[]).unwrap();
         assert!(!waits(&store));
+        assert_eq!(store.how_work_is_paid(), WorkIsPaid::ByUse);
 
         // A tool that takes no work by itself is no plan to wait for.
         assert!(!waits(&store_with(&["gh", "codex"])));
+        let unasked = store_with(&["gh", "codex"]).how_work_is_paid();
+        assert_eq!(unasked, WorkIsPaid::ByUseUnasked);
 
         // Nor by leaving the plan out in one project.
         let mut store = with_plan(&["claude", "codex"]);
@@ -2553,6 +2597,10 @@ mod tests {
 
         sign_in(false);
         assert!(!waits(&with_plan(&["claude", "codex"])));
+        assert_eq!(
+            store_with(&["codex"]).how_work_is_paid(),
+            WorkIsPaid::ByPlan
+        );
     }
 
     #[test]

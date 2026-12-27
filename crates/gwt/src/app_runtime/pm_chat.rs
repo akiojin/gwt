@@ -363,6 +363,8 @@ pub(super) fn decide(
 ) {
     let action = request.action();
     use gwt_core::decision_queue as queue;
+    let starts = matches!(request, DecisionRequest::Answer(_))
+        && gwt::first_order_that_starts(&root, &task_decision);
     let outcome = match &request {
         DecisionRequest::Answer(text) => {
             queue::answer(&root, &task_decision, text, queue::AnsweredBy::User)
@@ -377,6 +379,12 @@ pub(super) fn decide(
         if matches!(request, DecisionRequest::Answer(_)) {
             if let Err(error) = gwt::take_start_answers(&root) {
                 tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
+            }
+            if starts && gwt::agreed_first_order_waits_for_the_start(&root) {
+                proxy.send(UserEvent::FirstOrderAgreed {
+                    project_root: root.clone(),
+                    client_id: reply_client.clone(),
+                });
             }
         }
         if let Ok(deliveries) = queue::pending_deliveries(&root) {
@@ -452,6 +460,28 @@ pub(crate) struct DecisionAnswerInFlight {
 }
 
 impl AppRuntime {
+    /// Start the project like its Start button does. What a person did since
+    /// they answered wins.
+    pub(crate) fn start_with_the_first_order(
+        &mut self,
+        project_root: &std::path::Path,
+        client_id: ClientId,
+    ) -> Vec<OutboundEvent> {
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        if !gwt::agreed_first_order_waits_for_the_start(project_root) {
+            return Vec::new();
+        }
+        let mut events = self.handle_frontend_event_for_project(
+            &context,
+            client_id,
+            FrontendEvent::SetSchedulerEnabled { enabled: true },
+        );
+        events.push(self.hub_state_broadcast());
+        events
+    }
+
     pub(super) fn pm_request_task_events(
         &self,
         context: &ProjectContext,

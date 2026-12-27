@@ -333,12 +333,13 @@ pub use protocol::{
     WorkspaceStateNoticeView, WorkspaceView, MACHINE_LOGS_ID,
 };
 pub use scheduler::{
-    acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,
+    acknowledge_autonomous_handoff_user_prompt_submit_from_prefs,
+    agreed_first_order_waits_for_the_start, append_scheduler_delivery_notes,
     append_scheduler_requeue_reason, bind_autonomous_handoff_delivery_target_from_prefs,
     claim_alongside_launch, clear_scheduler_authority_fence, clear_wait_on_record,
     decide_merged_issue_settlement, declare_wait_on_record, establish_scheduler_authority_fence,
-    fail_launch_reservation, fail_waiting_alongside_launch, first_reasoning,
-    hold_until_first_order, invalidate_wait_on_record, is_auto_improve_candidate,
+    fail_launch_reservation, fail_waiting_alongside_launch, first_order_that_starts,
+    first_reasoning, hold_until_first_order, invalidate_wait_on_record, is_auto_improve_candidate,
     is_legacy_git_launch_failure_for_project, load_scheduler_authority_fence, load_scheduler_prefs,
     mark_autonomous_handoff_delivered_from_prefs,
     mark_autonomous_handoff_delivery_ambiguous_from_prefs, merge_scheduler_profiles_set,
