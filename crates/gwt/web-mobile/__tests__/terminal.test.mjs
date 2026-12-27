@@ -18,9 +18,10 @@ await writeFile(path.join(target, "package.json"), '{"type":"module"}');
 await writeFile(
   path.join(target, "vendor/xterm.mjs"),
   `export class Terminal {
-    constructor(options) { this.options = options; this.cols = options.cols; this.text = ""; }
+    constructor(options) { Object.assign(this, { options, cols: options.cols, rows: options.rows, text: "", sizes: [] }); }
     open() {}
-    write(bytes) { this.text += Buffer.from(bytes).toString(); }
+    write(bytes, done) { this.text += Buffer.from(bytes).toString(); done?.(); }
+    resize(cols, rows) { Object.assign(this, { cols, rows }); this.sizes.push([cols, rows, this.text]); }
     dispose() { this.disposed = true; }
   }`,
 );
@@ -30,6 +31,7 @@ const { keptWords } = await import("../project.js");
 
 const base64 = text => Buffer.from(text).toString("base64");
 const snapshot = (id, text) => ({ kind: "terminal_snapshot", id, data_base64: base64(text) });
+const grid = (id, cols, rows) => ({ type: "pane_grid", id, cols, rows });
 const output = (id, text) => ({ kind: "terminal_output", id, data_base64: base64(text) });
 /// The project as the PC sends it. The last window is the one in front.
 const project = (...ids) => ({
@@ -57,16 +59,27 @@ function open(kept = keptWords()) {
     node.append(...children);
     return node;
   };
-  const sent = [];
-  const connection = { resyncs: 0, resync: () => connection.resyncs++, input: (...typed) => sent.push(typed) };
+  const sent = [], sizes = [];
+  const connection = { resyncs: 0, resync: () => connection.resyncs++, input: (...typed) => sent.push(typed),
+    size: (id, { cols, rows }) => sizes.push([id, cols, rows]) };
   const screen = new TerminalScreen(document.body, connection, element, kept);
+  // What a phone measures: how many columns and rows its screen has room for.
+  let room = [45, 30];
+  Object.defineProperty(screen.view, "offsetWidth", { value: 45, configurable: true });
+  screen.measure = () => room && { cols: room[0], rows: room[1] };
+  const turn = async (...size) => {
+    room = size;
+    Object.defineProperty(screen.view, "offsetWidth", { value: size[0], configurable: true });
+    screen.resize();
+    await new Promise(resolve => setTimeout(resolve, 250));
+  };
   const write = text => {
     screen.line.value = text;
     screen.line.oninput?.();
   };
   const send = () => document.querySelector("form").onsubmit({ preventDefault() {} });
   const names = () => [...screen.choose.querySelectorAll("option")].map(option => option.value);
-  return { screen, connection, sent, write, send, names };
+  return { screen, connection, sent, sizes, turn, write, send, names };
 }
 
 test("a long history is not asked for again, only output without end is", () => {
@@ -138,4 +151,113 @@ test("a line half-written for a terminal outlives a lost connection", () => {
   const last = open(kept);
   last.screen.receive(project("a", "b"));
   assert.equal(last.screen.line.value, "", "what was sent does not come back");
+});
+
+test("the terminal in use here gets this screen's size, once, and gives it up to the computer", async () => {
+  const kept = keptWords();
+  const { screen, sizes, sent, turn, write, send } = open(kept);
+  screen.receive(project("a", "b"));
+  screen.receive(grid("b", 120, 40));
+  screen.receive(snapshot("b", "wide"));
+  await turn(45, 30);
+  assert.deepEqual(sizes, [], "a phone that only looks changes nothing");
+
+  screen.use();
+  screen.use();
+  assert.deepEqual(sizes, [["b", 45, 30]]);
+  screen.receive(output("b", " text"));
+  screen.receive(grid("b", 45, 30));
+  assert.deepEqual(screen.terminal.sizes, [[45, 30, "wide text"]], "what was made for the old size is drawn first");
+  assert.equal(screen.terminal.options.fontSize, 11);
+
+  // A computer that is back and sends no screen of it leaves nothing old.
+  screen.forget(new Set(["b"]));
+  assert.match(screen.terminal.text, /wide/);
+
+  // The keyboard takes lines away while a line is typed, also from a press
+  // while it is open; a turn is another width.
+  screen.uncovered = look => look();
+  await turn(45, 12);
+  screen.use();
+  assert.equal(sizes.length, 1);
+  screen.uncovered = null;
+  await turn(90, 14);
+  assert.deepEqual(sizes.at(-1), ["b", 90, 14]);
+  screen.receive(grid("b", 90, 14));
+
+  screen.receive(grid("b", 120, 40));
+  await turn(45, 30);
+  assert.equal(sizes.length, 2, "the computer uses it now");
+  assert.equal(screen.terminal.cols, 120);
+  screen.uncovered = look => look();
+  await turn(45, 12);
+  write("ls");
+  send();
+  assert.deepEqual(sizes.at(-1), ["b", 45, 30], "typing here takes it back, with all its lines");
+  screen.uncovered = null;
+  await turn(45, 30);
+  assert.equal(sizes.length, 3);
+  assert.deepEqual(sent, [["b", "ls\r"]]);
+
+  // Another terminal is seen as it was drawn, and gets the size as well.
+  screen.receive(grid("a", 100, 30));
+  screen.receive(snapshot("a", "old"));
+  screen.receive(grid("a", 80, 24));
+  screen.show("a");
+  assert.deepEqual([screen.terminal.text, screen.terminal.sizes.at(-1)], ["old", [80, 24, "old"]]);
+  screen.use();
+  assert.deepEqual(sizes.at(-1), ["a", 45, 30]);
+  screen.receive(grid("a", 45, 30));
+  screen.away = true;
+  screen.use();
+  await turn(90, 14);
+  assert.deepEqual(sizes.at(-1), ["a", 45, 30], "nothing is sent to a computer that is away");
+  screen.dispose();
+
+  // New screens after a longer loss go on as it was left, and wait for the
+  // size the terminal has now.
+  const back = open(kept);
+  back.screen.receive(project("a", "b"));
+  await back.turn(90, 14);
+  assert.deepEqual(back.sizes, []);
+  back.screen.receive(grid("a", 45, 30));
+  await back.turn(90, 14);
+  assert.deepEqual(back.sizes, [["a", 90, 14]]);
+  back.screen.receive(grid("a", 90, 14));
+  back.screen.dispose();
+
+  // It was used on the computer meanwhile.
+  const later = open(kept);
+  later.screen.receive(project("a", "b"));
+  later.screen.receive(grid("a", 120, 32));
+  await later.turn(45, 30);
+  assert.deepEqual(later.sizes, [], "it is not taken back");
+  later.screen.dispose();
+});
+
+test("a terminal nobody chose here keeps its size", async () => {
+  const { screen, sizes, turn } = open();
+  screen.receive(project("a", "b"));
+  screen.receive(grid("b", 120, 40));
+  screen.receive(grid("a", 100, 30));
+  screen.use();
+  screen.receive(grid("b", 45, 30));
+  screen.receive(project("a"));
+  await turn(45, 30);
+  assert.equal(screen.shown, "a", "it took the place of a closed one");
+  assert.deepEqual(sizes, [["b", 45, 30]]);
+  screen.dispose();
+});
+
+test("a computer that cannot size a terminal leaves it as it is", async () => {
+  const { screen, sizes, turn } = open();
+  screen.receive(project("a"));
+  screen.receive(grid("a", 120, 40));
+  screen.receive(snapshot("a", "wide"));
+  screen.use();
+  screen.use();
+  await turn(45, 30);
+  assert.equal(sizes.length, 1, "it is asked once");
+  assert.equal(screen.terminal.cols, 120);
+  screen.dispose();
 });

@@ -3974,6 +3974,12 @@ export function createKnowledgeKanbanSurface({
           const refreshSelectedDetail = state.selectionGeneration > 0 &&
             previousSelectedEntry && incomingSelectedEntry &&
             relatedSnapshot(previousSelectedEntry) !== relatedSnapshot(incomingSelectedEntry);
+          // Closed or opened again on GitHub while its detail is open. The list
+          // drops a closed issue when it is read from GitHub again.
+          const selectedStateChanged = state.selectionGeneration > 0 &&
+            state.detail?.state && Number(state.detail.number) === previousNumber &&
+            (incomingSelectedEntry ? issueEntryStateKey(state.detail) !== issueEntryStateKey(incomingSelectedEntry)
+              : previousSelectedEntry && issueEntryStateKey(state.detail) === "open");
           const entriesContent = JSON.stringify(incomingEntries);
           const unchangedEntries = !state.error && !state.renderError &&
             ((typeof event.revision === "string" && event.revision.length > 0 &&
@@ -4015,7 +4021,7 @@ export function createKnowledgeKanbanSurface({
           state.error = "";
           // A cache-first list can precede the related-work snapshot used by
           // an explicit selection. Refresh its detail without selecting anew.
-          if (refreshSelectedDetail) {
+          if (refreshSelectedDetail || selectedStateChanged) {
             dispatchKnowledgeDetailRequest(windowId, state.kind, previousNumber, { explicit: false });
           }
           const renderCompletion = () => {

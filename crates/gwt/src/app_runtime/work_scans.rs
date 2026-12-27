@@ -167,11 +167,8 @@ impl WorkScanInputs {
     ) -> Option<u64> {
         self.observe_roots(project_root, worktree_paths)?;
         let roots = self.roots.as_ref()?;
-        let repository = if gwt_core::paths::git_repository_discovery_possible(project_root) {
-            dunce::canonicalize(project_root).ok()?
-        } else {
-            gwt_core::repo_hash::repository_common_dir(project_root)?
-        };
+        let repository = gwt_git::worktree::effective_repo_root(project_root);
+        let repository = dunce::canonicalize(repository).ok()?;
         let mut contexts = vec![repository.clone()];
         contexts.extend(
             roots
@@ -961,6 +958,46 @@ mod tests {
         );
         assert_eq!(inputs.current_revision(), Some(first));
         assert_eq!(gwt_core::process::thread_git_spawn_count(), before);
+    }
+
+    /// Git stops at a `.git` file of something else above the Workspace Home,
+    /// and without its inputs every scan measured all worktrees again.
+    #[test]
+    fn a_foreign_git_file_above_the_workspace_home_does_not_end_the_reuse() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        fs::write(temp.path().join(".git"), "not a gitfile").unwrap();
+        let home = temp.path().join("project");
+        fs::create_dir(&home).unwrap();
+        let git = |arguments: &[&str]| {
+            let status = gwt_core::process::hidden_command("git")
+                .args(["--git-dir", "project.git"])
+                .args(arguments)
+                .current_dir(&home)
+                .status();
+            assert!(status.unwrap().success(), "{arguments:?}");
+        };
+        git(&["init", "-q", "--bare"]);
+        let identity = ["-c", "user.name=Test", "-c", "user.email=t@example.com"];
+        git(&["worktree", "add", "-q", "--orphan", "-b", "main", "main"]);
+        let commit = [
+            "--work-tree=main",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ];
+        git(&[&identity[..], &commit].concat());
+        let worktrees = [home.join("main")];
+
+        let mut inputs = WorkScanInputs::default();
+        let first = inputs.observe(&home, &worktrees);
+        assert!(first.is_some());
+        assert_eq!(inputs.observe(&home, &worktrees), first);
     }
 
     #[test]

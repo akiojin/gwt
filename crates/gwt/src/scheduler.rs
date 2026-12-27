@@ -35,6 +35,7 @@ pub use launch_reservation::{
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
 mod incident;
+pub mod person_order;
 mod person_pause;
 mod person_stop;
 mod schedule;
@@ -1265,6 +1266,9 @@ pub struct SchedulerPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_active_last_change: Option<SchedulerMaxActiveChange>,
     pub priority_order: Vec<u64>,
+    /// The queued tasks a person put where they are, and when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub person_placed: BTreeMap<u64, String>,
     /// Latest launch-now target; ordinary order writes clear this provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_launch_now: Option<u64>,
@@ -1690,6 +1694,7 @@ impl Default for SchedulerPrefs {
             max_active_agents_mode: SchedulerMaxActiveMode::Auto,
             max_active_last_change: None,
             priority_order: Vec::new(),
+            person_placed: BTreeMap::new(),
             priority_launch_now: None,
             priority_reason_note: None,
             allowed_labels: Vec::new(),
@@ -2319,6 +2324,19 @@ pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
         || message == EVERY_TOOL_HELD_REFUSAL
         || is_start_wait_refusal(message)
+}
+
+/// FR-105: why a review that is asked for must not start now, although it keeps
+/// its turn. The one that the PM asked for on merged work needs only a running
+/// project.
+pub fn review_pause(enabled: bool, unattended: bool, merged_work: bool) -> Option<&'static str> {
+    if !enabled {
+        Some("the project is stopped")
+    } else if !unattended && !merged_work {
+        Some("automatic work is turned off")
+    } else {
+        None
+    }
 }
 
 /// Every tool a start may use is at its limit.
@@ -6418,6 +6436,8 @@ pub struct SchedulerState {
     monitor_runtime_stop_requests: Vec<SchedulerRuntimeStopRequest>,
     retired_completed_sessions: BTreeSet<String>,
     priority_order: Vec<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    person_placed: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     priority_launch_now: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7174,6 +7194,10 @@ pub struct AutonomousIssueRecord {
     /// signal from the launched agent — the anchor for stuck/idle detection.
     #[serde(default)]
     pub last_heartbeat: Option<String>,
+    /// pm-agent FR-221: a launch of this task was confirmed. `last_heartbeat`
+    /// does not say so: a scan stamps it on a candidate that only waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub had_started: bool,
     /// SPEC #3200: the open PR number produced by the implementation agent, set
     /// when the loop transitions Implementing→Reviewing. `None` until a PR exists.
     #[serde(default)]
@@ -8202,6 +8226,7 @@ impl AutonomousIssueRecord {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -10304,6 +10329,7 @@ impl SchedulerState {
             sub_issue_exclusions: Vec::new(),
             unconfirmed_departures: BTreeMap::new(),
             priority_order: Vec::new(),
+            person_placed: BTreeMap::new(),
             priority_launch_now: None,
             priority_reason_note: None,
             monitor_runtime_counts: BTreeMap::new(),
@@ -10433,6 +10459,7 @@ impl SchedulerState {
         state.allowed_labels_review = prefs.pending_allowed_labels_review();
         state.allowed_labels = prefs.allowed_labels;
         state.priority_order = prefs.priority_order;
+        state.person_placed = prefs.person_placed;
         state.priority_launch_now = prefs.priority_launch_now;
         state.priority_reason_note = prefs.priority_reason_note;
         state.monitor_runtime_counts = prefs.monitor_runtime_counts;
@@ -10630,6 +10657,7 @@ impl SchedulerState {
             max_active_agents_mode: self.max_active_agents_mode,
             max_active_last_change: self.max_active_last_change.clone(),
             priority_order: self.priority_order.clone(),
+            person_placed: self.person_placed.clone(),
             priority_launch_now: self.priority_launch_now,
             priority_reason_note: self.priority_reason_note.clone(),
             allowed_labels: self.allowed_labels.clone(),
@@ -14691,6 +14719,7 @@ impl SchedulerState {
         self.max_active_last_change = disk.max_active_last_change.clone();
         self.apply_agent_capacity_limit();
         self.priority_order = disk.priority_order.clone();
+        self.person_placed = disk.person_placed.clone();
         self.priority_launch_now = disk.priority_launch_now;
         self.priority_reason_note = disk.priority_reason_note.clone();
         self.terminal_queues = disk.terminal_queues.clone();
@@ -19280,6 +19309,7 @@ impl SchedulerState {
                 self.retry_ready_for_saved_profile_in(&prefs, **issue_number, now)
             })
             .filter(|issue_number| self.assignment_wait(**issue_number).is_none())
+            .filter(|issue_number| !self.refused_start_waits(**issue_number))
             .count();
         let held = self
             .failed_issues
@@ -23561,10 +23591,6 @@ impl SchedulerState {
         true
     }
 
-    pub fn reorder_queued_issues(&mut self, issue_numbers: &[u64]) {
-        self.set_priority_order(issue_numbers.to_vec());
-    }
-
     pub fn set_priority_order(&mut self, issue_numbers: Vec<u64>) {
         self.priority_order = issue_numbers;
         self.priority_launch_now = None;
@@ -23877,6 +23903,7 @@ impl SchedulerState {
             }
             self.label_excluded_issues.remove(number);
         }
+        self.forget_places_of_what_left();
         let host = crate::process::current_hostname();
         if let Some(excluded) = self.terminal_queue_exclusions.get_mut(&host) {
             excluded.retain(|number| !issue_numbers.contains(number));
@@ -23924,6 +23951,7 @@ impl SchedulerState {
                 .retain(|entry| !issue_numbers.contains(&entry.number));
             queue.last_seen_at = Some(now.to_string());
         }
+        self.forget_places_of_what_left();
         for issue_number in issue_numbers {
             self.cancel_pending_review_dispatch(*issue_number);
         }
@@ -23951,6 +23979,7 @@ impl SchedulerState {
                     .retain(|entry| !issue_numbers.contains(&entry.number));
             }
         }
+        self.forget_places_of_what_left();
     }
 
     pub fn terminal_queue_move(&mut self, number: u64, position: usize, now: &str) -> bool {
@@ -25047,12 +25076,43 @@ impl SchedulerState {
         if self.update_drain().is_some() {
             return Vec::new();
         }
+        // The person can stop the project, or turn automatic work off, while a
+        // review waits. It starts after they turn it on again.
+        let pause = |dispatch: &AutonomousReviewDispatch| {
+            review_pause(
+                self.config.enabled,
+                self.autonomous_mode,
+                dispatch.merged_evidence.is_some(),
+            )
+        };
+        let paused: BTreeMap<u64, String> = self
+            .pending_review_dispatches
+            .iter()
+            .filter_map(|dispatch| {
+                let reason = pause(dispatch)?;
+                Some((
+                    dispatch.issue_number,
+                    format!(
+                        "independent review for PR #{} waits to start: {reason}",
+                        dispatch.pr_number
+                    ),
+                ))
+            })
+            .collect();
         // A refused start that is not due yet stands aside, and keeps its turn.
         let (waiting, due) = std::mem::take(&mut self.pending_review_dispatches)
             .into_iter()
             .partition::<VecDeque<_>, _>(|dispatch| {
-                self.review_start_waits(dispatch.issue_number, now)
+                paused.contains_key(&dispatch.issue_number)
+                    || self.review_start_waits(dispatch.issue_number, now)
             });
+        for (issue_number, reason) in paused {
+            let since = self
+                .autonomous_record(issue_number)
+                .and_then(|record| record.review_dispatch_hold.as_ref())
+                .map_or_else(|| now.to_string(), |hold| hold.since.clone());
+            self.hold_review_dispatch(issue_number, AutonomousReviewDispatchHold { reason, since });
+        }
         self.pending_review_dispatches = due;
         let available = self.remaining_materialization_slots();
         let count = available.min(self.pending_review_dispatches.len());
@@ -25067,13 +25127,8 @@ impl SchedulerState {
             self.pending_review_dispatches.push_front(dispatch);
         }
         for dispatch in &dispatches {
-            if self
-                .review_start_retries
-                .remove(&dispatch.issue_number)
-                .is_some()
-            {
-                self.clear_review_dispatch_hold(dispatch.issue_number);
-            }
+            self.review_start_retries.remove(&dispatch.issue_number);
+            self.clear_review_dispatch_hold(dispatch.issue_number);
             if let Some(window) =
                 self.review_windows
                     .get_mut(&dispatch.issue_number)
@@ -25400,6 +25455,12 @@ impl SchedulerState {
                     record.phase,
                     AutonomousPhase::Reviewing | AutonomousPhase::Delivering
                 )
+            })
+            // Work that is merged has nothing left to arm. The review that the
+            // PM asked for on it needs only a running project, as its start does.
+            .filter(|record| {
+                let merged_work = record.pending_merged_evidence_review().is_some();
+                review_pause(self.config.enabled, self.autonomous_mode, merged_work).is_some()
             })
             .filter_map(|record| record.pr_number.map(|pr| (record.issue_number, pr)))
             .collect()
@@ -26344,6 +26405,7 @@ impl SchedulerState {
             .map(str::to_string)
             .unwrap_or_else(|| gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds());
         self.record_autonomous_heartbeat(issue_number, &now);
+        self.autonomous_record_mut(issue_number).had_started = true;
         true
     }
 
@@ -27210,6 +27272,7 @@ impl SchedulerState {
                     record.needs_human_kind = None;
                 }
                 record.active_launch_id = Some(window_id);
+                record.had_started = true;
             }
             readopted.push(issue_number);
         }
@@ -29824,6 +29887,7 @@ impl SchedulerState {
             record.retry_hold_provider = None;
             record.active_launch_id = None;
             record.last_heartbeat = None;
+            record.had_started = false;
             record.phase = AutonomousPhase::Idle;
             record.needs_human_kind = None;
             record.steering = None;
@@ -33066,7 +33130,7 @@ mod tests {
             serde_json::to_value(stale_gui.prefs()).unwrap()["priority_reason_note"],
             note
         );
-        stale_gui.reorder_queued_issues(&[2, 1]);
+        stale_gui.set_priority_order(vec![2, 1]);
         assert_eq!(stale_gui.prefs().priority_launch_now, None);
     }
 
@@ -36806,6 +36870,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -36948,6 +37013,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -37036,6 +37102,7 @@ mod tests {
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,
@@ -37124,6 +37191,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -37201,6 +37269,7 @@ mod tests {
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -44300,7 +44369,7 @@ mod tests {
             let outcome = if for_memory {
                 other.suspend_for_memory(&target, STOPPED)
             } else {
-                other.stop_to_queue_front(&target, STOPPED)
+                other.stop_to_queue_front(&target, None, STOPPED)
             };
             assert!(
                 matches!(outcome, SchedulerStopOutcome::Stopped { .. }),
@@ -60825,6 +60894,37 @@ mod tests {
         assert_eq!(monitor.attempt_count(42), 0);
     }
 
+    /// Scheduler FR-105, AC-073: the review that the PM asks for on merged work
+    /// runs to its verdict with automatic work off, and only a stopped project
+    /// ends it.
+    #[test]
+    fn a_review_of_merged_work_keeps_its_verdict_while_automatic_work_is_off() {
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_autonomous_mode(false);
+        let now = "2026-09-01T00:01:00Z";
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        let mut dispatch = review_dispatch_for(42, 7);
+        dispatch.reviewed_sha = "aaa".into();
+        dispatch.criterion_texts = vec![("AC-1".into(), "done".into())];
+        monitor
+            .dispatch_merged_evidence_review(dispatch, 123, "comment:456", "token".into(), now)
+            .unwrap();
+        assert_eq!(monitor.take_pending_review_dispatches_at(now).len(), 1);
+        // The scan stops nothing, so the verdict still has its review.
+        assert_eq!(monitor.kill_switch_disarm_targets(), []);
+        monitor.config.enabled = false;
+        assert_eq!(monitor.kill_switch_disarm_targets(), [(42, 7)]);
+        monitor.config.enabled = true;
+        let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[{"id":"AC-1","verdict":"pass"}]}"#;
+        assert_eq!(
+            monitor.apply_merged_evidence_review_verdict(42, "aaa", "token", verdict),
+            Some(true)
+        );
+    }
+
     #[test]
     fn merged_evidence_review_keeps_failed_verdict_until_fresh_pass() {
         let mut monitor = test_monitor(SchedulerConfig {
@@ -68365,6 +68465,55 @@ mod tests {
             [dispatch]
         );
         assert_eq!(review_hold_of(&monitor, 41), None);
+    }
+
+    /// FR-105, AC-073: a review that waits does not start after the person
+    /// stopped the project or turned automatic work off, however long it waits.
+    #[test]
+    fn a_waiting_review_does_not_start_while_the_person_has_turned_work_off() {
+        let start = "2026-09-07T04:00:00Z";
+        let at = |secs: u64| rfc3339_plus_secs(start, secs).unwrap();
+        for (stopped, reason) in [
+            (true, "the project is stopped"),
+            (false, "automatic work is turned off"),
+        ] {
+            for refused in [false, true] {
+                let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+                monitor.set_max_active_agents(3);
+                let dispatch = review_dispatch_for(41, 410);
+                monitor.dispatch_review(dispatch.clone(), start).unwrap();
+                if refused {
+                    monitor.take_pending_review_dispatches_at(start);
+                    assert!(monitor.requeue_refused_review_dispatch(&dispatch, "no room", start));
+                }
+                let mut turn = |on: bool| {
+                    if stopped {
+                        monitor.config.enabled = on;
+                    } else {
+                        monitor.set_autonomous_mode(on);
+                    }
+                    let started: Vec<_> = [1, 61, 7_200]
+                        .into_iter()
+                        .flat_map(|secs| monitor.take_pending_review_dispatches_at(&at(secs)))
+                        .collect();
+                    if !on {
+                        // The wait is no window that failed to appear.
+                        monitor.expire_unbound_review_reservations(&at(7_200));
+                    }
+                    (started, review_hold_of(&monitor, 41))
+                };
+                let (started, hold) = turn(false);
+                assert_eq!(started, [], "{reason}, refused before: {refused}");
+                assert!(hold.is_some_and(|hold| hold.contains(reason)));
+                let (started, hold) = turn(true);
+                assert_eq!(started, [dispatch], "{reason}, refused before: {refused}");
+                assert_eq!(hold, None);
+                assert_eq!(review_attempts_of(&monitor, 41), None);
+            }
+        }
+        // What the PM asked for on merged work needs no unattended work.
+        assert_eq!(review_pause(true, false, true), None);
+        assert!(review_pause(false, true, true).is_some());
     }
 
     /// FR-105, AC-072: while every tool is at its limit no review window

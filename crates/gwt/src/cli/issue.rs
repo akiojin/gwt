@@ -11,6 +11,7 @@ use gwt_github::{
     Cache, IssueClient, IssueNumber, IssueSnapshot, IssueState, SpecOpsError,
 };
 
+use crate::scheduler::person_order::{AgreedOrders, PersonOrder, PersonOrderChange};
 use crate::scheduler_settlement::IssueSettlement;
 
 use crate::cli::{
@@ -1812,31 +1813,54 @@ fn run_monitor_priority_move<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let project_root = scheduler_project_root(env, project_root)?;
     let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
-    let (prefs, ()) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+    let agreed = AgreedOrders::read(&project_root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         check_expected_priority_order(&prefs.priority_order, expected_priority_order)?;
-        prefs.priority_order.retain(|existing| *existing != number);
-        let index = match position {
-            SchedulerPriorityPosition::Head => 0,
-            SchedulerPriorityPosition::Index(index) => index,
-        };
-        if index > prefs.priority_order.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "position {index} is outside priority_order length {}",
-                    prefs.priority_order.len()
-                ),
-            ));
-        }
-        prefs.priority_order.insert(index, number);
-        reorder_local_terminal_queue_by_priority(prefs);
-        record_priority_reason(prefs, reason)?;
-        Ok(())
+        agreed.keep(prefs, |prefs| {
+            prefs.priority_order.retain(|existing| *existing != number);
+            let index = match position {
+                SchedulerPriorityPosition::Head => 0,
+                SchedulerPriorityPosition::Index(index) => index,
+            };
+            if index > prefs.priority_order.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "position {index} is outside priority_order length {}",
+                        prefs.priority_order.len()
+                    ),
+                ));
+            }
+            prefs.priority_order.insert(index, number);
+            reorder_local_terminal_queue_by_priority(prefs);
+            record_priority_reason(prefs, reason)
+        })
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&project_root, &person, reason, out);
+    }
     out.push_str(&monitor_priority_reply(&project_root, &prefs, &[number]).to_string());
     out.push('\n');
     Ok(0)
+}
+
+/// pm-agent FR-016: nothing was changed, because a person put these tasks in
+/// order. gwt asks them, and the answer says how that stands.
+fn ask_the_person_about_their_order(
+    project_root: &Path,
+    changes: &[PersonOrderChange],
+    why: Option<&str>,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    let question = crate::scheduler::person_order::ask_about_order(project_root, changes, why)
+        .map_err(io_as_api_error)?;
+    let mut reply = serde_json::to_value(&question).map_err(super::serde_as_api_error)?;
+    reply["changed"] = false.into();
+    reply["person_order"] = serde_json::json!(changes);
+    out.push_str(&reply.to_string());
+    out.push('\n');
+    Ok(1)
 }
 
 /// Issue #5079: admission walks this host's stored terminal queue, never
@@ -1906,14 +1930,19 @@ fn run_monitor_priority_set<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let project_root = scheduler_project_root(env, project_root)?;
     let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
-    let (prefs, ()) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+    let agreed = AgreedOrders::read(&project_root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         check_expected_priority_order(&prefs.priority_order, expected_priority_order)?;
-        prefs.priority_order = issue_numbers.to_vec();
-        reorder_local_terminal_queue_by_priority(prefs);
-        record_priority_reason(prefs, reason)?;
-        Ok(())
+        agreed.keep(prefs, |prefs| {
+            prefs.priority_order = issue_numbers.to_vec();
+            reorder_local_terminal_queue_by_priority(prefs);
+            record_priority_reason(prefs, reason)
+        })
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&project_root, &person, reason, out);
+    }
     out.push_str(&monitor_priority_reply(&project_root, &prefs, issue_numbers).to_string());
     out.push('\n');
     Ok(0)
@@ -2663,7 +2692,9 @@ fn run_monitor_queue_push<E: CliEnv>(
             outcomes.push(QueuePushOutcome::accepted(*number));
         }
     }
-    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    let agreed = AgreedOrders::read(&root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let person_order = PersonOrder::of(prefs);
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         monitor.set_source_repository(
@@ -2758,13 +2789,21 @@ fn run_monitor_queue_push<E: CliEnv>(
             );
             monitor.set_priority_order(priority);
         }
+        // The tasks join the queue all the same, behind what a person placed.
+        let person = person_order.changed_in(&monitor.prefs());
+        let person = if agreed.allow(&person) {
+            Vec::new()
+        } else {
+            monitor.join_behind(&person_order);
+            person
+        };
         *prefs = monitor.prefs();
         for number in &accepted_numbers {
             prefs
                 .decide_work_settings(*number, &settings, decided_by)
                 .map_err(io::Error::other)?;
         }
-        Ok(())
+        Ok(person)
     })
     .map_err(io_as_api_error)?;
     // Issue #4819 AC-1: the written queue is the only proof that a number was
@@ -2813,6 +2852,14 @@ fn run_monitor_queue_push<E: CliEnv>(
             .collect::<Vec<_>>(),
         "refused": refused,
     });
+    if !person.is_empty() {
+        let question = crate::scheduler::person_order::ask_about_order(&root, &person, None)
+            .map_err(io_as_api_error)?;
+        payload["person_order"] = serde_json::json!({
+            "question": question, "changes": person,
+            "detail": "queued at the end; a person put the tasks before them in order",
+        });
+    }
     if agent_member_id.is_some() {
         payload["member_choice"] = crate::scheduler::MEMBER_CHOICE_NOT_USED.into();
     }
@@ -3013,8 +3060,10 @@ fn run_monitor_queue_remove<E: CliEnv>(
     let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     use std::collections::BTreeSet;
-    let (prefs, results) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    let agreed = AgreedOrders::read(&root).map_err(io_as_api_error)?;
+    let (prefs, (results, person)) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
+        let person_order = PersonOrder::of(prefs);
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let mut hosts = BTreeSet::from([crate::process::current_hostname()]);
@@ -3039,10 +3088,17 @@ fn run_monitor_queue_remove<E: CliEnv>(
                 serde_json::json!({"host": host, "removed": removed, "not_queued": not_queued})
             })
             .collect::<Vec<_>>();
+        let person = person_order.changed_in(&monitor.prefs());
+        if !agreed.allow(&person) {
+            return Ok((results, person));
+        }
         *prefs = monitor.prefs();
-        Ok(results)
+        Ok((results, Vec::new()))
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&root, &person, None, out);
+    }
     let mut response = serde_json::json!(prefs.terminal_queues);
     response["results"] = results.into();
     out.push_str(&serde_json::to_string(&response).expect("queue serializes"));
@@ -3061,15 +3117,21 @@ fn run_monitor_queue_move<E: CliEnv>(
     let root = scheduler_project_root(env, project_root)?;
     let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    let agreed = AgreedOrders::read(&root).map_err(io_as_api_error)?;
+    let (prefs, person) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
-        let mut monitor =
-            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
-        monitor.terminal_queue_move(number, position, &now);
-        *prefs = monitor.prefs();
-        Ok(())
+        agreed.keep(prefs, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+            monitor.terminal_queue_move(number, position, &now);
+            *prefs = monitor.prefs();
+            Ok(())
+        })
     })
     .map_err(io_as_api_error)?;
+    if !person.is_empty() {
+        return ask_the_person_about_their_order(&root, &person, None, out);
+    }
     out.push_str(&serde_json::to_string(&prefs.terminal_queues).expect("queue serializes"));
     out.push('\n');
     Ok(0)
@@ -3194,6 +3256,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
             .has_monitor_pane_for_issue(number);
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         prefs.end_overtaken_queue_launches(number, running, facts);
+        prefs.name_incident_of_lapsed_launches(number, &now);
         prefs.decide_launch(&instruction, running, facts, &now)
     };
     // Process and Session reads stay outside the prefs lock. A replay is
@@ -4626,8 +4689,10 @@ pub fn stop_task_launch(
         window_id: identity.window_id,
     };
     if next == TaskStopNext::QueueFront {
-        return stop_launch_into_queue(project_root, &target, |monitor, now| {
-            monitor.stop_to_queue_front(&target, now)
+        // Between two runs, as while it waits for a free account, no process
+        // is left to end, but the launch still has to be taken back.
+        return stop_launch_into_queue(project_root, &target, false, |monitor, now| {
+            monitor.stop_to_queue_front(&target, Some(TaskStopActor::Person), now)
         })
         .map_err(|error| error.to_string());
     }
@@ -4655,17 +4720,18 @@ pub(crate) fn suspend_launch_for_memory(
     project_root: &Path,
     target: &crate::SchedulerStopTarget,
 ) -> io::Result<bool> {
-    stop_launch_into_queue(project_root, target, |monitor, now| {
+    stop_launch_into_queue(project_root, target, true, |monitor, now| {
         monitor.suspend_for_memory(target, now)
     })
 }
 
 /// Stop one running launch and leave its Issue in the queue, as `stop` places
 /// it. Its owning host stops the exact captured runtime; `false` when there is
-/// nothing to stop.
+/// nothing to stop, which with `needs_process` includes a launch without one.
 fn stop_launch_into_queue(
     project_root: &Path,
     target: &crate::SchedulerStopTarget,
+    needs_process: bool,
     stop: impl Fn(&mut crate::SchedulerState, &str) -> crate::SchedulerStopOutcome,
 ) -> io::Result<bool> {
     let number = target.issue_number;
@@ -4675,16 +4741,16 @@ fn stop_launch_into_queue(
     let session = monitor_target_session(project_root, number, window_id)
         .ok()
         .flatten();
-    let Some(request) = crate::monitor_duplicate_runtime::capture_stop_request(
+    let request = crate::monitor_duplicate_runtime::capture_stop_request(
         project_root,
         number,
         window_id.unwrap_or_default(),
         session.as_deref(),
         &now,
-    )?
-    else {
+    )?;
+    if needs_process && request.is_none() {
         return Ok(false);
-    };
+    }
     let (_, stopped) = crate::try_mutate_scheduler_prefs(
         &crate::scheduler_prefs_path_for_repo_path(project_root),
         |prefs| {
@@ -4703,8 +4769,10 @@ fn stop_launch_into_queue(
                 return Ok(false);
             }
             *prefs = monitor.prefs();
-            if !prefs.monitor_runtime_stop_requests.contains(&request) {
-                prefs.monitor_runtime_stop_requests.push(request.clone());
+            if let Some(request) = &request {
+                if !prefs.monitor_runtime_stop_requests.contains(request) {
+                    prefs.monitor_runtime_stop_requests.push(request.clone());
+                }
             }
             Ok(true)
         },
@@ -8209,20 +8277,12 @@ fn run_issue_settle<E: CliEnv>(
     let lapsed_hand_overs =
         settlement::lapsed_hand_overs(env.client(), &project_root, number, &criteria[judged..])?;
     criteria.retain(|criterion| !lapsed_hand_overs.contains_key(&criterion.id));
-    let (missing_evidence, proven) = settlement::prove_deliveries(
+    let (missing_evidence, _) = settlement::prove_deliveries(
         &project_root,
         number,
         &mut criteria,
         |pr_number, reviewed_sha| env.merged_required_ci_passed(pr_number, reviewed_sha),
     );
-    // Also show an earlier judgment that only now has its evidence.
-    let recorded = criteria
-        .iter()
-        .enumerate()
-        .filter(|(index, criterion)| *index < judged || proven.contains(&criterion.id))
-        .map(|(_, criterion)| criterion.clone())
-        .collect::<Vec<_>>();
-    let comment = settlement::render_certification_comment(&recorded);
     settlement::save_judgments(
         &project_root,
         &settlement::IssueCertification {
@@ -8239,12 +8299,23 @@ fn run_issue_settle<E: CliEnv>(
         already_closed,
     )
     .map_err(io_as_api_error)?;
-    if !current
-        .comments
-        .iter()
-        .any(|existing| existing.body.contains(&comment))
+    // Every judgment that stands, so an earlier one that only now has its
+    // evidence is shown too.
+    let standing = settlement::load_certification(&project_root, number)
+        .map_err(io_as_api_error)?
+        .map(|saved| saved.criteria)
+        .unwrap_or_default();
+    let writer = env.github_writer();
+    if let Some(comment) = settlement::tell_certified(
+        env.client(),
+        &project_root,
+        &current,
+        &standing,
+        writer.as_ref(),
+    )
+    .map_err(settlement_api_error)?
     {
-        run_issue_comment(env, number, &comment, &mut String::new())?;
+        after_issue_comment(env, number, comment.0);
     }
     if current.state == IssueState::Closed && withdrawn {
         return run_issue_set_state(env, number, IssueState::Open, None, None, out);
@@ -8313,6 +8384,7 @@ fn run_issue_settle<E: CliEnv>(
         // This certification is behind that close too (FR-019).
         if code == 0 {
             settlement::retire_certification(&project_root, number, true);
+            say_completed(env, &project_root, number);
         }
         return Ok(code);
     }
@@ -8339,6 +8411,27 @@ fn run_issue_settle<E: CliEnv>(
     );
     out.push('\n');
     Ok(0)
+}
+
+fn settlement_api_error(error: gwt_github::client::OwnerMutationError) -> SpecOpsError {
+    use gwt_github::client::OwnerMutationError::{PreSubmit, RemoteOutcomeUnknown};
+    let (PreSubmit(error) | RemoteOutcomeUnknown(error)) = error;
+    SpecOpsError::from(error)
+}
+
+/// The comment of the merge said that the Issue waits for this certification.
+/// The Issue is closed already, so a failure is only a warning.
+fn say_completed<E: CliEnv>(env: &mut E, project_root: &Path, number: u64) {
+    let told = refresh_issue_cache(env, IssueNumber(number)).and_then(|entry| {
+        crate::scheduler_settlement::tell_completed(env.client(), project_root, &entry.snapshot)
+            .map_err(settlement_api_error)
+    });
+    if let Err(error) = told {
+        super::operation_warnings::push(
+            "issue_finish_comment_not_updated",
+            format!("Issue #{number} is closed, but its comment about the merge still says that it waits: {error}"),
+        );
+    }
 }
 
 /// issue-completion-settlement FR-010 and FR-014: a specification Issue closes
@@ -8583,20 +8676,25 @@ fn run_issue_comment<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let body = crate::session_launch::stamp_github_body(body, env.github_writer().as_ref());
     let comment = env.client().create_comment(IssueNumber(number), &body)?;
+    out.push_str(&format!(
+        "created comment {} on #{}\n",
+        comment.id.0, number
+    ));
+    after_issue_comment(env, number, comment.id.0);
+    Ok(0)
+}
+
+/// Record a written comment and bring the cache up to date.
+fn after_issue_comment<E: CliEnv>(env: &mut E, number: u64, comment: u64) {
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         "issue.comment",
         super::intake_outcome::IntakeOutcomeKind::IssueUpdated,
         number,
     );
-    out.push_str(&format!(
-        "created comment {} on #{}\n",
-        comment.id.0, number
-    ));
     if let Err(error) = refresh_issue_cache(env, IssueNumber(number)) {
         let message = format!(
-            "comment {} on #{} was created; postprocessing cache refresh failed: {error}",
-            comment.id.0, number
+            "comment {comment} on #{number} was created; postprocessing cache refresh failed: {error}"
         );
         super::operation_warnings::push("issue_comment_postprocessing_failed", &message);
         gwt_core::error_ledger::record_fail_open(
@@ -8609,7 +8707,6 @@ fn run_issue_comment<E: CliEnv>(
             },
         );
     }
-    Ok(0)
 }
 
 pub(super) fn refresh_issue_cache<E: CliEnv>(
@@ -12256,11 +12353,18 @@ mod tests {
         let (_, closed) = settle(&mut env, &all[1..]);
         assert_eq!(closed["status"], "closed", "{closed}");
         assert_eq!(fetched(&env, 7).state, IssueState::Closed);
-        assert!(fetched(&env, 7).comments[1].body.contains("PR #9 / CI"));
+        let certified = fetched(&env, 7).comments;
+        assert_eq!(certified.len(), 1, "one comment for both: {certified:?}");
+        for part in ["PR #9 / CI", "AC-1", "AC-2"] {
+            assert!(certified[0].body.contains(part), "{}", certified[0].body);
+        }
 
         let (_, reopened) = settle(&mut env, &[("AC-2", false)]);
         assert_eq!(reopened["status"], "open", "{reopened}");
-        assert_eq!(fetched(&env, 7).state, IssueState::Open);
+        let withdrawn = fetched(&env, 7);
+        assert_eq!(withdrawn.state, IssueState::Open);
+        assert_eq!(withdrawn.comments.len(), 2);
+        assert_eq!(withdrawn.comments[0], certified[0], "what closed it stays");
     }
 
     /// FR-030: an Issue closed by hand can still be certified, and nothing
@@ -12294,11 +12398,13 @@ mod tests {
             (true, Some(true))
         );
         assert_eq!(fetched(&env, 7).state, IssueState::Closed);
-        assert_eq!(env.client.comments(IssueNumber(7)).len(), 2);
+        let comments = env.client.comments(IssueNumber(7));
+        assert_eq!(comments.len(), 1, "one comment for both: {comments:?}");
+        assert!(comments[0].body.contains("AC-1") && comments[0].body.contains("AC-2"));
 
         settle_as_pm(&mut env, &[("AC-2", None)]);
         assert_eq!(saved(&env), certification, "a repeat changes nothing");
-        assert_eq!(env.client.comments(IssueNumber(7)).len(), 2);
+        assert_eq!(env.client.comments(IssueNumber(7)), comments);
     }
 
     /// SPEC #4249 FR-001: the close reason reaches the client, and an explaining
@@ -18668,6 +18774,95 @@ mod tests {
             crate::load_scheduler_prefs(&path).unwrap().priority_order,
             vec![7]
         );
+    }
+
+    /// pm-agent FR-016 (AC-065): every way to change the order leaves alone
+    /// what a person put in order, and asks them.
+    #[test]
+    fn an_order_a_person_set_is_only_changed_after_they_agree() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let now = "2026-12-27T00:00:00Z";
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+            monitor.terminal_queue_push(&[1, 2, 3], "pm", now);
+            monitor.person_moves_in_queue(3, 0, now);
+            *prefs = monitor.prefs();
+            Ok(())
+        })
+        .expect("a person moves #3 to the front");
+        let order = || {
+            crate::load_scheduler_prefs(&path).unwrap().terminal_queues
+                [&crate::process::current_hostname()]
+                .entries
+                .iter()
+                .map(|entry| entry.number)
+                .collect::<Vec<_>>()
+        };
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let head = || IssueCommand::MonitorPriorityMove {
+            reason: Some("It fixes the build.".into()),
+            expected_priority_order: None,
+            project_root: Some(repo.clone()),
+            number: 2,
+            position: crate::cli::SchedulerPriorityPosition::Head,
+        };
+        let mut asked = Vec::new();
+        for command in [
+            head(),
+            IssueCommand::MonitorPrioritySet {
+                reason: None,
+                expected_priority_order: None,
+                project_root: Some(repo.clone()),
+                issue_numbers: vec![2, 3, 1],
+            },
+            IssueCommand::MonitorQueueMove {
+                project_root: Some(repo.clone()),
+                expected_queue_order: None,
+                number: 2,
+                position: 0,
+            },
+        ] {
+            let mut out = String::new();
+            assert_eq!(run(&mut env, command, &mut out).unwrap(), 1, "{out}");
+            let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(reply["status"], "asked", "{out}");
+            assert_eq!(reply["changed"], false);
+            asked.push(reply["decision_id"].as_str().unwrap().to_string());
+            assert_eq!(order(), [3, 1, 2]);
+        }
+        asked.dedup();
+        assert_eq!(asked.len(), 1, "the person is asked once");
+
+        use gwt_core::decision_queue as queue;
+        queue::answer(&repo, &asked[0], "Change it", queue::AnsweredBy::User).unwrap();
+        let mut out = String::new();
+        assert_eq!(run(&mut env, head(), &mut out).unwrap(), 0, "{out}");
+        assert_eq!(order(), [2, 3, 1]);
+
+        // Taking it out and adding it again would move it behind the others.
+        let remove = |numbers: &[u64]| IssueCommand::MonitorQueueRemove {
+            project_root: Some(repo.clone()),
+            expected_queue_order: None,
+            issue_numbers: numbers.to_vec(),
+            all_terminals: false,
+        };
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, remove(&[1, 3]), &mut out).unwrap(),
+            1,
+            "{out}"
+        );
+        let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(reply["status"], "asked", "{out}");
+        assert_eq!(order(), [2, 3, 1]);
+        let mut out = String::new();
+        assert_eq!(run(&mut env, remove(&[1]), &mut out).unwrap(), 0, "{out}");
+        assert_eq!(order(), [2, 3]);
     }
 
     #[test]

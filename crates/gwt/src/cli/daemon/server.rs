@@ -5739,7 +5739,10 @@ fn apply_routine_scheduler_control(
             true
         }
         SchedulerControl::PriorityOrder(issue_numbers) => {
-            monitor.set_priority_order(issue_numbers);
+            monitor.person_puts_in_order(
+                &issue_numbers,
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
             true
         }
         SchedulerControl::TerminalQueuePush(issue_numbers) => {
@@ -5760,7 +5763,7 @@ fn apply_routine_scheduler_control(
         SchedulerControl::TerminalQueueMove {
             issue_number,
             position,
-        } => monitor.terminal_queue_move(
+        } => monitor.person_moves_in_queue(
             issue_number,
             position,
             &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -18990,6 +18993,7 @@ exit 0
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,
@@ -19118,6 +19122,7 @@ exit 0
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: Some("2026-07-28T00:00:00Z".to_string()),
+                had_started: false,
                 pr_number: Some(99),
                 reviewed_sha: Some("abc123".to_string()),
                 review_passed: None,
@@ -25902,6 +25907,7 @@ exit 0
                     retry_hold_reason: None,
                     retry_hold_provider: None,
                     last_heartbeat: Some(original_heartbeat.to_string()),
+                    had_started: false,
                     pr_number: None,
                     reviewed_sha: None,
                     review_passed: None,
@@ -26440,6 +26446,7 @@ exit 1
                     retry_hold_reason: None,
                     retry_hold_provider: None,
                     last_heartbeat: Some("2026-07-27T00:00:00Z".to_string()),
+                    had_started: false,
                     pr_number: Some(99),
                     reviewed_sha: Some("abc".to_string()),
                     review_passed: Some(true),
@@ -31579,6 +31586,7 @@ exit 1
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: Some(99),
                 reviewed_sha: Some("abc".to_string()),
                 review_passed: Some(true),
@@ -31665,6 +31673,7 @@ exit 1
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: Some("2026-07-28T00:00:00Z".to_string()),
+                had_started: false,
                 pr_number: Some(99),
                 reviewed_sha: Some("abc123".to_string()),
                 review_passed: None,
@@ -31803,6 +31812,7 @@ exit 1
                     retry_hold_reason: None,
                     retry_hold_provider: None,
                     last_heartbeat: None,
+                    had_started: false,
                     pr_number: Some(70),
                     reviewed_sha: Some("sha-7".to_string()),
                     review_passed: None,
@@ -31842,6 +31852,7 @@ exit 1
                     retry_hold_reason: None,
                     retry_hold_provider: None,
                     last_heartbeat: Some("2026-07-28T00:00:00Z".to_string()),
+                    had_started: false,
                     pr_number: Some(80),
                     reviewed_sha: Some("sha-8".to_string()),
                     review_passed: None,
@@ -31931,6 +31942,7 @@ exit 1
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: Some(70),
                 reviewed_sha: Some("sha-7".to_string()),
                 review_passed: None,
@@ -32904,6 +32916,7 @@ exit 1
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: Some(99),
                 reviewed_sha: Some("sha-a".to_string()),
                 review_passed: Some(true),
@@ -33035,6 +33048,7 @@ exit 1
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: Some(99),
                 reviewed_sha: Some("abc".to_string()),
                 review_passed: Some(true),
@@ -33193,6 +33207,7 @@ exit 1
                 retry_hold_reason: None,
                 retry_hold_provider: None,
                 last_heartbeat: None,
+                had_started: false,
                 pr_number: Some(99),
                 reviewed_sha: Some("abc".to_string()),
                 review_passed: Some(true),
@@ -33632,6 +33647,7 @@ exit 1
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: None,
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
@@ -33889,6 +33905,7 @@ exit 1
                     retry_hold_reason: None,
                     retry_hold_provider: None,
                     last_heartbeat: None,
+                    had_started: false,
                     pr_number: None,
                     reviewed_sha: None,
                     review_passed: None,
@@ -34955,6 +34972,7 @@ exit 1
                     retry_hold_reason: None,
                     retry_hold_provider: None,
                     last_heartbeat: Some(old_heartbeat.to_string()),
+                    had_started: false,
                     pr_number: None,
                     reviewed_sha: None,
                     review_passed: None,
@@ -35269,6 +35287,7 @@ exit 1
             retry_hold_reason: None,
             retry_hold_provider: None,
             last_heartbeat: Some("2026-07-21T00:00:00Z".to_string()),
+            had_started: false,
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,

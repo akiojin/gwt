@@ -886,7 +886,9 @@ Use this wire through the existing operation; do not attach legacy `body`,
   word) and `evidence`, and tell the user what came of the theme. When one is
   not met, register the missing work under the theme instead.
 - Stop a theme only when the user asks for it: `pm.theme.stop` closes it for
-  now and takes its waiting Issues out of the queue. Bring the work that is
+  now and takes its waiting Issues out of the queue. When a person put one of
+  them in its place, gwt asks them first and nothing is stopped: send it again
+  once they agree. Bring the work that is
   running under it to a clean end yourself, and queue nothing of a stopped
   theme. `pm.theme.restart` opens it and queues those Issues again. `ended` in
   `pm.theme.list` holds the stopped and the finished themes.
@@ -1567,9 +1569,11 @@ body cannot hold `plan` / `tasks` sections.
   reported as fully stopped from this snapshot.
 - Reflect the semantic order with `scheduler.priority.set`
   (full order) or `scheduler.priority.move` (single issue).
-  Your ordering decision takes precedence over a GUI reorder: the GUI
-  is an observation and emergency surface, and the user's ordering
-  intent reaches you through conversation. Re-read status before every
+  What a person moved on the screen keeps its place; the rest is yours to
+  order. A change that would put a task before or behind one of those is not
+  made: the reply says `asked`, and gwt has asked the user with your `reason`.
+  Send it again once they agree. On `kept`, their order stays. Do not go
+  around it with another operation. Re-read status before every
   write and pass its full saved `priority_order` as `expected_priority_order`.
   Never reconstruct that array from the active snapshot or queue. The
   comparison and write share the prefs lock; on conflict, re-read status and reconsider
@@ -1591,7 +1595,9 @@ body cannot hold `plan` / `tasks` sections.
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
   `scheduler.queue.remove` answers per `host` under `results`: `removed`, and
-  `not_queued` for numbers that did not wait there.
+  `not_queued` for numbers that did not wait there. With `"changed": false`
+  nothing was taken out, because a person put one of them in its place: it
+  answers `asked` or `kept` like a change to the order.
 - `scheduler.status` names in `queued_under_other_names` the Issues that wait
   under another computer name; they never start here. A renamed computer leaves
   its queue under the old name. Ask the user whether that name was this
@@ -4282,8 +4288,9 @@ mod tests {
             "`scheduler.timing`",
             // FR-015: the PM must be able to account for its own ordering.
             "explain the current order",
-            // FR-016: PM ordering beats a GUI reorder (後勝ち).
-            "takes precedence over a GUI reorder",
+            // FR-016: an order a person set is changed after they agreed.
+            "What a person moved on the screen keeps its place",
+            "Send it again once they agree",
             // FR-017: milestone-only digest, escalations never batched.
             "one digest",
             "never held for a digest",

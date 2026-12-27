@@ -29,6 +29,10 @@ use gwt_github::{ApiError, IssueNumber, IssueState};
 use crate::scheduler::MergedIssueSettlementAction;
 use crate::scheduler_gate::AcceptanceCriteria;
 
+pub(crate) mod finish_comment;
+
+use finish_comment::{AfterMerge, FinishDelivery, FinishStep};
+
 /// Marker prefix of every settlement comment. The full marker carries the PR
 /// number and merge SHA so a retried effect can prove its comment landed.
 pub const SETTLEMENT_MARKER_PREFIX: &str = "<!-- gwt-merged-issue-settlement v1";
@@ -301,17 +305,23 @@ fn update_certification(
     update: impl FnOnce(io::Result<Option<IssueCertification>>) -> Option<IssueCertification>,
 ) -> io::Result<bool> {
     let path = certification_path(project_root, issue_number);
+    let _lock = lock(&path)?;
+    let Some(updated) = update(load_certification(project_root, issue_number)) else {
+        return Ok(false);
+    };
+    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(&updated)?)?;
+    Ok(true)
+}
+
+/// Keep other processes from writing `path` while the file is held.
+fn lock(path: &Path) -> io::Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     // Beside the record, which an atomic write replaces.
     let lock = std::fs::File::create(path.with_extension("lock"))?;
     fs2::FileExt::lock_exclusive(&lock)?;
-    let Some(updated) = update(load_certification(project_root, issue_number)) else {
-        return Ok(false);
-    };
-    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(&updated)?)?;
-    Ok(true)
+    Ok(lock)
 }
 
 /// Mark the certification used once its Issue changed state, and whether that
@@ -629,25 +639,22 @@ pub(crate) fn prove_certified_at_merge<C: IssueClient + ?Sized>(
         }
         (saved, recorded)
     };
-    let recorded = unsettled_certification(project_root, issue_number)
-        .map(|saved| proven_now(saved).1)
-        .unwrap_or_default();
-    if recorded.is_empty() {
+    let Some((saved, _)) = unsettled_certification(project_root, issue_number)
+        .map(proven_now)
+        .filter(|(_, recorded)| !recorded.is_empty())
+    else {
         return Ok(());
-    }
-    // An attempt whose save failed already showed the proof.
-    let comment = render_certification_comment(&recorded);
-    let shown = match client.fetch(IssueNumber(issue_number), None) {
-        Ok(FetchResult::Updated(issue)) => issue
-            .comments
-            .iter()
-            .any(|existing| existing.body.contains(&comment)),
-        Ok(FetchResult::NotModified) => false,
+    };
+    let snapshot = match client.fetch(IssueNumber(issue_number), None) {
+        Ok(FetchResult::Updated(snapshot)) => snapshot,
+        Ok(FetchResult::NotModified) => {
+            return Err(OwnerMutationError::PreSubmit(ApiError::Unexpected(
+                "unconditional issue fetch reported not modified".to_string(),
+            )))
+        }
         Err(error) => return Err(OwnerMutationError::PreSubmit(error)),
     };
-    if !shown {
-        client.create_comment_mutation(IssueNumber(issue_number), &comment)?;
-    }
+    tell_certified(client, project_root, &snapshot, &saved.criteria, None)?;
     update_certification(project_root, issue_number, |saved| {
         saved
             .ok()
@@ -661,6 +668,46 @@ pub(crate) fn prove_certified_at_merge<C: IssueClient + ?Sized>(
             "the proven certification was not saved: {error}"
         )))
     })
+}
+
+/// Show every judgment that stands on the Issue, signed by who made it. The
+/// check of a merge has no signature of its own. Returns the written comment.
+pub(crate) fn tell_certified<C: IssueClient + ?Sized>(
+    client: &C,
+    project_root: &Path,
+    snapshot: &IssueSnapshot,
+    criteria: &[CertifiedCriterion],
+    writer: Option<&crate::session_launch::GithubWriter>,
+) -> OwnerMutationResult<Option<gwt_github::CommentId>> {
+    let text = render_certification_comment(criteria);
+    // An attempt whose save failed, or an older gwt, already showed it.
+    if snapshot
+        .comments
+        .iter()
+        .any(|existing| existing.body.contains(&text))
+    {
+        return Ok(None);
+    }
+    finish_comment::tell(
+        client,
+        project_root,
+        snapshot,
+        FinishStep::Certified {
+            text,
+            signature: writer
+                .map(|writer| crate::session_launch::stamp_github_body("", Some(writer))),
+            withdrawn: criteria.iter().any(|criterion| !criterion.met),
+        },
+    )
+}
+
+/// The certification closed the Issue: say so where its merge was told.
+pub(crate) fn tell_completed<C: IssueClient + ?Sized>(
+    client: &C,
+    project_root: &Path,
+    snapshot: &IssueSnapshot,
+) -> OwnerMutationResult<()> {
+    finish_comment::tell(client, project_root, snapshot, FinishStep::Completed).map(|_| ())
 }
 
 /// Whether all that keeps the Issue open is the proof of criteria the Project
@@ -1246,7 +1293,7 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
         if snapshot
             .comments
             .iter()
-            .any(|comment| comment.body == announced)
+            .any(|comment| comment.body.contains(announced.trim()))
             && unsettled_certification(repo_path, issue_number).is_some()
         {
             retire_certification(repo_path, issue_number, true);
@@ -1361,17 +1408,39 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
     } else {
         render_settlement_comment(&base, issue_number, pr_number, merge_sha, action)
     };
+    let delivery = FinishDelivery {
+        base,
+        pr_number,
+        merge_sha: merge_sha.map(str::to_string),
+    };
+    // The comment that says the merge waits for the Project Manager is brought
+    // up to date. One of an older gwt stays as it is.
     let commented = if already_commented
+        && !finish_comment::tells_of(repo_path, issue_number, &delivery)
         && (rechecked_acceptance.is_none()
             || snapshot
                 .comments
                 .iter()
-                .any(|existing| existing.body == comment))
+                .any(|existing| existing.body.contains(comment.trim())))
     {
         false
     } else {
-        client.create_comment_mutation(number, &comment)?;
-        true
+        let next = match action {
+            MergedIssueSettlementAction::Close { .. } => AfterMerge::Closes,
+            MergedIssueSettlementAction::ContinueWork { .. } => AfterMerge::GoesOn,
+            _ => AfterMerge::Waits,
+        };
+        finish_comment::tell(
+            client,
+            repo_path,
+            &snapshot,
+            FinishStep::Merged {
+                delivery,
+                text: comment,
+                next,
+            },
+        )?
+        .is_some()
     };
     let closed = if wants_close {
         let deadline =
@@ -1789,6 +1858,140 @@ mod tests {
             .any(|comment| comment.body.contains("PR #7（`aaa`）で合格")));
         let used = load_certification(repo.path(), 42).unwrap().unwrap();
         assert_eq!((used.settled, used.completed), (true, Some(true)));
+    }
+
+    /// FR-037: who finished the work, the merge and the certification used to
+    /// be three comments, and the first two said less than the last.
+    #[test]
+    fn one_comment_tells_how_a_task_finished() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        let earlier = "a person's own words";
+        seed_open_issue(&client, 42, vec![earlier]);
+        let read = || match client.fetch(IssueNumber(42), None).unwrap() {
+            FetchResult::Updated(issue) => issue,
+            FetchResult::NotModified => panic!("snapshot"),
+        };
+        let mut session =
+            gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
+        session.linked_issue_number = Some(42);
+        session.id = "one-session".into();
+        let finished = |session: &gwt_agent::Session| {
+            crate::session_launch::record_named_issue_activity(
+                &client,
+                session,
+                crate::session_launch::NamedIssueActivity::Completed,
+            )
+            .unwrap()
+        };
+        let settle = |pr_number: u64| {
+            settle_merged_issue(
+                &client,
+                &repository(),
+                repo.path(),
+                42,
+                pr_number,
+                Some("abc"),
+                &MergedIssueSettlementAction::Close { delegated: false },
+                || Ok(()),
+            )
+            .unwrap()
+        };
+
+        assert!(finished(&session));
+        assert!(settle(7).commented);
+        // A retried settlement finds that all of it is told.
+        assert!(!settle(7).commented);
+        assert!(!finished(&session));
+        let issue = read();
+        assert_eq!(issue.comments.len(), 2, "{:?}", issue.comments);
+        let waiting = &issue.comments[1].body;
+        // The release scripts know a delivery by the first line.
+        assert_eq!(
+            waiting.lines().next(),
+            Some(settlement_marker(7, Some("abc")).as_str())
+        );
+        assert!(waiting.contains("PM の認定待ち"), "{waiting}");
+        assert!(waiting.contains("Codex（session one-sess）が対応を完了"));
+
+        let certified = certify_unproven(repo.path());
+        prove_certified_at_merge(&client, repo.path(), 42, |_, _| Ok(())).unwrap();
+        let settled = settle(7);
+        assert!(settled.commented && settled.closed);
+        let issue = read();
+        assert_eq!(issue.comments.len(), 2, "{:?}", issue.comments);
+        assert_eq!(issue.comments[0].body, earlier);
+        let told = &issue.comments[1].body;
+        for part in [
+            "PR #7（merge commit `abc`）が develop に merge されたため",
+            &certified.criteria[0].evidence,
+            "PR #7（`aaa`）で合格",
+            "Codex（session one-sess）が対応を完了",
+        ] {
+            assert!(told.contains(part), "{part} is missing in {told}");
+        }
+        assert!(!told.contains("PM の認定待ち"), "{told}");
+
+        // Reopened, the next work gets a comment of its own.
+        client
+            .set_state(IssueNumber(42), IssueState::Open, None)
+            .unwrap();
+        session.id = "two-session".into();
+        assert!(finished(&session));
+        let issue = read();
+        assert_eq!(issue.comments.len(), 3);
+        assert_eq!(&issue.comments[1].body, told);
+    }
+
+    /// A comment that somebody edited is theirs: gwt writes a new one.
+    #[test]
+    fn an_edited_finish_comment_is_left_alone() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        seed_open_issue(&client, 42, vec![]);
+        let read = || match client.fetch(IssueNumber(42), None).unwrap() {
+            FetchResult::Updated(issue) => issue,
+            FetchResult::NotModified => panic!("snapshot"),
+        };
+        let worked = |text: &str| FinishStep::Worked(text.to_string());
+        finish_comment::tell(&client, repo.path(), &read(), worked("done")).unwrap();
+        let edited = read().comments[0].clone();
+        client.patch_comment(edited.id, "my note").unwrap();
+        let criteria = certify_unproven(repo.path()).criteria;
+        tell_certified(&client, repo.path(), &read(), &criteria, None).unwrap();
+        let comments = read().comments;
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].body, "my note");
+        // The same judgments again say nothing new.
+        tell_certified(&client, repo.path(), &read(), &criteria, None).unwrap();
+        assert_eq!(read().comments.len(), 2);
+    }
+
+    /// A part of the work is told by itself, and so is the next part.
+    #[test]
+    fn each_delivery_of_a_task_that_goes_on_has_its_own_comment() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        seed_open_issue(&client, 42, vec![]);
+        for (pr_number, next) in [(7, AfterMerge::GoesOn), (8, AfterMerge::Waits)] {
+            let FetchResult::Updated(issue) = client.fetch(IssueNumber(42), None).unwrap() else {
+                panic!("snapshot")
+            };
+            let step = FinishStep::Merged {
+                delivery: FinishDelivery {
+                    base: "develop".into(),
+                    pr_number,
+                    merge_sha: None,
+                },
+                text: format!("PR #{pr_number}"),
+                next,
+            };
+            finish_comment::tell(&client, repo.path(), &issue, step).unwrap();
+        }
+        assert_eq!(client.comments(IssueNumber(42)).len(), 2);
     }
 
     fn seed_open_issue(client: &FakeIssueClient, number: u64, comments: Vec<&str>) {

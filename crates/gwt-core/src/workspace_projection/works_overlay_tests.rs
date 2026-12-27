@@ -600,3 +600,51 @@ fn overlay_launch_transaction_marker_stores_only_the_changed_works() {
         "the receipt binds the stored payload"
     );
 }
+
+/// Issue #8121: with seven projects open, a watcher decoded a history of
+/// hundreds of megabytes each time only `current.json` had changed.
+#[test]
+fn a_watcher_decodes_the_works_again_only_when_they_changed() {
+    let store = Store::new();
+    let _reads = ScopedSharedReads::set();
+    let decodes = || {
+        // Another project took the place of this one.
+        forget(&store.works);
+        let decoded = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::clone(&decoded);
+        let _observer = ScopedWorkItemsDecodeObserver::set(move || seen.set(true));
+        let answer = ensure_readable(&store.works);
+        (decoded.get(), answer.is_ok())
+    };
+    assert_eq!(decodes(), (true, true));
+    assert_eq!(decodes(), (false, true));
+
+    store.publish(&[event(WorkEventKind::Update, "w", 2)], true);
+    assert!(store.overlay().is_some());
+    assert_eq!(decodes(), (false, true), "the base is the one read before");
+    let good = store.overlay().unwrap();
+    fs::write(
+        overlay_path(&store.works),
+        [&good[..], b"{broken\n"].concat(),
+    )
+    .unwrap();
+    assert_eq!(decodes(), (false, false));
+    assert_eq!(decodes(), (false, false), "an error is not remembered");
+    fs::write(overlay_path(&store.works), &good).unwrap();
+    assert_eq!(decodes(), (false, true));
+
+    store.publish(&[event(WorkEventKind::Update, "w", 3)], false);
+    assert_eq!(decodes(), (true, true));
+    fs::write(&store.works, "{broken").unwrap();
+    assert_eq!(decodes(), (true, false));
+}
+
+#[test]
+fn small_histories_stay_beside_the_two_used_last() {
+    assert_eq!(works_to_forget(&[], 500, 100), 0);
+    assert_eq!(works_to_forget(&[500], 500, 100), 0);
+    assert_eq!(works_to_forget(&[500, 500], 500, 100), 1);
+    assert_eq!(works_to_forget(&[10, 20, 30], 40, 100), 0);
+    assert_eq!(works_to_forget(&[10, 20, 30], 41, 100), 1);
+    assert_eq!(works_to_forget(&[10, 20, 30, 40], 500, 100), 3);
+}

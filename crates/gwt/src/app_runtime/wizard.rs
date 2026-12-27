@@ -1501,9 +1501,8 @@ fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> Str
 
 use super::{
     combined_window_id, detect_wizard_docker_context_and_status, knowledge_error_event,
-    knowledge_kind_for_preset, linked_issue_workspace_context,
-    list_branch_entries_with_active_sessions, normalize_branch_name, preferred_issue_launch_branch,
-    session_exact_resume_materializable, synthetic_branch_entry,
+    knowledge_kind_for_preset, linked_issue_workspace_context, normalize_branch_name,
+    preferred_issue_launch_branch, session_exact_resume_materializable, synthetic_branch_entry,
     workspace_projection_for_current_resume, workspace_resume_branch_exists,
     workspace_resume_branch_from_journal_project_root, workspace_resume_context_for_work_item,
     workspace_resume_context_from_journal, workspace_resume_context_from_projection,
@@ -3451,17 +3450,15 @@ impl AppRuntime {
             if let Ok(git_root) = gwt_git::worktree::main_worktree_root(&candidates_root) {
                 let _ = gwt_git::WorktreeManager::new(&git_root).fetch_origin();
             }
-            let candidates = list_branch_entries_with_active_sessions(
-                &candidates_root,
-                &active_session_branches,
-            )
-            .map(|entries| {
-                gwt::branch_list::eligible_remote_start_work_branch_names(
-                    &entries,
-                    &active_session_branches,
-                )
-            })
-            .unwrap_or_default();
+            // The picker shows names only, so no cleanup verdict is measured.
+            let candidates = gwt::list_branch_inventory(&candidates_root)
+                .map(|entries| {
+                    gwt::branch_list::eligible_remote_start_work_branch_names(
+                        &entries,
+                        &active_session_branches,
+                    )
+                })
+                .unwrap_or_default();
             proxy.send(UserEvent::RefreshLaunchWizardBranchCandidates {
                 wizard_id,
                 candidates,
@@ -3535,15 +3532,13 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client_id = client_id.to_string();
         let id = id.to_string();
-        let active_session_branches = self.active_session_branches_for_tab(&address.tab_id);
         thread::spawn(move || {
-            let result =
-                list_branch_entries_with_active_sessions(&project_root, &active_session_branches)
-                    .map_err(|error| error.to_string())
-                    .and_then(|entries| {
-                        preferred_issue_launch_branch(&entries)
-                            .ok_or_else(|| "No local branch is available for launch".to_string())
-                    });
+            let result = gwt::list_branch_inventory(&project_root)
+                .map_err(|error| error.to_string())
+                .and_then(|entries| {
+                    preferred_issue_launch_branch(&entries)
+                        .ok_or_else(|| "No local branch is available for launch".to_string())
+                });
             proxy.send(UserEvent::IssueLaunchWizardPrepared(
                 IssueLaunchWizardPrepared {
                     project_context,
@@ -6163,6 +6158,20 @@ impl AppRuntime {
             Ok(Some(_)) | Err(_) => {
                 return self.defer_scheduler_review_dispatch_events(&context, &dispatch, None);
             }
+        }
+        // The person can turn work off while this request is on its way here.
+        let paused =
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+                .ok()
+                .and_then(|prefs| {
+                    gwt::scheduler::review_pause(
+                        prefs.enabled,
+                        prefs.autonomous_mode,
+                        dispatch.merged_evidence.is_some(),
+                    )
+                });
+        if let Some(reason) = paused {
+            return self.defer_scheduler_review_dispatch_events(&context, &dispatch, Some(reason));
         }
         let dispatch = std::sync::Arc::new(dispatch);
         tracing::info!(

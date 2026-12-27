@@ -1704,24 +1704,38 @@ fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
     )
     .unwrap();
     let reviewed_sha = git_stdout(&repo, &["rev-parse", "HEAD"]);
+    let review_of = |issue_number: u64| gwt::AutonomousReviewDispatch {
+        issue_number,
+        pr_number: issue_number + 100,
+        reviewed_sha: reviewed_sha.clone(),
+        required_criteria: vec!["AC-1".to_string()],
+        criterion_texts: Vec::new(),
+        diff: "diff --git a/x b/x".to_string(),
+        merged_evidence: None,
+        linked_issue_kind: LinkedIssueKind::Issue,
+        slice: None,
+        design: None,
+        bundle: Vec::new(),
+    };
+    let turn = |enabled: bool, autonomous: bool| {
+        gwt::try_mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), |prefs| {
+            prefs.enabled = enabled;
+            prefs.autonomous_mode = autonomous;
+            Ok(())
+        })
+        .unwrap();
+    };
 
+    // Scheduler AC-073: the person turned work off just before the window.
+    for (enabled, autonomous) in [(false, true), (true, false)] {
+        turn(enabled, autonomous);
+        runtime.auto_dispatch_scheduler_review_events_for_project(&repo, review_of(41));
+        assert!(runtime.tabs[0].workspace.persisted().windows.is_empty());
+    }
+    turn(true, true);
     for (issue_number, reviewer) in [(41, "claude"), (42, "codex")] {
-        let events = runtime.auto_dispatch_scheduler_review_events_for_project(
-            &repo,
-            gwt::AutonomousReviewDispatch {
-                issue_number,
-                pr_number: issue_number + 100,
-                reviewed_sha: reviewed_sha.clone(),
-                required_criteria: vec!["AC-1".to_string()],
-                criterion_texts: Vec::new(),
-                diff: "diff --git a/x b/x".to_string(),
-                merged_evidence: None,
-                linked_issue_kind: LinkedIssueKind::Issue,
-                slice: None,
-                design: None,
-                bundle: Vec::new(),
-            },
-        );
+        let events = runtime
+            .auto_dispatch_scheduler_review_events_for_project(&repo, review_of(issue_number));
         let review = runtime.tabs[0]
             .workspace
             .persisted()

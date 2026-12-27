@@ -1067,3 +1067,73 @@ export function gateTerminalInputForReadiness({ runtime, data: _data }) {
   }
   return { forward: true };
 }
+
+const SMALLEST_LETTERS = 5;
+
+/**
+ * mobile-remote-access FR-030: a terminal has the size of the screen that used
+ * it last. While that is a phone, this page draws it at the phone's columns
+ * and rows, so that every fit of the page ends there, until a person uses the
+ * terminal here. `refit(id, here)` says whether this page then sizes the
+ * terminal; of several pages only the one a person uses does.
+ */
+export function createPhoneGrids({ refit, release, changed }) {
+  const grids = new Map();
+  const drop = (windowId, here) => {
+    if (!grids.delete(windowId)) return false;
+    changed(windowId);
+    refit(windowId, here);
+    return true;
+  };
+  return {
+    has: (windowId) => grids.has(windowId),
+    fitAddon(windowId, terminal, own) {
+      const { fontSize } = terminal.options;
+      const letters = (size) => {
+        if (terminal.options.fontSize !== size) terminal.options.fontSize = size;
+      };
+      return {
+        proposeDimensions: () => grids.get(windowId) ?? own.proposeDimensions(),
+        fit() {
+          const grid = grids.get(windowId);
+          letters(fontSize);
+          if (!grid) return own.fit();
+          // A tall phone has more lines than a low window here: smaller letters
+          // keep the last ones in view.
+          for (let size = fontSize; size >= SMALLEST_LETTERS; size -= 1) {
+            letters(size);
+            const room = own.proposeDimensions();
+            if (!room || (room.cols >= grid.cols && room.rows >= grid.rows)) break;
+          }
+          if (terminal.cols !== grid.cols || terminal.rows !== grid.rows) {
+            terminal.resize(grid.cols, grid.rows);
+          }
+        },
+      };
+    },
+    receive({ id, grid }) {
+      if (!grid) return drop(id, false);
+      const [cols, rows] = grid;
+      const held = grids.get(id);
+      if (held?.cols === cols && held.rows === rows) return false;
+      grids.set(id, { cols, rows });
+      changed(id);
+      refit(id, false);
+      return true;
+    },
+    use(windowId) {
+      if (!grids.has(windowId)) return false;
+      release(windowId);
+      return drop(windowId, true);
+    },
+    /** A restarted gwt does not know the phone's sizes. It names the ones that
+     *  still hold when this page sends its own. */
+    reconnect() {
+      for (const windowId of [...grids.keys()]) drop(windowId, true);
+    },
+    /** A later terminal can get the id of one that was closed. */
+    forget(windowId) {
+      grids.delete(windowId);
+    },
+  };
+}

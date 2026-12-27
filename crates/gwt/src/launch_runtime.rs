@@ -279,6 +279,11 @@ pub fn resolve_launch_worktree_request(
                 env_vars,
             )?;
         }
+        // Without `origin` there is no newer base to look for (launch-wizard FR-194).
+        let inspect_base = inspect_base
+            && gwt_git::WorktreeManager::new(&main_repo_path)
+                .has_origin_remote()
+                .unwrap_or(true);
         if inspect_base {
             if let Some(worktree) = working_dir.as_deref() {
                 base_freshness::refresh_and_record(&main_repo_path, &branch_name, worktree);
@@ -342,6 +347,40 @@ fn resolve_launch_worktree_request_locked(
     let remote_branch_ref = origin_remote_ref(branch_name);
     let has_local_branch = local_branch_exists(main_repo_path, branch_name)?;
     let mut was_on_github = false;
+
+    // launch-wizard FR-194: a project that is only on this computer has no
+    // `origin` to start from or to publish to, so new work starts from what
+    // the repository stands on, and stays here.
+    if (start_work_branch || base_branch.is_some())
+        && !manager
+            .has_origin_remote()
+            .map_err(|err| format!("failed to inspect origin remote: {err}"))?
+    {
+        let worktree_path = match usable_worktree {
+            Some(existing) => existing,
+            None => {
+                let path = first_available_worktree_path(
+                    &gwt_git::worktree::sibling_worktree_path(main_repo_path, branch_name),
+                    &worktrees,
+                )
+                .ok_or_else(|| {
+                    format!("failed to resolve available worktree path for branch {branch_name}")
+                })?;
+                if has_local_branch {
+                    manager.create(branch_name, &path)
+                } else {
+                    manager.create_from_base("HEAD", branch_name, &path)
+                }
+                .map_err(|err| err.to_string())?;
+                path
+            }
+        };
+        *base_branch = gwt_git::Repository::open(main_repo_path)
+            .and_then(|repository| repository.current_branch())
+            .unwrap_or_default();
+        set_worktree_launch_path(working_dir, env_vars, &worktree_path);
+        return Ok(());
+    }
 
     if start_work_branch && (fresh_start_work_launch || !has_local_branch) {
         effective_base_branch = manager
@@ -724,20 +763,42 @@ fn orphan_intake_prune_plan(
     }
 }
 
+type KeptIntakeWorktrees = std::collections::BTreeMap<PathBuf, gwt_git::worktree::KeptLocalFile>;
+
 pub fn execute_orphan_intake_worktree_prune(
     plan: OrphanIntakePrunePlan,
     max_removals: usize,
 ) -> usize {
     let manager = gwt_git::WorktreeManager::new(&plan.main_repo_path);
+    // Why a worktree was kept at an earlier start. It only ever keeps one
+    // without asking Git again; a removal always asks.
+    let remembered_path = gwt_core::paths::gwt_project_dir_for_repo_path(&plan.main_repo_path)
+        .join("kept-intake-worktrees.json");
+    let remembered = std::fs::read(&remembered_path)
+        .ok()
+        .and_then(|content| serde_json::from_slice::<KeptIntakeWorktrees>(&content).ok())
+        .unwrap_or_default();
+    let mut kept = KeptIntakeWorktrees::new();
+    let mut unchanged = 0_usize;
     let mut removed = 0;
     for worktree_path in plan.worktree_paths {
-        if removed >= max_removals {
-            break;
+        let disposable = |entry: &str| intake_hook_config_is_disposable(&worktree_path, entry);
+        if let Some(file) = remembered.get(&worktree_path) {
+            if file.still_keeps(&worktree_path, disposable) {
+                kept.insert(worktree_path, file.clone());
+                unchanged += 1;
+                continue;
+            }
         }
-        match manager.ephemeral_worktree_has_local_work_with(&worktree_path, |entry| {
-            intake_hook_config_is_disposable(&worktree_path, entry)
-        }) {
-            Ok(false) => {
+        if removed >= max_removals {
+            continue;
+        }
+        let work = manager.ephemeral_local_work(&worktree_path, disposable);
+        if let Ok(gwt_git::worktree::EphemeralLocalWork::File(file)) = &work {
+            kept.insert(worktree_path.clone(), file.clone());
+        }
+        match work {
+            Ok(gwt_git::worktree::EphemeralLocalWork::None) => {
                 let cleanup = crate::managed_assets::cleanup_worktree_with_codex_project_trust(
                     &worktree_path,
                     || {
@@ -763,6 +824,24 @@ pub fn execute_orphan_intake_worktree_prune(
                     "keeping orphaned intake worktree with local work (changes, ignored files, or commits)"
                 );
             }
+        }
+    }
+    if unchanged > 0 {
+        tracing::info!(
+            main_repo_path = %plan.main_repo_path.display(),
+            unchanged,
+            "keeping orphaned intake worktrees whose local work is still there"
+        );
+    }
+    if kept != remembered {
+        let saved = serde_json::to_vec(&kept)
+            .map_err(std::io::Error::other)
+            .and_then(|content| {
+                std::fs::create_dir_all(remembered_path.parent().unwrap_or(Path::new("")))?;
+                gwt_core::atomic_file::write_atomic(&remembered_path, &content)
+            });
+        if let Err(error) = saved {
+            tracing::warn!(%error, "kept intake worktrees are looked at again at the next start");
         }
     }
     removed

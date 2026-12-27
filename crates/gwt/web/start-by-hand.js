@@ -12,7 +12,8 @@ const CLOSED = Object.freeze({ open: false,
   queued: null,
   // The person chose the place; until then the queue's own stands.
   placed: false, form: EMPTY_FORM, tasks: [], room: null, choices: NO_CHOICES, advisory: NO_ADVISORY,
-  // "" while the person writes; "sent" once Start was pressed; "seen" after gwt began it.
+  // "" while the person writes; "sent" once Start was pressed; "seen" after gwt began it;
+  // "lost" when the connection broke before gwt answered.
   // "waits": Start was pressed before gwt said where the queue's work runs.
   start: "", cancellable: false, message: "", error: "",
   // gwt keeps the start open until it runs or is called off.
@@ -67,6 +68,8 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
   let request = 0, advisory = 0, timer = 0;
   // The words of a sheet that was left to look at similar work.
   let kept = null;
+  // A start was called off, and gwt did not say yet that it is over.
+  let ending = false;
   const patch = change => state.update(current => ({ ...current, ...change }));
   const setForm = change => patch({ form: { ...state.read().form, ...change }, error: "" });
 
@@ -129,6 +132,8 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const current = state.read(), { form } = current;
       if (current.start || current.holder || startByHandHold(current)) return;
       if (placeUnknown(current)) return patch({ start: "waits", cancellable: true, message: "Looking up where this task runs\u2026", error: "" });
+      // Its end would read as the end of this one.
+      if (ending) return patch({ start: "waits", cancellable: true, message: "Calling off the start before this one\u2026", error: "" });
       patch({ start: "sent", cancellable: false, message: "", error: "" });
       const sent = send({ kind: "start_by_hand", target: form.target, issue_number: form.target === "task" ? form.issue : null,
         request: form.target === "one_off" ? form.request.trim() : "", tool: form.target === "terminal" ? null : form.tool || null,
@@ -147,7 +152,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     cancel() {
       const current = state.read();
       if (!current.open || isLocked(current)) return;
-      if (current.session) sendAction({ kind: "cancel" });
+      if (current.session) ending = sendAction({ kind: "cancel" }) === "sent";
       close();
     },
   };
@@ -188,8 +193,18 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     applyWizard(wizard) {
       const current = state.read();
       if (!wizard) {
+        if (ending) {
+          ending = false;
+          if (current.start === "waits") {
+            patch({ start: "", cancellable: false, message: "" });
+            actions.start();
+          }
+          return false;
+        }
         // Nothing of gwt's is open any more: the work began, or was called off.
-        if (current.start === "seen" || current.session) close();
+        // A quick start is over before its own state gets here: the page takes
+        // only the newest one.
+        if (current.start === "sent" || current.start === "seen" || current.session) close();
         return false;
       }
       if (!wizard.one_go) return false;
@@ -206,7 +221,9 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     },
     applyOpenError({ title, message }) {
       if (title !== "Start by hand") return false;
-      if (state.read().open) patch({ start: "", session: false, holder: null, error: message || "It could not be started." });
+      // A sheet that closed already leaves the reason to the general one.
+      if (!state.read().open) return false;
+      patch({ start: "", session: false, holder: null, error: message || "It could not be started." });
       return true;
     },
     applyAdvisory(event) {
@@ -219,9 +236,10 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     // Answers on their way are lost with the connection.
     connected() {
       const current = state.read();
+      ending = false;
       if (!current.open) return;
       // Whether a start that was on its way arrived is not known, so it can be left.
-      patch({ room: room(), asked: "", cancellable: Boolean(current.start) });
+      patch({ room: room(), asked: "", cancellable: Boolean(current.start), start: current.start === "sent" ? "lost" : current.start });
       if (current.choices.loading) load();
       if (current.advisory.loading && !timer) searchAdvisory();
     },

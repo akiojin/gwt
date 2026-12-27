@@ -440,31 +440,38 @@ pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
         })
 }
 
-fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
+/// Saved windows that a load leaves out. Many readers load the file, so only a
+/// restore tells about them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LeftOutWindows {
+    retired: usize,
+    repeated: usize,
+}
+
+fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) -> LeftOutWindows {
+    let mut retired = 0;
     for window in &mut state.windows {
         // Saved by an earlier version.
         window
             .purpose_title
             .take_if(|title| crate::window_registry::names_no_work(title));
     }
-    state
-        .windows
-        .retain(|window| {
-            if window.preset == WindowPreset::Shell
-                && window.status == WindowState::Stopped
-                && window.session_id.is_none()
-                && window.agent_id.is_none()
-                && is_owner_operation_pane_id(&window.id)
-            {
-                // Older owners retained their launch-scoped Shell rows after exit.
-                false
-            } else if window.preset.is_removed_legacy() {
-                tracing::info!(id = %window.id, preset = ?window.preset, "Dropping retired legacy surface during workspace restore");
-                false
-            } else {
-                true
-            }
-        });
+    state.windows.retain(|window| {
+        if window.preset == WindowPreset::Shell
+            && window.status == WindowState::Stopped
+            && window.session_id.is_none()
+            && window.agent_id.is_none()
+            && is_owner_operation_pane_id(&window.id)
+        {
+            // Older owners retained their launch-scoped Shell rows after exit.
+            false
+        } else if window.preset.is_removed_legacy() {
+            retired += 1;
+            false
+        } else {
+            true
+        }
+    });
     for window in &mut state.windows {
         let canonical = window.preset.canonical_surface_preset();
         if window.preset != canonical {
@@ -512,13 +519,16 @@ fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
             }
         }
     }
-    drop_repeated_surfaces(state);
+    LeftOutWindows {
+        retired,
+        repeated: drop_repeated_surfaces(state),
+    }
 }
 
 /// The project shows one surface at a time, so a second window of the same
 /// screen is never seen, yet every page load reads it again. The one looked at
 /// last stays, and what the others held moves to it.
-fn drop_repeated_surfaces(state: &mut PersistedWindowRegistry) {
+fn drop_repeated_surfaces(state: &mut PersistedWindowRegistry) -> usize {
     let mut kept: Vec<(WindowPreset, Option<WindowSurfaceOwner>, String, u32)> = Vec::new();
     for window in &state.windows {
         if !window.preset.is_singleton_surface() {
@@ -551,12 +561,8 @@ fn drop_repeated_surfaces(state: &mut PersistedWindowRegistry) {
         })
         .collect();
     if moved.is_empty() {
-        return;
+        return 0;
     }
-    tracing::info!(
-        count = moved.len(),
-        "Dropping repeated screens during workspace restore"
-    );
     state
         .windows
         .retain(|window| !moved.contains_key(&window.id));
@@ -572,6 +578,7 @@ fn drop_repeated_surfaces(state: &mut PersistedWindowRegistry) {
             }
         }
     }
+    moved.len()
 }
 
 fn default_persist_window() -> bool {
@@ -666,26 +673,65 @@ fn load_or_set_aside<T>(
 }
 
 pub fn load_workspace_state(path: &Path) -> std::io::Result<PersistedWindowRegistry> {
+    read_workspace_state(path).map(|(workspace, _)| workspace)
+}
+
+fn read_workspace_state(path: &Path) -> std::io::Result<(PersistedWindowRegistry, LeftOutWindows)> {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(empty_workspace_state());
+            return Ok((empty_workspace_state(), LeftOutWindows::default()));
         }
         Err(error) => return Err(error),
     };
     let mut workspace: PersistedWindowRegistry = serde_json::from_str(&content)?;
-    normalize_loaded_workspace_state(&mut workspace);
-    Ok(workspace)
+    let left_out = normalize_loaded_workspace_state(&mut workspace);
+    Ok((workspace, left_out))
+}
+
+/// The Sessions of all saved windows, those of a retired screen included.
+///
+/// This is for readers of every project store: it neither restores the windows
+/// nor reports what a restore would drop.
+pub fn saved_window_session_ids(path: &Path) -> std::io::Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Saved {
+        windows: Vec<SavedWindow>,
+    }
+    #[derive(Deserialize)]
+    struct SavedWindow {
+        #[serde(default)]
+        session_id: Option<String>,
+    }
+    let content = match std::fs::read(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let saved: Saved = serde_json::from_slice(&content)?;
+    Ok(saved
+        .windows
+        .into_iter()
+        .filter_map(|window| window.session_id)
+        .collect())
 }
 
 pub fn load_restored_workspace_state(
     project_root: &Path,
 ) -> std::io::Result<PersistedWindowRegistry> {
-    let mut workspace = load_or_set_aside(
+    let (mut workspace, left_out) = load_or_set_aside(
         &workspace_state_path(project_root),
-        load_workspace_state,
-        empty_workspace_state,
+        read_workspace_state,
+        || (empty_workspace_state(), LeftOutWindows::default()),
     )?;
+    if left_out != LeftOutWindows::default() {
+        tracing::info!(
+            project_root = %project_root.display(),
+            retired = left_out.retired,
+            repeated = left_out.repeated,
+            "restored without the windows of retired and repeated screens"
+        );
+    }
     let names = workspace
         .windows
         .iter()

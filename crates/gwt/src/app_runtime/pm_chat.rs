@@ -352,16 +352,11 @@ impl DecisionRequest {
 
 /// A yes to the first order starts the project (first-run-setup FR-051).
 /// Blocking.
-fn start_after_first_order(
-    proxy: &super::AppEventProxy,
-    root: &std::path::Path,
-    client_id: &ClientId,
-) {
+fn start_after_first_order(proxy: &super::AppEventProxy, root: &std::path::Path) {
     match gwt::start_after_first_order(root) {
         Ok(None) => {}
         Ok(Some(start)) => proxy.send(UserEvent::FirstOrderAgreed {
             project_root: root.to_path_buf(),
-            client_id: client_id.clone(),
             not_started: start.err(),
         }),
         Err(error) => {
@@ -398,7 +393,7 @@ pub(super) fn decide(
             if let Err(error) = gwt::take_start_answers(&root) {
                 tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
             }
-            start_after_first_order(&proxy, &root, &reply_client);
+            start_after_first_order(&proxy, &root);
         }
         if let Ok(deliveries) = queue::pending_deliveries(&root) {
             proxy.send(UserEvent::DecisionAnswersPending {
@@ -483,27 +478,31 @@ impl AppRuntime {
     pub(crate) fn start_with_the_first_order(
         &mut self,
         project_root: &std::path::Path,
-        client_id: ClientId,
         not_started: Option<String>,
     ) -> Vec<OutboundEvent> {
         let Some(context) = self.project_context_for_root(project_root) else {
             return Vec::new();
         };
+        // The start can come long after the answer, so nobody in particular
+        // hears why it did not come: the project does, and Home.
         if let Some(message) = not_started {
-            return vec![OutboundEvent::project(
-                context.project_key.clone(),
-                BackendEvent::SchedulerToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "warn".into(),
-                    message,
-                    issue_number: None,
-                },
-            )
-            .with_error_project_root(&context.project_root)];
+            let event = BackendEvent::ProjectStartRefused {
+                message: message.clone(),
+                needs_account: false,
+            };
+            return vec![
+                OutboundEvent::project(context.project_key.clone(), event)
+                    .with_error_project_root(&context.project_root),
+                self.home_hears_why(&context, &message, false),
+            ];
         }
-        if !gwt::agreed_first_order_waits_for_the_start(project_root)
+        // A start kept until the save ends would come back as a press of Start,
+        // and a Stop does not wait for the save. The next scan asks again.
+        let saving = self
+            .scheduler_profile_saves
+            .contains_key(&context.project_key);
+        if saving
+            || !gwt::agreed_first_order_waits_for_the_start(project_root)
             || !self
                 .decision_answers_sent
                 .insert(first_order_start_key(project_root))
@@ -512,11 +511,39 @@ impl AppRuntime {
         }
         let mut events = self.handle_frontend_event_for_project(
             &context,
-            client_id,
+            ClientId::default(),
             gwt::FrontendEvent::SetSchedulerEnabled { enabled: true },
         );
+        let why = events.iter().find_map(|event| match &event.event {
+            BackendEvent::ProjectStartRefused {
+                message,
+                needs_account,
+            } => Some((message.clone(), *needs_account)),
+            BackendEvent::SchedulerToast { level, message, .. } if level == "error" => {
+                Some((message.clone(), false))
+            }
+            _ => None,
+        });
+        if let Some((message, needs_account)) = why {
+            events.push(self.home_hears_why(&context, &message, needs_account));
+        }
         events.push(self.hub_state_broadcast());
         events
+    }
+
+    /// Home shows every project, so it says which one did not start.
+    fn home_hears_why(
+        &self,
+        context: &ProjectContext,
+        message: &str,
+        needs_account: bool,
+    ) -> OutboundEvent {
+        let tab = self.tab(&context.tab_id);
+        let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+        OutboundEvent::hub(BackendEvent::ProjectStartRefused {
+            message: format!("{name}: {message}"),
+            needs_account,
+        })
     }
 
     pub(super) fn pm_request_task_events(
@@ -751,7 +778,10 @@ impl AppRuntime {
                 .contains(&first_order_start_key(&root));
             let _ = self.blocking_tasks.try_spawn(move || {
                 if start_waits {
-                    start_after_first_order(&proxy, &root, &ClientId::default());
+                    if let Err(error) = gwt::take_start_answers(&root) {
+                        tracing::warn!(%error, "an answer that lets work start is taken over later");
+                    }
+                    start_after_first_order(&proxy, &root);
                 }
                 match gwt_core::decision_queue::pending_deliveries(&root) {
                     Ok(deliveries) if !deliveries.is_empty() => {

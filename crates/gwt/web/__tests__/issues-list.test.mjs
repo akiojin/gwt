@@ -713,6 +713,33 @@ const reread = (page, detail) => {
 };
 const described = body => ({ sections: [{ ...markdown(body), title: "Description" }] });
 
+test("a task that opens or closes again on GitHub is read again while it is open here (FR-051)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const reads = () => page.sent.filter(message => message.kind === "select_knowledge_bridge_entry").length;
+  const open = () => page.action("close-issue") !== null;
+  page.show([issue(6)]);
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  reread(page, {});
+  page.show([issue(6)]);
+  assert.equal(reads(), 1, "nothing changed");
+  page.show([issue(6, undefined, { state: "closed" })]);
+  assert.equal(reads(), 2);
+  reread(page, { state: "closed" });
+  assert.equal(open(), false);
+  page.show([issue(6)]);
+  assert.equal(reads(), 3);
+  reread(page, {});
+  assert.equal(open(), true, "it does not stay closed on the page");
+  // The list drops a closed issue when it is read from GitHub again.
+  page.show([issue(7)]);
+  assert.equal(reads(), 4);
+  reread(page, { state: "closed" });
+  assert.equal(open(), false);
+  page.show([issue(7)]);
+  assert.equal(reads(), 4, "it is read once");
+});
+
 test("AC-050: a description that changed while it is edited is not overwritten by the first Save", async t => {
   const page = await edited(t);
   page.action("edit-issue-body").click();

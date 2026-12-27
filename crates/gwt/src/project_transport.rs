@@ -1271,9 +1271,24 @@ pub struct ClientHubHealthStats {
 #[cfg(test)]
 type ClientHubDispatchHook = Arc<dyn Fn() + Send + Sync>;
 
-/// The terminal size a browser of the Project gave each pane last. A mobile
-/// client cannot size a terminal, so it draws at this one.
-type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), (u16, u16)>;
+/// The size each pane has: from the screen that used it last, a browser of the
+/// Project or a phone (mobile-remote-access FR-030).
+type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), PaneGrid>;
+
+#[derive(Clone, Copy)]
+struct PaneGrid {
+    size: (u16, u16),
+    /// A phone used the pane last. A browser that only shows it does not
+    /// size it then.
+    by_phone: bool,
+    at: Instant,
+}
+
+/// A pane's screen read before its new size arrived still has the old one.
+const FRESH_PANE_GRID: Duration = Duration::from_secs(5);
+/// The sizes a terminal may get from outside this computer.
+const PANE_COLS: std::ops::RangeInclusive<u16> = 20..=500;
+const PANE_ROWS: std::ops::RangeInclusive<u16> = 6..=200;
 const MAX_PANE_GRIDS: usize = 1024;
 const MAX_LATE_PAGES: usize = 256;
 
@@ -1417,11 +1432,106 @@ impl ClientHub {
         self.register_with_broadcasts(client_id, true, false, scope)
     }
 
-    /// Remember the size a Project browser sent for one of its panes.
-    pub fn record_pane_grid(&self, client_id: &str, pane: &str, cols: u16, rows: u16) {
-        if let Some(ClientScope::Project(project)) = self.scope(client_id) {
-            self.learn_pane_grid(&project, pane, cols, rows);
+    /// Remember the size a Project browser sent for one of its panes. While a
+    /// phone used the pane last, the browser gets the phone's size instead.
+    pub fn record_pane_grid(
+        &self,
+        client_id: &str,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), (u16, u16)> {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return Ok(());
+        };
+        let before = self.change_pane_grid(&project, pane, |known| {
+            (!known.is_some_and(|grid| grid.by_phone)).then_some(((cols, rows), false))
+        });
+        if let Some(phone) = before.filter(|grid| grid.by_phone).map(|grid| grid.size) {
+            self.dispatch(vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::TerminalPhoneGrid {
+                    id: pane.to_owned(),
+                    grid: Some(phone),
+                },
+            )]);
+            return Err(phone);
         }
+        Ok(())
+    }
+
+    /// A person uses this pane in a browser again. False when no phone had it.
+    pub fn release_phone_grid(&self, client_id: &str, pane: &str) -> bool {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return false;
+        };
+        let before = self.change_pane_grid(&project, pane, |known| {
+            known
+                .filter(|grid| grid.by_phone)
+                .map(|grid| (grid.size, false))
+        });
+        let released = before.is_some_and(|grid| grid.by_phone);
+        if released {
+            self.tell_phone_grid(&project, pane, None);
+        }
+        released
+    }
+
+    fn tell_phone_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        grid: Option<(u16, u16)>,
+    ) {
+        self.dispatch(vec![OutboundEvent::project(
+            project.clone(),
+            BackendEvent::TerminalPhoneGrid {
+                id: pane.to_owned(),
+                grid,
+            },
+        )]);
+    }
+
+    /// A closed pane's id is given to a later one, which starts afresh.
+    fn forget_closed_panes(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        workspace: &crate::AppStateView,
+    ) {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(owner, pane), _| {
+                owner != project
+                    || workspace
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.workspace.windows.iter().any(|open| open.id == *pane))
+            });
+    }
+
+    /// A phone uses this pane now: it gets the phone's size, and the browsers
+    /// that show it follow. `None` when the phone has it at that size already.
+    pub fn take_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Option<(u16, u16)> {
+        let size = (
+            cols.clamp(*PANE_COLS.start(), *PANE_COLS.end()),
+            rows.clamp(*PANE_ROWS.start(), *PANE_ROWS.end()),
+        );
+        let same = |grid: PaneGrid| grid.by_phone && grid.size == size;
+        let before = self.change_pane_grid(project, pane, |known| {
+            (!known.is_some_and(same)).then_some((size, true))
+        });
+        if before.is_some_and(same) {
+            return None;
+        }
+        self.tell_phone_grid(project, pane, Some(size));
+        Some(size)
     }
 
     /// Remember the size a pane has. Its owner tells it with each screen, so
@@ -1433,15 +1543,50 @@ impl ClientHub {
         cols: u16,
         rows: u16,
     ) {
+        let stands =
+            |grid: PaneGrid| grid.size == (cols, rows) || grid.at.elapsed() < FRESH_PANE_GRID;
+        let mut ended = false;
+        self.change_pane_grid(project, pane, |known| {
+            if known.is_some_and(stands) {
+                return None;
+            }
+            ended = known.is_some_and(|grid| grid.by_phone);
+            Some(((cols, rows), false))
+        });
+        if ended {
+            self.tell_phone_grid(project, pane, None);
+        }
+    }
+
+    /// Give a pane the size and the user that `change` says, if any, and tell
+    /// what it had. Both in one go: a phone and a browser may ask at once.
+    fn change_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        change: impl FnOnce(Option<PaneGrid>) -> Option<((u16, u16), bool)>,
+    ) -> Option<PaneGrid> {
         let mut grids = self
             .pane_grids
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let known = grids.get(&(project.clone(), pane.to_owned())).copied();
+        let Some((size, by_phone)) = change(known) else {
+            return known;
+        };
         // Closed panes leave entries behind; a lost one only means the default.
         if grids.len() >= MAX_PANE_GRIDS {
-            grids.clear();
+            grids.retain(|_, grid| grid.by_phone);
         }
-        grids.insert((project.clone(), pane.to_owned()), (cols, rows));
+        grids.insert(
+            (project.clone(), pane.to_owned()),
+            PaneGrid {
+                size,
+                by_phone,
+                at: Instant::now(),
+            },
+        );
+        known
     }
 
     pub fn pane_grid(
@@ -1453,7 +1598,7 @@ impl ClientHub {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(&(project.clone(), pane.to_owned()))
-            .copied()
+            .map(|grid| grid.size)
     }
 
     pub fn scope(&self, client_id: &str) -> Option<ClientScope> {
@@ -1713,6 +1858,11 @@ impl ClientHub {
         let mut dead_clients: Vec<String> = Vec::new();
         for outbound in events {
             let target = outbound.target.clone();
+            if let (DispatchTarget::Project(project), BackendEvent::WorkspaceState { workspace }) =
+                (&target, &outbound.event)
+            {
+                self.forget_closed_panes(project, workspace);
+            }
             let client_id = match &target {
                 DispatchTarget::Client(id) => Some(id.as_str()),
                 _ => None,
@@ -3951,6 +4101,53 @@ mod tests {
             Some(3)
         );
         assert!(!fresh.is_revoked());
+    }
+
+    // mobile-remote-access FR-030
+    #[test]
+    fn a_pane_that_takes_a_closed_ones_id_does_not_get_its_phones_size() {
+        use super::{BackendEvent, ClientHub, ClientScope, OutboundEvent};
+        let project = gwt_core::paths::project_scope_hash(std::path::Path::new("/mobile-fixture"));
+        let clients = ClientHub::default();
+        clients.register_scoped("browser".into(), ClientScope::Project(project.clone()));
+        let open = crate::persistence::default_workspace_state().windows[..1].to_vec();
+        let kept = open[0].id.clone();
+        for pane in [kept.as_str(), "closed"] {
+            assert_eq!(
+                clients.take_pane_grid(&project, pane, 45, 30),
+                Some((45, 30))
+            );
+        }
+        clients.dispatch(vec![OutboundEvent::project(
+            project.clone(),
+            BackendEvent::WorkspaceState {
+                workspace: crate::AppStateView {
+                    app_version: "test".into(),
+                    tabs: vec![crate::ProjectTabView {
+                        id: "tab-1".into(),
+                        project_key: project.to_string(),
+                        title: "Project".into(),
+                        project_root: "/project".into(),
+                        project_scope: project.to_string(),
+                        kind: crate::ProjectKind::Git,
+                        workspace: crate::WorkspaceView {
+                            windows: open,
+                            work_items: Vec::new(),
+                            launches: Vec::new(),
+                            not_resumed: Vec::new(),
+                        },
+                        running_agent_count: 0,
+                        running_agents: Vec::new(),
+                        execution: None,
+                    }],
+                    active_tab_id: None,
+                    recent_projects: Vec::new(),
+                },
+            },
+        )]);
+        let sized = |pane: &str| clients.record_pane_grid("browser", pane, 120, 32);
+        assert_eq!(sized("closed"), Ok(()));
+        assert_eq!(sized(&kept), Err((45, 30)));
     }
 
     #[test]
