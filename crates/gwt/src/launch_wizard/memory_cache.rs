@@ -167,6 +167,17 @@ impl LaunchWizardMemoryCache {
         self.agent_options = Self::spawn_agent_options_detection();
     }
 
+    /// Look for the installed agents again and give the answer to every copy of
+    /// this cache. It asks each agent for its version, so it belongs on a
+    /// worker; until it is done the last answer stands.
+    pub fn detect_agents_again(&self) {
+        let options = Self::load_agent_options();
+        *self
+            .agent_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = AgentOptionsSlot::Ready(options);
+    }
+
     /// Refresh after a Host installer in the same active-profile environment.
     /// Called on the maintenance worker so every version probe stays off Tao.
     pub fn refresh_agent_options_for_profile(&mut self, config_path: &Path, cwd: &Path) {
@@ -611,6 +622,41 @@ mod lazy_session_ledger_tests {
 #[cfg(test)]
 mod profile_refresh_tests {
     use super::LaunchWizardMemoryCache;
+
+    /// setup-prerequisites-discoverability AC-011.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_installed_in_a_terminal_is_there_for_every_copy_after_another_look() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        gwt_core::test_support::write_executable_script(
+            &bin.join("codex"),
+            "#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(which::which("sh").unwrap(), bin.join("sh")).unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &bin);
+        let mut settings = gwt_config::Settings::default();
+        settings.profiles.normalize_active_profile();
+        settings.profiles.profiles[0]
+            .env_vars
+            .insert("PATH".into(), bin.to_string_lossy().into_owned());
+        settings
+            .save(&gwt_config::Settings::global_config_path_for_home(
+                temp.path(),
+            ))
+            .unwrap();
+        let cache = LaunchWizardMemoryCache::load_with_agent_options(temp.path(), Vec::new());
+
+        cache.clone().detect_agents_again();
+
+        let found = cache.agent_options();
+        assert!(found
+            .iter()
+            .any(|agent| agent.id == "codex" && agent.available));
+    }
 
     #[test]
     fn an_unreadable_profile_keeps_the_agents_detected_before() {

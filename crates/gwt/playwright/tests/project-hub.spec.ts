@@ -945,6 +945,29 @@ test.describe("shared header and footer", () => {
     expect(errors).toEqual([]);
   });
 
+  // first-run-setup AC-014: what the overall Project Manager changes, once.
+  test("a computer that worked without the overall Project Manager is told what it changes", async ({ page }, testInfo) => {
+    const errors = await openRoute(page, testInfo, "/");
+    const settings = { kind: "machine_settings", settings_directory: "~/.gwt", terminal_shells: [], measurement_enabled: true, measurement_retention_days: 30, lower_when_busy: true };
+    const say = (overall_pm_notice: boolean) => page.evaluate(event => (window as any).__gwtHubReply(event), { ...settings, overall_pm_notice });
+    await say(true);
+    const notice = page.getByRole("region", { name: "One Project Manager for all your projects" });
+    await expect(notice).toContainText("Each project keeps its own Project Manager");
+    for (const [width, height] of [[1024, 768], [360, 800]]) {
+      await page.setViewportSize({ width, height });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      const path = testInfo.outputPath(`overall-pm-notice-${width}.png`);
+      await page.screenshot({ path });
+      await testInfo.attach(`overall-pm-notice-${width}`, { path, contentType: "image/png" });
+    }
+    await notice.getByRole("button", { name: "Got it", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter((sent: any) =>
+      sent.message.kind === "update_machine_settings").map((sent: any) => sent.message.overall_pm_notice_read))).toEqual([true]);
+    await say(false);
+    await expect(notice).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("the Hub and the not-found page carry the same header and footer (AC-1, AC-2)", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, "/");
     for (const path of ["/", "/p/aaaaaaaaaaaaaaaa"]) {

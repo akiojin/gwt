@@ -305,13 +305,17 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
   const history = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number && record.role !== "review"))
     .map(record => ({ at: Date.parse(record.started_at) || 0, name: toolOf(record.provider, false, toolName).name })).sort((left, right) => right.at - left.at);
-  const item = inbox?.[number], refused = open.find(entry => entry.launch?.failure);
+  const item = inbox?.[number], refused = open.filter(entry => entry.launch?.failure)
+    // The try that failed last: panes stand in the order they were opened.
+    .reduce((last, entry) => (last && last.startedAt > entry.startedAt ? last : entry), null);
   const failed = FAILED.has(item?.state) && item.issue?.state !== "closed";
   const failure = failed || refused ? {
     stopped: item?.state === "agent_failed",
     reason: text(item?.error_message) || text(refused?.launch.failure) || "gwt recorded no reason.",
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed, ...triesOf(automatic, history), ...aroundOf(number, sessions, works, inbox, status),
+    // It never got past its container, so this computer itself may still do.
+    ...(number && item?.state !== "agent_failed" && refused?.launch.stage?.startsWith("docker_") ? { inDocker: true } : {}),
   } : null;
   // gwt gave it up, and only a person or the Project Manager starts it again.
   // A task that was started again after a stop says no more of it.
