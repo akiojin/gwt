@@ -3040,6 +3040,15 @@ impl OwnerState {
         let id = note.active.window_id.clone();
         let incarnation = note.incarnation;
         let session_id = session.id.clone();
+        // Its process never ended.
+        if let Some(mut registry) = self
+            .agent_registry
+            .as_ref()
+            .ok()
+            .and_then(|registry| registry.lock().ok())
+        {
+            registry.take_worked_at_end(&session_id);
+        }
         let result = self.install_pane(id.clone(), incarnation, pane, current.clone());
         let Some(runtime) = self
             .runtimes
@@ -3930,6 +3939,7 @@ impl OwnerState {
                 let (reply, _) = oneshot::channel();
                 self.start_close(id, runtime, CloseCause::GuiLifetime, reply);
             }
+            self.show_agents_stopped_with_the_project();
             self.reconcile_project_execution_stop();
         }
         let status = self.project_execution_status(Some(&request.operation_id));
@@ -12837,6 +12847,36 @@ impl OwnerState {
                 .with_terminal_stream_seq(seq)]);
         }
     }
+    /// The person stopped them, so no later start tells them to go on.
+    fn show_agents_stopped_with_the_project(&mut self) {
+        let Ok(registry) = &self.agent_registry else {
+            return;
+        };
+        let Ok(mut registry) = registry.lock() else {
+            return;
+        };
+        registry.set_worked_at_end(Default::default());
+        let working = registry
+            .persisted()
+            .windows
+            .iter()
+            .filter(|row| {
+                row.preset.is_agent_terminal() && row.status == crate::WindowProcessStatus::Running
+            })
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>();
+        for id in &working {
+            registry.set_status(id, crate::WindowProcessStatus::Stopped);
+        }
+        if let Err(error) = crate::persistence::save_workspace_state_durable(
+            &crate::persistence::workspace_state_path(&self.root),
+            &registry.persistable_state(),
+        ) {
+            tracing::warn!(%error, "the windows of a stopped project were not saved");
+        }
+        self.registry_projection = registry.persisted().clone();
+    }
+
     fn persist_registry_status(
         &mut self,
         id: &str,
@@ -15876,6 +15916,47 @@ mod tests {
         let status = state.project_execution_status(None);
         assert_eq!(status.effective_state, "waiting");
         assert_eq!(status.start_reason, "user_continue");
+    }
+
+    /// AC-069 of SPEC core/agent-interruption-lifecycle: what the person
+    /// stopped with the project was not cut off by the end of gwt.
+    #[test]
+    fn stopping_a_project_leaves_no_agent_at_work() {
+        use crate::WindowProcessStatus as Status;
+        use gwt_core::project_execution_policy::Choice;
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let rows = [("works", Status::Running), ("waits", Status::Waiting)].map(|(id, status)| {
+            serde_json::json!({
+                "id": id, "title": id, "preset": "agent", "session_id": id, "status": status,
+                "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0}, "z_index": 1,
+            })
+        });
+        let path = crate::persistence::workspace_state_path(&root);
+        let rows = serde_json::json!({"windows": rows, "next_z_index": 3});
+        let rows = serde_json::from_value(rows).unwrap();
+        crate::persistence::save_workspace_state(&path, &rows).unwrap();
+        let (mut state, _, _) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let registry = state.agent_registry.clone().unwrap();
+        super::super::go_on::remember_who_worked(&root, &registry);
+        registry.lock().unwrap().replace_rows(rows);
+        let request = issue6682_request(Choice::Stop);
+        issue6682_accept_choice(&root, &request);
+        state
+            .choose_project_execution(request, None, Some(3))
+            .unwrap();
+        let saved = crate::load_workspace_state(&path).unwrap();
+        let statuses = saved.windows.iter().map(|row| row.status);
+        assert_eq!(
+            statuses.collect::<Vec<_>>(),
+            [Status::Stopped, Status::Waiting]
+        );
+        assert!(!registry.lock().unwrap().take_worked_at_end("works"));
     }
 
     #[test]

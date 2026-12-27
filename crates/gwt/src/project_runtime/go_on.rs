@@ -5,25 +5,19 @@
 use std::path::Path;
 
 use gwt_agent::{LaunchConfig, LaunchRoute, SessionLaunchOrigin, SessionMode};
-use gwt_core::{
-    project_execution_policy::{self as policy, Choice},
-    timestamp::UtcTimestamp,
-};
+use gwt_core::timestamp::UtcTimestamp;
 
 use super::agent_dispatch::OwnerWindowRegistry;
 use super::installation::OwnerSavedSessionRestore;
-use crate::cli::action_obligation;
+use crate::{cli::action_obligation, pm_conversation::broken_off::last_turn_was_broken_off};
 
 const GO_ON: &str = "[gwt] gwt ended while you worked, and has opened this conversation again. Go on where it stopped, and do not repeat what is done.";
 
 /// Reads who worked when gwt ended, before the first change of a window writes
-/// the rows of this start over it. A project that a person stopped had nobody
-/// at work.
+/// the rows of this start over it. Who stopped with the project says so there.
 pub(super) fn remember_who_worked(root: &Path, registry: &OwnerWindowRegistry) {
-    let stopped = policy::load(root).map_or(true, |policy| policy.choice == Some(Choice::Stop));
     let path = crate::persistence::workspace_state_path(root);
-    let (false, Ok(saved), Ok(mut registry)) =
-        (stopped, crate::load_workspace_state(&path), registry.lock())
+    let (Ok(saved), Ok(mut registry)) = (crate::load_workspace_state(&path), registry.lock())
     else {
         return;
     };
@@ -55,17 +49,21 @@ pub(super) fn words_after_the_end_of_gwt(
         .is_ok_and(|mut registry| registry.take_worked_at_end(&source.id));
     let at_work = worked
         && source.cut_off_at_work()
-        && action_obligation::paused_since(&source.worktree_path, &source.id).is_none();
+        && action_obligation::paused_since(&source.worktree_path, &source.id).is_none()
+        && !last_turn_was_broken_off(source);
     if !task_opened_again || !at_work {
         return None;
     }
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root)).ok()?;
     let now = UtcTimestamp::now();
-    let at_limit = prefs
-        .provider_quota_holds
-        .get(source.agent_id.command())
-        .is_some_and(|until| UtcTimestamp::parse_rfc3339(until).is_none_or(|until| until > now));
+    let at_limit = crate::conversation_move::is_at_limit(&source.id, now)
+        || prefs
+            .provider_quota_holds
+            .get(source.agent_id.command())
+            .is_some_and(|until| {
+                UtcTimestamp::parse_rfc3339(until).is_none_or(|until| until > now)
+            });
     let stopping = prefs.task_stops.contains_key(&issue)
         || prefs
             .monitor_runtime_stop_requests
@@ -243,17 +241,15 @@ mod tests {
             let source = &seat.restore.source;
             action_obligation::pause(&source.worktree_path, &source.id).unwrap();
         });
-        silent("the person stopped the project", |seat| {
-            let request = policy::ChoiceRequest {
-                operation_id: "5f0c1f5e-7c3b-4a56-9a59-0d9f5b0b7a11".into(),
-                expected_revision: 0,
-                generation: 1,
-                choice: Choice::Stop,
-                consent_source_id: "page".into(),
-                actor: "person".into(),
-                authorized_work_lineage: Vec::new(),
-            };
-            policy::choose(seat.root.path(), &request).unwrap();
+        silent("the person broke its turn off", |_| {
+            let home = gwt_core::usage::claude::claude_home().unwrap();
+            let folder = home.join("projects/task");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mark = serde_json::json!({
+                "type": "user", "timestamp": "2026-12-27T05:00:00Z",
+                "message": {"content": "[Request interrupted by user]"},
+            });
+            std::fs::write(folder.join("conversation.jsonl"), mark.to_string()).unwrap();
         });
         silent("the person closed it", |seat| {
             seat.restore.source.restore_window_on_startup = false;
