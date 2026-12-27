@@ -151,16 +151,18 @@ function telemetryCountsView(counts, branches) {
   return {
     running, waiting, idle, error, branches: works,
     // What the numbers mean, for the button that holds them.
-    label: `Open Tasks. Agents: ${running} running${inline ? ` (${inline} shown inside Tasks)` : ""}, ${waiting} ${waiting === 1 ? "needs" : "need"} you, ${error} with errors, ${idle} idle${works === "—" ? "" : `. Work: ${works}`}`,
-    runningNote: inline ? `${inline} of ${running} running agents are shown inside Tasks` : "",
+    label: `Open Tasks. In this project: ${running} running${inline ? ` (${inline} shown inside Tasks)` : ""}, ${waiting} ${waiting === 1 ? "needs" : "need"} you, ${error} with errors, ${idle} idle${works === "—" ? "" : `. Work: ${works}`}`,
+    runningNote: inline && inline <= running ? `${inline} of ${running} running agents are shown inside Tasks` : "",
   };
 }
 
 function schedulerView({ status = {}, projectStatus, attention = "", counts = { queue: 0, active: 0, maxActive: 1 } } = {}) {
   const view = schedulerStatusStripView(status, counts, projectStatus);
   const detail = projectStatus?.detail;
-  const needsHuman = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
-  const waiting = attention || needsHuman;
+  const read = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
+  const waiting = attention || read;
+  // That nobody waits is in the title: it takes no room in the bar.
+  const needsHuman = view.needsHuman ? read : "";
   const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind);
   return {
     state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { dateAndClock } from "../../../web/time-format.js";
 
 const selectNotice = notice => notice;
-const moment = unix => new Date(unix * 1000)
-  .toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const moment = unix => dateAndClock(unix * 1000);
 const Press = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
 
 function Notice({ notice, send }) {

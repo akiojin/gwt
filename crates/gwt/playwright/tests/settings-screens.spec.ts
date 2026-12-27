@@ -287,7 +287,7 @@ test.describe("Machine settings", () => {
     };
     const waiting = { stage: "waiting", request_id: "r1", name: "Pixel", check_code: "012345", expires_at: inAMinute };
     const states = {
-      off: { ...base, enabled: false, link: { ...base.link, revocations_left: 1 } },
+      off: { ...base, enabled: false, link: { ...base.link, revocations_left: 1, keys_left: 1 } },
       waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
       window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
       problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },

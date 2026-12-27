@@ -256,13 +256,15 @@ impl OwnerState {
         let Ok(store) = crate::execution_environments::load_for_project(&self.root) else {
             return false;
         };
-        let no_other_account = account_id.is_none()
-            || store
-                .accounts
-                .iter()
-                .filter(|a| a.tool == agent.active.agent_id)
-                .count()
-                < 2;
+        // One that waits for the person's yes takes no work over.
+        let waiting = store.accounts_that_wait_for_a_yes();
+        let no_other_account = account_id.as_ref().is_none_or(|current| {
+            !store.accounts.iter().any(|account| {
+                account.tool == agent.active.agent_id
+                    && account.id != *current
+                    && !waiting.contains(&account.id)
+            })
+        });
         // Only the scheduler can go on with another tool, and an exited pane
         // reaches it with its end.
         if no_other_account
@@ -812,6 +814,20 @@ impl OwnerState {
         );
     }
 
+    /// The pane closed to go on with another account, and could not. It waits
+    /// for no limit any more, so its window says what stopped it.
+    fn end_refused_move(&mut self, id: &str, incarnation: u64, error: &str) {
+        self.discard_account_switch(id);
+        self.account_switch_notice(id, error);
+        self.publish_status(
+            id.into(),
+            incarnation,
+            WindowProcessStatus::Stopped,
+            Some(error.into()),
+            true,
+        );
+    }
+
     /// Another tool became free while the stopped pane waited for an account.
     /// Its launch ends as if it had closed on the limit just now.
     fn end_waiting_launch(&mut self, id: &str, refusal: crate::SchedulerFailure) {
@@ -889,9 +905,9 @@ impl OwnerState {
             &agent.snapshot.id,
         );
         let Some(source) = source else {
-            self.account_switches.remove(id);
-            self.account_switch_notice(
+            self.end_refused_move(
                 id,
+                runtime.incarnation,
                 "The saved conversation could not be loaded after stopping its account.",
             );
             return;
@@ -928,14 +944,13 @@ impl OwnerState {
             }
             Some(Ok(false)) | None => {}
         }
-        let reason = request.reason;
+        let (reason, incarnation) = (request.reason, request.incarnation);
         let retired = state.retired.take().expect("closed account pane");
         state.request = None;
         state.next_check = None;
         let lineage = crate::project_execution_policy::session_lineage(&self.root, &retired.source);
         if let Err(error) = crate::project_execution_policy::admission(&self.root, &lineage) {
-            self.account_switches.remove(id);
-            self.account_switch_notice(id, &error);
+            self.end_refused_move(id, incarnation, &error);
             return;
         }
         let (reply, mut receipt) = oneshot::channel();
@@ -953,8 +968,7 @@ impl OwnerState {
             Some((account_id, reason)),
         );
         if let Ok(Err(error)) = receipt.try_recv() {
-            self.discard_account_switch(id);
-            self.account_switch_notice(id, &error);
+            self.end_refused_move(id, incarnation, &error);
         }
     }
 
@@ -1827,6 +1841,113 @@ mod tests {
                     if id == "pane" && status == super::WindowProcessStatus::Stopped)
             });
             assert!(said, "its window says that it stopped");
+        }
+    }
+
+    /// launch-resolver FR-024: the pane closed to go on with another account.
+    /// When the start is refused, its window says so and waits for nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_move_leaves_its_reason_and_no_limit_on_the_window() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut runtime = state.runtimes.remove("pane").unwrap();
+        runtime.agent = Some(scheduled_agent(&state, root.path(), &snapshot, current));
+        state.account_switches.insert(
+            "pane".into(),
+            AccountSwitchState {
+                request: Some(super::SwitchRequest {
+                    incarnation: 1,
+                    account_id: "used".into(),
+                    reason: gwt_agent::AccountSwitchReason::RateLimit,
+                    account_deleted: false,
+                    selected: Some("free".into()),
+                    probing: false,
+                    read_failed: false,
+                    refusal: None,
+                    no_other_account: false,
+                }),
+                ..Default::default()
+            },
+        );
+        let mut events = state.events.subscribe();
+        // Nobody has this project open, so nothing starts in it.
+        state.account_switch_retired("pane", &runtime);
+        assert!(state.account_switches.is_empty());
+        let mut notice = None;
+        let mut said = None;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                super::OwnerEvent::Notice { message, .. } => notice = Some(message),
+                super::OwnerEvent::Status {
+                    id, status, detail, ..
+                } if id == "pane" => said = Some((status, detail)),
+                _ => {}
+            }
+        }
+        assert!(notice.is_some());
+        assert_eq!(said, Some((super::WindowProcessStatus::Stopped, notice)));
+    }
+
+    /// launch-resolver FR-024: a sign-in that waits for the person's yes is no
+    /// account to wait for.
+    #[cfg(unix)]
+    #[test]
+    fn an_account_nobody_allowed_is_no_other_account_at_a_limit() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let codex = root.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        std::fs::write(codex.join("auth.json"), by_key).unwrap();
+        let (_, plan) = crate::execution_environments::mutate(|store| {
+            store.register_account("codex").unwrap();
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        let home = plan.credential_home.clone();
+        let signed_in = std::path::Path::new(home.as_deref().unwrap()).join("auth.json");
+        std::fs::write(signed_in, r#"{"tokens":{"refresh_token":"fixture"}}"#).unwrap();
+
+        let order = [plan.id.clone(), "codex".to_string()];
+        crate::execution_environments::set_account_order(&order).unwrap();
+
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: plan.id.clone(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: home,
+            owner_identity: None,
+        });
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        agent.active.agent_id = "codex".into();
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: "codex".into(),
+            resets_at: None,
+            evidence: None,
+        };
+        for allowed in [false, true] {
+            if allowed {
+                crate::execution_environments::set_account_used("codex", true).unwrap();
+            }
+            state.account_switches.clear();
+            let _ = state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now());
+            let request = state.account_switches["pane"].request.as_ref().unwrap();
+            assert_eq!(request.no_other_account, !allowed);
         }
     }
 

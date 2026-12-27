@@ -22,8 +22,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    project_notifications::NotificationCategory, project_transport::DispatchTarget,
-    protocol::BackendEvent, scheduler::MonitorNotificationTransition, WindowProcessStatus,
+    project_notifications::NotificationCategory,
+    project_transport::DispatchTarget,
+    protocol::BackendEvent,
+    scheduler::{MonitorInboxState, MonitorNotificationTransition},
+    WindowProcessStatus,
 };
 
 /// Rows kept for each project, and for the machine.
@@ -140,6 +143,10 @@ pub enum NoticeSignal {
     Checks {
         project_key: String,
         tasks: Option<Vec<(u64, String)>>,
+        /// The tasks that were handed back to the person.
+        asking: Vec<u64>,
+        /// The tasks that are neither done nor taken away.
+        open: Vec<u64>,
     },
     Window {
         project_key: String,
@@ -219,6 +226,19 @@ impl NoticeSignal {
                         .map(|item| (item.issue.number, item.issue.title.clone()))
                         .collect()
                 }),
+                asking: (items.iter())
+                    .filter(|item| item.state == MonitorInboxState::NeedsHuman)
+                    .map(|item| item.issue.number)
+                    .collect(),
+                open: (items.iter())
+                    .filter(|item| {
+                        !matches!(
+                            item.state,
+                            MonitorInboxState::Merged | MonitorInboxState::Released
+                        )
+                    })
+                    .map(|item| item.issue.number)
+                    .collect(),
             }),
             BackendEvent::WindowState { window_id, state } => Some(Self::Window {
                 project_key: project_key?,
@@ -330,6 +350,9 @@ pub struct NoticeList {
     standing: HashMap<String, Standing>,
     /// The merged tasks each project was told to have for the person to check.
     checks: BTreeMap<String, Vec<u64>>,
+    /// The tasks each project had handed back to the person last, and all that
+    /// it had open.
+    tasks: HashMap<String, (Vec<u64>, Vec<u64>)>,
     /// The projects whose tasks were read since gwt started.
     checks_read: HashSet<String>,
     sent: Option<Sent>,
@@ -354,6 +377,8 @@ struct SavedNotices {
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
+/// The title of a task that gwt cannot take on without the person.
+const HANDED_BACK: &str = "Needs your attention";
 /// What gwt says when the independent review of a task starts.
 pub const REVIEW_LAUNCHED: &str = "Issues independent review launched";
 
@@ -704,7 +729,16 @@ impl NoticeList {
                 last_error,
                 blackout,
             } => self.observe_standing(project_key, last_error, blackout, now),
-            NoticeSignal::Checks { project_key, tasks } => {
+            NoticeSignal::Checks {
+                project_key,
+                tasks,
+                asking,
+                open,
+            } => {
+                // An empty list is also what a project says before it was read.
+                if tasks.is_some() {
+                    self.end_asked(&project_key, asking, open, now);
+                }
                 self.observe_checks(&project_key, tasks.as_deref(), now)
             }
             NoticeSignal::Window {
@@ -781,7 +815,7 @@ impl NoticeList {
             message,
             now,
         );
-        row.title = waits.then(|| "Needs your attention".to_owned());
+        row.title = waits.then(|| HANDED_BACK.to_owned());
         let details = closed_window(text).map_or(text, |(_, cause)| cause);
         row.set_details((failed || reworded).then_some(details));
         row.issue_number = issue_number;
@@ -794,6 +828,49 @@ impl NoticeList {
                 .any(|kept| kept.id == row.id && !kept.unread && !kept.resolved);
         }
         self.record(row);
+    }
+
+    /// A task that was handed back is over when it is answered, put back or
+    /// closed, and a tool that refused a task's start when that task is gone.
+    /// The notice can come before the list that says the same, so a new one
+    /// waits until a list had the task.
+    fn end_asked(
+        &mut self,
+        project_key: &str,
+        asking: Vec<u64>,
+        open: Vec<u64>,
+        now: UtcTimestamp,
+    ) {
+        const LIST_ARRIVES_WITHIN_SECS: i64 = 60;
+        let (told, was_open) = self
+            .tasks
+            .get(project_key)
+            .map_or((&[][..], &[][..]), |(asking, open)| (asking, open));
+        let over: Vec<_> = (self.rows.iter())
+            .filter(|row| row.project_key.as_deref() == Some(project_key) && !row.resolved)
+            .filter(|row| {
+                let Some(number) = row.issue_number else {
+                    return false;
+                };
+                let known = now.whole_seconds_since(row.latest_at) >= LIST_ARRIVES_WITHIN_SECS;
+                match row.title.as_deref() {
+                    Some(HANDED_BACK) => {
+                        !asking.contains(&number) && (known || told.contains(&number))
+                    }
+                    Some(title) if title == WaitReason::SignIn.title() => {
+                        row.window_id.is_none()
+                            && !open.contains(&number)
+                            && (known || was_open.contains(&number))
+                    }
+                    _ => false,
+                }
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        for id in over {
+            self.resolve(&id);
+        }
+        self.tasks.insert(project_key.to_owned(), (asking, open));
     }
 
     /// One row for each merged task with a check that only the person makes. It

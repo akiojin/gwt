@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 import { mountIsland } from "../react/islands.js";
 import { accountRows } from "../execution-environments.js";
+import { dateAndClock } from "../time-format.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
@@ -351,9 +352,7 @@ test("Claude account card labels Fable weekly with its reported usage and reset"
     assert.equal(row.querySelector(".op-usage-bar__fill").dataset.severity, "normal");
     assert.equal(document.querySelector(".op-usage-card__limit").textContent, "Limit reached");
     assert.equal(row.querySelector(".op-usage-win__reset").textContent,
-      `↻ ${new Date(resetsAt).toLocaleString(undefined, {
-        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-      })}`);
+      `↻ ${dateAndClock(resetsAt)}`);
     surface.applyProviderUsageUi({ accounts: [{ provider: "claude_code", state: { kind: "stale", age_secs: 420 },
       windows: [{ kind: "fable_weekly", used_percent: null },
         { kind: "opus_weekly", used_percent: "invalid" }] }], sessions: [], consumption: [] });
