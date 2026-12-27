@@ -4400,7 +4400,7 @@ fn the_base_branch_of_a_project_changes_only_while_no_task_runs() {
     assert_eq!(
         answer,
         serde_json::json!({ "kind": "project_base_branch", "branch": "develop",
-            "automatic": "develop", "branches": ["develop", "trunk"] })
+            "automatic": "develop", "branches": ["develop", "trunk"], "tasks_running": false })
     );
     let set = |branch: Option<&str>| FrontendEvent::SetProjectBaseBranch {
         branch: branch.map(str::to_owned),
@@ -4429,7 +4429,10 @@ fn the_base_branch_of_a_project_changes_only_while_no_task_runs() {
     )
     .unwrap();
     let answer = ask(set(None));
-    assert_eq!(answer["branch"], "trunk");
+    assert_eq!(
+        (&answer["branch"], &answer["tasks_running"]),
+        (&"trunk".into(), &true.into())
+    );
     assert!(answer["error"]
         .as_str()
         .unwrap()

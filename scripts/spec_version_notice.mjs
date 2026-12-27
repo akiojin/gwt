@@ -10,11 +10,9 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { parseFrontMatter, withoutFences } from "./validate-specs.mjs";
+import { definedCriterion, parseFrontMatter, withoutFences } from "./validate-specs.mjs";
 
 const SPEC_PATH = /^specs\/[^/]+\/[^/]+\.md$/;
-// A title may stand with the ID: `**FR-074（execution lifecycle）**`.
-const DEFINITION = /^\s*[-*]\s+\*\*((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)(?:\s*(?:（[^*]*）|\([^*]*\))|\s*[:：])?\*\*/;
 // The line that takes on criteria: issue-completion-settlement FR-028, read
 // the same way as crates/gwt/src/spec_assignments.rs.
 const CLAIM_LINE = /^\s*(?:[-*]\s+)?\**(?:[Ss]pecs?|仕様)\**\s*[:：]\**\s*(.+)$/;
@@ -28,7 +26,7 @@ function criteriaOf(body) {
   const criteria = new Map();
   let current = null;
   for (const line of withoutFences(body)) {
-    const id = DEFINITION.exec(line)?.[1];
+    const id = definedCriterion(line);
     if (id) current = id;
     else if (/^(#|\s*[-*]\s+\*\*)/.test(line) || !line.trim()) current = null;
     if (current) criteria.set(current, `${criteria.get(current) ?? ""}${line.trim()}\n`);

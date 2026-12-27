@@ -2032,6 +2032,15 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     display: none;
   }
 
+  /* The name of the project needs the room more than the words of its PM. */
+  .app-head__pm {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 13ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* A long name gives way before the entries beside it do. */
   .project-switch {
     display: block;

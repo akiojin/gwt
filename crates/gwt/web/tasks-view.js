@@ -16,6 +16,9 @@ export const TASK_GROUPS = Object.freeze({
   backlog: { label: "Not queued", mark: "idle", rank: 2e5, help: "This task is open and does not start until it is in the queue." },
 });
 
+// Stopped on purpose, which is no trouble to look at.
+const STOPPED = Object.freeze({ label: "Stopped", help: "This task was stopped. It does not start again until it is put back in the queue." });
+
 const FILTERS = [
   { key: "open", label: "All", groups: Object.keys(TASK_GROUPS) },
   { key: "active", label: "Active", groups: ["needs", "error", "active", "stopped"] },
@@ -38,8 +41,8 @@ const byRank = (a, b) => rankOf(a) - rankOf(b) || b.number - a.number;
 function taskRow(task, { theme = "", selectable = false, checked = false }) {
   const group = TASK_GROUPS[task.group];
   return {
-    number: task.number, title: task.title, group: task.group, mark: task.idle ? "idle" : group.mark, help: group.help,
-    state: task.idle ? "Idle" : task.group === "queued" && task.position ? `Queued · ${task.position}` : group.label,
+    number: task.number, title: task.title, group: task.group, mark: task.idle ? "idle" : group.mark, help: task.halted ? STOPPED.help : group.help,
+    state: task.idle ? "Idle" : task.halted ? STOPPED.label : task.group === "queued" && task.position ? `Queued · ${task.position}` : group.label,
     who: task.who, notes: theme ? [{ key: "theme", text: theme }, ...task.notes] : task.notes, reason: task.reason, failed: task.group === "error",
     pills: task.pills, selectable, checked,
   };

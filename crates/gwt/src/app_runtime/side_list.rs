@@ -19,9 +19,11 @@ pub(crate) struct SideList {
     pm: Option<SidePmState>,
 }
 
-fn state_of(status: WindowProcessStatus) -> SideTaskState {
+/// `asks` is whether a window that waits asks the person for something.
+fn state_of(status: WindowProcessStatus, asks: impl FnOnce() -> bool) -> SideTaskState {
     match status {
-        WindowProcessStatus::Waiting => SideTaskState::Waiting,
+        WindowProcessStatus::Waiting if asks() => SideTaskState::Waiting,
+        WindowProcessStatus::Waiting => SideTaskState::Paused,
         WindowProcessStatus::Error => SideTaskState::Error,
         WindowProcessStatus::Running | WindowProcessStatus::Starting => SideTaskState::Running,
         WindowProcessStatus::Stopped | WindowProcessStatus::Interrupted => SideTaskState::Stopped,
@@ -29,10 +31,19 @@ fn state_of(status: WindowProcessStatus) -> SideTaskState {
     }
 }
 
+/// The person or the Project Manager stopped it: it did not fail and asks for
+/// nothing. The queue writes such a reason with these words in front.
+fn stopped_on_purpose(item: &gwt::SchedulerInboxItem) -> bool {
+    item.error_message
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with("stopped: "))
+}
+
 /// What an Issue without an agent waits for, when it needs a look.
 fn held_state(item: &gwt::SchedulerInboxItem) -> Option<SideTaskState> {
     match item.state {
         _ if item.own_checks > 0 => Some(SideTaskState::Waiting),
+        MonitorInboxState::NeedsHuman if stopped_on_purpose(item) => Some(SideTaskState::Stopped),
         MonitorInboxState::NeedsHuman => Some(SideTaskState::Waiting),
         MonitorInboxState::LaunchFailed | MonitorInboxState::AgentFailed => {
             Some(SideTaskState::Error)
@@ -190,21 +201,21 @@ impl AppRuntime {
         change: Option<Option<String>>,
     ) -> Vec<OutboundEvent> {
         // A task that runs was told where to deliver, and is checked against it.
-        let running = change.is_some()
-            && self
-                .project_autonomy_view(context)
-                .is_none_or(|view| view.active_agents > 0);
-        let answer = |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
+        let running = self
+            .project_autonomy_view(context)
+            .map(|view| view.active_agents > 0);
+        let answer = move |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
             branch: gwt_git::known_integration_base_branch(root),
             automatic: gwt_git::automatic_base_branch(root),
             branches: gwt_git::base_branch_choices(root),
+            tasks_running: running,
             error,
         };
         let (root, client) = (context.project_root.clone(), client_id.clone());
         let proxy = self.proxy.for_project(context.clone());
         let started = self.blocking_tasks.try_spawn(move || {
             let error = match change {
-                Some(_) if running => {
+                Some(_) if running != Some(false) => {
                     Some("Tasks are running. Change the branch after they finish.".to_string())
                 }
                 Some(branch) => gwt_git::choose_base_branch(&root, branch.as_deref())
@@ -225,6 +236,7 @@ impl AppRuntime {
                     branch: None,
                     automatic: None,
                     branches: Vec::new(),
+                    tasks_running: running,
                     error: Some(error.to_string()),
                 },
             )],
@@ -345,6 +357,7 @@ impl AppRuntime {
             for item in inbox {
                 issues.entry(item.issue.number).or_insert(item);
             }
+            let decided = self.waiting_decisions.tasks.get(&tab.project_root);
             let mut rows = HashMap::new();
             for window in &tab.workspace.persisted().windows {
                 if !crate::runtime_support::window_is_agent_pane(window) {
@@ -356,7 +369,7 @@ impl AppRuntime {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }
-                let state = state_of(status);
+                let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;
                 if let Some(row) = number.and_then(|number| rows.get(&number)) {
@@ -407,12 +420,32 @@ impl AppRuntime {
                 if rows.contains_key(&item.issue.number) {
                     continue;
                 }
+                rows.insert(item.issue.number, list.tasks.len());
                 list.tasks.push(SideTaskView {
                     id: format!("{key}:{}", item.issue.number),
                     project_key: key.to_string(),
                     issue_number: Some(item.issue.number),
                     title: item.issue.title.clone(),
                     state,
+                    started_at_ms: None,
+                    window_id: None,
+                });
+            }
+            // A decision waits for the person whatever the agent does meanwhile.
+            for number in decided.into_iter().flatten() {
+                if let Some(row) = rows.get(number) {
+                    list.tasks[*row].state = SideTaskState::Waiting;
+                    continue;
+                }
+                let Some(item) = issues.get(number) else {
+                    continue;
+                };
+                list.tasks.push(SideTaskView {
+                    id: format!("{key}:{number}"),
+                    project_key: key.to_string(),
+                    issue_number: Some(*number),
+                    title: item.issue.title.clone(),
+                    state: SideTaskState::Waiting,
                     started_at_ms: None,
                     window_id: None,
                 });

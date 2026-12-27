@@ -11,7 +11,7 @@ import { createUiStateStore } from "/ui-state-store.js";
 // of INDEX_SCOPE_IDS, which the health summary counts over.
 const INDEX_SEARCH_SCOPES = Object.freeze([
   { id: "issues", label: "Issues" },
-  { id: "specs", label: "SPECs" },
+  { id: "specs", label: "Specs" },
   { id: "board", label: "Messages" },
   { id: "discussions", label: "Discussions" },
   // SPEC-2359 US-80: past Work (incl. completed/discarded) is searchable

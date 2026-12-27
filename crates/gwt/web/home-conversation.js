@@ -1111,8 +1111,9 @@ export function createHomeConversation({
     if (!further || !askForSession()) endSeek({ message, is: "missing" });
   }
   state.subscribe(current => current, seek);
-  // The project list shows what this read already carries, and only when it changed.
-  state.subscribe(current => JSON.stringify(current.loaded ? projectNotes(current.projects) : []), notes => onProjectsChange(JSON.parse(notes)));
+  // The project list shows what this read already carries, and only when it
+  // changed. The overall PM's own queue counts with those of the projects.
+  state.subscribe(current => JSON.stringify(current.loaded ? projectNotes(queuesOf(current)) : []), notes => onProjectsChange(JSON.parse(notes)));
   // gwt takes each upload once, so what did not go is added again by itself.
   let sending = null;
   state.subscribe(current => current.pending, pending => {
