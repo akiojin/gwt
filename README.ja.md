@@ -1336,6 +1336,8 @@ worktree 自体を削除するには `worktree.remove_merged` を使います。
 live な gwt launch も無い `work/*` worktree を、そのローカルブランチごと削除します。
 引数無しの呼び出しは dry run で、候補と除外した worktree とその理由を報告します。
 削除するには `dry_run: false` を、対象を絞るには `branches: [...]` を渡します。
+PM が削除する時は `reason` も渡し、消えるフォルダーとブランチを全部載せたカードを
+あなたが承認するまで、何も消えません。ほかのエージェントは削除できません。
 共有の base ブランチ workspace と上記の保護対象 worktree は決して削除しません。
 `git status` に出ず、gwt が見分けられないファイル（無視された `.env` や試験結果など）を
 持つ worktree は残し、そのファイル名を示します。エージェントの作業の記録（`tasks/` と

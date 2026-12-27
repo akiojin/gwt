@@ -115,6 +115,24 @@ fn on_a_new_machine_it_waits_for_the_setup_to_start_it() {
     assert!(runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
 }
 
+/// first-run-setup FR-049: its place is no project, and nobody is offered it as
+/// a folder to open.
+#[test]
+fn its_place_is_no_folder_to_open() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    look(&mut runtime);
+    let tab = runtime.tabs.iter().find(|tab| tab.is_overall_pm_home());
+    let place = tab.unwrap().project_root.display().to_string();
+    let found = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "find_project_folders"}),
+    );
+    assert!(!found.is_empty() && !serde_json::to_string(&found).unwrap().contains(&place));
+}
+
 #[test]
 fn turning_it_on_opens_its_place_out_of_sight() {
     let temp = tempdir().unwrap();
@@ -673,6 +691,65 @@ fn keeps_what_is_said_until_the_quota_is_back(overall: bool) {
             "message_id": shown["held"][0]["id"], "request_id": 10}),
     );
     assert_eq!(late[0]["ok"], false);
+}
+
+/// AC-021: its tool reads nothing yet, so what is typed into its terminal
+/// would be lost, and the owner told that it arrived.
+#[test]
+fn a_pm_that_is_still_starting_gets_what_was_said_once_it_runs() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let session = probe.session.as_ref().unwrap().id.clone();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .insert(context.project_root.clone(), session);
+    let key = context.project_key.to_string();
+    let say = |runtime: &mut AppRuntime, text: &str| {
+        let sent = hub(
+            runtime,
+            serde_json::json!({"kind": "home_pm_send", "project_key": key,
+                "text": text, "request_id": 5}),
+        );
+        assert_eq!(sent[0]["ok"], true, "{sent:?}");
+    };
+    let held = |runtime: &mut AppRuntime| -> Vec<String> {
+        let load = serde_json::json!({"kind": "load_home_conversation", "request_id": 1});
+        let shown = hub(runtime, load).remove(0);
+        let held = shown["projects"][0]["held"].as_array().cloned();
+        held.into_iter()
+            .flatten()
+            .map(|held| held["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let is = |runtime: &mut AppRuntime, status| {
+        runtime.runtimes.get_mut(&window).unwrap().status = status;
+    };
+    is(&mut runtime, WindowProcessStatus::Starting);
+    say(&mut runtime, "First");
+    assert_eq!(held(&mut runtime), ["First"]);
+    look(&mut runtime);
+    assert_eq!(held(&mut runtime), ["First"], "it still starts");
+
+    is(&mut runtime, WindowProcessStatus::Running);
+    say(&mut runtime, "Second");
+    assert_eq!(held(&mut runtime), ["First", "Second"], "in their order");
+    is(&mut runtime, WindowProcessStatus::Idle);
+    look(&mut runtime);
+    assert_eq!(held(&mut runtime), ["Second"]);
+    look(&mut runtime);
+    assert!(held(&mut runtime).is_empty());
+
+    look(&mut runtime);
+    is(&mut runtime, WindowProcessStatus::Running);
+    say(&mut runtime, "Third");
+    assert!(
+        held(&mut runtime).is_empty(),
+        "it runs, so it is told at once"
+    );
 }
 
 /// AC-047: the chat learns when its PM went on without its conversation.

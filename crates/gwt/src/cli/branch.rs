@@ -12,6 +12,7 @@ use gwt_git::merged_branch_prune::{
 };
 use gwt_github::SpecOpsError;
 
+use super::deletion_approval::{self, Approval, Doomed};
 use super::CliEnv;
 
 /// Command model for the `branch.*` family.
@@ -27,6 +28,8 @@ pub enum BranchCommand {
         /// Restrict the sweep to these branches; empty means every
         /// `work/issue-*` branch the remote still has.
         branches: Vec<String>,
+        /// Why the PM asks for it, for the card the user approves.
+        reason: Option<String>,
     },
 }
 
@@ -79,16 +82,86 @@ pub(super) fn run<E: CliEnv>(
             dry_run,
             base,
             branches,
+            reason,
         } => {
             let repo_path = env.repo_path().to_path_buf();
             let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
-            let report = run_prune(&repo_path, &base, &branches, dry_run);
+            let report = prune(
+                &repo_path,
+                &base,
+                branches,
+                dry_run,
+                reason.as_deref(),
+                &mut |branches, dry_run| run_prune(&repo_path, &base, branches, dry_run),
+            )?;
             out.push_str(
-                &serde_json::to_string_pretty(&report_json(&report, &base))
-                    .map_err(super::serde_as_api_error)?,
+                &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
             );
             out.push('\n');
             Ok(0)
+        }
+    }
+}
+
+/// Report, or delete what the caller may delete: a PM asks the user first,
+/// with every branch on one card.
+fn prune(
+    repo_path: &std::path::Path,
+    base: &str,
+    mut branches: Vec<String>,
+    dry_run: bool,
+    reason: Option<&str>,
+    sweep: &mut dyn FnMut(&[String], bool) -> PruneReport,
+) -> Result<serde_json::Value, SpecOpsError> {
+    if dry_run || !deletion_approval::needed() {
+        return Ok(report_json(&sweep(&branches, dry_run), base));
+    }
+    branches.sort();
+    branches.dedup();
+    let plan = sweep(&branches, true);
+    let doomed: Vec<Doomed> = plan
+        .plan
+        .prune
+        .iter()
+        .map(|target| Doomed {
+            folder: None,
+            branch: target.branch.clone(),
+            head: None,
+        })
+        .collect();
+    if doomed.is_empty() {
+        let mut report = report_json(&plan, base);
+        report["dry_run"] = false.into();
+        return Ok(report);
+    }
+    let approval = deletion_approval::ask(
+        repo_path,
+        &deletion_approval::Request {
+            operation: "branch.prune_merged",
+            params: serde_json::json!({ "base": base, "branches": branches }),
+            reason,
+            doomed: &doomed,
+            effect: format!(
+                "gwt deletes {} on GitHub. The pull requests are merged.",
+                match doomed.len() {
+                    1 => "1 branch".to_string(),
+                    count => format!("{count} branches"),
+                }
+            ),
+        },
+    )?;
+    match approval {
+        Approval::Withheld(answer) => {
+            let mut report = report_json(&plan, base);
+            report["approval"] = answer;
+            Ok(report)
+        }
+        Approval::Granted(attempt) => {
+            let named: Vec<String> = doomed.into_iter().map(|one| one.branch).collect();
+            let done = sweep(&named, false);
+            let gone = done.execution.deleted.len() + done.execution.absent.len();
+            let run = Ok((gone == named.len(), report_json(&done, base)));
+            deletion_approval::finish(repo_path, &attempt, run)
         }
     }
 }
@@ -188,6 +261,84 @@ mod tests {
             self.deleted.extend(branches.iter().cloned());
             Ok(())
         }
+    }
+
+    /// gui-gwtd-operation-parity FR-025: a PM deletes branches on GitHub only
+    /// after the user approved the list; a person's own call runs at once.
+    #[test]
+    fn a_pm_asks_before_it_deletes_branches_on_github() {
+        use crate::pm_registry::{self, PmPrefs, PmRegistration};
+        use gwt_core::decision_queue::{self as queue, AnsweredBy};
+        use gwt_core::test_support::ScopedEnvOverride;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        pm_registry::save_pm_prefs(
+            &pm_registry::pm_prefs_path_for_repo_path(&repo),
+            &PmPrefs {
+                registration: Some(PmRegistration {
+                    session_id: "pm-1".into(),
+                    agent_id: "codex".into(),
+                    worktree_path: repo.display().to_string(),
+                    created_at: None,
+                    consecutive_crashes: 0,
+                    next_not_before: None,
+                }),
+                ..PmPrefs::default()
+            },
+        )
+        .expect("PM");
+        let mut remote = FakeRemote::default();
+        let branches = vec!["work/issue-2".to_string(), "work/issue-1".to_string()];
+        let call = |remote: &mut FakeRemote| {
+            prune(
+                &repo,
+                "develop",
+                branches.clone(),
+                false,
+                Some("Merged"),
+                &mut |branches, dry_run| prune_unprotected(remote, branches.to_vec(), dry_run),
+            )
+            .expect("prune")
+        };
+
+        let session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-1");
+        let report = call(&mut remote);
+        assert_eq!(report["approval"]["status"], "confirmation_required");
+        assert!(remote.deleted.is_empty());
+        let card = queue::list(&repo, None, true).expect("queue").remove(0);
+        for branch in ["work/issue-1", "work/issue-2"] {
+            assert!(card.materials.contains(branch), "{}", card.materials);
+        }
+        queue::answer(&repo, &card.id, queue::APPROVE_OPERATION, AnsweredBy::User).expect("answer");
+        let report = call(&mut remote);
+        assert!(report.get("approval").is_none(), "{report}");
+        assert_eq!(remote.deleted, ["work/issue-1", "work/issue-2"]);
+        call(&mut remote);
+        assert_eq!(remote.deleted.len(), 2, "an approval is spent once");
+
+        // The list changes after the second approval.
+        let card = queue::list(&repo, None, true).expect("queue");
+        let card = card
+            .iter()
+            .find(|card| card.answer.is_none())
+            .expect("card");
+        queue::answer(&repo, &card.id, queue::APPROVE_OPERATION, AnsweredBy::User).expect("answer");
+        let settings = gwt_core::paths::gwt_config_path();
+        std::fs::create_dir_all(settings.parent().expect("config folder")).expect("config folder");
+        std::fs::write(&settings, "protected_branches = [\"work/issue-2\"]\n").expect("settings");
+        let report = call(&mut remote);
+        assert_eq!(report["approval"]["status"], "confirmation_required");
+        assert_ne!(report["approval"]["decision_id"], card.id.as_str());
+        assert_eq!(remote.deleted.len(), 2);
+        std::fs::remove_file(&settings).expect("settings");
+
+        drop(session);
+        let _person = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        call(&mut remote);
+        assert_eq!(remote.deleted.len(), 4);
     }
 
     /// settings-and-profiles FR-045: the sweep keeps what the settings

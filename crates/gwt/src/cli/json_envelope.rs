@@ -946,7 +946,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "branch.prune_merged" | "branch.prune-merged" => {
             reject_unknown_params(
                 params,
-                &["dry_run", "base", "branches"],
+                &["dry_run", "base", "branches", "reason"],
                 "branch.prune_merged",
             )?;
             CliCommand::Branch(crate::cli::branch::BranchCommand::PruneMerged {
@@ -955,12 +955,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 base: optional_string(params, "base")?,
                 branches: optional_string_vec(params, "branches")?,
+                reason: optional_string(params, "reason")?,
             })
         }
         "worktree.remove_merged" | "worktree.remove-merged" => {
             reject_unknown_params(
                 params,
-                &["dry_run", "base", "branches"],
+                &["dry_run", "base", "branches", "reason"],
                 "worktree.remove_merged",
             )?;
             CliCommand::Worktree(crate::cli::worktree_gc::WorktreeCommand::RemoveMerged {
@@ -969,6 +970,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 base: optional_string(params, "base")?,
                 branches: optional_string_vec(params, "branches")?,
+                reason: optional_string(params, "reason")?,
             })
         }
         "worktree.saved_work" | "worktree.saved-work" => {
@@ -6568,10 +6570,12 @@ mod tests {
                 dry_run,
                 base,
                 branches,
+                reason,
             }) => {
                 assert!(dry_run);
                 assert!(base.is_none());
                 assert!(branches.is_empty());
+                assert!(reason.is_none());
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -6585,16 +6589,19 @@ mod tests {
                 "dry_run": false,
                 "base": "develop",
                 "branches": ["work/issue-1", "work/issue-2"],
+                "reason": "The work is done",
             }),
         ) {
             CliCommand::Branch(crate::cli::branch::BranchCommand::PruneMerged {
                 dry_run,
                 base,
                 branches,
+                reason,
             }) => {
                 assert!(!dry_run);
                 assert_eq!(base.as_deref(), Some("develop"));
                 assert_eq!(branches, vec!["work/issue-1", "work/issue-2"]);
+                assert_eq!(reason.as_deref(), Some("The work is done"));
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -6679,10 +6686,12 @@ mod tests {
                 dry_run,
                 base,
                 branches,
+                reason,
             }) => {
                 assert!(dry_run);
                 assert!(base.is_none());
                 assert!(branches.is_empty());
+                assert!(reason.is_none());
             }
             other => panic!("unexpected command: {other:?}"),
         }
