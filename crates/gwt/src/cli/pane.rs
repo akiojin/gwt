@@ -355,6 +355,7 @@ fn read_pane_health(
         }
     }
     let snapshot = ProcessSnapshot::capture();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let directory_trust_windows: HashSet<_> = crate::load_scheduler_prefs(
         &crate::scheduler::scheduler_prefs_path_for_repo_path(project_root),
     )
@@ -438,7 +439,16 @@ fn read_pane_health(
                 } else {
                     TailSignal::None
                 };
-                let working = snapshot.later_descendants(pid, standing_child_secs);
+                let mut working = snapshot.later_descendants(pid, standing_child_secs);
+                // While the agent waits for an answer, only what began since is
+                // work: the command that was just allowed, never a server that
+                // it had left running.
+                if runtime.status == gwt_agent::AgentStatus::WaitingInput {
+                    let waited = (now - runtime.updated_at).whole_seconds();
+                    working.retain(|child| {
+                        i64::try_from(child.elapsed_secs).is_ok_and(|elapsed| elapsed <= waited)
+                    });
+                }
                 Some((state, signal, working))
             })();
             let (state, mut signal, children) = match observation {
@@ -2812,6 +2822,22 @@ mod tests {
             .iter()
             .any(|p| p["pid"] == child.0.id()));
         assert_eq!(std::fs::read(&runtime_path).unwrap(), before);
+        // What ran before the agent began to wait does not hide the question;
+        // what began since is the answer at work.
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        for (waits_since, classification) in [
+            (now + time::Duration::minutes(5), "waiting_for_human"),
+            (now - time::Duration::minutes(5), "healthy"),
+        ] {
+            runtime.status = AgentStatus::WaitingInput;
+            runtime.updated_at = waits_since;
+            runtime.save(&runtime_path).unwrap();
+            let result: Value =
+                serde_json::from_str(&read_pane_health(&project, None, 0).unwrap()).unwrap();
+            assert_eq!(result["panes"][0]["classification"], classification);
+        }
+        runtime.status = AgentStatus::Idle;
+        runtime.save(&runtime_path).unwrap();
         // A child the agent started with, like the binary below a launcher,
         // does not make a finished turn look like work.
         #[cfg(unix)]
