@@ -3839,8 +3839,23 @@ fn issue8890_idle_project_stop_reaches_hub_when_daemon_confirms_it() {
             queue_len: 3,
             ..status
         };
-        let events = runtime.scheduler_daemon_status_events(&repo, Box::new(longer));
+        let events = runtime.scheduler_daemon_status_events(&repo, Box::new(longer.clone()));
         assert_eq!(hub_autonomy(&events).unwrap().queued_tasks, Some(3));
+        // What works now is counted while the project runs, too: a task that a
+        // person started, or one that ended, changes that number alone.
+        let running = gwt::SchedulerStatusView {
+            enabled: true,
+            ..longer
+        };
+        runtime.scheduler_daemon_status_events(&repo, Box::new(running.clone()));
+        let busier = gwt::SchedulerStatusView {
+            active_count: running.active_count + 1,
+            ..running
+        };
+        let events = runtime.scheduler_daemon_status_events(&repo, Box::new(busier.clone()));
+        assert_eq!(hub_autonomy(&events).unwrap().active_agents, 1);
+        let repeat = runtime.scheduler_daemon_status_events(&repo, Box::new(busier));
+        assert!(hub_autonomy(&repeat).is_none());
     }
 }
 
