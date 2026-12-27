@@ -190,11 +190,21 @@ pub(super) fn evaluate_input(
     if design != HookOutput::Silent {
         return Ok(design);
     }
+    let decision = super::spec_decision_guard::evaluate(event, root);
+    if matches!(decision, HookOutput::PreToolUsePermission { .. }) {
+        return Ok(decision);
+    }
     if let Some(banned) = super::direct_bans::evaluate(input, root) {
         return Ok(banned);
     }
-    // Last, because it is the only policy that may ask git what a commit holds.
-    Ok(super::commit_area_guard::handle(event, root))
+    // After the refusals of the command itself, because it may ask git what a
+    // commit holds. A hint goes out only when nothing refuses the tool.
+    let area = super::commit_area_guard::handle(event, root);
+    Ok(if area == HookOutput::Silent {
+        decision
+    } else {
+        area
+    })
 }
 
 pub(super) fn load_session_from_env() -> Option<Session> {

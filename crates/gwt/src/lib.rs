@@ -155,6 +155,7 @@ pub mod session_output;
 pub mod setup_checks;
 pub mod sign_in_losses;
 pub mod spec_assignments;
+pub mod spec_code;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod standing_instructions;

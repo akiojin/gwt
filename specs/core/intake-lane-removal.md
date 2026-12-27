@@ -2,7 +2,7 @@
 id: intake-lane-removal
 title: Intake レーン廃止 — Issue/Execution 単一モデルへの移行
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -76,7 +76,7 @@ supersedes_issues:
 - **FR-002**: `evaluate_lane_code_edit_guard`（production 編集ブロック）を削除しなければならない。
 - **FR-003**: `CURATION_EXCLUDED_SKILLS` / `apply_reduced_skill_set` を削除し、全セッションに全スキルを配布しなければならない。
 - **FR-004**: lane 別 guidance / SessionStart onboarding の intake 分岐を削除し、単一 guidance に統合しなければならない。
-- **FR-009**（2026-07-31 裁定追加）: `evaluate_owner_guard`（owner 未リンク時の mutating 分類ブロック）と SPEC plan/tasks 未整備ブロック（`requires_spec_plan_tasks`）を削除しなければならない。`requires_owner_for_mutating_work` と ownerless-safe allowlist 分類群も撤去し、owner 未リンクセッションを workflow-policy が一切ブロックしないこと。SPEC-first / TDD の徹底は skills / guidance の導線で維持し、hook では強制しない。#3393 が Out of Scope とした「owner guard の全面再設計」は本 FR（撤去）で引き取る。旧 worktree の materialized settings は `gwtd hook workflow-policy` を呼び続けるため、handler は削除ではなく Silent 応答へ縮退させ、他 guard（安全系 block_bash_policy・trusted state・title summary・pending goal）は各 SPEC の裁定に従い存続する。
+- **FR-009**（2026-07-31 裁定追加）: `evaluate_owner_guard`（owner 未リンク時の mutating 分類ブロック）と SPEC plan/tasks 未整備ブロック（`requires_spec_plan_tasks`）を削除しなければならない。`requires_owner_for_mutating_work` と ownerless-safe allowlist 分類群も撤去し、owner 未リンクセッションを workflow-policy が一切ブロックしないこと。SPEC-first / TDD の徹底は skills / guidance の導線で維持し、hook では強制しない。（この 1 文は一部置き換え、2026-12-27 に明記：リポジトリが `specs/rules.json` で求めた時は、仕様を決める前の製品のコードの編集を、フックが知らせるか断る。specs/core/spec-management.md FR-049）#3393 が Out of Scope とした「owner guard の全面再設計」は本 FR（撤去）で引き取る。旧 worktree の materialized settings は `gwtd hook workflow-policy` を呼び続けるため、handler は削除ではなく Silent 応答へ縮退させ、他 guard（安全系 block_bash_policy・trusted state・title summary・pending goal）は各 SPEC の裁定に従い存続する。
 
 ### Stage B — 登録フローの Execution 統合
 
@@ -139,6 +139,7 @@ supersedes_issues:
 
 ## 変更履歴
 
+- v5 r1（2026-12-27、#8153）：意味変更。FR-009 の「hook では強制しない」を、リポジトリが求めた時の例外つきに直した（オーナーの求め 2026-12-27、spec-management FR-049）。
 - v1（2026-12-04、#8148）：Issue #3245 から転記。受け入れ基準 AC-1〜AC-17 へ AC 番号を対応づけた。実装順序（#3393 の binding gate 削除・Stop 鎖再設計が先行し、Stage A はその直後が最小コンフリクト。Stage A/B/C は同一 PR でも段階 PR でもよい）は設計上の記録として原典に残る。本 SPEC は hooks/lane 機構の削除を含むため原典で auto-merge を付与しない運用だった。
 - v2 r1（2026-12-08、#8149）：原典（Issue #3245 のコメント 5454358837）と箇条単位で照合した。原典にあって本ファイルに無かった 2026-08-05 Amendment の Success Criteria 3 件を AC-018〜AC-020 として原文のまま追加し、同 Amendment の Edge Cases のうち落ちていた 3 項目を振る舞いに原文で追記した。差し替え 0 件、追加 3 件。
 - v3 r1（2026-12-25、#8149）：意味変更。`auto-merge` ラベルの廃止（裁定68）に合わせ、FR-006・AC-003 に一部の置き換えを明記した。文面は変えていない。

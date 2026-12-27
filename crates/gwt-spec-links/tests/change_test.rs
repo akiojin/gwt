@@ -90,6 +90,7 @@ fn an_empty_statement_is_none() {
     assert!(report.is_untied());
     assert_eq!(report.unknown, ["launch-solver"]);
     assert!(!is_reason("なし"));
+    assert!(!is_reason("{the reason, in a sentence}"));
     assert!(Statement::parse("The Spec: see specs/a/b.md").is_empty());
 }
 
