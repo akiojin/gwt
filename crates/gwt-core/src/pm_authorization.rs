@@ -82,17 +82,25 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
     ("usage.refresh", false),
 ];
 
+/// Operations of gwtd itself that delete the PM's finished folders or branches.
+/// Their caller settles what is deleted; the user approves that exact list
+/// (gui-gwtd-operation-parity FR-025).
+pub const CONFIRMED_DELETIONS: &[&str] = &["branch.prune_merged", "worktree.remove_merged"];
+
 /// Whether an operation runs only after the user approved that exact run.
 /// Neither autonomous authority, an instruction nor a stored approval replaces
 /// it.
 pub fn needs_confirmation(operation: &str) -> bool {
-    HOST_OPERATIONS
-        .iter()
-        .any(|(name, confirm)| *name == operation && *confirm)
+    CONFIRMED_DELETIONS.contains(&operation)
+        || HOST_OPERATIONS
+            .iter()
+            .any(|(name, confirm)| *name == operation && *confirm)
 }
 
 fn is_supported(operation: &str) -> bool {
-    OPERATIONS.contains(&operation) || HOST_OPERATIONS.iter().any(|(name, _)| *name == operation)
+    OPERATIONS.contains(&operation)
+        || CONFIRMED_DELETIONS.contains(&operation)
+        || HOST_OPERATIONS.iter().any(|(name, _)| *name == operation)
 }
 
 /// Permission stage of an operation that ran without a human authority id.
@@ -101,6 +109,8 @@ pub const AUTONOMOUS: &str = "autonomous";
 /// Why the same question is there a second time.
 const ASKED_AGAIN: &str =
     "You approved this before, but the settings changed before it ran, so nothing was done.";
+const DELETION_ASKED_AGAIN: &str =
+    "You approved this before, but the list changed before it ran, so nothing was deleted.";
 
 /// Permission stage of an operation the user approved on its Decide card.
 pub const CONFIRMED: &str = "confirmation";
@@ -681,13 +691,28 @@ pub fn authorize_confirmed(
                 return Ok(ConfirmedAuthorization::Granted(Box::new(attempt)));
             }
             OperationConfirmation::Waiting(id) => return Ok(ConfirmedAuthorization::Waiting(id)),
+            // A "no" is for the list the card showed, not for a later one.
+            OperationConfirmation::Declined(id)
+                if CONFIRMED_DELETIONS.contains(&scope.operation.as_str())
+                    && store
+                        .confirmed_settings
+                        .get(&id)
+                        .is_some_and(|shown| settings.as_ref() != Some(shown)) =>
+            {
+                store.confirmed_settings.remove(&id);
+            }
             OperationConfirmation::Declined(id) => return Ok(ConfirmedAuthorization::Declined(id)),
             OperationConfirmation::Approved(_) | OperationConfirmation::None => {}
         }
         let text = describe();
         let mut card = crate::pm_change::ChangeCard::new(&scope.operation, 0);
         card.effect = Some(if asked_again {
-            format!("{ASKED_AGAIN} {}", text.effect)
+            let why = if CONFIRMED_DELETIONS.contains(&scope.operation.as_str()) {
+                DELETION_ASKED_AGAIN
+            } else {
+                ASKED_AGAIN
+            };
+            format!("{why} {}", text.effect)
         } else {
             text.effect
         });

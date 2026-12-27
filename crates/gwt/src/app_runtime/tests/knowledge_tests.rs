@@ -1437,18 +1437,9 @@ fn app_runtime_open_scheduler_audits_navigation_without_mutation() {
         enabled: true,
     })
     .expect("existing Start audit");
-    let launch = super::super::frontend_user_action_log(&FrontendEvent::SchedulerLaunchNow {
-        issue_number: 3165,
-        linked_issue_kind: None,
-    })
-    .expect("existing Launch now audit");
     assert_eq!(
         (start.action, start.mode.as_str()),
         ("set_issue_monitor_enabled", "on")
-    );
-    assert_eq!(
-        (launch.action, launch.ui_target.as_str()),
-        ("issue_monitor_launch_now", "3165")
     );
 }
 

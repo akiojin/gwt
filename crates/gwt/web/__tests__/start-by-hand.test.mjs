@@ -53,6 +53,18 @@ test("one press starts the chosen task, and the sheet closes once the work began
   assert.ok(!page.find("h2"));
 });
 
+// docker-devcontainer-ui FR-034.
+test("a task whose container failed starts once on this computer, with one press", async () => {
+  const page = await sheet({ open: { issue: 30, now: true } });
+  assert.deepEqual(page.starts(), [{ kind: "start_by_hand", target: "task", issue_number: 30, request: "", tool: null, branch: null, docker: false }]);
+  await page.wizard({ launch_materialization_pending: true, launch_materialization_message: "Preparing the folder" });
+  await page.wizard(null);
+  assert.ok(!page.find("h2"), "it closes once the work began");
+  const full = await sheet({ room: { active: 2, max: 2 }, open: { issue: 30, now: true } });
+  assert.equal(full.starts().length, 0);
+  assert.match(full.text(), /2 tasks already run/);
+});
+
 // issue-monitor-autonomous-mode AC-080.
 test("a Start pressed on a lost connection says so and can be pressed again", async () => {
   const page = await sheet();
@@ -151,6 +163,40 @@ test("similar work can be looked at, and the words come back", async () => {
   page.start.escape({ preventDefault() {} });
   await page.open({});
   assert.equal(page.find("textarea"), null);
+});
+
+// "Launch now" on a queued task (issue-window-sole-work-surface FR-023).
+test("the queue's own work starts from the same sheet, where the queue would run it and without a free place", async () => {
+  const docker = { ...CHOICES, docker_first: true }, full = { active: 1, max: 1 };
+  const page = await sheet({ room: full, open: { issue: 15, fromQueue: true }, choices: docker });
+  const place = () => page.find('[data-start-field="place"]'), chosen = () => (place()[Object.keys(place()).find(key => key.startsWith("__reactProps"))].value);
+  assert.equal(chosen(), "docker");
+  assert.ok(!page.find('[data-start-action="start"]').disabled, "it does not wait for its turn");
+  await page.press("start");
+  assert.deepEqual(page.starts(), [{ kind: "start_by_hand", target: "task", issue_number: 15, request: "", tool: null, branch: null, docker: true, from_queue: true }]);
+
+  // Another task is a start by hand like any other.
+  const other = await sheet({ room: full, open: { issue: 15, fromQueue: true }, choices: docker });
+  const asked = () => other.sent.filter(message => message.kind === "load_start_by_hand").map(message => [message.issue_number, message.from_queue === true]);
+  await other.target("one_off");
+  await other.target("task");
+  await other.set("task", "12");
+  assert.deepEqual(asked(), [[15, true], [15, false], [15, true], [12, false]], "which tools wait for a free place is read for what is started");
+  assert.match(other.text(), /One task already runs/);
+  const free = await sheet({ open: { issue: 15, fromQueue: true }, choices: docker });
+  await free.set("task", "12");
+  await free.press("start");
+  assert.equal("from_queue" in free.starts()[0], false);
+
+  // The place a person chose stays when the choices are read again.
+  const moved = await sheet({ open: { issue: 15, fromQueue: true }, choices: docker });
+  await moved.set("place", "host");
+  assert.match(moved.text(), /Only this start runs on this computer/);
+  moved.start.connected();
+  moved.answer(docker);
+  await drawn();
+  await moved.press("start");
+  assert.equal(moved.starts()[0].docker, false);
 });
 
 test("a wizard of another kind is left to its own screen, and an old answer changes nothing", async () => {

@@ -51,10 +51,18 @@ fn look(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
 }
 
 fn hub(runtime: &mut AppRuntime, event: serde_json::Value) -> Vec<serde_json::Value> {
+    answers_in(runtime, event, &ClientScope::Hub)
+}
+
+fn answers_in(
+    runtime: &mut AppRuntime,
+    event: serde_json::Value,
+    scope: &ClientScope,
+) -> Vec<serde_json::Value> {
     let mut events = runtime.handle_frontend_event_in_scope(
         "home".into(),
         serde_json::from_value(event).expect("frontend event"),
-        &ClientScope::Hub,
+        scope,
     );
     events.extend(settle(runtime));
     events
@@ -113,6 +121,24 @@ fn on_a_new_machine_it_waits_for_the_setup_to_start_it() {
     gwt::first_run_setup::start(&tools, offered).unwrap();
     look(&mut runtime);
     assert!(runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
+}
+
+/// first-run-setup FR-049: its place is no project, and nobody is offered it as
+/// a folder to open.
+#[test]
+fn its_place_is_no_folder_to_open() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    look(&mut runtime);
+    let tab = runtime.tabs.iter().find(|tab| tab.is_overall_pm_home());
+    let place = tab.unwrap().project_root.display().to_string();
+    let found = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "find_project_folders"}),
+    );
+    assert!(!found.is_empty() && !serde_json::to_string(&found).unwrap().contains(&place));
 }
 
 #[test]
@@ -569,6 +595,122 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
     let told = &overall_pm::record::conversation().unwrap().outcomes[0];
     assert_eq!(told.asked.as_deref(), Some("Which storage?"));
     assert_eq!(told.text, "Keep");
+}
+
+fn ask_from(root: &Path, session: &str, target: &str) -> gwt_core::decision_queue::DecisionItem {
+    gwt_core::decision_queue::register(
+        root,
+        &gwt_core::decision_queue::Registration {
+            kind: Some("product".into()),
+            target: Some(target.into()),
+            question: Some("Which project first?".into()),
+            materials: Some("Both are ready.".into()),
+            options: vec!["a".into(), "b".into()],
+            recommendation: Some("a".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
+            session_id: Some(session.into()),
+            from_pm: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .item
+}
+
+/// decision-queue FR-026: what the overall PM asks waits on Home like a
+/// project's question, and the answer reaches the overall PM once.
+#[test]
+fn the_overall_pms_own_question_is_answered_on_home_and_reaches_it_once() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    turn_on();
+    let root = overall_pm::home_root();
+    let (mut runtime, probe, _window) = owner_input_fixture_at(temp.path(), root.clone());
+    let session = probe.session.as_ref().unwrap().id.clone();
+    let context = runtime.test_context();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .insert(context.project_root.clone(), session.clone());
+    look(&mut runtime);
+    let asked = ask_from(&root, &session, "order");
+    let key = overall_pm::project_key(&root);
+
+    let load = serde_json::json!({"kind": "load_home_conversation", "request_id": 1});
+    let shown = hub(&mut runtime, load.clone()).remove(0);
+    assert_eq!(shown["projects"], serde_json::json!([]), "it is no project");
+    let own = &shown["all"]["own"];
+    assert_eq!(own["project_key"], key.as_str());
+    assert_eq!(own["waiting_count"], 1);
+    assert_eq!(own["decisions"][0]["id"], asked.id.as_str());
+    let scope = ClientScope::Project(context.project_key.clone());
+    let counts = answers_in(
+        &mut runtime,
+        serde_json::json!({"kind": "load_decision_counts", "request_id": 1}),
+        &scope,
+    );
+    assert_eq!(counts[0]["projects"][0]["project_key"], key.as_str());
+    assert_eq!(counts[0]["projects"][0]["waiting_count"], 1);
+
+    let answer = |id: &str, request: u64| {
+        serde_json::json!({"kind": "home_answer_decision", "project_key": key,
+            "decision_id": id, "answer": "1. a", "request_id": request})
+    };
+    let answered = hub(&mut runtime, answer(&asked.id, 2));
+    let result = answered
+        .iter()
+        .find(|event| event["kind"] == "decision_result")
+        .expect("the answer is acknowledged");
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["decisions"]["waiting_count"], 0);
+    super::runtime_contract_tests::drain_decision_queue(&mut runtime);
+    runtime.scan_decision_answers();
+    super::runtime_contract_tests::drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&root).unwrap().is_empty());
+    runtime.scan_decision_answers();
+    super::runtime_contract_tests::drain_decision_queue(&mut runtime);
+    assert_eq!(runtime.decision_answers_sent.len(), 1, "it is told once");
+    assert!(
+        overall_pm::record::conversation()
+            .unwrap()
+            .outcomes
+            .is_empty(),
+        "not a second time as another project's news"
+    );
+
+    // It is closed now: a late answer changes nothing.
+    let late = hub(&mut runtime, answer(&asked.id, 3));
+    assert_eq!(late[0]["ok"], false);
+    let shown = hub(&mut runtime, load).remove(0);
+    assert_eq!(shown["all"]["own"]["waiting_count"], 0);
+    assert_eq!(shown["all"]["own"]["decisions"], serde_json::json!([]));
+}
+
+/// Home shows the question also while the overall PM is not running.
+#[test]
+fn the_overall_pms_question_is_answered_while_its_place_is_not_open() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    overall_pm::prepare_home().unwrap();
+    let root = overall_pm::home_root();
+    let asked = ask_from(&root, "gone", "order");
+    let answer = serde_json::json!({"kind": "home_answer_decision",
+        "project_key": overall_pm::project_key(&root), "decision_id": asked.id,
+        "answer": "1. a", "request_id": 2});
+    // Off, nothing of it is on Home.
+    let refused = hub(&mut runtime, answer.clone());
+    assert_eq!(refused[0]["ok"], false);
+    overall_pm::set_enabled(true).unwrap();
+    assert!(!runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
+    let done = hub(&mut runtime, answer);
+    assert_eq!(done[0]["ok"], true, "{done:?}");
+    // It waits there until the overall PM runs.
+    assert_eq!(queue::pending_deliveries(&root).unwrap().len(), 1);
 }
 
 #[test]

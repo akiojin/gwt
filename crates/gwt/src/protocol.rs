@@ -1411,6 +1411,9 @@ pub enum FrontendEvent {
         /// The task the tools are read for.
         #[serde(default)]
         issue_number: Option<u64>,
+        /// The queue's own work on it starts, which waits for no free place.
+        #[serde(default)]
+        from_queue: bool,
     },
     /// Start what the sheet says, in one go. It reports as a launch does.
     StartByHand {
@@ -1871,12 +1874,6 @@ pub enum FrontendEvent {
     OpenScheduler,
     #[serde(rename = "list_issue_monitor")]
     ListScheduler,
-    #[serde(rename = "issue_monitor_launch_now")]
-    SchedulerLaunchNow {
-        issue_number: u64,
-        #[serde(default)]
-        linked_issue_kind: Option<crate::LinkedIssueKind>,
-    },
     /// Issue #3628 (AC-3): return an issue whose launch is gone to the queue,
     /// without launching anything.
     ///
@@ -2805,6 +2802,18 @@ impl HomeProjectConversationView {
             conversation: None,
             error,
         }
+    }
+
+    /// Home reads every open project. It draws no answers, and of what was
+    /// taken back only the last day.
+    pub fn trim_for_home(&mut self) {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        self.withdrawn.retain(|item| {
+            item.withdrawal
+                .as_ref()
+                .is_some_and(|ended| now.whole_seconds_since(ended.withdrawn_at) < 24 * 60 * 60)
+        });
+        self.answered = Vec::new();
     }
 }
 
@@ -5507,6 +5516,9 @@ pub enum BackendEvent {
         /// Say once that agents are no longer registered.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         registration_notice: bool,
+        /// Say once what the overall Project Manager changes.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        overall_pm_notice: bool,
         /// How agents registered earlier were told to work. New work does not
         /// get it; the person can copy it.
         #[serde(skip_serializing_if = "Vec::is_empty")]

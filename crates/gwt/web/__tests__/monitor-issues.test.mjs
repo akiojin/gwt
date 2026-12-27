@@ -17,6 +17,7 @@ test("a PR returned on GitHub, or still checked by it, says who it waits for", (
   assert.equal(gate("ci: required checks of develop not passed: test (failed); review: changes requested on GitHub"),
     "ci: required checks of develop not passed: test (failed); a reviewer, who asked for changes on GitHub");
   assert.equal(gate("checking: GitHub has not said whether the PR can merge"), "GitHub, which is still checking whether it can be merged");
+  assert.equal(gate("approval: required on GitHub"), "an approval on GitHub; it merges by itself after that");
 });
 
 // scheduler FR-072: the words are those of `unavailable_tools_reason`.

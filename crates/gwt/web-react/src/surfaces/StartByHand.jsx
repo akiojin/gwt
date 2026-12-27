@@ -68,7 +68,7 @@ function Form({ view, actions }) {
         </select>
       </Field>
       {agent ? (
-        <Field label="Where it runs">
+        <Field label="Where it runs" note={view.placeNote}>
           <select className="settings-select" data-start-field="place" aria-label="Where it runs" value={form.docker ? "docker" : "host"} onChange={event => actions.setDocker(event.target.value === "docker")}>
             <option value="host">This computer</option>
             <option value="docker" disabled={!choices.docker}>{choices.docker || choices.loading ? "Docker" : "Docker (not set up in this project)"}</option>
