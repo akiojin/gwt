@@ -504,7 +504,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (catalog.projects.some(project => project?.project_key)) said.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
     allNotices.refresh();
-    notices.setAutomaticOff(catalog.projects.filter(project => !["running", "unknown"].includes(projectAutonomyState(project.autonomy).state)).map(projectDisplayName), catalog.projects.length);
+    notices.setAutomaticOff(catalog.projects.filter(project => !["running", "unknown"].includes(projectAutonomyState(project.autonomy).state)).map(project => projectDisplayName(project)), catalog.projects.length);
     home.receiveCatalog({ open: catalog.projects.length, recent: catalog.recent_projects.length });
   }
 

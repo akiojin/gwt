@@ -180,6 +180,11 @@ impl AppRuntime {
         let starts = receipt.is_some();
         let views = &mut self.project_state_mut(context)?.project_views;
         views.home = receipt;
+        if starts {
+            // A failed save revokes the receipt it carried, so a new start
+            // never goes by an earlier one.
+            views.last_open_receipt = views.home.clone();
+        }
         if !views.views.is_empty() {
             // A page of the project is open and says all of this already.
             return Some(Vec::new());

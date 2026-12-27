@@ -672,6 +672,9 @@ test("Home names a project whose Run automatically is off, and leads to its swit
   await settled();
   assert.match(notice().textContent, /off in Alpha/);
   assert.doesNotMatch(notice().textContent, /Beta/);
+  sockets[0].deliver(hubState([{ ...projectA, title: "", autonomy: state(false, true) }, projectB]));
+  await settled();
+  assert.match(notice().textContent, /off in Untitled project/);
   assert.equal(document.querySelector('[data-destination="home"]').getAttribute("aria-label"), null, "no mark");
   notice().querySelector('[data-notice-action="open-projects"]').click();
   await settled();

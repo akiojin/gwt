@@ -17,7 +17,7 @@ pub(crate) struct ProjectViewState {
     /// as open, but is no page that a person could close.
     pub(super) home: Option<ActualViewReceipt>,
     pub(super) revision: u64,
-    last_open_receipt: Option<ActualViewReceipt>,
+    pub(super) last_open_receipt: Option<ActualViewReceipt>,
     close_intents: BTreeMap<String, AcceptedCloseIntent>,
     pub(super) deferred_restores: Vec<PreparedProjectWindowRestore>,
     /// Issue #7665: Monitor launches this policy withheld. They resume when a
@@ -306,11 +306,7 @@ impl AppRuntime {
             host_started_at,
             view_set_revision: state.project_views.revision,
             views,
-            last_open_receipt: state
-                .project_views
-                .last_open_receipt
-                .clone()
-                .or_else(|| home.cloned()),
+            last_open_receipt: state.project_views.last_open_receipt.clone(),
             close_intents: state.project_views.close_intents.clone(),
             observed_at: gwt_core::timestamp::UtcTimestamp::now(),
         };

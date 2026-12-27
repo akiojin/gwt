@@ -243,6 +243,20 @@ fn a_start_that_could_not_be_saved_is_tried_again() {
     let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, contexts) = started_again(temp.path(), &["one"]);
     let path = gwt::project_execution_policy::observation_path(&contexts[0].project_root);
+    // A page of the project was open before, and its receipt is revoked below.
+    let opened = gwt::project_execution_policy::ActualViewReceipt {
+        receipt_id: "the page before".into(),
+        accepted_at: gwt_core::timestamp::UtcTimestamp::now(),
+        admitted_policy_revision: 0,
+    };
+    let views = &mut runtime
+        .project_state_mut(&contexts[0])
+        .unwrap()
+        .project_views;
+    views.seed_fixture_view(opened);
+    runtime.persist_actual_project_views(&contexts[0]).unwrap();
+    runtime.reconcile_project_view_connections(&gwt::project_transport::ClientHub::default());
+    fs::remove_file(&path).unwrap();
     fs::create_dir_all(path.join("in the way")).unwrap();
     let now = Instant::now();
     runtime.follow_home(true, now);
