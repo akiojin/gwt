@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 17
+version: 18
 revision: 1
 status: current
 depends_on:
@@ -579,3 +579,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v16 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 16 件に、廃止または置き換えの印を付けた（AC-001、AC-006、AC-009、AC-014、AC-016、AC-019、AC-021、AC-022、AC-026、AC-064、AC-076、AC-077、AC-084、AC-088、AC-090、AC-104）。
 - v16 r3（2026-12-27、#2041）：意味を変えない補足。FR-084 の説明を書く場所を README と明記した。どこにも書かれていなかったためである。
 - v17 r1（2026-12-27、#7007、全体のモックとの比べ直し）：意味変更。更新のいまの段と、再起動の後につながり直すまでの表示を足した（FR-123、AC-124）。
+- v18 r1（2026-12-27、#7007）：意味変更。更新の失敗の `Open log` は、プロジェクトを開いていないページでも、gwt のログをその場の画面で開く（FR-065、AC-025。画面の決まりは logs-window FR-028）。

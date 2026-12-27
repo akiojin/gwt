@@ -127,7 +127,7 @@ export function LogsWindow({
   const filtering = Boolean(processKind || query || otherProject);
   const moreOpen = more || filtering;
   return (
-    <div className="logs-root" onMouseDown={onFocusWindow}>
+    <div className={machineOnly ? "logs-root logs-root--page" : "logs-root"} onMouseDown={onFocusWindow}>
       {machineOnly ? <header className="logs-heading">
         <h1 tabIndex={-1}>gwt logs</h1>
         <p>What gwt itself did, with its updates. The log of a project is on the project's page.</p>

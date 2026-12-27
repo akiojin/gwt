@@ -10095,7 +10095,7 @@ function LogsWindow({
   const [more, setMore] = (0, import_react.useState)(false);
   const filtering = Boolean(processKind || query || otherProject);
   const moreOpen = more || filtering;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-root", onMouseDown: onFocusWindow, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: machineOnly ? "logs-root logs-root--page" : "logs-root", onMouseDown: onFocusWindow, children: [
     machineOnly ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "logs-heading", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { tabIndex: -1, children: "gwt logs" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What gwt itself did, with its updates. The log of a project is on the project's page." })
