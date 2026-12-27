@@ -20,12 +20,10 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseFrontMatter, withoutFences } from "./validate-specs.mjs";
+import { definedCriterion, parseFrontMatter, withoutFences } from "./validate-specs.mjs";
 
 const SPEC_PATH = /^specs\/([^/]+)\/([^/]+)\.md$/;
 const BIND_PATH = /^specs\/([^/]+)\/([^/]+)\.bind\.yaml$/;
-// A title may stand with the ID: `**FR-074（execution lifecycle）**`.
-const DEFINITION = /^\s*[-*]\s+\*\*((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)(?:\s*(?:（[^*]*）|\([^*]*\))|\s*[:：])?\*\*/;
 const CRITERION_KEYS = ["impl", "verify", "excluded"];
 const INVARIANT_KEYS = ["from", "to"];
 // FR-026: the meaning of an invariant belongs to the spec file.
@@ -193,7 +191,7 @@ function readSpec(path, text) {
   const criteria = new Set();
   const invariants = new Set();
   for (const line of withoutFences(body)) {
-    const id = DEFINITION.exec(line)?.[1];
+    const id = definedCriterion(line);
     if (!id) continue;
     (id.startsWith("INV-") ? invariants : criteria).add(id);
   }

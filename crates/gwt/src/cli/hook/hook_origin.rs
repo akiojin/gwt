@@ -10,21 +10,42 @@ use std::path::PathBuf;
 
 use gwt_agent::SessionRuntimeState;
 
-/// The CLI started inside the session that sent this event, or `None` when the
-/// event is the session's own, or when nothing shows otherwise. The
-/// conversation that the event names is no answer to that (FR-021).
-pub(super) fn nested_agent() -> Option<&'static str> {
-    super::identity::GwtSessionId::from_env()?;
-    let runtime_path = PathBuf::from(gwt_core::env::var_os(
-        gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
-    )?);
-    let child = SessionRuntimeState::load(&runtime_path).ok()?.child_pid?;
-    let chain = crate::process::command_lines_below(std::process::id(), child)?;
-    nested_agent_in(&chain)
+/// Whose event this hook reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HookOrigin {
+    /// The session's own CLI, or no session of gwt at all.
+    Own,
+    /// This CLI, which runs inside the session's own.
+    Inner(&'static str),
+    /// The processes above this hook do not lead to the session's child, and
+    /// the ones that can be read show no other CLI (FR-033). The conversation
+    /// that the event names is no answer to that (FR-021).
+    Unknown,
 }
 
-/// `chain` holds the command line of every process from the session's child
-/// down to this hook. Neighbouring processes of one CLI are its launcher and
+pub(super) fn hook_origin() -> HookOrigin {
+    let Some(session) = super::identity::GwtSessionId::from_env() else {
+        return HookOrigin::Own;
+    };
+    let child = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).and_then(|path| {
+        SessionRuntimeState::load(&PathBuf::from(path))
+            .ok()?
+            .child_pid
+    });
+    let (chain, reached) = crate::process::command_lines_above(
+        std::process::id(),
+        child,
+        (gwt_agent::GWT_SESSION_ID_ENV, session.as_str()),
+    );
+    match nested_agent_in(&chain) {
+        Some(agent) => HookOrigin::Inner(agent),
+        None if reached => HookOrigin::Own,
+        None => HookOrigin::Unknown,
+    }
+}
+
+/// `chain` holds the command lines of processes of the session, down to this
+/// hook. Neighbouring processes of one CLI are its launcher and
 /// its body, so they count as one.
 fn nested_agent_in(chain: &[Vec<String>]) -> Option<&'static str> {
     let mut previous = None;

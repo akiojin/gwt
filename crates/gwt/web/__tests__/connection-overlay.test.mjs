@@ -14,6 +14,7 @@ import { parseHTML } from "linkedom";
 import {
   createConnectionOverlay,
   CONNECTION_OVERLAY_GRACE_MS,
+  whileDisconnected,
 } from "../connection-overlay.js";
 
 function createFakeTimers() {
@@ -201,4 +202,9 @@ test("the overlay leaves the chat alone, which tells of the outage itself", () =
   assert.ok(document.querySelector(".connection-overlay"), "another screen still sends what is pressed");
   overlay.setConnected(true);
   assert.equal(document.querySelector(".connection-overlay"), null);
+});
+
+test("a press that replaces a record is not sent later, on what the person has not seen", () => {
+  assert.equal(whileDisconnected({ kind: "restore_workspace_state_copy", copy_from: 1 }), "refuse-aloud");
+  assert.equal(whileDisconnected({ kind: "retry_workspace_state_load" }), "wait");
 });

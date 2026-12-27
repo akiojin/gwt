@@ -11,7 +11,7 @@ import { createUiStateStore } from "/ui-state-store.js";
 // of INDEX_SCOPE_IDS, which the health summary counts over.
 const INDEX_SEARCH_SCOPES = Object.freeze([
   { id: "issues", label: "Issues" },
-  { id: "specs", label: "SPECs" },
+  { id: "specs", label: "Specs" },
   { id: "board", label: "Messages" },
   { id: "discussions", label: "Discussions" },
   // SPEC-2359 US-80: past Work (incl. completed/discarded) is searchable
@@ -517,6 +517,7 @@ export function createProjectIndexSearchSurface({
       matchMode: state.matchMode,
       scopes,
       selectedCount: state.selectedScopes.size,
+      firstScopes: state.selectedScopes.size === INDEX_SEARCH_DEFAULT_SCOPES.length && INDEX_SEARCH_DEFAULT_SCOPES.every(id => state.selectedScopes.has(id)),
       worktrees: indexFileScopesSelected(state) && indexWorktreeEntries(status).length
         ? { options: indexWorktreeEntries(status), selected: selectedIndexWorktreeHash(state, status) } : null,
       ...response,
@@ -692,6 +693,7 @@ export function createProjectIndexSearchSurface({
       allScopes: selected => changeSearch(() => {
         state.selectedScopes = new Set(selected ? INDEX_SEARCH_SCOPES.map(scope => scope.id) : []);
       }),
+      firstScopes: () => changeSearch(() => { state.selectedScopes = new Set(INDEX_SEARCH_DEFAULT_SCOPES); }),
       matchMode: mode => changeSearch(() => { state.matchMode = mode; }),
       worktree: hash => changeSearch(() => { state.selectedWorktreeHash = hash; }),
       searchAgain(words) {

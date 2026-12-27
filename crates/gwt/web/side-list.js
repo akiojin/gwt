@@ -1,15 +1,16 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { projectDisplayName } from "./project-page-metadata.js";
-import { projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 
 // The projects and tasks in the navigation on the left of every page
 // (gui-full-refresh FR-009). The server sends the whole list once and then
 // only what changed (project-per-browser-tab FR-044); this keeps the list and
 // derives the rows that `SideLists` in `AppChrome.jsx` draws.
 
-// The most pressing first. The states after `running` are folded.
+// The most pressing first. `waiting` is only what the person answers or does;
+// gwt goes on with a `paused` one by itself. The states after it are folded.
 const STATES = Object.freeze({
-  waiting: "Needs you", error: "Error", running: "Running", stopped: "Stopped", idle: "Idle",
+  waiting: "Needs you", error: "Error", running: "Running", paused: "Stuck", stopped: "Stopped", idle: "Idle",
 });
 const ORDER = Object.keys(STATES);
 const FOLDED_FROM = ORDER.indexOf("stopped");
@@ -109,7 +110,8 @@ function sideView({ list, waiting, currentKey, open }) {
       return {
         id: task.id, projectKey: task.project_key, project: project?.name ?? "", icon: project?.icon ?? "", wideIcon: project?.wideIcon ?? false, picture: project?.picture ?? null,
         issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title,
-        state: task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
+        // Its mark is the one of a task that is stuck.
+        state: task.state === "paused" ? "stopped" : task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
         current: Boolean(open) && task.project_key === currentKey && (open.issue == null ? task.window_id === open.lone : task.issue_number === open.issue),
       };
@@ -133,12 +135,24 @@ function sideView({ list, waiting, currentKey, open }) {
   // One task takes no more room than the button that would hide it.
   if (more.length === 1) shown.push(more.pop());
   const inState = state => rows.reduce((count, row) => count + (row.state === state), 0);
-  const [running, asking, error] = ["running", "waiting", "error"].map(inState);
+  const [running, error] = ["running", "error"].map(inState);
+  // What needs the person is counted in one place, which every badge shows
+  // (decision-queue FR-019). A question can also be about no task at all.
+  // Until it has been counted, the tasks say it.
+  const known = Object.values(waiting).filter(Number.isSafeInteger);
+  const asking = known.length ? known.reduce((sum, count) => sum + Math.max(0, count), 0) : inState("waiting");
+  const inTasks = !asking || rows[0]?.state === "waiting";
   // The numbers in the bar at the foot of a page without a project. They lead
-  // to the tasks of the project whose task presses most.
-  const counts = list.loaded ? { running, waiting: asking, error, url: rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
-    label: `Open Tasks. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
-  return { loaded: list.loaded, counts, projects, tasks: shown, more, next, pm: list.pm };
+  // to the tasks of the project whose task presses most, or to the questions.
+  const counts = list.loaded ? { running, waiting: asking, error, url: !inTasks ? HUB_DECISIONS_URL_PATH : rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
+    label: `Open ${inTasks ? "Tasks" : "Needs you"}. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
+  // The same for the project of this page, for its own bar.
+  const ownIn = state => list.tasks.reduce((count, task) => count + (task.project_key === currentKey && task.state === state), 0);
+  const own = list.loaded && currentKey ? { ...Object.fromEntries(ORDER.map(state => [state, ownIn(state)])),
+    // What its row says: the questions, once they are counted, and its trouble.
+    ...(Number.isSafeInteger(waiting[currentKey]) && { waiting: projects.find(project => project.current)?.needs ?? Math.max(0, waiting[currentKey]) }),
+    asking: ownIn("waiting"), trouble: projects.some(project => project.current && project.trouble) } : null;
+  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {
@@ -153,6 +167,10 @@ export function createSideList({ currentKey = null } = {}) {
       list = withChange(list, event);
       draw();
       return true;
+    },
+    // The state of one task, or null while it is not in the list.
+    stateOf(projectKey, issue) {
+      return list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey)?.state ?? null;
     },
     taskInWindow(windowId) {
       const { tasks, more } = store.read();

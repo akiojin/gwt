@@ -115,7 +115,7 @@ pub enum RuntimeDaemonEvent {
         detail: Option<String>,
     },
     Hook {
-        event: crate::RuntimeHookEvent,
+        event: Box<crate::RuntimeHookEvent>,
     },
     ApprovalOverlay {
         id: String,
@@ -351,7 +351,7 @@ pub fn decode_runtime_daemon_event(
                 return None;
             }
             Some(RuntimeDaemonEvent::Hook {
-                event: payload.event,
+                event: Box::new(payload.event),
             })
         }
         RUNTIME_APPROVAL_OVERLAY_CHANNEL => {
@@ -544,6 +544,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-1".to_string()),
             project_root: Some("/tmp/project".to_string()),
             branch: Some("work/runtime".to_string()),
@@ -557,7 +558,7 @@ mod tests {
         assert_eq!(
             decode_runtime_daemon_event(RUNTIME_HOOK_CHANNEL, payload.clone(), 99),
             Some(RuntimeDaemonEvent::Hook {
-                event: event.clone(),
+                event: Box::new(event.clone()),
             })
         );
         assert_eq!(
@@ -574,6 +575,7 @@ mod tests {
             gwt_session_id: Some("session-private".to_string()),
             continuation_readiness_nonce: Some("continue-ready-private".to_string()),
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("provider-session".to_string()),
             project_root: Some("/tmp/project".to_string()),
             branch: Some("work/issue-2359".to_string()),
@@ -593,7 +595,7 @@ mod tests {
         else {
             panic!("expected hook event");
         };
-        assert_eq!(decoded, event);
+        assert_eq!(*decoded, event);
     }
 
     #[test]
@@ -604,6 +606,7 @@ mod tests {
             gwt_session_id: Some("session-private".to_string()),
             continuation_readiness_nonce: Some("continue-ready-private".to_string()),
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("provider-session".to_string()),
             project_root: Some("/tmp/project".to_string()),
             branch: Some("work/issue-3480".to_string()),
@@ -624,7 +627,7 @@ mod tests {
             panic!("expected hook event");
         };
         event.continuation_readiness_nonce = None;
-        assert_eq!(decoded, event);
+        assert_eq!(*decoded, event);
     }
 
     #[test]

@@ -1164,8 +1164,8 @@ PM 窓の会計は別に表示します。
 検証が完走しない可能性と、時間に依存するテストの失敗が無関係な PR を妨げる可能性を警告します。
 画面では、**gwt settings > Tasks > Tasks at once** がこの端末で同時に進める数で、
 **Do less while this computer is busy** がオンの間は、CPU・メモリ・ディスクが足りない時に gwt が数を減らします。
-自動化からは、`scheduler.config.set` に `{"max_active":4}`（256 以下の正数）を渡して数を決め、
-`{"max_active_mode":"auto"}` でこの切り替えをオンにします。数を減らしても、動いている作業は止めません。
+数は 1〜32 です。Project Manager は、`scheduler.config.set` に `{"max_active":2}` を渡して数を減らし、
+`{"max_active_mode":"auto"}` でこの切り替えをオンにします。数を増やすのは、`settings.machine.set` のカードをあなたが承認した時だけです。数を減らしても、動いている作業は止めません。
 `scheduler.status` は実効上限、
 `max_active_agents_override`（共有の要求値）、`max_active_agents_scope: "machine"`、共有実測値の `agent_capacity` を返します。
 `agent_roster_capacity` と `agent_roster_revision` は、gwt が動かすエージェントのために持つ枠を表します。人がエージェントを登録することはありません。
@@ -1253,7 +1253,7 @@ reason 省略時は最後の理由付き決定を履歴として保持します�
 鮮度や理由が今も適用できることを証明しません。記録が無い場合は null です。
 reason の null、空文字、異なる型は拒否します。
 `scheduler.config.set` は処理停止、Autonomous
-モード無効化、正の `max_active` 上限設定に対応します。条件付きで設定を変更する場合は、
+モード無効化、`max_active` の上限を減らすことに対応します。条件付きで設定を変更する場合は、
 `scheduler.status` の `saved_config` と `config_token` を読み、同じトークンを
 `config.set` の `expected_config_token` として渡します。不一致なら設定を保存せず、
 scan も要求しません。status を再読して変更を再判断し、成功後も読み戻して確認します。
@@ -1655,20 +1655,22 @@ actor になるため、旧 operation の再実行は競合になります。現
 返します。receipt の参照は記録済みの結果の観測であり、新たな永続書込の成功確認では
 ありません。
 
-Home で **Themes** を開き、**Project** で対象を選ぶと、頼んだことと、どこまで進んだかが
-分かります。**Standing instructions** は別に表示され、テーマを完了しても引き続き有効です。
+プロジェクトの **Tasks** の画面の **What you asked the PM** に、PM に頼んだことと、
+どこまで進んだかが並びます。**Standing instructions** は設定の画面にあり、頼んだことが
+終わっても引き続き有効です。
 
-変更する際は **View theme details** を押し、**Reason** に理由を入力します。
+1 つ押すと、書いた言葉、PM の理解、結び付いたタスク、変更の記録が出ます。
+**Show in the conversation** でその発言へ、タスクの番号でそのタスクへ移れます。前の会話から
+引き継いだ頼みごとには、gwt が書かれたところを見ていないことが書かれます。
 
-- 編集用のデータがすべて揃っている場合は、題・目的・完了条件を修正し、
-  **Save correction** で保存できます。
-- 完了にするには **Evidence** に根拠を入力し、**Mark complete** を押します。
-  PM の再評価が必要な場合は、再評価が済んでから **Reload details** で詳細を読み直します。
-- **Reopen theme** で完了したテーマを再開すると、PM の再評価待ちに戻ります。
+- 編集用のデータがすべて揃っている場合は、**Correct this** で題・目的・完了条件を直せます。
+  理由を書いて **Save** を押します。
+- **Mark as done** は、終わったと分かることを聞きます。PM がもう一度確かめる必要がある間は、
+  このボタンは出ません。
+- **Open again** で、終わった頼みごとと取り消した頼みごとを PM に戻します。
   PM は現在の完了条件を確認し、次の行動を記録します。再び完了にするには、前の評価で
-  使っていない新しい確認結果への参照を 1 件以上含めてください。`stale_review` が
-  表示されたら詳細を読み直し、現在の完了条件を確認してください。
-- **Cancel theme** で追跡を取り消しても、エージェントは停止せず、Issue や PR も変わりません。
+  使っていない新しい確認結果への参照を 1 件以上含めてください。
+- **Cancel request** で追跡を取り消しても、エージェントは停止せず、Issue や PR も変わりません。
 
 PM へ書いたことは、PM が何もしなくても受付待ちに入ります。gwt は PM が答える前に原文を
 控え、ターンの終わり、次の発言、PM の起動の時に、ツールが記録した会話から同じ発言を

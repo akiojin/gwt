@@ -914,6 +914,10 @@ function agentView(agent, agentStatusLabel) {
     meta: said(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
+// The folders gwt makes for the Project Manager and for agents that only read,
+// like a reviewer. Nobody continues, closes or discards what is in them.
+const GWTS_OWN_FOLDER = /[\\/](?:\.intake[^\\/]*|pm[\\/]worktree)[\\/]?$/;
+
 export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
   focusLogMessage, launchPending, continueWork, onChanged, startByHand = null }) {
   // One list for each Issues window: what is selected in it, and its island.
@@ -928,7 +932,7 @@ export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusL
   function present(entry) {
     const { selectedId, lane, branches } = entry.state.read(), projection = getActiveWorkProjection();
     const known = workspacesFromProjection(projection, activeWorkspace()?.title);
-    const items = [...known.filter(item => item.linked_issue_numbers?.length === 0), ...remoteStartWorkItems(branches, known)];
+    const items = [...known.filter(item => item.linked_issue_numbers?.length === 0 && !GWTS_OWN_FOLDER.test(item.worktree_path)), ...remoteStartWorkItems(branches, known)];
     const shown = workspacesInListOrder(items).filter(item => lane === "all" || attentionForWorkspace(item).lane === lane);
     const selected = shown.find(item => item.id === selectedId) ?? shown[0] ?? null;
     if (selected && selected.id !== selectedId) entry.state.update(state => ({ ...state, selectedId: selected.id }));

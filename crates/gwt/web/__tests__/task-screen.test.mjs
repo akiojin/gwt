@@ -19,7 +19,7 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedAtOf: number => finished[number], githubStop: model.read().githubStop }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedAtOf: number => finished[number], askedOf: () => model.read().asked ?? null, githubStop: model.read().githubStop }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
@@ -525,6 +525,8 @@ test("the mark at the top says how the task stands, not how its last agent ended
   assert.deepEqual(says({ inbox: row("launched"), windows: [agentWindow("w1", { status: "idle" })] }), ["idle", "Idle"], "one agent at work says it better");
   assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2")] }), ["running", "Running"]);
   assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2", { status: "waiting" })] }), ["waiting", "Needs you"]);
+  assert.deepEqual(says({ asked: "paused", windows: [agentWindow("w1", { status: "waiting" })] }), ["stopped", "Stuck"], "gwt goes on by itself after a usage limit");
+  assert.deepEqual(says({ asked: "waiting" }), ["waiting", "Needs you"], "a decision waits while its agent works");
   at.close();
 });
 

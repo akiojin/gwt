@@ -194,7 +194,7 @@ test("ends one phone's access after a second press", async () => {
   assert.ok(!screen.container.textContent.includes("Old one"));
   await screen.press("End access");
   assert.equal(screen.asked.length, 1);
-  screen.answer(state({ link: { revocations_left: 1 } }));
+  screen.answer(state({ link: { revocations_left: 1, keys_left: 1 } }));
   await screen.press("End access");
   assert.deepEqual(screen.asked.at(-1), { action: "revoke", device_id: "d1" });
   assert.match(screen.container.textContent, /still withdrawing its key/);
@@ -208,6 +208,81 @@ test("shows gwt's reason and keeps the last state when something fails", async (
   await screen.press("Show QR code");
   assert.equal(screen.container.querySelector("[role=alert]").textContent, "mobile access is not enabled");
   assert.match(screen.container.textContent, /Add a phone/);
+});
+
+test("shows which phone is connected, and when the others last were", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const device = { device_id: "d1", name: "iPhone", project: "p", expires_at: soon(), revoked: false };
+  const old = { ...device, device_id: "d2", name: "Old phone" };
+  const quiet = { ...device, device_id: "d3", name: "New phone" };
+  const presence = { d1: { connected: 1, last: now }, d2: { connected: 0, last: now - 3 * 86_400 } };
+  const screen = setUp(state({ devices: [device, old, quiet], presence }));
+  await screen.open();
+  const line = name => [...screen.container.querySelectorAll(".settings-row")].find(row => row.textContent.includes(name)).textContent;
+  assert.match(line("iPhone"), /Connected since \d+:\d\d [AP]M\. Access ends on/);
+  assert.match(line("Old phone"), /Last connected \w+ \d+, \d{4}, \d+:\d\d [AP]M\. Access ends on/);
+  assert.doesNotMatch(line("New phone"), /onnected/);
+  // Turned off, the times stay.
+  screen.answer(state({ enabled: false, devices: [old], presence }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(line("Old phone"), /Last connected/);
+});
+
+test("asks GitHub again at a press, but not before the time GitHub set", async () => {
+  const problem = { github_problem: "GitHub could not be reached" };
+  const screen = setUp(state({ link: problem }));
+  await screen.open();
+  screen.answer(state({ link: { ...problem, looking_again: true } }));
+  await screen.press("Try again now");
+  assert.deepEqual(screen.asked.at(-1), { action: "look_again" });
+  assert.equal(screen.waits.at(-1), 1_000, "the answer shows soon");
+  assert.ok([...screen.container.querySelectorAll("button")].some(node => node.textContent === "Trying…"));
+  screen.answer(state({ link: { github_problem: "GitHub asked gwt to wait 900 seconds", github_wait_until: soon() + 600 } }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(screen.container.textContent, /gwt asks again at .*\d+:\d\d [AP]M\./);
+  assert.doesNotMatch(screen.container.textContent, /Try again now|Trying/);
+  screen.answer(state());
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.equal(screen.container.querySelector(".phone-problem"), null);
+});
+
+test("says when a code can be shown again, and what is left of an ended access", async () => {
+  const until = soon();
+  const at = new Date(Math.ceil(until / 60) * 60_000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const text = () => screen.container.textContent;
+  const has = label => [...screen.container.querySelectorAll("button")].some(node => node.textContent === label);
+  const screen = setUp(state({ link: { pairing_wait_until: until } }));
+  await screen.open();
+  assert.ok(text().includes(`You can show a code at ${at}.`), text());
+  assert.ok(!has("Show QR code"));
+
+  screen.answer(state({ pairing: { stage: "failed", reason: "GitHub asked gwt to wait." }, link: { pairing_wait_until: until } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.ok(text().includes(`You can try again at ${at}.`), text());
+  assert.ok(!has("Try again"));
+
+  // Over, although nobody read a new answer: the time alone decides.
+  screen.answer(state({ link: { pairing_wait_until: until - 400, revocations_left: 1, keys_left: 1, withdrawal_wait_until: until } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.ok(has("Show QR code"));
+  assert.ok(text().includes(`still withdrawing its key at GitHub, and goes on at ${at}`), text());
+
+  screen.answer(state({ link: { revocations_left: 1, keys_left: 0, withdrawal_wait_until: null } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.match(text(), /Its key is withdrawn\..*tries again by itself/);
+
+  // Turned off, nothing goes on until somebody looks again.
+  screen.answer(state({ enabled: false, devices: [{ device_id: "a", name: "Phone", project: "p", expires_at: until, revoked: true }],
+    link: { revocations_left: 1, keys_left: 1, withdrawal_wait_until: until } }));
+  screen.timers.pop()();
+  await screen.settle();
+  assert.ok(text().includes(`Open this again after ${at}`), text());
 });
 
 test("says why gwt cut every phone off, and offers to turn it on again", async () => {

@@ -658,10 +658,11 @@ pub fn authorize_confirmed(
             // The approval is spent, and the card that follows shows today's.
             OperationConfirmation::Approved(id)
                 if !store.consumed_confirmations.contains(&id)
-                    && store
-                        .confirmed_settings
-                        .get(&id)
-                        .is_some_and(|shown| settings.as_ref() != Some(shown)) =>
+                    && store.confirmed_settings.get(&id).map_or(
+                        // Nothing says what this card named: no list is approved.
+                        CONFIRMED_DELETIONS.contains(&scope.operation.as_str()),
+                        |shown| settings.as_ref() != Some(shown),
+                    ) =>
             {
                 asked_again = true;
                 store.confirmed_settings.remove(&id);

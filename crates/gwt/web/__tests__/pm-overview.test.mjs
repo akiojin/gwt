@@ -64,7 +64,7 @@ test("the project on screen is put right below, and a limit names its time", asy
   await answer({ overall_on: true, projects: [{ project_key: "a", name: "Alpha", state: "blocked", detail: "x", next_step: "y" }] });
   assert.equal(named("Fix the PM of Alpha"), null);
   assert.equal(host.querySelector('[data-pm-row="overall"] [data-pm-state]').textContent, "Starting");
-  assert.match(conditionText({ state: "limit", returns_at: new Date(Date.now() + 60_000).toISOString() }), /It goes on (today|tomorrow) \d\d:\d\d\.$/);
+  assert.match(conditionText({ state: "limit", returns_at: new Date(Date.now() + 60_000).toISOString() }), /It goes on (today|tomorrow) at \d\d:\d\d\.$/);
   assert.equal(conditionText({ state: "stopped" }), "Not running");
 });
 

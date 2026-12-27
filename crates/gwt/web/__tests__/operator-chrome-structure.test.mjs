@@ -1175,7 +1175,7 @@ test("Status Strip numbers open the tasks and say what they count", () => {
   const { document, strip } = operatorPage();
   strip.applyTelemetryCounts({ running: 2, waiting: 1, error: 0, idle: 3, branches: 4 });
   const button = document.getElementById("op-strip-tasks");
-  assert.equal(button.title, "Open Tasks. Agents: 2 running, 1 needs you, 0 with errors, 3 idle. Work: 4");
+  assert.equal(button.title, "Open Tasks. In this project: 2 running, 1 needs you, 0 with errors, 3 idle. Work: 4");
   assert.equal(button.getAttribute("aria-label"), button.title);
   for (const id of ["running", "waiting", "error", "idle"]) assert.ok(button.contains(document.getElementById(`op-strip-${id}`)), id);
   assert.equal(document.getElementById("op-strip-clock"), null);
@@ -1840,7 +1840,7 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.equal(document.querySelector(".op-status-strip__cell--running .op-status-strip__label").textContent, "Running");
   // Issue #8516: the strip counts agent runtime errors, not error notifications.
   const errors = document.querySelector(".op-status-strip__cell--error .op-status-strip__label");
-  assert.deepEqual([errors.textContent, errors.parentElement.title], ["Agent errors", "Agents with runtime errors. Error notifications are counted on the notification bell."]);
+  assert.deepEqual([errors.textContent, errors.parentElement.title], ["Error", "Tasks with an error. Error notifications are counted on the notification bell."]);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--runtime-health/);
   assert.match(css, /\.op-status-strip__cell--runtime-health\[data-state="warn"\]/);
 });

@@ -15,6 +15,7 @@ const LAYERS: &[&[&str]] = &[
         "gwt-decisions",
         "gwt-lanes",
         "gwt-records",
+        "gwt-spec-links",
         "gwt-voice",
     ],
     // The domain.

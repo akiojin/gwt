@@ -14,7 +14,13 @@ function stateOf(task) {
   const { sessions, failure } = task, working = sessions.filter(session => session.running);
   if (task.number === null) return null;
   if (task.finished && !working.length) return task.ownChecks ? inWords("waiting", "needs") : inWords("done", "done");
-  if (task.question || failure?.held || task.ownChecks || working.some(session => session.state === "waiting")) return inWords("waiting", "needs");
+  if (task.question || failure?.held || task.ownChecks || task.asked === "waiting") return inWords("waiting", "needs");
+  // Only what the person answers needs them: at a usage limit gwt goes on by itself.
+  if (working.some(session => session.state === "waiting")) {
+    if (task.asked === null) return inWords("waiting", "needs");
+    if (task.asked === "paused") return inWords("stopped", "stopped");
+    if (task.asked === "error" && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("error", "error");
+  }
   if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
   if (failure) return inWords("error", "error");
   if (task.stop?.state === "stopped") return { state: "stopped", stateLabel: "Stopped" };

@@ -375,6 +375,30 @@ impl ExecutionAccount {
     }
 }
 
+/// Why a session runs on its account, as known when it was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountChoice {
+    /// The launch named the account: a person did, or the work stays where it
+    /// was before.
+    Asked,
+    /// Its conversation belongs to that account.
+    Conversation,
+    /// The account before it reached its limit.
+    AfterLimit,
+    /// No other account of the tool may be used.
+    Only,
+    /// It comes first in the order of the accounts.
+    First,
+    /// The accounts before it have less left than new work needs.
+    Room,
+    /// None has as much left as new work needs; it has the most.
+    MostLeft,
+    /// The account that gwt would have picked could not be used, for example
+    /// because it is signed out.
+    NextUsable,
+}
+
 /// Reason the account changed when starting a session again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -486,6 +510,9 @@ pub struct Session {
     pub execution_binding: Option<SessionExecutionBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_account: Option<ExecutionAccount>,
+    /// `None` for a session from before gwt kept it, or without an account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account_choice: Option<AccountChoice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_switches: Vec<AccountSwitch>,
     /// Never a one-time `Restart` / `Recreate`, also when an older record on
@@ -769,6 +796,7 @@ impl Session {
             docker_runtime_binding: None,
             execution_binding: None,
             execution_account: None,
+            execution_account_choice: None,
             account_switches: Vec::new(),
             docker_lifecycle_intent: DockerLifecycleIntent::Connect,
             linked_issue_number: None,
@@ -919,6 +947,11 @@ impl Session {
         self.status == AgentStatus::Interrupted
             && !self.restore_window_on_startup
             && self.last_exit_code == Some(0)
+    }
+
+    /// Whether the last sign of the agent is that somebody cut its turn off.
+    pub fn interrupted_in_its_terminal(&self) -> bool {
+        self.last_hook_event.as_deref() == Some("Interrupt")
     }
 
     /// Whether the end of the process left a turn unfinished: the last sign is
@@ -3485,7 +3518,7 @@ pub fn persist_session_restore_window_on_startup(
 
 fn hook_event_status(event: &str) -> Option<AgentStatus> {
     match event {
-        "SessionStart" | "Stop" => Some(AgentStatus::Idle),
+        "SessionStart" | "Stop" | "Interrupt" => Some(AgentStatus::Idle),
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => Some(AgentStatus::Running),
         _ => None,
     }

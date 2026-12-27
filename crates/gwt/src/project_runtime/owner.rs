@@ -9278,6 +9278,7 @@ impl OwnerState {
                         .ok()
                         .and_then(|pane| pane.last_exit().map(|exit| exit.exit_code)),
                     hook_status: runtime.hook_status,
+                    stopped_by: None,
                 });
             }
             let pm_lifecycle = runtime
@@ -9296,6 +9297,7 @@ impl OwnerState {
                         raw_status: WindowProcessStatus::Stopped,
                         exit_code: None,
                         hook_status: None,
+                        stopped_by: None,
                     });
                 }
                 if let Some(outcome) = pm_lifecycle.as_ref() {
@@ -11570,8 +11572,20 @@ impl OwnerState {
         }
         if event.source_event.as_deref() == Some(crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT) {
             if let Some(runtime) = self.runtimes.get_mut(&id) {
-                runtime.policy.quota_refusal_reported = true;
+                // A gwtd that names no cause asked for this one only.
+                runtime.policy.quota_refusal_reported = event
+                    .turn_failure
+                    .as_ref()
+                    .is_none_or(|failure| failure.cause == "rate_limit");
+                runtime.policy.turn_failure = event.turn_failure.as_ref().map(|failure| {
+                    gwt_core::usage::TurnFailure::new(&failure.cause, failure.said.as_deref())
+                });
                 runtime.policy.released_api_error = None;
+                runtime.policy.heard_of_model = true;
+                if let Some(notice) = runtime.policy.sign_in_notice.as_mut() {
+                    // It asks again.
+                    notice.answered = None;
+                }
             }
             // The notice may be painted already, or arrive with later output.
             self.observe_owner_screen_policy(
@@ -11580,6 +11594,14 @@ impl OwnerState {
                 std::time::Instant::now(),
                 None,
             );
+            // Its words can stand on the screen before the report comes, and then
+            // the report alone changes neither the status nor the text.
+            self.arm_policy_capacity_resume(&id);
+            if let Some(runtime) = self.runtimes.get(&id) {
+                let (incarnation, detail) = (runtime.incarnation, runtime.detail.clone());
+                let status = Self::runtime_status(runtime);
+                self.publish_status(id, incarnation, status, detail, false);
+            }
             return;
         }
         let hook_status = crate::window_state::runtime_hook_window_state(&event);
@@ -11646,10 +11668,14 @@ impl OwnerState {
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
+        runtime.policy.quota_candidate_due = None;
         runtime.policy.quota_refusal_reported = false;
+        let was_told = runtime.policy.turn_failure.take().is_some();
+        runtime.policy.cut_off = event.source_event.as_deref() == Some("Interrupt");
         runtime.policy.released_quota_notice = None;
-        // Its model answered. Claude Code also tells when a turn fails, so the
-        // words of an earlier error say nothing until then.
+        // Its model answered, or this is another turn than the one it said had
+        // failed. Claude Code also tells when a turn fails, so the words of an
+        // earlier error say nothing until then.
         let answered = matches!(
             event.source_event.as_deref(),
             Some("PreToolUse" | "PostToolUse" | "Stop")
@@ -11657,7 +11683,8 @@ impl OwnerState {
             .agent
             .as_ref()
             .is_some_and(|agent| agent.snapshot.agent_id == gwt_agent::AgentId::ClaudeCode);
-        if answered && runtime.policy.api_error.is_some() {
+        runtime.policy.heard_of_model |= answered;
+        if (answered || was_told) && runtime.policy.api_error.is_some() {
             runtime.policy.released_api_error = runtime.policy.api_error.take();
         }
         runtime.hook_status = Some(hook_status);
@@ -11677,6 +11704,17 @@ impl OwnerState {
         let incarnation = runtime.incarnation;
         let status = Self::runtime_status(runtime);
         let detail = runtime.detail.clone();
+        match event.source_event.as_deref() {
+            // The person who cut the turn off says how it goes on.
+            Some("Interrupt") => self.cancel_policy_capacity_resume(&id),
+            // Claude Code sends no `Stop` for a turn that failed, so the next
+            // failure is another one.
+            Some("Stop") if answered && hook_status == WindowProcessStatus::Idle => {
+                self.policy_capacity_resumes
+                    .retain(|_, resume| resume.window_id != id);
+            }
+            _ => {}
+        }
         self.observe_policy_capacity_hook(&id, hook_status);
         if hook_status == WindowProcessStatus::Running {
             self.agent_works_again(&id, incarnation);
@@ -11707,7 +11745,7 @@ impl OwnerState {
         let writers = self.pty_writers.read().ok()?;
         let entry = writers.get(window_id)?;
         let registration = entry.monitor_runtime.as_ref()?;
-        if active.agent_id != "codex"
+        if !matches!(active.agent_id.as_str(), "codex" | "claude")
             || active.runtime_target != gwt_agent::LaunchRuntimeTarget::Host
             || registration.review_dispatch
             || registration.window_id != window_id
@@ -11735,6 +11773,20 @@ impl OwnerState {
         ))
     }
 
+    /// An error that gwt itself answers with one more try is no news until that
+    /// try failed too. A sign-in goes the way of the sign-ins.
+    fn stop_the_pm_hears_of(&self, window_id: &str) -> Option<String> {
+        let policy = &self.runtimes.get(window_id)?.policy;
+        let reason = super::runtime_events::early_stop(policy)?;
+        let tried_again = policy.turn_failure.is_some()
+            && super::runtime_events::turn_can_go_on(policy)
+            && self
+                .policy_capacity_target(window_id)
+                .and_then(|(_, binding)| self.policy_capacity_resumes.get(&binding.session_id))
+                .is_some_and(|resume| !resume.attempted || resume.until.is_some());
+        (!tried_again).then_some(reason)
+    }
+
     fn cancel_policy_capacity_resume(&mut self, window_id: &str) {
         for resume in self
             .policy_capacity_resumes
@@ -11743,7 +11795,38 @@ impl OwnerState {
         {
             resume.permit.store(false, Ordering::Release);
             resume.due = None;
+            resume.until = None;
         }
+    }
+
+    fn policy_capacity_goes_on(&self, window_id: &str, now: std::time::Instant) -> bool {
+        self.policy_capacity_resumes.values().any(|resume| {
+            resume.window_id == window_id && resume.until.is_some_and(|until| now < until)
+        })
+    }
+
+    /// The window says whether gwt goes on with its agent, until the agent works
+    /// again or did not answer.
+    fn tell_policy_capacity_resume(&mut self, window_id: &str, now: std::time::Instant) {
+        let goes_on = self.policy_capacity_goes_on(window_id, now);
+        let Some(runtime) = self
+            .runtimes
+            .get_mut(window_id)
+            .filter(|runtime| runtime.policy.goes_on != goes_on)
+        else {
+            return;
+        };
+        let agent = runtime.agent.as_ref();
+        let agent_id = agent.map(|agent| agent.active.agent_id.as_str());
+        let before = super::runtime_events::api_error_detail(&runtime.policy, agent_id);
+        runtime.policy.goes_on = goes_on;
+        let detail = super::runtime_events::api_error_detail(&runtime.policy, agent_id);
+        // Other words stand there for another reason.
+        if detail.is_none() || runtime.detail != before {
+            return;
+        }
+        let (incarnation, status) = (runtime.incarnation, Self::runtime_status(runtime));
+        self.publish_status(window_id.into(), incarnation, status, detail, false);
     }
 
     fn observe_policy_capacity_hook(&mut self, window_id: &str, state: WindowProcessStatus) {
@@ -11767,6 +11850,7 @@ impl OwnerState {
                 incarnation: target.registration.incarnation,
                 binding: binding.clone(),
                 due: None,
+                until: None,
                 input_revision: None,
                 attempted: false,
                 permit: Arc::new(AtomicBool::new(false)),
@@ -11777,19 +11861,10 @@ impl OwnerState {
     }
 
     fn arm_policy_capacity_resume(&mut self, window_id: &str) {
-        if self
+        if !self
             .runtimes
             .get(window_id)
-            .is_some_and(|runtime| runtime.policy.approval.is_some())
-            || self
-                .runtimes
-                .get(window_id)
-                .is_some_and(|runtime| runtime.policy.quota_hold.is_some())
-            || !self
-                .runtimes
-                .get(window_id)
-                .and_then(|runtime| runtime.policy.api_error.as_ref())
-                .is_some_and(gwt_core::usage::ProviderApiError::is_codex_at_capacity)
+            .is_some_and(|runtime| super::runtime_events::turn_can_go_on(&runtime.policy))
         {
             return;
         }
@@ -11805,14 +11880,33 @@ impl OwnerState {
         {
             return;
         }
-        resume.due = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        let now = std::time::Instant::now();
+        resume.due = Some(now + std::time::Duration::from_secs(60));
+        resume.until = Some(now + std::time::Duration::from_secs(120));
         resume.input_revision = target.handle.ordinary_input_revision();
         resume.permit = Arc::new(AtomicBool::new(true));
+        self.tell_policy_capacity_resume(window_id, now);
     }
 
     /// The existing convergence clock schedules a single revocable worker;
     /// no sleep, Session read or execution lease runs on the application loop.
     fn sweep_policy_capacity_resumes(&mut self, now: std::time::Instant) {
+        self.start_due_policy_capacity_resumes(now);
+        for resume in self.policy_capacity_resumes.values_mut() {
+            resume.until = resume.until.filter(|until| now < *until);
+        }
+        let told: Vec<_> = self
+            .runtimes
+            .iter()
+            .filter(|(_, runtime)| runtime.policy.goes_on)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in told {
+            self.tell_policy_capacity_resume(&id, now);
+        }
+    }
+
+    fn start_due_policy_capacity_resumes(&mut self, now: std::time::Instant) {
         let due: Vec<_> = self
             .policy_capacity_resumes
             .iter()
@@ -11827,19 +11921,10 @@ impl OwnerState {
             if session_id != binding.session_id
                 || self.runtimes.get(&window_id).map(Self::runtime_status)
                     != Some(WindowProcessStatus::Waiting)
-                || self
-                    .runtimes
-                    .get(&window_id)
-                    .is_some_and(|runtime| runtime.policy.approval.is_some())
-                || self
-                    .runtimes
-                    .get(&window_id)
-                    .is_some_and(|runtime| runtime.policy.quota_hold.is_some())
                 || !self
                     .runtimes
                     .get(&window_id)
-                    .and_then(|runtime| runtime.policy.api_error.as_ref())
-                    .is_some_and(gwt_core::usage::ProviderApiError::is_codex_at_capacity)
+                    .is_some_and(|runtime| super::runtime_events::turn_can_go_on(&runtime.policy))
             {
                 self.cancel_policy_capacity_resume(&window_id);
                 continue;
@@ -11855,6 +11940,7 @@ impl OwnerState {
             {
                 resume.permit.store(false, Ordering::Release);
                 resume.due = None;
+                resume.until = None;
                 continue;
             }
             // An ambiguous outcome consumes the same budget as a success.
@@ -11904,7 +11990,10 @@ impl OwnerState {
                     )
                     .map_err(|error| error.to_string())?;
                     if session.launch_route != gwt_agent::LaunchRoute::Autonomous
-                        || session.agent_id != gwt_agent::AgentId::Codex
+                        || !matches!(
+                            session.agent_id,
+                            gwt_agent::AgentId::Codex | gwt_agent::AgentId::ClaudeCode
+                        )
                         || session.execution_binding.as_ref() != Some(&binding)
                         || session.worktree_path != registration.worktree_path
                         || session.linked_issue_number != Some(registration.issue_number)
@@ -11920,7 +12009,7 @@ impl OwnerState {
                     // Physical submission is the only evidence here. Provider
                     // recovery and its prompt hook are observed independently.
                     let _unverified = super::agent_dispatch::drive_verified_pane_submit(
-                        "[gwt] Automated retry after model capacity. Continue the current task within its existing authorization; permission and verification gates still apply.\r",
+                        "[gwt] Automated retry: the provider ended the last turn with an error that passes. Continue the current task within its existing authorization; permission and verification gates still apply.\r",
                         reservation.bracketed_paste_enabled(),
                         1,
                         |bytes| reservation.write_input_authorized(bytes, |commit| {
@@ -12029,25 +12118,29 @@ impl OwnerState {
         let now = std::time::Instant::now();
         let wall = gwt_core::timestamp::UtcTimestamp::now();
         self.runtimes
-            .values()
-            .flat_map(|runtime| {
-                let quota = runtime.policy.quota_candidate_since.map(|first| {
-                    let remaining =
-                        std::time::Duration::try_from(first + time::Duration::seconds(120) - wall)
-                            .unwrap_or_default();
-                    now + remaining
-                });
+            .iter()
+            .flat_map(|(id, runtime)| {
+                let quota = runtime
+                    .policy
+                    .quota_candidate_due
+                    .map(|due| now + std::time::Duration::try_from(due - wall).unwrap_or_default());
                 let asked = runtime
                     .policy
                     .sign_in_notice
                     .and_then(|notice| notice.due());
-                [runtime.policy.approval_settle_at, quota, asked]
+                let called_off = runtime.policy.goes_on && !self.policy_capacity_goes_on(id, now);
+                [
+                    runtime.policy.approval_settle_at,
+                    quota,
+                    asked,
+                    called_off.then_some(now),
+                ]
             })
             .flatten()
             .chain(
                 self.policy_capacity_resumes
                     .values()
-                    .filter_map(|resume| resume.due),
+                    .filter_map(|resume| resume.due.or(resume.until)),
             )
             .chain(self.next_account_switch_deadline(now, wall))
             .min()
@@ -12073,8 +12166,8 @@ impl OwnerState {
                         .is_some_and(|due| now >= due)
                     || runtime
                         .policy
-                        .quota_candidate_since
-                        .is_some_and(|first| (wall - first).whole_seconds() >= 120)
+                        .quota_candidate_due
+                        .is_some_and(|due| wall >= due)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -12156,14 +12249,23 @@ impl OwnerState {
             }
         }
         let api_before = runtime.policy.api_error.clone();
+        let readings = runtime.agent.as_ref().map(|agent| {
+            super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
+        });
         let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
                 window_id: id,
                 preset,
                 agent_id: agent_id.as_deref(),
+                hook_state: runtime.hook_status,
+                cli: runtime
+                    .agent
+                    .as_ref()
+                    .map(|agent| super::runtime_events::CliTells::of(&agent.snapshot))
+                    .unwrap_or_default(),
                 screen: screen.as_deref(),
-                accounts: &self.policy_usage_accounts,
+                accounts: readings.as_deref().unwrap_or_default(),
                 now,
                 monotonic_now,
             },
@@ -12232,6 +12334,11 @@ impl OwnerState {
             || outcome.clear_detail
             || outcome.approval_reentered
         {
+            // Armed by now, the retry stands in it too.
+            let detail = self
+                .runtimes
+                .get(id)
+                .and_then(|runtime| runtime.detail.clone());
             self.publish_status(id.to_string(), incarnation, status, detail, false);
         }
         if outcome.recover_account_dialog {
@@ -12335,7 +12442,11 @@ impl OwnerState {
         let now = gwt_core::timestamp::UtcTimestamp::now();
         let mut changed = Vec::new();
         for (id, runtime) in &mut self.runtimes {
-            if super::runtime_events::release_policy_quota(&mut runtime.policy, &accounts, now) {
+            let own = runtime.agent.as_ref().map_or_else(
+                || accounts.clone(),
+                |agent| super::runtime_events::readings_of_session(&agent.snapshot, &accounts),
+            );
+            if super::runtime_events::release_policy_quota(&mut runtime.policy, &own, now) {
                 runtime.detail = None;
                 changed.push((
                     id.clone(),
@@ -12743,6 +12854,9 @@ impl OwnerState {
             });
         let preset = Self::policy_preset(runtime);
         let is_pm = runtime_uses_pm_worktree(runtime);
+        let readings = runtime.agent.as_ref().map(|agent| {
+            super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
+        });
         let outcome = super::runtime_events::classify_exit(
             &mut runtime.policy,
             super::runtime_events::ExitPolicyInput {
@@ -12757,7 +12871,7 @@ impl OwnerState {
                 exact_incarnation: true,
                 detail,
                 final_screen: screen.as_deref(),
-                accounts: &self.policy_usage_accounts,
+                accounts: readings.as_deref().unwrap_or_default(),
                 now: gwt_core::timestamp::UtcTimestamp::now(),
             },
         );
@@ -13007,6 +13121,7 @@ impl OwnerState {
                 )
             })
             .unwrap_or((status, None, None));
+        let stopped_by = self.stop_the_pm_hears_of(&id);
         let _ = self.events.send(OwnerEvent::Status {
             id,
             incarnation,
@@ -13016,6 +13131,7 @@ impl OwnerState {
             raw_status,
             exit_code,
             hook_status,
+            stopped_by,
         });
     }
     fn pane_event(&mut self, event: PaneRuntimeEvent) {
@@ -16855,6 +16971,7 @@ mod tests {
                 gwt_session_id: Some(snapshot.id.clone()),
                 continuation_readiness_nonce: None,
                 native_prompt_id: None,
+                turn_failure: None,
                 agent_session_id: None,
                 project_root: Some(root.path().display().to_string()),
                 branch: None,
@@ -16924,6 +17041,7 @@ mod tests {
             gwt_session_id: Some("materialized-session".into()),
             continuation_readiness_nonce: Some("private-challenge".into()),
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: None,
             project_root: Some(root.path().display().to_string()),
             branch: None,

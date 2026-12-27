@@ -3,6 +3,7 @@
 //! newly opened project, and an Issue whose author cannot write to the
 //! repository. Both apply only while the overall PM is in use (FR-033).
 use super::*;
+use crate::execution_environments;
 use gwt_core::decision_queue::{self as queue, StartAnswer, StartQuestion};
 use gwt_core::pm_authorization::OperationScope;
 use gwt_core::timestamp::UtcTimestamp;
@@ -10,6 +11,17 @@ use gwt_core::timestamp::UtcTimestamp;
 const FIRST_ORDER_SCOPE: &str = "issue.monitor.first_order";
 const OUTSIDE_ISSUE_SCOPE: &str = "issue.monitor.outside_issue";
 const FIRST_ORDER_OPTIONS: [&str; 2] = ["Start in this order", "Change it first"];
+/// What the first order asks, by what a yes does (FR-051). Only a question
+/// that says so starts the work.
+const FIRST_ORDER_ON_A_PLAN: &str = "Start this project's work in this order? As soon as you agree, gwt starts the tasks that are ready, and they use up your plan.";
+const FIRST_ORDER_ON_A_PLAN_AND_BY_USE: &str = "Start this project's work in this order? As soon as you agree, gwt starts the tasks that are ready. They use up your plan, and you are billed for what runs on the accounts you turned on that bill each use.";
+const FIRST_ORDER_PAID_BY_USE: &str = "Start this project's work in this order? As soon as you agree, gwt starts the tasks that are ready, and you are billed for what they use.";
+const FIRST_ORDER_BY_HAND: &str = "Start this project's work in this order? Nothing starts by itself after you agree. You start it with Start on the project.";
+const FIRST_ORDERS_THAT_START: [&str; 3] = [
+    FIRST_ORDER_ON_A_PLAN,
+    FIRST_ORDER_ON_A_PLAN_AND_BY_USE,
+    FIRST_ORDER_PAID_BY_USE,
+];
 const OUTSIDE_ISSUE_OPTIONS: [&str; 2] = ["Start this issue", "Do not start it"];
 
 /// The list of people who can write is read again after this long.
@@ -41,6 +53,10 @@ struct FirstOrder {
     opened_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agreed_at: Option<String>,
+    /// The question the user said yes to, until the project is started: by gwt
+    /// where the question said so, by a person otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to_start: Option<String>,
 }
 
 /// Who can push to the repository, in lower case.
@@ -210,6 +226,7 @@ pub fn hold_until_first_order(project_root: &Path, known: bool) -> io::Result<()
             prefs.start_gate.first_order = Some(FirstOrder {
                 opened_at: UtcTimestamp::now().to_rfc3339(),
                 agreed_at: None,
+                to_start: None,
             });
             // Automatic work starts on in a new project (FR-027). Nothing runs
             // before the first order is agreed all the same.
@@ -265,7 +282,7 @@ pub fn refresh_start_gate(
         let enabled = crate::overall_pm::enabled();
         let (prefs, ()) = try_mutate_scheduler_prefs(&path, |prefs| {
             if enabled {
-                prefs.start_gate.join(gate);
+                prefs.accept_start_answers(gate);
             } else {
                 prefs.start_gate = gate;
             }
@@ -287,14 +304,57 @@ pub fn take_start_answers(project_root: &Path) -> io::Result<()> {
     take_answers(project_root, &mut answered)?;
     if answered != gate {
         try_mutate_scheduler_prefs(&path, |prefs| {
-            prefs.start_gate.join(answered);
+            prefs.accept_start_answers(answered);
             Ok(())
         })?;
     }
     Ok(())
 }
 
+impl SchedulerPrefs {
+    fn accept_start_answers(&mut self, gate: IssueStartGate) {
+        self.start_gate.join(gate);
+        if self.enabled {
+            // A person pressed Start while the question waited.
+            self.start_gate.person_switched();
+        }
+    }
+
+    /// Why a switch-on that no person made is refused.
+    pub fn switch_on_refusal(
+        &self,
+        enabled: Option<bool>,
+        autonomous_mode: Option<bool>,
+    ) -> Option<&'static str> {
+        self.person_stops
+            .refusal(enabled, autonomous_mode)
+            .or_else(|| {
+                let waits = enabled == Some(true) && self.start_gate.waits_for_a_start();
+                waits.then_some(
+                    "first_order_waits: this project starts with the user's own yes to its first \
+                     order where the question says so, and otherwise with their Start on the \
+                     project. Nothing changed. Do not try again; tell them what it waits for",
+                )
+            })
+    }
+}
+
 impl IssueStartGate {
+    /// Whether nobody has started this project yet: the first order still
+    /// waits, or the start after it does.
+    fn waits_for_a_start(&self) -> bool {
+        self.first_order
+            .as_ref()
+            .is_some_and(|order| order.agreed_at.is_none() || order.to_start.is_some())
+    }
+
+    /// A person started or stopped the project, so the yes starts nothing more.
+    pub(super) fn person_switched(&mut self) {
+        if let Some(order) = self.first_order.as_mut() {
+            order.to_start = None;
+        }
+    }
+
     /// Answers only ever add up, and the newer list of writers wins.
     fn join(&mut self, other: Self) {
         if self.waits_for_first_order() || self.first_order.is_none() {
@@ -321,13 +381,17 @@ fn take_answers(project_root: &Path, gate: &mut IssueStartGate) -> io::Result<()
         .as_mut()
         .filter(|order| order.agreed_at.is_none())
     {
-        order.agreed_at = queue::start_answers(project_root, FIRST_ORDER_SCOPE)
+        let agreed = queue::start_answers(project_root, FIRST_ORDER_SCOPE)
             .map_err(io::Error::other)?
             .into_iter()
             .find_map(|(_, answer)| match answer {
-                StartAnswer::Agreed { answered_at } => Some(answered_at.to_rfc3339()),
+                StartAnswer::Agreed {
+                    answered_at,
+                    question,
+                } => Some((answered_at.to_rfc3339(), question)),
                 _ => None,
             });
+        (order.agreed_at, order.to_start) = agreed.unzip();
     }
     gate.agreed_outside.extend(
         queue::start_answers(project_root, OUTSIDE_ISSUE_SCOPE)
@@ -441,6 +505,88 @@ pub fn read_start_gate(project_root: &Path) -> io::Result<StartGateView> {
     })
 }
 
+/// Whether agreeing to the first order may start the project (FR-051): no
+/// person stopped it or turned automatic work off.
+fn nobody_stopped(project_root: &Path, prefs: &SchedulerPrefs) -> bool {
+    let pm_works = crate::pm_registry::load_pm_prefs(
+        &crate::pm_registry::pm_prefs_path_for_repo_path(project_root),
+    )
+    .is_ok_and(|pm| !pm.settings.paused);
+    crate::overall_pm::enabled()
+        && prefs.autonomous_mode
+        && prefs.person_stops.is_empty()
+        && pm_works
+}
+
+/// What the first order asks now. Work does not start with the answer on a
+/// sign-in that is billed by use before the person said to use it, nor where
+/// gwt cannot tell what it would start on.
+fn first_order_question(project_root: &Path) -> &'static str {
+    use execution_environments::WorkIsPaid;
+    let prefs = load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(project_root))
+        .ok()
+        .filter(|prefs| nobody_stopped(project_root, prefs));
+    let Some(prefs) = prefs else {
+        return FIRST_ORDER_BY_HAND;
+    };
+    let paid = execution_environments::load()
+        .ok()
+        .and_then(|store| store.used_by(&prefs).how_work_is_paid());
+    match paid {
+        Some(WorkIsPaid::Plan) => FIRST_ORDER_ON_A_PLAN,
+        Some(WorkIsPaid::PlanAndUse) => FIRST_ORDER_ON_A_PLAN_AND_BY_USE,
+        Some(WorkIsPaid::Use) => FIRST_ORDER_PAID_BY_USE,
+        // A person already pressed Start, so only this answer holds it.
+        Some(WorkIsPaid::UseUnasked) if prefs.enabled => FIRST_ORDER_PAID_BY_USE,
+        Some(WorkIsPaid::UseUnasked) | None => FIRST_ORDER_BY_HAND,
+    }
+}
+
+fn question_agreed_to_start(prefs: &SchedulerPrefs) -> Option<&str> {
+    let order = prefs.start_gate.first_order.as_ref()?;
+    order
+        .to_start
+        .as_deref()
+        .filter(|question| !prefs.enabled && FIRST_ORDERS_THAT_START.contains(question))
+}
+
+/// Whether the user said yes to a first order that starts the work, and the
+/// project still waits for that start. Reads files only.
+pub fn agreed_first_order_waits_for_the_start(project_root: &Path) -> bool {
+    load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(project_root)).is_ok_and(|prefs| {
+        question_agreed_to_start(&prefs).is_some() && nobody_stopped(project_root, &prefs)
+    })
+}
+
+/// What the yes to the first order does now: nothing is left to do, the
+/// project starts, or it does not, with the reason to tell. What does not hold
+/// any more is given up, and then only a person starts the project. It can ask
+/// the tools about their sign-ins.
+pub fn start_after_first_order(project_root: &Path) -> io::Result<Option<Result<(), String>>> {
+    let path = scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = load_scheduler_prefs(&path)?;
+    let Some(agreed) = question_agreed_to_start(&prefs) else {
+        return Ok(None);
+    };
+    let why = if !nobody_stopped(project_root, &prefs) {
+        "it was stopped, or automatic work was turned off, before you answered"
+    } else if first_order_question(project_root) != agreed {
+        "who pays for the work changed, or gwt could not check it, since it asked"
+    } else {
+        return Ok(Some(Ok(())));
+    };
+    mutate_scheduler_prefs(&path, |prefs| {
+        if let Some(order) = prefs.start_gate.first_order.as_mut() {
+            if order.to_start.is_some() {
+                order.to_start = Some(FIRST_ORDER_BY_HAND.into());
+            }
+        }
+    })?;
+    Ok(Some(Err(format!(
+        "You agreed to the first order, but gwt did not start the project: {why}. Press Start in Projects when you want it to start."
+    ))))
+}
+
 /// Ask the user to agree to the first order, in the PM's words.
 pub fn propose_first_order(project_root: &Path, order: &str) -> io::Result<queue::DecisionItem> {
     let (_, gate) = load_gate(project_root)?;
@@ -450,6 +596,7 @@ pub fn propose_first_order(project_root: &Path, order: &str) -> io::Result<queue
         ));
     }
     let order = order.trim();
+    let question = first_order_question(project_root);
     let scope = OperationScope {
         operation: FIRST_ORDER_SCOPE.into(),
         params_sha256: format!("{:x}", Sha256::digest(order.as_bytes())),
@@ -460,7 +607,7 @@ pub fn propose_first_order(project_root: &Path, order: &str) -> io::Result<queue
             scope: &scope,
             issue: None,
             target: "First order of this project",
-            question: "Start this project's work in this order?",
+            question,
             materials: order,
             options: &FIRST_ORDER_OPTIONS,
             reason: "This project was opened for the first time. Nothing starts until you answer, and this is asked only once.",
@@ -638,6 +785,120 @@ mod tests {
             hold_until_first_order(root, true).unwrap();
             assert_eq!(monitor(root, &written).launch_source_exclusion(41), None);
             assert!(propose_first_order(root, "#41").is_err());
+        });
+    }
+
+    /// FR-051.
+    #[test]
+    fn the_first_order_says_whether_the_work_starts_with_the_answer_and_who_pays() {
+        with_project(true, |root| {
+            hold_until_first_order(root, false).unwrap();
+            let path = scheduler_prefs_path_for_repo_path(root);
+            let change = |change: &dyn Fn(&mut SchedulerPrefs)| {
+                mutate_scheduler_prefs(&path, |prefs| change(prefs)).unwrap();
+            };
+            // The same order each time: a card whose question changed is replaced.
+            let asks = || propose_first_order(root, "#41").unwrap().question;
+            let codex = gwt_config::home::user_home().unwrap().join(".codex");
+            std::fs::create_dir_all(&codex).unwrap();
+            let sign_in = |auth: &str| std::fs::write(codex.join("auth.json"), auth).unwrap();
+            let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+            let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+
+            assert_eq!(asks(), FIRST_ORDER_BY_HAND, "nothing is signed in");
+            sign_in(plan);
+            execution_environments::mutate(|store| {
+                store.register_account("codex");
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(asks(), FIRST_ORDER_ON_A_PLAN);
+
+            // Opened with automatic work off, or stopped since.
+            stop_project_for_person(root).unwrap();
+            assert_eq!(asks(), FIRST_ORDER_BY_HAND);
+            change(&|prefs| prefs.person_stops = Default::default());
+            change(&|prefs| prefs.autonomous_mode = false);
+            assert_eq!(asks(), FIRST_ORDER_BY_HAND);
+            change(&|prefs| prefs.autonomous_mode = true);
+
+            // A sample sign-in that is billed by use, and nothing else.
+            sign_in(by_key);
+            assert_eq!(asks(), FIRST_ORDER_BY_HAND, "nobody pressed Use it");
+            change(&|prefs| prefs.enabled = true);
+            assert_eq!(asks(), FIRST_ORDER_PAID_BY_USE, "a person pressed Start");
+            change(&|prefs| prefs.enabled = false);
+            execution_environments::set_account_used("codex", true).unwrap();
+            assert_eq!(asks(), FIRST_ORDER_PAID_BY_USE);
+        });
+    }
+
+    /// AC-039.
+    #[test]
+    fn only_a_yes_to_a_question_that_says_so_starts_the_project() {
+        with_project(true, |root| {
+            let path = scheduler_prefs_path_for_repo_path(root);
+            let prefs = || load_scheduler_prefs(&path).unwrap();
+            let codex = gwt_config::home::user_home().unwrap().join(".codex");
+            std::fs::create_dir_all(&codex).unwrap();
+            let sign_in = |auth: &str| std::fs::write(codex.join("auth.json"), auth).unwrap();
+            let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+            let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+            execution_environments::mutate(|store| {
+                store.register_account("codex");
+                Ok(())
+            })
+            .unwrap();
+            let pm_may_start = || prefs().switch_on_refusal(Some(true), None).is_none();
+            let agree = |auth: &str, meanwhile: &dyn Fn()| {
+                mutate_scheduler_prefs(&path, |prefs| {
+                    prefs.enabled = false;
+                    prefs.start_gate = Default::default();
+                    prefs.person_stops = Default::default();
+                })
+                .unwrap();
+                let _ = std::fs::remove_file(queue::queue_path(root));
+                hold_until_first_order(root, false).unwrap();
+                sign_in(auth);
+                let card = propose_first_order(root, "#41").unwrap();
+                assert!(!pm_may_start(), "the question waits");
+                meanwhile();
+                answer(root, &card, 0, AnsweredBy::User);
+                start_after_first_order(root).unwrap()
+            };
+
+            // It is kept until the project is started, also over a restart.
+            for _ in 0..2 {
+                assert_eq!(agree(plan, &|| {}), Some(Ok(())));
+            }
+            assert_eq!(start_after_first_order(root).unwrap(), Some(Ok(())));
+            assert!(agreed_first_order_waits_for_the_start(root) && !pm_may_start());
+            let mut started = SchedulerState::with_prefs(SchedulerConfig::default(), prefs());
+            started.note_person_switch(Some(true), None, NOW);
+            let started = started.prefs();
+            assert!(started.switch_on_refusal(Some(true), None).is_none());
+            mutate_scheduler_prefs(&path, |prefs| prefs.start_gate = started.start_gate).unwrap();
+            assert_eq!(start_after_first_order(root).unwrap(), None, "only once");
+
+            // Stopped, or billed by now, since the question: it says so once.
+            for meanwhile in [
+                &(|| stop_project_for_person(root).unwrap()) as &dyn Fn(),
+                &|| sign_in(by_key),
+            ] {
+                let said = agree(plan, meanwhile).unwrap().unwrap_err();
+                assert!(said.contains("Press Start"), "{said}");
+                assert_eq!(start_after_first_order(root).unwrap(), None);
+                assert!(!pm_may_start());
+            }
+
+            // The question said that a person starts it. The PM does not.
+            assert_eq!(agree(by_key, &|| {}), None);
+            assert!(!pm_may_start() && !agreed_first_order_waits_for_the_start(root));
+
+            // Start was pressed while the question waited.
+            let start = || mutate_scheduler_prefs(&path, |prefs| prefs.enabled = true);
+            assert_eq!(agree(plan, &|| drop(start().unwrap())), None);
+            assert!(pm_may_start());
         });
     }
 

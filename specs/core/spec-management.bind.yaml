@@ -68,6 +68,40 @@ criteria:
     impl:
       - scripts/spec_version_notice.mjs
       - .github/workflows/spec-version-notice.yml
+  FR-043:
+    impl:
+      - crates/gwt-spec-links/src/links.rs
+      - crates/gwt-spec-links/src/reference.rs
+  FR-044:
+    impl:
+      - crates/gwt-spec-links/src/change.rs
+      - crates/gwt-spec-links/src/source.rs
+      - crates/gwt-spec-links/src/statement.rs
+  FR-045:
+    impl:
+      - crates/gwt-spec-links/src/change.rs
+  FR-046:
+    impl:
+      - crates/gwt-spec-links/src/similar.rs
+  FR-047:
+    impl:
+      - crates/gwt-spec-links/src/main.rs
+      - .github/workflows/lint.yml
+  FR-048:
+    impl:
+      - crates/gwt/src/spec_code.rs
+      - crates/gwt/src/cli/spec_code.rs
+      - crates/gwt/src/cli/pr/mod.rs
+  FR-049:
+    impl:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  FR-050:
+    impl:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  FR-051:
+    impl:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+      - specs/rules.json
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -166,3 +200,36 @@ criteria:
       - scripts/spec_version_notice.mjs
     verify:
       - scripts/spec_version_notice.test.mjs
+  AC-026:
+    verify:
+      - crates/gwt-spec-links/tests/links_test.rs
+  AC-027:
+    verify:
+      - crates/gwt-spec-links/tests/links_test.rs
+  AC-028:
+    verify:
+      - crates/gwt-spec-links/tests/change_test.rs
+  AC-029:
+    verify:
+      - crates/gwt-spec-links/tests/change_test.rs
+  AC-030:
+    verify:
+      - crates/gwt-spec-links/tests/change_test.rs
+  AC-031:
+    verify:
+      - crates/gwt-spec-links/tests/change_test.rs
+  AC-032:
+    verify:
+      - crates/gwt-spec-links/tests/check_test.rs
+  AC-033:
+    verify:
+      - crates/gwt/src/cli/spec_code.rs
+  AC-034:
+    verify:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  AC-035:
+    verify:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs
+  AC-036:
+    verify:
+      - crates/gwt/src/cli/hook/spec_decision_guard.rs

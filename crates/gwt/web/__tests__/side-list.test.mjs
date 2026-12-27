@@ -44,6 +44,28 @@ test("tasks are ordered by who waits, and the rest is folded", () => {
   assert.deepEqual(tasks.slice(0, 3).map(row => row.stateLabel), ["Needs you", "Error", "Running"]);
 });
 
+// decision-queue FR-019, project-per-browser-tab FR-044.
+test("the foot counts what waits for the person where every badge does, and an agent at its limit is not in it", () => {
+  const side = createSideList({ currentKey: A });
+  side.receive(whole([project(A, "gwt"), project(B, "bt")], [task("limit", "paused", { issue_number: 4 }), task("run", "running"), task("error", "error")]));
+  const [error, run, limit] = side.store.read().tasks;
+  assert.deepEqual([error.id, run.id, limit.id, limit.state, limit.stateLabel, limit.folded], ["error", "run", "limit", "stopped", "Stuck", false]);
+  assert.equal(side.store.read().counts.waiting, 0);
+  assert.deepEqual([side.stateOf(A, 4), side.stateOf(B, 4), side.stateOf(A, 5)], ["paused", null, null]);
+  side.setWaiting({ [A]: 0, [B]: 2, c: null });
+  const { counts } = side.store.read();
+  assert.deepEqual([counts.waiting, counts.url, counts.label], [2, "/?view=decisions", "Open Needs you. In all projects: 1 running, 2 need you, 1 error"], "two questions, and no task of theirs");
+  assert.deepEqual([side.store.read().own.running, side.store.read().own.waiting, side.store.read().own.error, side.store.read().own.paused], [1, 0, 1, 1], "the bar of the project's page counts its own");
+  side.setWaiting({ [A]: 1, [B]: 2, c: null });
+  assert.equal(side.store.read().own.waiting, 1);
+  side.receive({ kind: "side_list", full: false, projects: [], removed: [], tasks: [task("ask-here", "waiting")] });
+  assert.deepEqual([side.store.read().own.asking, side.store.read().own.waiting, side.store.read().own.trouble], [1, 1, false], "a task that asks is known at once");
+  side.receive({ kind: "side_list", full: false, projects: [], removed: ["ask-here"], tasks: [] });
+  side.setWaiting({ [A]: 0, [B]: 2, c: null });
+  side.receive({ kind: "side_list", full: false, projects: [], removed: [], tasks: [task("asks", "waiting", { project_key: B })] });
+  assert.deepEqual([side.store.read().counts.waiting, side.store.read().counts.url], [2, `/p/${B}?view=issues`]);
+});
+
 test("a single task that would be folded is shown by its name", () => {
   const side = createSideList();
   side.receive(whole([project(A, "gwt")], [task("shell", "idle")]));

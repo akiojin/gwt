@@ -1046,6 +1046,7 @@ body {
 
 .index-search-recent > h3 { margin: 0 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 500; }
 .index-search-recent > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.index-search-recent > p + h3 { margin-top: var(--space-4); }
 .index-search-recent > p,
 .index-result-none { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); line-height: 1.6; }
 .index-search-chip {
@@ -4197,6 +4198,7 @@ summary.profile-group-title:focus-visible {
 .logs-entry-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); min-width: 0; }
 .logs-entry-text > * { min-width: 0; overflow-wrap: anywhere; }
 .logs-entry-message { white-space: pre-wrap; }
+.logs-entry-command + .logs-entry-command::before { content: "· "; }
 .logs-exit-code {
   flex: none;
   padding: 0 6px;
@@ -5904,7 +5906,7 @@ body.route-body {
 
 .gwt-hub__notice,
 .gwt-hub__offline,
-.gwt-hub__error {
+.gwt-hub__failure {
   margin: 0 0 var(--space-4);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
@@ -5913,9 +5915,22 @@ body.route-body {
 }
 
 .gwt-hub__offline,
-.gwt-hub__error {
+.gwt-hub__failure {
   border-color: var(--color-state-blocked);
   color: var(--color-text-strong);
+}
+
+.gwt-hub__failure:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.gwt-hub__error {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* What this computer did today and how many tasks it runs at once. */
@@ -6533,7 +6548,8 @@ select.issue-new-title { max-width: 100%; }
 .issue-detail-run > .issue-detail-operation { flex-wrap: nowrap; border: 0; border-radius: 0; }
 .issue-detail-run > .issue-detail-operation + .issue-detail-operation { border-top: 1px solid var(--color-border); }
 .issue-detail-run-note { margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-detail-run-note > .text-button { display: inline; min-height: 0; padding: 0; font-size: inherit; text-decoration: underline; }
+:is(.issue-detail-run-note, .issue-detail-run .issue-detail-operation-value) > .text-button { display: inline; min-height: 0; padding: 0; font-size: inherit; text-decoration: underline; }
+.issue-detail-operation-value > .text-button { color: var(--color-link); }
 .issue-detail-operation-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 
 /* Project execution health never replaces the browser connection indicator. */
@@ -7221,6 +7237,16 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 }
 
 .gwt-home__terminal { margin-inline-start: auto; }
+
+/* A phone's header and tabs already say whose talk this is, so the talk gets
+   the height: what waits for a decision, and the terminal, in one line. */
+@media (max-width: 860px) {
+  .gwt-home__head { min-height: 44px; padding: 0; }
+  .gwt-home__head > .gwt-home__face,
+  .gwt-home__role { display: none; }
+  .gwt-home__sub > :is(button, a) { display: inline-flex; align-items: center; min-height: 44px; }
+  .gwt-home__name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 
 .pm-present {
   flex-shrink: 0;
@@ -8332,6 +8358,18 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   color: var(--color-text);
 }
 
+.phone-again {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+}
+
+.phone-again p {
+  flex: 1 1 280px;
+  margin: 0;
+}
+
 /* SPEC release-notes-window FR-026..FR-034: the "gwt updates" screen. */
 .gwt-updates { width: 100%; height: 100%; min-width: 0; overflow: auto; background: var(--color-canvas); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-base); line-height: var(--leading-body); overflow-wrap: anywhere; }
 .gwt-updates :is(button, a, h1):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
@@ -8538,6 +8576,12 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen__row--branch { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) 96px 64px 144px; }
 .repo-screen__row--worktree { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.2fr); }
 .repo-screen__row--github { grid-template-columns: minmax(0, 1fr) 64px 144px; }
+.repo-screen__row--saved { grid-template-columns: minmax(0, 1fr) auto; }
+.repo-screen__saved-files { color: var(--color-text-muted); font-size: var(--type-xs); }
+.repo-screen__saved-files > summary { width: fit-content; cursor: pointer; }
+.repo-screen__saved-files li { overflow-wrap: anywhere; }
+.repo-screen__saved-action { display: flex; flex-direction: column; align-items: flex-end; }
+.repo-screen__saved-command { grid-column: 1 / -1; overflow-wrap: anywhere; user-select: all; }
 .repo-screen__row:has(.repo-screen__open):hover { background: var(--color-surface-elevated); }
 .repo-screen__row[data-viewing] { background: var(--color-accent-soft); }
 .repo-screen__cell-pick, .repo-screen__pick { position: relative; z-index: 1; display: flex; }
@@ -8610,6 +8654,9 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
   .repo-screen__row--github { grid-template-columns: minmax(0, 1fr) auto; padding-left: var(--space-3); }
   .repo-screen__row--github > .repo-screen__cell-name { grid-column: 1 / -1; }
   .repo-screen__row--github > .repo-screen__cell-action { grid-column: 2; }
+  .repo-screen__row--saved { grid-template-columns: minmax(0, 1fr); padding-left: var(--space-3); }
+  .repo-screen__row--saved > .repo-screen__cell-action { align-items: flex-start; justify-self: start; }
+  .repo-screen__saved-files > summary { min-height: 44px; align-content: center; }
   .repo-screen__row--worktree { grid-template-columns: 44px minmax(0, 1fr); }
   .repo-screen__row--worktree > :is(.repo-screen__cell-agents, .repo-screen__cell-state) { grid-column: 2; justify-self: start; text-align: left; }
   .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select, .repo-screen__link { min-height: 44px; }

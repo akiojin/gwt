@@ -12,7 +12,9 @@
 //! private directory as the device ledger, under its lock.
 
 use super::{
-    github::{Endpoints, GitHub, GitHubError, LinkRepository, MobileApp, Slot},
+    github::{
+        Allowance, Endpoints, GitHub, GitHubError, GitHubWaits, LinkRepository, MobileApp, Slot,
+    },
     handshake::{Handshake, HandshakeError, PairingDesk, Purpose, WaitingPhone},
     host_key::HostKey,
     mailbox::{
@@ -32,7 +34,7 @@ use gwt_core::repo_hash::ProjectKey;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Write as _,
     net::IpAddr,
     path::Path,
@@ -54,6 +56,10 @@ const KEY_FILE: &str = "host-key.p8";
 /// The fixed port, while the person uses one. Apart from the link file, so
 /// that a gwt without this setting can still read that one.
 const PORT_FILE: &str = "udp-port.json";
+/// When each phone was last connected. Only shown; nothing is decided by it.
+const SEEN_FILE: &str = "last-connected.json";
+/// Seconds between two saves of the time of a phone that stays connected.
+const KEEP_TIMES_EVERY: u64 = 10 * 60;
 /// Below the numbers systems hand out by themselves, above the reserved ones.
 const PORTS: std::ops::Range<u16> = 20_000..32_000;
 
@@ -83,6 +89,8 @@ pub enum LinkError {
     NotEnabled,
     #[error("no phone is waiting under this request")]
     NoWaitingPhone,
+    #[error("GitHub asked gwt to wait; a QR code can be shown in {0} min")]
+    GitHubWaits(u64),
     #[error("the mobile settings of this PC are unreadable")]
     InvalidSettings,
     #[error(transparent)]
@@ -133,6 +141,8 @@ pub struct LinkSetup {
     pub token: Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>,
     /// Told of every call that spends the hourly allowance.
     pub meter: Arc<dyn Fn() + Send + Sync>,
+    /// Shared by every link of this gwt.
+    pub github_waits: GitHubWaits,
 }
 
 impl LinkSetup {
@@ -140,6 +150,7 @@ impl LinkSetup {
         app: MobileApp,
         token: Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>,
         meter: Arc<dyn Fn() + Send + Sync>,
+        github_waits: GitHubWaits,
     ) -> Self {
         Self {
             app,
@@ -151,6 +162,7 @@ impl LinkSetup {
             waits: [PAIRING_WAIT, USUAL_WAIT],
             token,
             meter,
+            github_waits,
         }
     }
 }
@@ -227,14 +239,39 @@ pub struct LinkStatus {
     pub repository: Option<String>,
     /// Why the last look at GitHub failed, in words.
     pub github_problem: Option<String>,
-    /// Phones whose key GitHub has not confirmed revoked yet.
+    /// Until when GitHub asked gwt to stay away. The person cannot shorten it.
+    pub github_wait_until: Option<u64>,
+    /// The person asked for another look, and it has not ended yet.
+    pub looking_again: bool,
+    /// Until when GitHub lets gwt prepare no QR code.
+    pub pairing_wait_until: Option<u64>,
+    /// Phones whose access ended, but not yet everything of it at GitHub.
     pub revocations_left: usize,
+    /// Those among them whose key GitHub has not confirmed revoked yet.
+    pub keys_left: usize,
+    /// Until when GitHub keeps gwt from going on with them.
+    pub withdrawal_wait_until: Option<u64>,
     /// Why the last connection attempt failed, in words.
     pub last_failure: Option<String>,
     /// The one UDP port phones reach this PC at, if the person chose that.
     pub udp_port: Option<u16>,
     /// Why the last connection could not use that port.
     pub udp_port_problem: Option<String>,
+}
+
+#[derive(Default)]
+struct Phones {
+    phones: BTreeMap<String, Presence>,
+    saved_at: u64,
+}
+
+/// What the PC shows of one allowed phone's connections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    /// Connections open now.
+    pub connected: usize,
+    /// Unix time since when the phone is connected, or when it last was.
+    pub last: Option<u64>,
 }
 
 enum Command {
@@ -257,10 +294,12 @@ pub struct Link {
     /// The mailbox behind the QR code shown last.
     pairing_slot: Mutex<Option<Slot>>,
     status: Mutex<LinkStatus>,
+    presence: Mutex<Phones>,
     udp: Arc<FixedUdp>,
     commands: mpsc::Sender<Command>,
     inbox: Mutex<Option<mpsc::Receiver<Command>>>,
     wake: tokio::sync::Notify,
+    look_again: tokio::sync::Notify,
     stop: watch::Sender<bool>,
 }
 
@@ -382,6 +421,13 @@ impl Link {
             }
             None => None,
         };
+        // Only shown, so a file that cannot be read keeps nobody from turning
+        // phone connections on.
+        let seen: BTreeMap<String, u64> = read_optional(&directory.join(SEEN_FILE))
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         let binding = stored.binding.clone();
         if binding.coordinator_origin() != setup.app.page_origin.trim_end_matches('/') {
             return Err(LinkError::InvalidSettings);
@@ -417,13 +463,26 @@ impl Link {
             pairing: Mutex::default(),
             pairing_slot: Mutex::default(),
             status: Mutex::default(),
+            presence: Mutex::new(Phones {
+                saved_at: 0,
+                phones: seen
+                    .into_iter()
+                    .map(|(device, last)| {
+                        let last = Some(last);
+                        (device, Presence { connected: 0, last })
+                    })
+                    .collect(),
+            }),
             udp: Arc::new(FixedUdp::new(port)),
             commands,
             inbox: Mutex::new(Some(inbox)),
             wake: tokio::sync::Notify::new(),
+            look_again: tokio::sync::Notify::new(),
             stop: watch::channel(false).0,
         });
         link.save()?;
+        // gwt may have stopped between ending an access and taking its time away.
+        link.note_presence(0, |_| {});
         Ok(Opened {
             link,
             store,
@@ -444,6 +503,7 @@ impl Link {
                 () = launcher.stopped() => {}
                 () = Runner::new(link.clone(), launcher.clone()).run(inbox) => {}
             }
+            link.all_left((launcher.clock())());
             link.desk.clear();
             // An open QR code must not outlive the feature.
             link.withdraw_unapproved();
@@ -467,7 +527,18 @@ impl Link {
 
     /// Open a pairing for one phone and one Project. `create_repository`
     /// records that the person agreed to the private repository.
-    pub fn pair(&self, project: ProjectKey, create_repository: bool) -> Result<(), LinkError> {
+    /// While GitHub asked gwt to wait, nothing changes: a code shown now
+    /// stays.
+    pub fn pair(
+        &self,
+        project: ProjectKey,
+        create_repository: bool,
+        now: u64,
+    ) -> Result<(), LinkError> {
+        if let Some(until) = self.pairing_waits() {
+            let left = until.saturating_sub(now).div_ceil(60).max(1);
+            return Err(LinkError::GitHubWaits(left));
+        }
         *locked(&self.pairing) = Pairing::Preparing {};
         self.commands
             .try_send(Command::Pair {
@@ -495,13 +566,145 @@ impl Link {
         let mut status = locked(&self.status).clone();
         let stored = locked(&self.stored);
         status.revocations_left = stored.withdrawn.len();
+        status.keys_left = stored
+            .withdrawn
+            .iter()
+            .filter(|entry| entry.token.is_some())
+            .count();
         status.repository = stored
             .repository
             .as_ref()
             .map(|repository| repository.full_name.clone());
         drop(stored);
         status.udp_port = self.udp.port();
+        status.pairing_wait_until = self.pairing_waits();
+        let next = match (status.revocations_left, status.keys_left) {
+            (0, _) => None,
+            (_, 0) => Some(Allowance::Person),
+            _ => Some(Allowance::Withdrawal),
+        };
+        status.withdrawal_wait_until = next.and_then(|next| self.setup.github_waits.until(next));
         status
+    }
+
+    /// Until when GitHub keeps gwt from preparing a QR code.
+    fn pairing_waits(&self) -> Option<u64> {
+        let waits = &self.setup.github_waits;
+        waits
+            .until(Allowance::Person)
+            .max(waits.until(Allowance::Approval))
+    }
+
+    /// Look at GitHub now instead of after the wait that gwt chose itself. The
+    /// time that GitHub asked for stands (FR-023).
+    pub fn look_again(&self, now: u64) {
+        if self.github_waits(now) {
+            return;
+        }
+        let mut status = locked(&self.status);
+        if status.github_problem.is_none() || status.looking_again {
+            return;
+        }
+        status.looking_again = true;
+        drop(status);
+        self.look_again.notify_one();
+    }
+
+    fn github_waits(&self, now: u64) -> bool {
+        locked(&self.status)
+            .github_wait_until
+            .is_some_and(|until| now < until)
+    }
+
+    /// How the allowed phones are connected.
+    pub fn presence(&self) -> BTreeMap<String, Presence> {
+        locked(&self.presence).phones.clone()
+    }
+
+    fn joined(&self, device_id: &str, now: u64) {
+        self.note_presence(now, |presence| {
+            let phone = presence.entry(device_id.to_owned()).or_default();
+            if phone.connected == 0 {
+                phone.last = Some(now);
+            }
+            phone.connected += 1;
+        });
+    }
+
+    fn left(&self, device_id: &str, now: u64) {
+        self.note_presence(now, |presence| {
+            let Some(phone) = presence.get_mut(device_id) else {
+                return;
+            };
+            // Already counted by `all_left`.
+            if phone.connected > 0 {
+                phone.connected -= 1;
+                if phone.connected == 0 {
+                    phone.last = Some(now);
+                }
+            }
+        });
+    }
+
+    /// Phone connections are turned off, which cuts every phone off.
+    fn all_left(&self, now: u64) {
+        self.note_presence(now, |presence| {
+            for phone in presence.values_mut().filter(|phone| phone.connected > 0) {
+                *phone = Presence {
+                    connected: 0,
+                    last: Some(now),
+                };
+            }
+        });
+    }
+
+    /// gwt may end without a word: a phone that is connected now was here at
+    /// this time at least.
+    fn keep_times(&self, now: u64) {
+        let mut presence = locked(&self.presence);
+        let due = now >= presence.saved_at + KEEP_TIMES_EVERY;
+        if due && presence.phones.values().any(|phone| phone.connected > 0) {
+            self.save_times(&mut presence, now);
+        }
+    }
+
+    fn note_presence(&self, now: u64, change: impl FnOnce(&mut BTreeMap<String, Presence>)) {
+        let mut presence = locked(&self.presence);
+        let before = presence.phones.clone();
+        change(&mut presence.phones);
+        // A phone whose access ended leaves no trace here.
+        let allowed: HashSet<String> = locked(&self.stored)
+            .phones
+            .iter()
+            .filter_map(|phone| phone.device_id.clone())
+            .collect();
+        presence.phones.retain(|device, _| allowed.contains(device));
+        if presence.phones != before {
+            self.save_times(&mut presence, now);
+        }
+    }
+
+    /// Under the lock, so that an older time is never written last.
+    fn save_times(&self, presence: &mut Phones, now: u64) {
+        presence.saved_at = now;
+        let seen: BTreeMap<&String, u64> = presence
+            .phones
+            .iter()
+            .filter_map(|(device, phone)| {
+                let last = if phone.connected > 0 {
+                    now
+                } else {
+                    phone.last?
+                };
+                Some((device, last))
+            })
+            .collect();
+        let saved = serde_json::to_vec(&seen)
+            .map_err(|_| LinkError::InvalidSettings)
+            .and_then(|bytes| Ok(write_private(&self.store, SEEN_FILE, &bytes)?));
+        if let Err(error) = saved {
+            tracing::warn!(%error, "could not save when a phone was connected last");
+        }
     }
 
     /// Reach this PC at one UDP port from the next connection on, or no longer.
@@ -599,6 +802,9 @@ impl Link {
         if let Err(error) = self.save() {
             tracing::warn!(%error, "could not save the withdrawn mobile mailbox");
         }
+        // The time a phone was here last goes with its access.
+        let saved_at = locked(&self.presence).saved_at;
+        self.note_presence(saved_at, |_| {});
         self.wake.notify_one();
     }
 
@@ -612,6 +818,7 @@ impl Link {
             self.setup.endpoints.clone(),
             token,
             self.setup.meter.clone(),
+            self.setup.github_waits.clone(),
         )
         .ok()
     }
@@ -620,7 +827,11 @@ impl Link {
     /// is tried, whatever becomes of another; the first problem is returned.
     async fn withdraw_keys(&self) -> Result<(), GitHubError> {
         let withdrawn = locked(&self.stored).withdrawn.clone();
-        let github = GitHub::signed_out(self.setup.endpoints.clone(), self.setup.meter.clone())?;
+        let github = GitHub::signed_out(
+            self.setup.endpoints.clone(),
+            self.setup.meter.clone(),
+            self.setup.github_waits.clone(),
+        )?;
         let mut problem = Ok(());
         for one in withdrawn {
             let Some(token) = one.token else { continue };
@@ -759,6 +970,8 @@ struct Runner {
     refused: Option<(u32, Instant, GitHubError)>,
     /// When the repository was last seen to be the person's own private one.
     checked: Option<Instant>,
+    /// Seconds that GitHub asked for with its last answer.
+    asked_to_wait: Option<u64>,
 }
 
 impl Drop for Runner {
@@ -799,6 +1012,8 @@ impl From<GitHubError> for PairingFailure {
                 "The gwt app cannot reach the connection repository yet. Install it for that repository, then try again."
                     .into()
             }
+            // When it can be tried again is shown beside it.
+            GitHubError::Limited(_) => "GitHub asked gwt to wait.".into(),
             error => error.to_string(),
         })
     }
@@ -825,6 +1040,7 @@ impl Runner {
             failures: 0,
             refused: None,
             checked: None,
+            asked_to_wait: None,
         }
     }
 
@@ -835,13 +1051,27 @@ impl Runner {
             let wait = if self.has_work() {
                 Some(self.turn().await)
             } else {
-                // No phone, no QR code, nothing left to revoke: no call.
+                // No phone, no QR code, nothing left to revoke: no call, and
+                // nothing that a problem at GitHub keeps waiting.
+                self.looked(None, None);
                 None
             };
+            self.link.keep_times((self.now)());
             let pause = async {
                 match wait {
                     Some(wait) => tokio::time::sleep(wait).await,
                     None => std::future::pending().await,
+                }
+            };
+            let (link, now) = (self.link.clone(), self.now);
+            // Pressed during the round that just ended, it must not go against
+            // what GitHub said in it.
+            let look_again = async {
+                loop {
+                    link.look_again.notified().await;
+                    if !link.github_waits(now()) {
+                        return;
+                    }
                 }
             };
             tokio::select! {
@@ -861,16 +1091,25 @@ impl Runner {
                 }
                 // Something new to withdraw does not wait for an older refusal.
                 () = self.link.wake.notified() => self.refused = None,
+                // Neither does a person who solved the problem, nor do the
+                // tries after that one.
+                () = look_again => {
+                    self.refused = None;
+                    self.failures = 0;
+                }
                 () = pause => {}
             }
         }
     }
 
     fn has_work(&self) -> bool {
+        self.awaits_offers() || !locked(&self.link.stored).withdrawn.is_empty()
+    }
+
+    /// Whether a phone could connect: one that is allowed, or by the QR code.
+    fn awaits_offers(&self) -> bool {
         let stored = locked(&self.link.stored);
-        self.open.is_some()
-            || !stored.withdrawn.is_empty()
-            || stored.phones.iter().any(|phone| phone.device_id.is_some())
+        self.open.is_some() || stored.phones.iter().any(|phone| phone.device_id.is_some())
     }
 
     /// One round of GitHub calls; returns how long to wait before the next.
@@ -878,21 +1117,57 @@ impl Runner {
         match self.look().await {
             Ok(wait) => {
                 self.failures = 0;
-                locked(&self.link.status).github_problem =
-                    self.refused.as_ref().map(|(_, _, error)| error.to_string());
+                // A withdrawal that GitHub asked to wait with keeps no phone
+                // from connecting; it is shown with the phones.
+                let problem = self
+                    .refused
+                    .as_ref()
+                    .filter(|(_, _, error)| !matches!(error, GitHubError::Limited(_)))
+                    .map(|(_, _, error)| error.to_string());
+                let asked = self.asked_to_wait;
+                self.looked(problem, asked);
                 wait
             }
             Err(error) => {
                 // A refused or lapsed sign-in is read again next time.
                 self.github = None;
                 self.failures = self.failures.saturating_add(1);
-                locked(&self.link.status).github_problem = Some(error.to_string());
+                let asked = match error {
+                    GitHubError::Limited(seconds) => Some(seconds),
+                    _ => None,
+                };
+                self.looked(Some(error.to_string()), asked);
                 match error {
-                    GitHubError::Limited(seconds) => Duration::from_secs(seconds),
+                    GitHubError::Limited(seconds) => self.within_wait(seconds),
                     _ => self.backoff(self.failures),
                 }
             }
         }
+    }
+
+    /// How long to rest while GitHub takes no signed-in call. A key that may be
+    /// withdrawn sooner is not kept waiting, nor is a QR code or a phone whose
+    /// time is over; every call that has to wait is held back by itself.
+    fn within_wait(&self, seconds: u64) -> Duration {
+        let status = self.link.status();
+        let key = status
+            .withdrawal_wait_until
+            .filter(|_| status.keys_left > 0)
+            .map_or(seconds, |until| until.saturating_sub((self.now)()).max(1));
+        Duration::from_secs(seconds.min(key)).min(LOW_WAIT)
+    }
+
+    /// Show how a round ended. `asked` are the seconds GitHub wants to be left
+    /// alone.
+    fn looked(&self, problem: Option<String>, asked: Option<u64>) {
+        let mut status = locked(&self.link.status);
+        // It stands also when nothing went wrong: a press during that look is
+        // still waiting to be answered.
+        if let Some(seconds) = asked {
+            status.github_wait_until = Some((self.now)() + seconds);
+        }
+        status.github_problem = problem;
+        status.looking_again = false;
     }
 
     /// The person may have renamed or published the repository since.
@@ -921,6 +1196,7 @@ impl Runner {
     }
 
     async fn look(&mut self) -> Result<Duration, GitHubError> {
+        self.asked_to_wait = None;
         let left = !locked(&self.link.stored).withdrawn.is_empty();
         if !left {
             self.refused = None;
@@ -936,10 +1212,11 @@ impl Runner {
         } else {
             Ok(())
         };
-        if let Err(error) = keys {
-            if error.ends_the_round() {
-                return Err(error);
-            }
+        match keys {
+            // GitHub counts these calls apart: the allowed phones go on.
+            Err(GitHubError::Limited(_)) | Ok(()) => {}
+            Err(error) if error.ends_the_round() => return Err(error),
+            Err(_) => {}
         }
         let mut github = match self.github.take() {
             Some(github) => github,
@@ -947,14 +1224,20 @@ impl Runner {
         };
         if withdraw {
             let closed = self.link.close_withdrawn(&github).await;
-            self.refused = match keys.and(closed) {
-                Ok(()) => None,
-                Err(error) if error.ends_the_round() => return Err(error),
-                Err(error) => {
-                    let times = self.refused.as_ref().map_or(1, |(times, _, _)| times + 1);
-                    Some((times, Instant::now() + self.backoff(times), error))
+            if let Err(error) = closed {
+                if error.ends_the_round() {
+                    return Err(error);
                 }
-            };
+            }
+            self.refused = keys.and(closed).err().map(|error| {
+                let times = self.refused.as_ref().map_or(1, |(times, _, _)| times + 1);
+                let again = match error {
+                    // Held back where the calls are sent.
+                    GitHubError::Limited(_) => Duration::ZERO,
+                    _ => self.backoff(times),
+                };
+                (times, Instant::now() + again, error)
+            });
         }
         let repository = locked(&self.link.stored).repository.clone();
         let [pairing_wait, usual_wait] = self.link.setup.waits;
@@ -965,7 +1248,7 @@ impl Runner {
         } else {
             usual_wait
         };
-        if let (Some(repository), true) = (&repository, self.has_work()) {
+        if let (Some(repository), true) = (&repository, self.awaits_offers()) {
             self.check_repository(&github, repository).await?;
             let look = github.look(repository).await?;
             let waiting = std::mem::take(&mut self.waiting);
@@ -977,6 +1260,7 @@ impl Runner {
             if look.low && self.open.is_none() {
                 wait = wait.max(LOW_WAIT);
             }
+            self.asked_to_wait = look.wait;
             wait = wait.max(Duration::from_secs(look.wait.unwrap_or(0)));
         }
         self.github = Some(github);
@@ -1117,10 +1401,21 @@ impl Runner {
                 Ok((session, device_id)) => {
                     locked(&link.status).last_failure = None;
                     if pairing {
-                        *locked(&link.pairing) = Pairing::Paired { device_id };
+                        *locked(&link.pairing) = Pairing::Paired {
+                            device_id: device_id.clone(),
+                        };
                     }
                     if let Some(session) = session {
-                        launcher.launch(session, |_| true);
+                        link.joined(&device_id, clock());
+                        let running = launcher.launch(session, |_| true);
+                        // Turning phone connections off does not wait for it.
+                        let link = Arc::downgrade(&link);
+                        launcher.runtime().spawn(async move {
+                            let _ = running.await;
+                            if let Some(link) = link.upgrade() {
+                                link.left(&device_id, clock());
+                            }
+                        });
                     }
                 }
                 Err(error) => {

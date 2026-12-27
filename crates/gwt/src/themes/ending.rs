@@ -473,6 +473,7 @@ pub fn change_theme(
             unfinished(client, cache, number, why, &now.to_rfc3339())?;
         }
     }
+    client.accept_fewer_themes();
     Ok(themes_view(client.list_themes()?, cache, now))
 }
 
@@ -740,6 +741,7 @@ mod tests {
             title: format!("Issue {number}"),
             state,
             cancelled: false,
+            closed_at: None,
             url: String::new(),
             in_repository: true,
         };

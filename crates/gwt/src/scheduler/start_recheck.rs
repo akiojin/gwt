@@ -51,11 +51,18 @@ impl SchedulerState {
     }
 
     fn would_be_refused_again(&self, shared: &SharedPrefs, number: u64, refusal: &str) -> bool {
-        if !START_WAIT_REFUSALS
-            .iter()
-            .any(|known| refusal.starts_with(known))
-        {
+        if !is_start_wait_refusal(refusal) {
             return false;
+        }
+        if waits_for_a_yes_to_paid_use(refusal) {
+            let profiles = self.shared_launch_profiles(shared, number);
+            return !profiles.is_empty()
+                && crate::execution_environments::load().is_ok_and(|store| {
+                    let used = store.used_by(self.shared_prefs(shared));
+                    profiles
+                        .iter()
+                        .all(|profile| used.tool_waits_for_a_yes(&profile.agent_id))
+                });
         }
         if refusal.starts_with(TOOL_SIGN_IN_REFUSAL) {
             let profiles = self.shared_launch_profiles(shared, number);
@@ -198,6 +205,38 @@ mod tests {
         let (mut monitor, due) = refused(temp.path(), &provider_unauthenticated_message("codex"));
         assert_waits(&mut monitor, &due, IssueStartWaitCode::ToolSignIn);
         std::fs::write(codex.join("auth.json"), r#"{"OPENAI_API_KEY":"key"}"#).unwrap();
+        assert_starts(&mut monitor, &due);
+    }
+
+    /// AC-065: the tool's own sign-in is billed for each use, and it starts once
+    /// the person says yes.
+    #[test]
+    fn a_tool_billed_for_each_use_asks_for_no_claim_until_the_yes() {
+        use crate::execution_environments;
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let codex = temp.path().join("home/.codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        std::fs::write(codex.join("auth.json"), by_key).unwrap();
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", &codex);
+        let _key = ScopedEnvOverride::set("OPENAI_API_KEY", "");
+        execution_environments::mutate(|store| {
+            store.register_account("codex").unwrap();
+            store.was_signed_in("claude");
+            Ok(())
+        })
+        .unwrap();
+        let store = execution_environments::load().unwrap();
+        assert!(store.tool_waits_for_a_yes("codex"), "nobody chose it");
+        let refusal = format!("{}.", execution_environments::paid_use_reason("codex"));
+        let (mut monitor, due) = refused(temp.path(), &refusal);
+        assert_waits(&mut monitor, &due, IssueStartWaitCode::RetryLater);
+        execution_environments::mutate(|store| {
+            store.set_account_used("codex", true, &[]).unwrap();
+            Ok(())
+        })
+        .unwrap();
         assert_starts(&mut monitor, &due);
     }
 

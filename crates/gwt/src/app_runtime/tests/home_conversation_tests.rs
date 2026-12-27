@@ -432,6 +432,8 @@ fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
         ("in-the-queue", "asked-the-queue", waiting),
         ("on-its-quota", "on-its-quota", waiting),
         ("goes-on-elsewhere", "goes-on-elsewhere", waiting),
+        ("told-to-go-on", "told-to-go-on", waiting),
+        ("no-account", "no-account", waiting),
         ("pm", "resident-pm", waiting),
         ("works", "works", WindowProcessStatus::Running),
         ("done", "done", WindowProcessStatus::Idle),
@@ -455,6 +457,14 @@ fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
             "Claude usage limit reached — resumes after 2026-12-27T09:00:00Z",
         ),
         ("goes-on-elsewhere", "Resuming with another account"),
+        (
+            "told-to-go-on",
+            "Provider API error (claude) HTTP 529: Overloaded. gwt tells it so in a minute.",
+        ),
+        (
+            "no-account",
+            "Waiting to resume (no signed-in account for this tool)",
+        ),
     ] {
         runtime
             .window_details
@@ -495,18 +505,20 @@ fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
         serde_json::json!([
             {"window_id": "tab-1::asks", "issue_number": 42, "title": "Task of asks"},
             {"window_id": "tab-1::names-what", "title": "Task of names-what", "detail": "Approval needed"},
+            {"window_id": "tab-1::no-account", "title": "Task of no-account",
+                "detail": "It cannot go on: no signed-in account for this tool."},
         ])
     );
     let counts = project("decision_counts");
     assert_eq!(
         (&counts["waiting_count"], &counts["asking_count"]),
-        (&serde_json::json!(1), &serde_json::json!(2))
+        (&serde_json::json!(1), &serde_json::json!(3))
     );
     let menu = recorded.iter().find_map(|event| match event {
         UserEvent::WaitingDecisionsCounted { waiting, .. } => Some(waiting.count),
         _ => None,
     });
-    assert_eq!(menu, Some(3), "the menu bar counts the same");
+    assert_eq!(menu, Some(4), "the menu bar counts the same");
 }
 
 /// Issue #6476 AC-032: a phone's answer goes the way Home's does, checked
@@ -664,9 +676,31 @@ fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
     }
     // The newer scan ends first.
     for event in counted.into_iter().rev() {
-        if let UserEvent::WaitingDecisionsCounted { scan, waiting } = event {
-            runtime.waiting_decisions_counted(scan, waiting);
+        if let UserEvent::WaitingDecisionsCounted {
+            scan,
+            waiting,
+            tasks,
+        } = event
+        {
+            runtime.waiting_decisions_counted(scan, waiting, tasks);
         }
         assert_eq!(label(&runtime), "Needs you (3)");
     }
+
+    // What the badges of a page count too: a merged task to check.
+    let root = runtime.tabs[0].project_root.clone();
+    let mut merged = [pm_wake_inbox_item(
+        7,
+        gwt::MonitorInboxState::AwaitingVerification,
+    )];
+    merged[0].own_checks = 2;
+    runtime.replace_knowledge_monitor_snapshot(&root, &merged);
+    runtime.scan_waiting_decisions();
+    let task = tasks.lock().unwrap().remove(0);
+    task();
+    let counted = std::mem::take(&mut *recorded.lock().unwrap());
+    assert!(counted.iter().any(|event| matches!(
+        event,
+        UserEvent::WaitingDecisionsCounted { waiting, .. } if waiting.count == 4
+    )));
 }

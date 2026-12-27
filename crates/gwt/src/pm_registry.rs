@@ -423,24 +423,40 @@ fn project_manager_choice(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
             .unwrap_or_default();
+    let holds = prefs.holds_by_account(&store);
     let store = store.used_by(&prefs);
-    let mut places = project_manager_places(&store, saved, &prefs.provider_quota_holds);
+    let mut places = project_manager_places(&store, saved, &holds);
     leave_out_missing_tools(&mut places, running, |tool| which::which(tool).is_ok());
+    // A new start leaves out a sign-in its maker refused (scheduler FR-103), but
+    // only for one that is there: alone it says best what is wrong.
+    let mut refused: Option<ProjectManagerPlace> = None;
     loop {
-        let chosen =
-            crate::environment_choice::choose_for_project_manager(&places, running)?.clone();
+        let chosen = crate::environment_choice::choose_for_project_manager(&places, running);
+        let Some(chosen) = chosen.cloned() else {
+            return refused.map(|place| (place, places));
+        };
         // Only a move needs its sign-in confirmed; that may ask the tool.
-        let signed_in = running.is_none_or(|running| running.is_on(&chosen))
-            || chosen.account.as_deref().is_none_or(|id| {
-                store
-                    .account(id)
-                    .is_some_and(|account| crate::account_homes::pool_sign_in(account).is_some())
-            });
+        let account = chosen.account.as_deref().map(|id| store.account(id));
+        let signed_in = match (running, account) {
+            (_, None) => true,
+            (None, Some(Some(account))) if crate::account_homes::sign_in_was_refused(account) => {
+                places.retain(|place| *place != chosen);
+                refused.get_or_insert(chosen);
+                continue;
+            }
+            (None, _) if refused.is_none() => true,
+            (running, Some(account)) => {
+                running.is_some_and(|running| running.is_on(&chosen))
+                    || account.is_some_and(|account| {
+                        crate::account_homes::pool_sign_in(account).is_some()
+                    })
+            }
+        };
         // Looking for the sign-in can have shown that it is billed by use.
         let waits = chosen.account.as_ref().is_some_and(|id| {
             paid_use_waits(project_root).is_some_and(|waiting| waiting.contains(id))
         });
-        if !waits && (signed_in || places.len() == 1) {
+        if !waits && (signed_in || (places.len() == 1 && refused.is_none())) {
             return Some((chosen, places));
         }
         places.retain(|place| *place != chosen);

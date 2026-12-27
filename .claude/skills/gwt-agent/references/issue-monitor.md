@@ -29,7 +29,8 @@ Replace the complete priority order (an empty array clears it):
 JSON
 ```
 
-Safely stop processing or lower/raise the positive concurrency limit:
+Safely stop processing or lower the number of tasks at once (only the resident PM
+lowers it; a person raises it on the screen or approves the PM's request):
 
 ```bash
 "$GWT_BIN" <<'JSON'

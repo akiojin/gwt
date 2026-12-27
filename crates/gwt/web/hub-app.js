@@ -424,7 +424,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     } else if (before === "environments" && before !== view) {
       environments.closeLogin(false);
     }
-    setActiveSurface(view === "open" ? "projects" : view);
+    // "Needs you" on an address of its own names itself.
+    setActiveSurface(view === "open" ? "projects" : view, decisionsRoute && view === "home" ? null : view);
     // The first setup is left by finishing it.
     if (view !== "setup") places.seen({ screen: view });
   }
@@ -476,7 +477,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const setRunning = (key, ...how) => projectAutonomyOperation({ onForceStopResult: showError,
     send: (running, force_stop, automatic, now) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
   })(...how);
-  mountIsland("hub-notices", noticesView, { store: said });
+  mountIsland("hub-notices", noticesView, { store: said, onDismissError: () => showError("") });
   mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
     setRunning,
     // How many tasks run at once is one of gwt's settings.

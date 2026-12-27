@@ -16,7 +16,7 @@ use gwt::{
     agent_capability::AgentCapabilityRegistry,
     mobile_connection::MobileInputRequest,
     mobile_host::{
-        github::{Endpoints, MobileApp, LINK_DESCRIPTION, LINK_REPOSITORY},
+        github::{Endpoints, GitHubWaits, MobileApp, LINK_DESCRIPTION, LINK_REPOSITORY},
         link::LinkSetup,
         panel::{PanelAction, PanelContext},
         MobileHost,
@@ -66,6 +66,10 @@ pub struct GitHubState {
     pub too_broad: bool,
     pub expiring_tokens: bool,
     pub down: bool,
+    /// The PC used up its hourly allowance: seconds until GitHub answers again.
+    pub limited: Option<u64>,
+    /// The same for withdrawing keys, which GitHub counts apart.
+    pub withdrawals_limited: Option<u64>,
     /// The person has not approved the phone at GitHub yet.
     pub undecided: bool,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
@@ -149,6 +153,13 @@ async fn admit(
         .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
         .map(str::to_owned);
     let open = path.starts_with("/login/") || path == "/credentials/revoke";
+    let limited = {
+        let state = github.lock();
+        match path.as_str() {
+            "/credentials/revoke" => state.withdrawals_limited,
+            _ => state.limited.filter(|_| token.as_deref() == Some(PC_TOKEN)),
+        }
+    };
     let refused = {
         let state = github.lock();
         let phone = token
@@ -156,6 +167,8 @@ async fn admit(
             .is_some_and(|token| state.tokens.contains(token));
         if state.down {
             Some(StatusCode::BAD_GATEWAY)
+        } else if limited.is_some() {
+            Some(StatusCode::TOO_MANY_REQUESTS)
         } else if open || token.as_deref() == Some(PC_TOKEN) {
             None
         } else if !phone {
@@ -168,10 +181,15 @@ async fn admit(
             Some(StatusCode::NOT_FOUND)
         }
     };
-    let response = match refused {
+    let mut response = match refused {
         Some(status) => status.into_response(),
         None => next.run(request).await,
     };
+    if let Some(seconds) = limited {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    }
     github
         .lock()
         .calls
@@ -392,6 +410,7 @@ pub struct Pc {
     home: Arc<tempfile::TempDir>,
     endpoint: String,
     now: fn() -> u64,
+    github_waits: GitHubWaits,
     /// Calls that spent the hourly allowance.
     pub spent: Arc<Mutex<u32>>,
     /// The PC lost its own GitHub sign-in.
@@ -440,6 +459,7 @@ impl Pc {
             home: Arc::new(tempfile::tempdir().unwrap()),
             endpoint,
             now,
+            github_waits: GitHubWaits::new(now),
             spent: Arc::default(),
             signed_out: Arc::default(),
             held,
@@ -463,6 +483,13 @@ impl Pc {
         } else {
             std::fs::remove_file(marker).unwrap();
         }
+    }
+
+    /// The times that gwt keeps of when a phone was connected last.
+    pub fn kept_times(&self) -> std::path::PathBuf {
+        self.home
+            .path()
+            .join(".gwt/mobile/host/last-connected.json")
     }
 
     /// Stand a folder where the list of phones is written, or take it away.
@@ -491,6 +518,7 @@ impl Pc {
         let action: PanelAction = serde_json::from_value(action).expect("a panel action");
         let (endpoint, spent) = (self.endpoint.clone(), self.spent.clone());
         let signed_out = self.signed_out.clone();
+        let waits = self.github_waits.clone();
         let setup = move |app: MobileApp| {
             let (spent, signed_out) = (spent.clone(), signed_out.clone());
             let mut setup = LinkSetup::new(
@@ -500,6 +528,7 @@ impl Pc {
                         .then(|| Zeroizing::new(PC_TOKEN.to_owned()))
                 }),
                 Arc::new(move || *spent.lock().unwrap() += 1),
+                waits.clone(),
             );
             setup.endpoints = Endpoints {
                 api: endpoint.clone(),

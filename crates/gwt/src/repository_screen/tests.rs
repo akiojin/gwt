@@ -96,6 +96,31 @@ fn kept<'a>(view: &'a RepositoryView, branch: &str) -> Option<&'a str> {
         .as_deref()
 }
 
+/// AC-053: changes set aside before a forced cleanup are on the screen.
+#[test]
+fn a_view_lists_the_changes_set_aside_before_a_cleanup() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture.view(&[]).saved_work,
+        Some(SavedCopies {
+            total: 0,
+            copies: vec![]
+        })
+    );
+    let worktree = fixture.worktree("work/issue-31");
+    write(worktree.join("notes.txt"), "not committed\n");
+    gwt_git::WorktreeManager::new(&fixture.repo)
+        .rescue_uncommitted_work(&worktree, "work/issue-31")
+        .expect("set aside")
+        .expect("a saved copy");
+
+    let saved = fixture.view(&[]).saved_work.expect("read");
+    assert_eq!(saved.total, 1);
+    assert_eq!(saved.copies[0].branch, "work/issue-31");
+    assert_eq!(saved.copies[0].files, ["notes.txt"]);
+    assert!(saved.copies[0].restore.starts_with("git branch recovered/"));
+}
+
 /// AC-039: what one listing tells about branches and worktrees.
 #[test]
 fn a_view_names_the_branches_and_why_a_worktree_stays() {

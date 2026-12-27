@@ -885,6 +885,21 @@ pub fn migrate_legacy_workspace_state(
     save_session_state(session_path, &session_state)
 }
 
+/// What a project is called from one of its worktrees: `notes` for
+/// `notes/develop` beside `notes/notes.git`, and the folder's own name for a
+/// plain clone. It looks at a few names and starts no git.
+pub fn project_title_from_worktree(path: &Path) -> String {
+    let home = path.ancestors().skip(1).take(3).find(|folder| {
+        folder.file_name().is_some_and(|name| {
+            let mut bare = name.to_os_string();
+            bare.push(".git");
+            let bare = folder.join(bare);
+            bare.join("HEAD").is_file() && bare.join("objects").is_dir()
+        })
+    });
+    project_title_from_path(home.unwrap_or(path))
+}
+
 pub fn project_title_from_path(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -901,6 +916,18 @@ mod tests {
 
     fn scoped_home(path: &std::path::Path) -> ScopedGwtHome {
         ScopedGwtHome::set(path)
+    }
+
+    #[test]
+    fn a_worktree_is_called_like_its_project() {
+        let temp = tempdir().unwrap();
+        let home = temp.path().join("notes");
+        std::fs::create_dir_all(home.join("notes.git/objects")).unwrap();
+        std::fs::write(home.join("notes.git/HEAD"), "ref: refs/heads/main").unwrap();
+        let title = |path: &str| project_title_from_worktree(&temp.path().join(path));
+        assert_eq!(title("notes/develop"), "notes");
+        assert_eq!(title("notes/work/issue-2"), "notes");
+        assert_eq!(title("clone"), "clone");
     }
 
     #[test]

@@ -1685,6 +1685,35 @@ fn spawn_workspace_projection_reload(
     });
 }
 
+/// The person goes back to gwt's copy of the record, which is then read as
+/// after any other change.
+fn spawn_workspace_projection_restore(
+    spawner: &app_runtime::BlockingTaskSpawner,
+    proxy: app_runtime::AppEventProxy,
+    context: app_runtime::ProjectContext,
+    copy_from: u64,
+) {
+    let proxy = proxy.for_project(context.clone());
+    spawner.spawn(move || {
+        let project_root = context.project_root.clone();
+        match gwt_core::workspace_projection::readable_copy::restore_readable_copy(
+            &project_root,
+            copy_from,
+        ) {
+            Ok(kept) => {
+                tracing::info!(?kept, "went back to the copy of the workspace state");
+                if let Some(event) = load_workspace_projection_user_event(&project_root) {
+                    proxy.send(event);
+                }
+            }
+            Err(error) => proxy.send(UserEvent::WorkspaceStateRestoreFailed {
+                project_root,
+                cause: error.to_string(),
+            }),
+        }
+    });
+}
+
 fn load_workspace_projection_user_event(project_root: &Path) -> Option<UserEvent> {
     let loaded = (|| {
         // Both canonical files belong to the same writer admission boundary.
@@ -1694,6 +1723,11 @@ fn load_workspace_projection_user_event(project_root: &Path) -> Option<UserEvent
     })();
     match loaded {
         Ok(mut projection) => {
+            if let Err(error) =
+                gwt_core::workspace_projection::readable_copy::keep_readable_copy(project_root)
+            {
+                tracing::warn!(%error, "could not copy the workspace state");
+            }
             // This helper runs on the watcher thread or a blocking runtime
             // worker. Materialize the linked-Issue fallback here so the Tao
             // handler never reopens issue-cache files while applying the
@@ -2529,7 +2563,7 @@ fn daemon_broadcast_user_event(
             Some(UserEvent::DaemonRuntimeStatus { id, status, detail })
         }
         gwt::runtime_daemon_events::RuntimeDaemonEvent::Hook { event } => {
-            Some(UserEvent::DaemonRuntimeHook(event))
+            Some(UserEvent::DaemonRuntimeHook(*event))
         }
         gwt::runtime_daemon_events::RuntimeDaemonEvent::ApprovalOverlay { id, waiting } => {
             Some(UserEvent::DaemonRuntimeApprovalOverlay { id, waiting })
@@ -3051,6 +3085,10 @@ enum UserEvent {
         context: app_runtime::ProjectContext,
         revision: u64,
     },
+    WorkspaceStateRestoreFailed {
+        project_root: PathBuf,
+        cause: String,
+    },
     WorkspaceStateLoadFailed {
         project_root: PathBuf,
         error: gwt_core::WorkspaceStateLoadError,
@@ -3298,6 +3336,7 @@ enum UserEvent {
     WaitingDecisionsCounted {
         scan: u64,
         waiting: gwt::cli::tray::menu::WaitingDecisions,
+        tasks: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
     },
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
@@ -3306,6 +3345,14 @@ enum UserEvent {
     DecisionAnswersPending {
         project_root: PathBuf,
         deliveries: Vec<gwt_core::decision_queue::PendingDelivery>,
+    },
+    /// The user agreed to the first order of a project, in a question that
+    /// said that the work starts with the answer (first-run-setup FR-051).
+    FirstOrderAgreed {
+        project_root: PathBuf,
+        client_id: ClientId,
+        /// Why the project does not start after all.
+        not_started: Option<String>,
     },
     AgentBackendConnectionProbeComplete {
         client_id: ClientId,
@@ -4450,6 +4497,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-1".to_string()),
             project_root: Some(project_root.display().to_string()),
             branch: Some("work/runtime".to_string()),
@@ -5432,6 +5480,7 @@ mod tests {
                 gwt_session_id: Some("session-1".to_string()),
                 continuation_readiness_nonce: None,
                 native_prompt_id: None,
+                turn_failure: None,
                 agent_session_id: Some("agent-1".to_string()),
                 project_root: Some("E:/gwt/test-repo".to_string()),
                 branch: Some("feature/runtime".to_string()),
@@ -6436,6 +6485,7 @@ mod tests {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
+            decision_answers_held: Default::default(),
             overall_pm: Default::default(),
             decision_answer_sequence: 0,
             waiting_decisions: Default::default(),
@@ -6489,6 +6539,7 @@ mod tests {
             provider_quota_holds: std::collections::HashMap::new(),
             provider_quota_candidates: std::collections::HashMap::new(),
             provider_api_error_holds: std::collections::HashMap::new(),
+            window_early_stops: std::collections::HashMap::new(),
             released_provider_quota_notices: std::collections::HashMap::new(),
             provider_usage_accounts: Vec::new(),
             last_agent_activity: std::collections::HashMap::new(),
@@ -8169,6 +8220,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: None,
             project_root: Some("E:/gwt/test-repo".to_string()),
             branch: Some("feature/test".to_string()),
@@ -13204,6 +13256,13 @@ fn main() -> std::io::Result<()> {
                 }
                 clients.dispatch(events);
             }
+            Event::UserEvent(UserEvent::WorkspaceStateRestoreFailed {
+                project_root,
+                cause,
+            }) => {
+                let events = app.handle_workspace_state_restore_failed(&project_root, cause);
+                clients.dispatch(events);
+            }
             Event::UserEvent(UserEvent::WorkspaceStateLoadFailed { project_root, error }) => {
                 clients.dispatch(app.handle_workspace_state_load_failed(&project_root, error));
             }
@@ -13373,9 +13432,7 @@ fn main() -> std::io::Result<()> {
                 // closing a decision through gwtd) are delivered on this tick.
                 app.scan_decision_answers();
                 app.scan_overall_pm();
-                if tray_icon_handle.is_some() {
-                    app.scan_waiting_decisions();
-                }
+                app.scan_waiting_decisions();
                 let mut events = app.terminal_convergence_tick_events();
                 // Issue #3906 AC-8: the 15 s convergence tick is also the
                 // update drain's clock (two clear ticks = quiescent).
@@ -13650,13 +13707,23 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::DecisionAnswersPending { project_root, deliveries }) => {
                 clients.dispatch(app.deliver_decision_answers(&project_root, deliveries));
-                // An answer given on a page shows in the menu bar at once.
-                if tray_icon_handle.is_some() {
-                    app.scan_waiting_decisions();
-                }
+                // An answer given on a page shows in the menu bar and the
+                // navigation at once.
+                app.scan_waiting_decisions();
             }
-            Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting }) => {
-                app.waiting_decisions_counted(scan, waiting);
+            Event::UserEvent(UserEvent::FirstOrderAgreed {
+                project_root,
+                client_id,
+                not_started,
+            }) => {
+                clients.dispatch(app.start_with_the_first_order(
+                    &project_root,
+                    client_id,
+                    not_started,
+                ));
+            }
+            Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting, tasks }) => {
+                clients.dispatch(app.waiting_decisions_counted(scan, waiting, tasks));
             }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);

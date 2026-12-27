@@ -20,8 +20,11 @@ first; where it differs from this reference, the project spec wins.
 
 1. Run the duplicate search over the existing spec files as well as Issues
    (`gwt-search` with `scopes:["specs"]`, plus a search of `specs/` for the
-   same behavior). When a spec file already owns the behavior, change that
-   file instead of adding a new one.
+   same behavior). Then run `spec.similar` with the title and the purpose of
+   the draft: it names the nearest spec files. When a spec file already owns
+   the behavior, change that file instead of adding a new one. When none does,
+   name each similar one in the new file, by its ID, and say where the line
+   between the two is.
 2. Choose the area (the folder under `specs/`) and the spec ID.
    - The ID is unique across the whole repository, equals the file name
      without `.md`, and never changes or gets reused, even after the spec is

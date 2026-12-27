@@ -57,6 +57,15 @@ All three modes share this branch. It is not a separate skill.
      covers the problem, file a new issue only if tracking is needed and
      authorized.
 
+   In a project that keeps spec files (`specs/<area>/<id>.md`), `spec.links`
+   with a `path` names the criteria a file keeps, and with a `spec` the code
+   and the tests that keep it. Decide what the work means for the specs before
+   the first edit of product code: change the spec file first when the behavior
+   changes, or record `spec.decide` with the criteria the code is brought in
+   line with, or with the reason why nothing a spec says changes. Name the
+   criterion in a comment of the code that keeps it (`<spec-id> FR-001`): that
+   comment is the link.
+
    Keep a few lines in the existing answer, handoff or standalone task record:
    revision, key paths and functions, relevant run/test instructions, editing
    restrictions and discrepancies. Do not copy search results or create a new

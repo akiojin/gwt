@@ -39,7 +39,7 @@ const COPY = {
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
-  waitingFor: label => `waiting since ${label}`,
+  waitingFor: label => `asked ${label}`,
   reply: "Reply to this topic",
   replyMessage: "Reply to this message",
   quoted: "Show the message this answers",
@@ -535,8 +535,7 @@ export function HomeConversation({ store, actions, drafts }) {
         <div className="gwt-home__who">
           <h1 className="gwt-home__name">{view.pm.name}</h1>
           <p className="gwt-home__sub">
-            {view.pm.role}
-            {" · "}
+            <span className="gwt-home__role">{view.pm.role}{" · "}</span>
             <button
               type="button"
               className="gwt-home__waitjump"

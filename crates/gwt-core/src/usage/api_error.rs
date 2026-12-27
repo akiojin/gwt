@@ -185,6 +185,70 @@ impl ProviderApiError {
     }
 }
 
+/// A turn whose CLI told gwt that an error ended it, and which error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFailure {
+    pub error: ProviderApiError,
+    /// The cause passes by itself, so the agent can be told once to go on.
+    pub passes: bool,
+    /// What it said, where that is the usage limit of the plan, as its screen
+    /// shows it. The words need not stand there any more.
+    pub plan_limit: Option<String>,
+}
+
+impl TurnFailure {
+    /// `cause` is the `error` of Claude Code's `StopFailure`, and `said` what it
+    /// shows the person.
+    pub fn new(cause: &str, said: Option<&str>) -> Self {
+        let said = said.unwrap_or_default();
+        let plan_limit = describes_a_quota_block(&said.to_ascii_lowercase());
+        let shown = detect_provider_api_error(said);
+        let words = summarize(said);
+        let summary = match &shown {
+            Some(error) => error.summary.clone(),
+            None if !words.is_empty() && !plan_limit => words,
+            None => match cause {
+                "rate_limit" => "The provider refuses requests for now",
+                "authentication_failed" => "The provider did not accept the sign-in",
+                "oauth_org_not_allowed" => "The organization does not allow this sign-in",
+                "account_on_hold" => "The account is on hold",
+                "billing_error" => "The provider reported a problem with the payment",
+                "invalid_request" => "The provider did not accept the request",
+                "model_not_found" => "The model is not available",
+                "server_error" => "The provider had an error",
+                "max_output_tokens" => "The answer reached its longest length",
+                "cloud_credential_error" => "The cloud credentials were not accepted",
+                _ => "An error that the tool did not name",
+            }
+            .to_string(),
+        };
+        let passes = matches!(cause, "rate_limit" | "server_error" | "max_output_tokens");
+        let needs_a_person = matches!(
+            cause,
+            "authentication_failed"
+                | "oauth_org_not_allowed"
+                | "account_on_hold"
+                | "billing_error"
+                | "invalid_request"
+                | "model_not_found"
+                | "cloud_credential_error"
+        );
+        let http_status = shown.and_then(|error| error.http_status);
+        Self {
+            error: ProviderApiError {
+                transient: passes
+                    || !needs_a_person && is_transient(http_status, &summary.to_ascii_lowercase()),
+                http_status,
+                summary,
+            },
+            passes: passes && !plan_limit,
+            // On a screen this line tells a refusal from talk about one, and a
+            // report does not carry it.
+            plan_limit: plan_limit.then(|| format!("{}\n/usage-credits ", said.trim())),
+        }
+    }
+}
+
 /// Whether this line is prose *about* an error rather than the error itself.
 ///
 /// The give-away is what sits immediately before the prefix: the renderer
@@ -262,6 +326,53 @@ fn is_transient(http_status: Option<u16>, summary: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// skill-system-and-hooks FR-237.
+    #[test]
+    fn the_cause_a_cli_names_says_whether_the_turn_can_go_on() {
+        let overloaded = TurnFailure::new(
+            "server_error",
+            Some("API Error: 529 Overloaded. This is a server-side issue."),
+        );
+        assert!(overloaded.passes && overloaded.error.transient);
+        assert_eq!(overloaded.error.http_status, Some(529));
+        assert!(overloaded.error.summary.contains("Overloaded"));
+
+        for cause in ["rate_limit", "max_output_tokens"] {
+            assert!(TurnFailure::new(cause, None).passes, "{cause}");
+        }
+        for cause in [
+            "authentication_failed",
+            "oauth_org_not_allowed",
+            "account_on_hold",
+            "billing_error",
+            "invalid_request",
+            "model_not_found",
+            "cloud_credential_error",
+        ] {
+            let failure = TurnFailure::new(cause, Some("API Error: 500 try again later"));
+            assert!(!failure.passes && !failure.error.transient, "{cause}");
+        }
+        // Nobody knows whether it passes, so nothing is sent.
+        for cause in ["unknown", "of_a_later_version"] {
+            let failure = TurnFailure::new(cause, Some("API Error: Connection error."));
+            assert!(!failure.passes && failure.error.transient, "{cause}");
+        }
+        // The limit of a plan comes as the same cause as a crowd.
+        let words = "You've hit your weekly limit";
+        let limit = TurnFailure::new("rate_limit", Some(words));
+        assert!(!limit.passes);
+        let refusal = limit.plan_limit.expect("the words of the limit");
+        let now = crate::timestamp::UtcTimestamp::now();
+        let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
+        assert_eq!(
+            notice.provider,
+            Some(crate::usage::UsageProvider::ClaudeCode)
+        );
+        assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+        assert_eq!(overloaded.plan_limit, None);
+        assert!(!limit.error.summary.contains("weekly"));
+    }
 
     /// pm-agent FR-3431-R7.
     #[test]

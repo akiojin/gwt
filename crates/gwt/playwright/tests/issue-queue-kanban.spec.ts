@@ -1031,7 +1031,7 @@ test("Issue #4862 failed launches with no window show their reason outside Activ
   await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("Fix the cause, then return the issue to the queue.");
 });
 
-test("Issue #4862 PM stop stays Stuck outside the queue while a stale pane lingers", async ({ page }) => {
+test("Issue #4862 PM stop stays Stopped outside the queue while a stale pane lingers", async ({ page }) => {
   await page.evaluate(() => {
     const fixture = window as any;
     fixture.__queueSetEntries([{ number: 5, title: "PM stopped issue", state: "open", labels: [],
@@ -1049,8 +1049,8 @@ test("Issue #4862 PM stop stays Stuck outside the queue while a stale pane linge
   });
   const held = inGroup(page, "stopped", 5);
   await expect(held).toBeVisible();
-  await expect(stateOf(page, 5)).toHaveText("Stuck");
-  await expect(held.locator('[data-key="reason"]')).toHaveText("PM paused for investigation");
+  await expect(stateOf(page, 5)).toHaveText("Stopped");
+  await expect(held.locator('[data-key="reason"]')).toHaveText("This task was stopped. “PM paused for investigation”");
   await expect(held.locator('[data-key="recovery"]')).toHaveCount(0);
   await expect(inGroup(page, "active", 5)).toHaveCount(0);
   await expect(inGroup(page, "queued", 5)).toHaveCount(0);
@@ -1083,19 +1083,23 @@ test("a task that is not ready says what a person can do (scheduler FR-100)", as
   for (const [code, message, action] of [
     ["criteria_missing", "Nobody has written yet what counts as done, so this task does not start. Ask the PM to write it.", "ask-for-help"],
     ["branch_protection", "GitHub does not protect this project's base branch yet, so gwt starts no task by itself. Turn on at least one required check there, and leave force pushes off.", "open-branch-settings"],
+    // scheduler FR-072: no screen can repair the file, so the words alone say what to do.
+    ["member_unavailable", "gwt cannot read its list of tools and accounts, /home/dev/.gwt/machine-state/execution-environments.json: key must be a string at line 1 column 2. Repair the file, or move it away to start with an empty list", ""],
   ]) {
     await confirm(page, [3]);
     await page.evaluate(([code, message, link]) => (window as any).__queueInbox([{ issue: { number: 3 }, state: "not_ready",
-      exclusion_reason: "the gate's own words", start_waits: [{ code, message, ...(code === "branch_protection" ? { link } : {}) }] }]), [code, message, link]);
+      exclusion_reason: "the gate's own words", start_waits: [code === "member_unavailable" ? { code, message: "No agent can start this issue right now.", detail: `no tool can start this Issue now: ${message} (including pending claims)` }
+        : { code, message, ...(code === "branch_protection" ? { link } : {}) }] }]), [code, message, link]);
     const detail = await openTask(page, 3);
     const place = detail.locator(".issue-place");
     await expect(place).toContainText(message);
     await expect(place).not.toContainText("the gate's own words");
-    await expect(place.locator(`[data-action="${action}"]`)).toBeVisible();
+    const told = action ? place.locator(`[data-action="${action}"]`) : place.getByText(message);
+    await expect(told).toBeVisible();
     if (code === "branch_protection") await expect(place.locator("a")).toHaveAttribute("href", link);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      await expect(place.locator(`[data-action="${action}"]`)).toBeInViewport();
+      await expect(told).toBeInViewport();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
       const path = info.outputPath(`task-not-ready-${code}-${width}.png`);
       await page.screenshot({ path });

@@ -3356,6 +3356,15 @@ fn list_themes_stops_at_the_page_limit_and_says_so() {
 
     assert!(listing.truncated);
     assert_eq!(client.transport().recorded().len(), 10);
+
+    // The person asked for the rest: as much again is read.
+    client.read_themes_further(1);
+    assert!(client.list_themes().expect("themes").truncated);
+    assert_eq!(client.transport().recorded().len(), 30);
+
+    // Ten answers are left: what goes further fails.
+    client.accept_fewer_themes();
+    assert!(client.list_themes().expect("what came first").truncated);
 }
 
 fn rest_ok(status: u16, body: serde_json::Value) -> HttpResponse {

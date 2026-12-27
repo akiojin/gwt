@@ -161,6 +161,15 @@ pub struct Store {
     /// It does not become the chosen one by being what is left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     paid_use_asks: bool,
+    /// Accounts whose first sign-in is not finished yet. Only these are no plan
+    /// to wait for: one a person signed out of still is, and so is one from
+    /// before this was kept.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    never_signed_in: BTreeSet<String>,
+    /// Accounts gwt saw signed in on a plan. One that is billed by use now is
+    /// not chosen by the place it had as a plan.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    was_a_plan: BTreeSet<String>,
     /// [`Store::accounts_that_wait_for_a_yes`] of the whole computer, kept
     /// while a project's part of it is taken: leaving a plan out in a project
     /// does not choose what is billed by use.
@@ -198,6 +207,22 @@ pub(crate) fn paid_use_reason(tool: &str) -> String {
     )
 }
 
+/// Who pays for the work that gwt starts by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkIsPaid {
+    Plan,
+    /// A plan, and accounts billed by use that the person turned on.
+    PlanAndUse,
+    Use,
+    /// Each use is billed, and the person never said that gwt may do that.
+    UseUnasked,
+}
+
+/// Whether gwt gives this tool work without a person who starts it.
+fn takes_work(tool: &str) -> bool {
+    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.supports_monitor_initial_prompt())
+}
+
 /// A sign-in that is billed by use without the person having added it to gwt
 /// as an API key.
 fn paid_by_use(account: &Account) -> bool {
@@ -228,6 +253,8 @@ impl Default for Store {
             accounts_off: BTreeSet::new(),
             paid_use_allowed: BTreeSet::new(),
             paid_use_asks: false,
+            never_signed_in: BTreeSet::new(),
+            was_a_plan: BTreeSet::new(),
             waiting: None,
             paid_speed_allowed: false,
             speed: None,
@@ -445,6 +472,7 @@ impl Store {
         let slot = self.plan_slot(&account.tool);
         self.accounts.insert(slot, account.clone());
         self.add_to_order(&account.id);
+        self.never_signed_in.insert(account.id.clone());
         Ok(account)
     }
 
@@ -671,13 +699,43 @@ impl Store {
         }
     }
 
+    /// Who pays for the work that starts by itself here, or `None` where no
+    /// account is known to be signed in. A sign-in that is billed by use counts
+    /// as asked only after a word of the person, also where it is the only one.
+    /// It can ask the tools about their sign-ins.
+    pub(crate) fn how_work_is_paid(&self) -> Option<WorkIsPaid> {
+        let (mut plan, mut asked, mut unasked) = (false, false, false);
+        for account in &self.accounts {
+            if !takes_work(&account.tool) {
+                continue;
+            }
+            crate::account_homes::learn_how_it_is_billed(account);
+            // First: a key in the environment is no sign-in the tool tells of.
+            if crate::account_homes::is_billed_by_api_key(account) {
+                if !paid_by_use(account) || self.paid_use_is_allowed(&account.id) {
+                    asked = true;
+                } else {
+                    unasked = true;
+                }
+            } else if crate::account_homes::pool_sign_in(account).is_some() {
+                plan = true;
+            }
+        }
+        match (plan, asked) {
+            (true, true) => Some(WorkIsPaid::PlanAndUse),
+            (true, false) => Some(WorkIsPaid::Plan),
+            (false, true) => Some(WorkIsPaid::Use),
+            (false, false) => unasked.then_some(WorkIsPaid::UseUnasked),
+        }
+    }
+
     fn paid_use_is_allowed(&self, account_id: &str) -> bool {
         self.paid_use_allowed.contains(account_id)
     }
 
     /// The sign-ins here that nothing starts on by itself: each use is billed
     /// and nobody chose them (tools-and-accounts FR-008). The one the person
-    /// put first, or that is the only kind there is, is chosen.
+    /// put first, or that is the only kind there ever was, is chosen.
     pub fn accounts_that_wait_for_a_yes(&self) -> BTreeSet<String> {
         if let Some(waiting) = &self.waiting {
             return waiting.clone();
@@ -695,20 +753,62 @@ impl Store {
         let first = order
             .iter()
             .find(|id| {
+                // Nothing starts by itself on the others, so they are no plan
+                // to wait for.
                 self.account(id).is_some_and(|account| {
-                    // Nothing starts by itself on the others, so they are no
-                    // plan to wait for.
-                    let takes_work = gwt_agent::resolve_agent_id(&account.tool)
-                        .is_some_and(|tool| tool.supports_monitor_initial_prompt());
-                    (takes_work || crate::pm_registry::pm_agent_is_supported(&account.tool))
-                        && !crate::account_homes::was_never_signed_in(account)
+                    (takes_work(&account.tool)
+                        || crate::pm_registry::pm_agent_is_supported(&account.tool))
+                        && !self.was_never_signed_in(account)
                 })
             })
             .filter(|_| !self.paid_use_asks);
         paid.into_iter()
-            .filter(|id| Some(*id) != first)
+            .filter(|id| Some(*id) != first || self.was_a_plan.contains(*id))
             .cloned()
             .collect()
+    }
+
+    /// An account that is no plan work could wait for: its sign-in was never
+    /// finished. The tool's own account is adopted once it is signed in.
+    fn was_never_signed_in(&self, account: &Account) -> bool {
+        let unseen = match account.credential_home {
+            Some(_) => self.never_signed_in.contains(&account.id),
+            None => account.origin.is_none(),
+        };
+        unseen
+            && !self.was_a_plan.contains(&account.id)
+            && !paid_by_use(account)
+            && crate::account_homes::files_show_no_sign_in(account)
+    }
+
+    /// The tool's own account as it is once gwt saw it signed in.
+    #[cfg(test)]
+    pub(crate) fn was_signed_in(&mut self, tool: &str) {
+        self.register_account(tool);
+        let mut accounts = self.accounts.iter_mut();
+        let own =
+            accounts.find(|account| account.tool == tool && account.credential_home.is_none());
+        own.expect("the tool's own account").origin = Some(AccountOrigin::Adopted);
+    }
+
+    /// Keep who finished their first sign-in, and on what, before they can
+    /// sign out again or change it. Reads files only.
+    fn note_sign_ins(&mut self) {
+        let plans = self.accounts.iter().filter(|account| {
+            matches!(account.tool.as_str(), "claude" | "codex" | "grok")
+                && !account.uses_api_key()
+                && !self.was_a_plan.contains(&account.id)
+                && !crate::account_homes::files_show_no_sign_in(account)
+                && !paid_by_use(account)
+        });
+        let plans: Vec<String> = plans.map(|account| account.id.clone()).collect();
+        self.was_a_plan.extend(plans);
+        let mut waiting = std::mem::take(&mut self.never_signed_in);
+        waiting.retain(|id| {
+            self.account(id)
+                .is_some_and(crate::account_homes::files_show_no_sign_in)
+        });
+        self.never_signed_in = waiting;
     }
 
     /// What the user turned off, and what waits for that yes.
@@ -1024,6 +1124,8 @@ impl Store {
         self.account_order.retain(|id| id != account_id);
         self.accounts_off.remove(account_id);
         self.paid_use_allowed.remove(account_id);
+        self.never_signed_in.remove(account_id);
+        self.was_a_plan.remove(account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -1392,6 +1494,7 @@ pub fn mutate<T>(change: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result
     let mut store = load()?;
     let before = store.clone();
     let result = change(&mut store)?;
+    store.note_sign_ins();
     if store != before {
         let bytes = serde_json::to_vec_pretty(&store).map_err(io::Error::other)?;
         crate::scheduler::durable_atomic_write(&path(), &bytes)?;
@@ -1591,7 +1694,9 @@ pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
             crate::account_homes::sign_in_state(tool, None).map(|state| (tool, state.identity))
         })
         .collect();
-    if signed_in.is_empty() {
+    let mut noted = current.clone();
+    noted.note_sign_ins();
+    if signed_in.is_empty() && noted == current {
         return Ok(current);
     }
     mutate(|store| {
@@ -2404,13 +2509,20 @@ mod tests {
             std::fs::write(codex.join("auth.json"), auth).unwrap();
         };
         let waits = |store: &Store| !store.accounts_that_wait_for_a_yes().is_empty();
+        let with_plan = |tools: &[&str]| {
+            let mut store = store_with(tools);
+            store.was_signed_in("claude");
+            store
+        };
         sign_in(true);
 
         // Alone it is the first in the order, and work starts on it as before.
         assert!(!waits(&store_with(&["codex"])));
+        // So it is beside a tool nobody ever signed in to.
+        assert!(!waits(&store_with(&["claude", "codex"])));
         // Beside a plan it is not, whichever was registered first.
         for tools in [["codex", "claude"], ["claude", "codex"]] {
-            let mut store = store_with(&tools);
+            let mut store = with_plan(&tools);
             assert!(waits(&store) && store.tool_waits_for_a_yes("codex"));
             assert_eq!(store.account_order(&[]), ["claude", "codex"]);
             assert!(store.accounts_without_extra_charge("codex").is_empty());
@@ -2428,24 +2540,28 @@ mod tests {
         }
 
         // Put first by the person.
-        let mut store = store_with(&["claude", "codex"]);
+        let mut store = with_plan(&["claude", "codex"]);
         store
             .set_account_order(&ids(&["codex", "claude"]), &[])
             .unwrap();
         assert!(!waits(&store));
 
         // What is left after the plan is deleted was not chosen by that.
-        let mut store = store_with(&["claude", "codex"]);
+        let mut store = with_plan(&["claude", "codex"]);
         store.delete_account("claude");
         assert!(store.tool_waits_for_a_yes("codex"));
+        assert_eq!(store.how_work_is_paid(), Some(WorkIsPaid::UseUnasked));
         store.set_account_used("codex", true, &[]).unwrap();
         assert!(!waits(&store));
+        assert_eq!(store.how_work_is_paid(), Some(WorkIsPaid::Use));
 
         // A tool that takes no work by itself is no plan to wait for.
         assert!(!waits(&store_with(&["gh", "codex"])));
+        let unasked = store_with(&["gh", "codex"]).how_work_is_paid();
+        assert_eq!(unasked, Some(WorkIsPaid::UseUnasked));
 
         // Nor by leaving the plan out in one project.
-        let mut store = store_with(&["claude", "codex"]);
+        let mut store = with_plan(&["claude", "codex"]);
         let prefs = crate::SchedulerPrefs {
             environments_off: Some(Default::default()),
             sign_ins_off: ["claude".to_string()].into(),
@@ -2468,6 +2584,11 @@ mod tests {
         std::fs::create_dir_all(&plan).unwrap();
         with_accounts(&mut store, &[("codex-2", "codex")]);
         store.accounts[1].credential_home = Some(plan.to_str().unwrap().into());
+        assert!(
+            waits(&store),
+            "from before gwt kept it: it may have been one"
+        );
+        store.never_signed_in.insert("codex-2".into());
         assert!(!waits(&store));
         std::fs::write(
             plan.join("auth.json"),
@@ -2480,7 +2601,11 @@ mod tests {
         assert!(!store.tool_waits_for_a_yes("codex"));
 
         sign_in(false);
-        assert!(!waits(&store_with(&["claude", "codex"])));
+        assert!(!waits(&with_plan(&["claude", "codex"])));
+        assert_eq!(
+            store_with(&["codex"]).how_work_is_paid(),
+            Some(WorkIsPaid::Plan)
+        );
     }
 
     #[test]
