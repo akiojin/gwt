@@ -90,7 +90,7 @@ const ACCOUNT_CHOICES = {
   asked: "It was set for this agent, whatever the order of the accounts.",
   conversation: "The conversation belongs to this account.",
   after_limit: "The account before it reached its limit.",
-  only: "It is the only account of this tool that this project uses.",
+  only: "It is the only account of this tool that gwt may use here.",
   first: "It comes first in the order of the accounts.",
   room: "The accounts before it had little left.",
   most_left: "No account that gwt may pick had much left, and this one had the most.",
