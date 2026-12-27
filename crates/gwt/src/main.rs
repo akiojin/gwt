@@ -406,6 +406,26 @@ fn with_tray_icon(builder: TrayIconBuilder, icon: tray_icon::Icon) -> TrayIconBu
     builder.with_icon(icon)
 }
 
+/// Linux finds the tray's library only while gwt runs, and the tray code ends
+/// the process when there is none. gwt then goes on without its icon.
+#[cfg(target_os = "linux")]
+fn tray_library_is_installed() -> bool {
+    [
+        c"libayatana-appindicator3.so.1",
+        c"libappindicator3.so.1",
+        c"libayatana-appindicator3.so",
+        c"libappindicator3.so",
+    ]
+    .iter()
+    // SAFETY: the names are C strings, and the library stays loaded for the tray.
+    .any(|name| unsafe { !libc::dlopen(name.as_ptr(), libc::RTLD_LAZY).is_null() })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tray_library_is_installed() -> bool {
+    true
+}
+
 #[cfg(target_os = "macos")]
 fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
     tray.set_icon_templated(Some(icon))
@@ -12402,6 +12422,7 @@ fn main() -> std::io::Result<()> {
         None
     } else {
         tray_icons.icon(&tray_look)
+        .filter(|_| tray_library_is_installed())
         .and_then(|icon| {
             with_tray_icon(TrayIconBuilder::new(), icon)
                 .with_tooltip(tray_look.tooltip())
