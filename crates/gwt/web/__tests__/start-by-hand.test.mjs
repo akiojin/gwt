@@ -43,8 +43,6 @@ test("one press starts the chosen task, and the sheet closes once the work began
   await page.press("start");
   assert.deepEqual(page.starts(), [{ kind: "start_by_hand", target: "task", issue_number: 12, request: "", tool: "claude", branch: "feature/theirs", docker: true }]);
   assert.ok(page.find('[data-start-action="start"]').disabled, "a second press sends nothing");
-  await page.wizard(null);
-  assert.ok(page.find("h2"), "an answer to something older does not close it");
   assert.equal(await page.wizard({ runtime_resolution_pending: true, runtime_resolution_message: "Looking at the branch" }), true);
   assert.match(page.text(), /Looking at the branch/);
   await page.wizard({ launch_materialization_pending: true, launch_materialization_message: "Preparing the folder" });
@@ -107,6 +105,25 @@ test("the sheet opens on what its button stood beside", async () => {
   const task = await sheet({ open: { issue: 99 } });
   await task.press("start");
   assert.equal(task.starts()[0].issue_number, 99);
+});
+
+test("a start that is over at once closes the sheet, and one lost with the connection does not", async () => {
+  const quick = await sheet();
+  await quick.target("terminal");
+  await quick.press("start");
+  await quick.wizard(null);
+  assert.ok(!quick.find("h2"), "only the end of a quick start arrives");
+  assert.equal(quick.start.applyOpenError({ title: "Start by hand", message: "x" }), false, "a reason that comes later is still shown");
+
+  const lost = await sheet();
+  await lost.target("one_off");
+  await lost.set("request", "Tidy the notes");
+  await lost.press("start");
+  lost.start.connected();
+  await lost.wizard(null);
+  assert.ok(lost.find("h2"), "whether it began is not known, so the words stay");
+  await lost.press("cancel");
+  assert.ok(!lost.find("h2"));
 });
 
 test("a start that failed says why and can be made again", async () => {

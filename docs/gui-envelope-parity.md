@@ -86,6 +86,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `DockAgentWindowToIssue` | GUI 内部 | — | Issue の一覧行へペインの表示を戻す。 |
 | `SetAgentKanbanCardCollapsed` | GUI 内部 | — | Kanban カードの表示上の折りたたみ状態を更新する。 |
 | `UpdateTerminalGrid` | GUI 内部 | — | ブラウザが測った端末の行・列数を PTY に反映する。 |
+| `UseTerminalHere` | GUI 内部 | — | スマホの大きさになっていた端末を、このパソコンで使い始めたことを伝える。 |
 | `ListWindows` | 一部対応 | `pane.list`, `pane.restart.candidates` | ペインを列挙できる。GUI は project view のウィンドウ全体を返す。`pane.restart.candidates` は、開き直せるエージェントだけを返す。 |
 | `ListFleetPanes` | 一部対応 | `fleet.inventory` | 認証済み agent transport から生存ペインを取得する。envelope は他の fleet 情報も併せて返す。 |
 | `PaneName` | 対応 | `pane.name` | 認証済みのペインに割り当てられた名前を取得する。 |
