@@ -183,6 +183,8 @@ async function turn(text) {
       await answer(api, text);
       // The Stop hook may send the turn back to work, as in the real command.
       for (let round = 0; ; round++) {
+        // Typed while it worked on what the last Stop asked for: it reads that too.
+        for (const more of api.heard()) await answer(api, more);
         const end = await hook("Stop", { stop_hook_active: round > 0, last_assistant_message: past.findLast?.(r => r.type === "assistant")?.message.content.find(c => c.type === "text")?.text });
         if (!end.block) break;
         heard(`Stop hook feedback:\n${end.block}`, { isMeta: true });
