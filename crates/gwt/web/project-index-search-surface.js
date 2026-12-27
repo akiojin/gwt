@@ -517,6 +517,7 @@ export function createProjectIndexSearchSurface({
       matchMode: state.matchMode,
       scopes,
       selectedCount: state.selectedScopes.size,
+      firstScopes: state.selectedScopes.size === INDEX_SEARCH_DEFAULT_SCOPES.length && INDEX_SEARCH_DEFAULT_SCOPES.every(id => state.selectedScopes.has(id)),
       worktrees: indexFileScopesSelected(state) && indexWorktreeEntries(status).length
         ? { options: indexWorktreeEntries(status), selected: selectedIndexWorktreeHash(state, status) } : null,
       ...response,
@@ -692,6 +693,7 @@ export function createProjectIndexSearchSurface({
       allScopes: selected => changeSearch(() => {
         state.selectedScopes = new Set(selected ? INDEX_SEARCH_SCOPES.map(scope => scope.id) : []);
       }),
+      firstScopes: () => changeSearch(() => { state.selectedScopes = new Set(INDEX_SEARCH_DEFAULT_SCOPES); }),
       matchMode: mode => changeSearch(() => { state.matchMode = mode; }),
       worktree: hash => changeSearch(() => { state.selectedWorktreeHash = hash; }),
       searchAgain(words) {

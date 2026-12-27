@@ -432,6 +432,7 @@ fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
         ("in-the-queue", "asked-the-queue", waiting),
         ("on-its-quota", "on-its-quota", waiting),
         ("goes-on-elsewhere", "goes-on-elsewhere", waiting),
+        ("told-to-go-on", "told-to-go-on", waiting),
         ("no-account", "no-account", waiting),
         ("pm", "resident-pm", waiting),
         ("works", "works", WindowProcessStatus::Running),
@@ -456,6 +457,10 @@ fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
             "Claude usage limit reached — resumes after 2026-12-27T09:00:00Z",
         ),
         ("goes-on-elsewhere", "Resuming with another account"),
+        (
+            "told-to-go-on",
+            "Provider API error (claude) HTTP 529: Overloaded. gwt tells it so in a minute.",
+        ),
         (
             "no-account",
             "Waiting to resume (no signed-in account for this tool)",

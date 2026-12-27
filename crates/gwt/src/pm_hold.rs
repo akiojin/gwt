@@ -57,6 +57,9 @@ impl PmHold {
     }
 }
 
+/// How the detail of an agent ends that gwt tells to go on, once.
+pub const GOES_ON_BY_ITSELF: &str = "gwt tells it so in a minute.";
+
 /// Read a window that waits, and not for its quota.
 pub fn of_waiting_window(detail: Option<&str>) -> PmHold {
     let detail = detail.map(str::trim).filter(|detail| !detail.is_empty());

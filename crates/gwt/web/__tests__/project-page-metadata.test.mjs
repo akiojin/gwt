@@ -39,13 +39,13 @@ test("server aggregate renders exact project counts, unread, and semantic favico
   const icon = document.querySelector('link[rel="icon"]');
   assert.equal(icon.dataset.state, "idle", "favicon also waits for the shared frame");
   flush();
-  assert.equal(document.title, "● Repo A — 2 running · 1 blocked — gwt");
+  assert.equal(document.title, "● Repo A — 2 running · 1 needs you — gwt");
   assert.equal(icon.dataset.state, "error");
   assert.equal(icon.dataset.unread, "true");
   assert.match(decodeURIComponent(icon.href), /red/);
   controller.update({ running_count: 0, block_count: 1, error_count: 0, unread: false, revision: 6 });
   flush();
-  assert.equal(document.title, "Repo A — 0 running · 1 blocked — gwt");
+  assert.equal(document.title, "Repo A — 0 running · 1 needs you — gwt");
   assert.equal(icon.dataset.state, "blocked");
   controller.update({ running_count: 1, block_count: 0, unread: false, revision: 7 });
   flush();
@@ -53,6 +53,45 @@ test("server aggregate renders exact project counts, unread, and semantic favico
   controller.update({ running_count: 0, block_count: 0, unread: false, revision: 8 });
   flush();
   assert.equal(icon.dataset.state, "idle");
+});
+test("the tab counts what the navigation counts once its list has arrived", () => {
+  const { document, controller, flush } = setup();
+  controller.setProjectName("Repo A");
+  // Two agents wait for a limit, and one was stopped by the person.
+  controller.update({ running_count: 0, block_count: 3, waiting_count: 2, error_count: 0, unread: false, revision: 1 });
+  flush();
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, paused: 2, stopped: 1, idle: 0 });
+  assert.equal(document.title, "Repo A — 1 running · 0 need you — gwt");
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "running");
+  assert.deepEqual([controller.summary.read().block, controller.summary.read().error], [0, 0]);
+  controller.applyTasks({ running: 1, waiting: 1, error: 1, paused: 0, stopped: 0, idle: 0 });
+  assert.equal(document.title, "Repo A — 1 running · 1 needs you — gwt");
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "error");
+  controller.update({ running_count: 5, block_count: 5, error_count: 0, unread: false, revision: 2 });
+  flush();
+  assert.equal(document.title, "Repo A — 1 running · 1 needs you — gwt", "the agents are not counted a second way");
+});
+test("an unread mark that is gone before the next frame never stays in the title", () => {
+  const { document, controller, flush } = setup();
+  controller.setProjectName("Repo A");
+  controller.applyTasks({ running: 0, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: false, revision: 1 });
+  flush();
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: true, revision: 2 });
+  controller.applyTasks({ running: 0, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: false, revision: 3 });
+  flush();
+  assert.equal(document.title, "Repo A — 0 running · 0 need you — gwt");
+});
+test("a PM that stopped with an error marks the tab, and is no task with an error", () => {
+  const { document, controller } = setup();
+  controller.setProjectName("Repo A");
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0, trouble: true });
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "error");
+  assert.equal(controller.summary.read().error, 0);
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0, trouble: false });
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "running");
 });
 test("Hub metadata remains fixed despite aggregate and name input", () => {
   const { document, sent, controller } = setup(false);
@@ -82,7 +121,7 @@ test("unchanged metadata skips frames while acknowledgements and shared counts a
   assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "blocked");
   controller.update({ ...aggregate, error_count: 0, unread: false, revision: 5 });
   flush();
-  assert.equal(document.title, "Project — 2 running · 1 blocked — gwt");
+  assert.equal(document.title, "Project — 2 running · 1 needs you — gwt");
 });
 test("metadata uses Operator tokens without literal palette colors", () => {
   const source = readFileSync(new URL("../project-page-metadata.js", import.meta.url), "utf8");
@@ -116,11 +155,11 @@ test("old aggregate cannot overwrite newer metadata", () => {
   controller.update({ running_count: 2, unread: false, revision: 5 });
   controller.update({ running_count: 99, unread: true, revision: 4 });
   flush();
-  assert.equal(document.title, "Project — 2 running · 0 blocked — gwt");
+  assert.equal(document.title, "Project — 2 running · 0 need you — gwt");
   controller.resetConnection();
   controller.update({ running_count: 1, revision: 1 });
   flush();
-  assert.equal(document.title, "Project — 1 running · 0 blocked — gwt");
+  assert.equal(document.title, "Project — 1 running · 0 need you — gwt");
 });
 test("metadata owns the received snapshot across theme, name, and attention updates", () => {
   const { document, window, sent, controller, flush } = setup();
@@ -130,7 +169,7 @@ test("metadata owns the received snapshot across theme, name, and attention upda
   controller.setProjectName("Repo A");
   document.hasFocus = () => true;
   window.dispatchEvent(new window.Event("focus"));
-  assert.equal(document.title, "● Repo A — 2 running · 1 blocked — gwt");
+  assert.equal(document.title, "● Repo A — 2 running · 1 needs you — gwt");
   const icon = document.querySelector('link[rel="icon"]');
   assert.equal(icon.dataset.state, "error");
   assert.equal(icon.dataset.unread, "true");
@@ -141,7 +180,7 @@ test("metadata owns the received snapshot across theme, name, and attention upda
   assert.equal(acknowledgements().length, 1, "reconnect must not acknowledge an old connection's snapshot");
   controller.update({ running_count: 1, unread: false, revision: 1 });
   flush();
-  assert.equal(document.title, "Repo A — 1 running · 0 blocked — gwt");
+  assert.equal(document.title, "Repo A — 1 running · 0 need you — gwt");
   assert.equal(icon.dataset.state, "running");
 });
 test("unavailable favicon style API does not prevent title updates or acknowledgement", () => {
@@ -150,7 +189,7 @@ test("unavailable favicon style API does not prevent title updates or acknowledg
   document.hasFocus = () => true;
   assert.doesNotThrow(() => controller.update({ running_count: 3, unread: true, revision: 9 }));
   assert.doesNotThrow(flush);
-  assert.equal(document.title, "● Project — 3 running · 0 blocked — gwt");
+  assert.equal(document.title, "● Project — 3 running · 0 need you — gwt");
   assert.equal(sent.at(-1).revision, 9);
 });
 
