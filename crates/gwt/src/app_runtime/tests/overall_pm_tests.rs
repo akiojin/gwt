@@ -860,6 +860,9 @@ fn a_pm_that_is_still_starting_gets_what_was_said_once_it_runs() {
     assert_eq!(held(&mut runtime), ["First"], "it still starts");
 
     is(&mut runtime, WindowProcessStatus::Running);
+    // gwt started again meanwhile, so nothing in memory tells of the first.
+    runtime.overall_pm = Default::default();
+    look(&mut runtime);
     say(&mut runtime, "Second");
     assert_eq!(held(&mut runtime), ["First", "Second"], "in their order");
     is(&mut runtime, WindowProcessStatus::Idle);

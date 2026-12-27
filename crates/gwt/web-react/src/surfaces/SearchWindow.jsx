@@ -230,6 +230,9 @@ function statusText(view, count) {
   return view.results.length ? plural(view.results.length, "result") : "";
 }
 
+// Words that say something in any project, for a person who has not searched yet.
+const EXAMPLES = ["settings file", "does not start", "timeout", "UTF-16"];
+
 function Body({ view, actions, count }) {
   if (!view.selectedCount) return (
     <div className="index-search-empty"><h3>No scope is selected</h3><p>Select at least one scope above.</p></div>
@@ -242,7 +245,14 @@ function Body({ view, actions, count }) {
           <button type="button" key={words} className="index-search-chip" data-action="search-again"
             onClick={() => actions.searchAgain(words)}><Icon name="clock" />{words}</button>
         ))}</div>
-      </> : <p>Type a word, or what you want to know. Results that have every word come first, then ones close in meaning.</p>}
+      </> : <>
+        <p>Type a word, or what you want to know. Results that have every word come first, then ones close in meaning.</p>
+        <h3>Examples</h3>
+        <div>{EXAMPLES.map(words => (
+          <button type="button" key={words} className="index-search-chip" data-action="search-example"
+            onClick={() => actions.searchAgain(words)}><Icon name="search" />{words}</button>
+        ))}</div>
+      </>}
     </div>
     <NotReady view={view} actions={actions} />
   </>;
@@ -320,6 +330,8 @@ function SearchPanel({ view, actions }) {
               disabled={view.selectedCount === view.scopes.length} onClick={() => actions.allScopes(true)}>Select all</button>
             <button type="button" className="text-button" data-action="clear-scopes"
               disabled={!view.selectedCount} onClick={() => actions.allScopes(false)}>Clear all</button>
+            <button type="button" className="text-button" data-action="first-scopes" title="Back to the scopes that are selected at first"
+              disabled={view.firstScopes} onClick={actions.firstScopes}>Reset</button>
           </span>
         </div>
         <p className="index-search-status" role="status" data-kind={view.error && !view.searching ? "error" : ""}>{text}</p>

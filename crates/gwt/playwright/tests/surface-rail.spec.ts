@@ -179,7 +179,7 @@ test.describe("Surface rail", () => {
       await expect(page.locator("#op-strip-idle")).toBeHidden();
     }
     await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /tasks start in the PM's order as places open/);
-    await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
+    await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Error");
     await page.setViewportSize({ width: 1278, height: 900 });
     // What needs a person is read whole, and no wait is cut to a letter.
     const needs = page.locator("#op-strip-needs-human"), cell = page.locator("#op-strip-issue-monitor");
@@ -191,6 +191,16 @@ test.describe("Surface rail", () => {
       expect(await page.locator("#op-strip-decision-waits").evaluate(node => node.scrollWidth <= node.clientWidth), `waits at ${width}px`).toBe(true);
     }
     const load = page.locator("#op-strip-runtime-health-value");
+    // The same beside a version that waits to be installed (gui-full-refresh FR-020).
+    await page.locator("#app-version").evaluate(node => { node.removeAttribute("hidden"); node.textContent = "v9.108.0 -> v9.109.0"; });
+    for (const width of [1500, 1440, 1366, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [bar, box] = [(await cell.boundingBox())!, (await needs.boundingBox())!];
+      expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth), `"Needs attention" beside an update at ${width}px`).toBe(true);
+      expect(box.y, `"Needs attention" stands in the bar beside an update at ${width}px`).toBeLessThan(bar.y + bar.height / 2);
+      expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth), `the load beside an update at ${width}px`).toBe(true);
+    }
+    await page.setViewportSize({ width: 1278, height: 900 });
     expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     // Dismiss transient notices before capturing the Load and "Run automatically" cards.
     await page.locator(".toast-alerts__dismiss").evaluateAll(buttons => buttons.forEach(button => (button as HTMLElement).click()));
@@ -1554,4 +1564,45 @@ test("#8715 the shared header does not present a partial queue total as zero", a
   await expect(pm).toHaveAttribute("aria-label", /decision count unavailable$/);
   await counts(3, 0);
   await expect(pm).toHaveAttribute("aria-label", /nothing waits for you$/);
+});
+
+// gui-full-refresh FR-009, AC-026 and AC-027.
+test("the bar at the foot and the browser tab count what the navigation counts, and a phone marks one tab", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installSurfaceAssets(page);
+  await installSurfaceRailBackend(page);
+  await page.goto(surfaceAppUrl);
+  await expect(page.locator('[data-destination="pm"]')).toBeVisible();
+  const send = (kinds: Array<Record<string, unknown>>) => page.evaluate(events => {
+    const key = location.pathname.split("/").filter(Boolean).at(-1);
+    for (const event of events) (window as any).__surfaceRailSocket().emit(JSON.parse(JSON.stringify(event).replaceAll("$key", key!)));
+  }, kinds);
+  const task = (id: string, state: string, issue_number: number) => ({ id, project_key: "$key", title: `Task ${issue_number}`, state, issue_number, started_at_ms: issue_number });
+  // One agent works, two wait for their limit, and the person stopped one.
+  await send([
+    { kind: "project_agent_aggregate", aggregate: { running_count: 1, block_count: 3, waiting_count: 2, idle_count: 0, error_count: 0, unread: false, revision: 90 } },
+    { kind: "decision_counts", request_id: 90, projects: [{ project_key: "$key", waiting_count: 0 }] },
+    { kind: "side_list", full: true, projects: [{ project_key: "$key", title: "gwt", project_root: "/fixture", running: 1, pm: "limit" }],
+      tasks: [task("run", "running", 41), task("limit-a", "paused", 42), task("limit-b", "paused", 43), task("halt", "stopped", 44)] },
+  ]);
+  const count = (state: string) => page.locator(`#op-strip-${state}`);
+  await expect(count("running")).toHaveText("1");
+  await expect(count("waiting")).toHaveText("0");
+  await expect(page).toHaveTitle(/1 running · 0 need you/);
+  await page.screenshot({ path: info.outputPath("foot-limit-1440.png") });
+  // A question is asked: every place says one.
+  await send([{ kind: "decision_counts", request_id: 91, projects: [{ project_key: "$key", waiting_count: 1 }] }]);
+  await expect(count("waiting")).toHaveText("1");
+  await expect(page).toHaveTitle(/1 running · 1 needs you/);
+  await page.screenshot({ path: info.outputPath("foot-question-1440.png") });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const marked = page.locator('.app-tabs [aria-current="page"], .app-tabs [aria-expanded="true"]');
+  for (const tab of ["tab-tasks", "tab-more"]) {
+    await page.locator(`[data-destination="${tab}"]`).click();
+    await expect(marked).toHaveCount(1);
+    await expect(marked).toHaveAttribute("data-destination", tab);
+    await page.screenshot({ path: info.outputPath(`foot-${tab}-390.png`) });
+    await page.keyboard.press("Escape");
+  }
 });

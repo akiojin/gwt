@@ -117,6 +117,12 @@ test("an open record keeps its place while newer ones arrive", async ({ page }) 
   for (let index = 0; index < 12; index += 1) await append(page, 100 + index, "info", `Live ${index}`);
   await expect(logs(page).locator(".logs-entry")).toHaveCount(19);
   expect(Math.abs(await top() - before)).toBeLessThanOrEqual(1);
+  // One by one, so that a fraction of a pixel left over each time would add up.
+  for (let index = 0; index < 40; index += 1) {
+    await append(page, 200 + index, "info", `Later ${index}`);
+    await expect(logs(page).locator(".logs-entry")).toHaveCount(20 + index);
+  }
+  expect(Math.abs(await top() - before), "after 40 more, one by one").toBeLessThanOrEqual(1);
 });
 
 test("the unread button opens an alert that the filters hide", async ({ page }) => {

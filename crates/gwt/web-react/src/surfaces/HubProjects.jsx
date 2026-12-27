@@ -47,8 +47,9 @@ function Now({ store, canChange, onChange }) {
           <span>Tasks at once</span>
           <span><b>{atOnce.running}</b> of {atOnce.limit}</span>
           <span className="gwt-hub__places" aria-hidden="true">
-            {Array.from({ length: atOnce.limit }, (_, index) => <i key={index} data-on={index < atOnce.running ? "" : undefined} />)}
+            {Array.from({ length: atOnce.limit }, (_, index) => <i key={index} data-on={index < atOnce.running ? "" : undefined} data-held={index >= atOnce.running && index < atOnce.taken ? "" : undefined} />)}
           </span>
+          {atOnce.taken > atOnce.running ? <span data-held-places="">{`${atOnce.taken - atOnce.running} more ${atOnce.taken - atOnce.running === 1 ? "place is" : "places are"} kept by agents that wait or review`}</span> : null}
           <span>{atOnce.free ? `${atOnce.free} more can start` : "No more can start now"}</span>
           {canChange ? <button type="button" className="text-button" data-hub-action="change-at-once" onClick={onChange}>Change</button> : null}
         </p>

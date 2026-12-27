@@ -110,7 +110,7 @@ function Header({ view, actions }) {
     <Title title={view.title} number={view.number} actions={actions} />
     <div className="issue-detail-status">
       {status.group && <span className="issue-detail-state" data-group={status.group.key}>{status.group.label}</span>}
-      <Badge badge={status.badge} />
+      {status.plain ? null : <Badge badge={status.badge} />}
       {status.reason && <span className="knowledge-row-secondary-item" data-key="reason">{status.reason}</span>}
       {status.pr && <span className="knowledge-row-secondary-item" data-key="pr">{status.pr}</span>}
       {status.labels.map(label => <span key={label} className="knowledge-chip">{label}</span>)}

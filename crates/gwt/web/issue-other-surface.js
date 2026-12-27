@@ -1,6 +1,7 @@
 import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { dateAndClock, dateOf } from "./time-format.js";
 
 // Work that belongs to no Issue, under the Issue list: which work there is, and
 // what is said about it. React draws it (`IssueOther.jsx`).
@@ -753,7 +754,7 @@ function formatRelativeTime(iso) {
   const diff = Date.now() - ms;
   if (diff < 0) {
     // Future timestamp (clock skew): fall back to an absolute rendering.
-    return new Date(ms).toLocaleString();
+    return dateAndClock(ms);
   }
   if (diff < 1000) {
     return "just now";
@@ -774,7 +775,7 @@ function formatRelativeTime(iso) {
   if (days < 7) {
     return `${days}d ago`;
   }
-  return new Date(ms).toLocaleDateString();
+  return dateOf(ms);
 }
 
 // ---- What the list and the detail show, as data ----
@@ -917,8 +918,9 @@ function agentView(agent, agentStatusLabel) {
 // The folders gwt makes for the Project Manager and for agents that only read,
 // like a reviewer. Nobody continues, closes or discards what is in them.
 const GWTS_OWN_FOLDER = /[\\/](?:\.intake[^\\/]*|pm[\\/]worktree)[\\/]?$/;
+const plainPath = path => String(path || "").replace(/[\\/]+$/, "");
 
-export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
+export function createIssueOtherSurface({ confirm, activeWorkspace, projectRoot = () => "", agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
   focusLogMessage, launchPending, continueWork, onChanged, startByHand = null }) {
   // One list for each Issues window: what is selected in it, and its island.
   const windows = new Map();
@@ -932,7 +934,11 @@ export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusL
   function present(entry) {
     const { selectedId, lane, branches } = entry.state.read(), projection = getActiveWorkProjection();
     const known = workspacesFromProjection(projection, activeWorkspace()?.title);
-    const items = [...known.filter(item => item.linked_issue_numbers?.length === 0 && !GWTS_OWN_FOLDER.test(item.worktree_path)), ...remoteStartWorkItems(branches, known)];
+    // The project's own folder is no work of its own before an agent was in it.
+    const root = plainPath(projectRoot());
+    const isWork = item => item.linked_issue_numbers?.length === 0 && !GWTS_OWN_FOLDER.test(item.worktree_path)
+      && !(root && plainPath(item.worktree_path) === root && ![item, ...item.works].some(work => work.agents.length));
+    const items = [...known.filter(isWork), ...remoteStartWorkItems(branches, known)];
     const shown = workspacesInListOrder(items).filter(item => lane === "all" || attentionForWorkspace(item).lane === lane);
     const selected = shown.find(item => item.id === selectedId) ?? shown[0] ?? null;
     if (selected && selected.id !== selectedId) entry.state.update(state => ({ ...state, selectedId: selected.id }));

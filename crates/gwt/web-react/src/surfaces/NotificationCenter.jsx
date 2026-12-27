@@ -1,5 +1,6 @@
 import { memo, useState } from "react";
 import { StateIcon } from "../components/StateIcon.jsx";
+import { clockOf, dateAndClock } from "../../../web/time-format.js";
 
 // The notification screen (specs/gui/notification-toast-center.md FR-024 to
 // FR-028, FR-032). The history model owns the rows; this surface groups them
@@ -42,7 +43,7 @@ function dayLabel(date, now) {
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (dayKey(date) === dayKey(now)) return COPY.today;
   if (dayKey(date) === dayKey(yesterday)) return COPY.yesterday;
-  return date.toLocaleDateString([], { month: "short", day: "numeric", weekday: "short",
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", weekday: "short",
     year: date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
@@ -58,8 +59,6 @@ function groupByDay(rows, now) {
   }
   return [...days.values()].sort((left, right) => right.start - left.start);
 }
-
-const clock = value => new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 function sourceLabel(row) {
   if (row.project === null) return COPY.machine;
@@ -84,7 +83,7 @@ function RowDetails({ id, row, expanded }) {
           <ol className="notification-center__occurrence-list">
             {[...row.occurrences].reverse().map((entry, index) => (
               <li key={index}>
-                <time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time>
+                <time dateTime={entry.at}>{dateAndClock(entry.at)}</time>
                 {[entry.title, entry.message, entry.details].filter(Boolean).join("\n")}
               </li>
             ))}
@@ -130,7 +129,7 @@ const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markR
       {row.activatable
         ? <button type="button" className="notification-center__open" onClick={() => activate(row.id)}>{content}</button>
         : <div className="notification-center__open" onClick={() => markRead(row.id)}>{content}</div>}
-      <time className="notification-center__time" dateTime={row.latestAt}>{clock(row.latestAt)}</time>
+      <time className="notification-center__time" dateTime={row.latestAt}>{clockOf(row.latestAt)}</time>
       <span className="notification-center__row-actions">
         {expandable ? (
           <button type="button" className="notification-center__expand" aria-expanded={expanded} aria-controls={moreId}

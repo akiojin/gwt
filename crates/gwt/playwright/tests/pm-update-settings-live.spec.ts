@@ -128,7 +128,7 @@ test.describe("Issue #4249 PM update settings", () => {
         })));
         const settings = page.locator('.workspace-window[data-preset="settings"]');
         const general = settings.locator('[data-settings-panel="general"]');
-        const toggle = general.getByLabel("Auto-apply updates", { exact: true });
+        const toggle = general.getByLabel("Update automatically", { exact: true });
         await expect(general).toBeVisible();
         await expect(toggle).toBeEnabled();
         await expect(toggle).toBeChecked();
