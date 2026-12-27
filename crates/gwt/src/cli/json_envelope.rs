@@ -12,11 +12,10 @@ use crate::protocol::{IndexSearchMatchMode, IndexSearchScope};
 
 use super::pm_overall::OverallPmCommand;
 use super::{
-    memory::MemoryAddCommand, perf::PerfCommand, workflow::WorkflowBypassMode, ActionsCommand,
-    CliCommand, CliEnv, CliParseError, DaemonCommand, DesignCommand, DiagnosticsCommand,
-    HandoverCommand, HookCommand, IndexCommand, IndexScope, IssueCommand, IssueLabelAction,
-    MemoryCommand, PaneCommand, PrCommand, SearchCommand, SkillStateAction, WorkflowCommand,
-    WorkspaceCommand,
+    memory::MemoryAddCommand, perf::PerfCommand, ActionsCommand, CliCommand, CliEnv, CliParseError,
+    DaemonCommand, DesignCommand, DiagnosticsCommand, HandoverCommand, HookCommand, IndexCommand,
+    IndexScope, IssueCommand, IssueLabelAction, MemoryCommand, PaneCommand, PrCommand,
+    SearchCommand, SkillStateAction, WorkspaceCommand,
 };
 use super::{verification_lease::VerificationLeaseCommand, BoardCommand, BoardPostCommand};
 
@@ -3109,14 +3108,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 text: required_string(params, "text")?,
             })
         }
-        "workflow.bypass" => CliCommand::Workflow(WorkflowCommand::Bypass {
-            mode: WorkflowBypassMode::parse(&required_string(params, "mode")?).ok_or(
-                CliParseError::InvalidValue {
-                    flag: "mode",
-                    reason: "expected one of: release, chore, off",
-                },
-            )?,
-        }),
         "search" => search(params)?,
         "errors.list" => errors_list(params)?,
         "perf.summary" => perf_read(params, "perf.summary")?,
@@ -4566,7 +4557,7 @@ mod tests {
         parse, parse_operation, report_undelivered_response, write_response, ActionsCommand,
         CliCommand, CliParseError, DaemonCommand, DiagnosticsCommand, HookCommand, IndexCommand,
         IndexScope, IssueCommand, PaneCommand, PerfCommand, PrCommand, SkillStateAction,
-        WorkflowBypassMode, WorkflowCommand, WorkspaceCommand, RESPONSE_NOT_DELIVERED_EXIT,
+        WorkspaceCommand, RESPONSE_NOT_DELIVERED_EXIT,
     };
     use crate::cli::verification_lease::VerificationLeaseCommand;
     use crate::cli::{dispatch_json_input, TestEnv};
@@ -12422,40 +12413,6 @@ mod tests {
                 })
             ),
             CliCommand::Pane(_)
-        ));
-    }
-
-    #[test]
-    fn workflow_bypass_parses_all_modes() {
-        assert!(matches!(
-            ok("workflow.bypass", json!({"mode": "release"})),
-            CliCommand::Workflow(WorkflowCommand::Bypass {
-                mode: WorkflowBypassMode::Release
-            })
-        ));
-        assert!(matches!(
-            ok("workflow.bypass", json!({"mode": "chore"})),
-            CliCommand::Workflow(WorkflowCommand::Bypass {
-                mode: WorkflowBypassMode::Chore
-            })
-        ));
-        assert!(matches!(
-            ok("workflow.bypass", json!({"mode": "off"})),
-            CliCommand::Workflow(WorkflowCommand::Bypass {
-                mode: WorkflowBypassMode::Off
-            })
-        ));
-    }
-
-    #[test]
-    fn workflow_bypass_requires_valid_mode() {
-        assert!(matches!(
-            err("workflow.bypass", json!({})),
-            CliParseError::MissingFlag("mode")
-        ));
-        assert!(matches!(
-            err("workflow.bypass", json!({"mode": "Release"})),
-            CliParseError::InvalidValue { flag: "mode", .. }
         ));
     }
 
