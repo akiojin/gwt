@@ -23903,6 +23903,7 @@ impl SchedulerState {
             }
             self.label_excluded_issues.remove(number);
         }
+        self.forget_places_of_what_left();
         let host = crate::process::current_hostname();
         if let Some(excluded) = self.terminal_queue_exclusions.get_mut(&host) {
             excluded.retain(|number| !issue_numbers.contains(number));
@@ -23920,16 +23921,12 @@ impl SchedulerState {
                     entry.queued_by = queued_by.to_string();
                 }
                 Some(_) => {}
-                None => {
-                    // A place a person chose ended when the task left the queue.
-                    self.person_placed.remove(number);
-                    queue.entries.push(SchedulerTerminalQueueEntry {
-                        number: *number,
-                        queued_at: now.to_string(),
-                        queued_by: queued_by.to_string(),
-                        ..Default::default()
-                    });
-                }
+                None => queue.entries.push(SchedulerTerminalQueueEntry {
+                    number: *number,
+                    queued_at: now.to_string(),
+                    queued_by: queued_by.to_string(),
+                    ..Default::default()
+                }),
             }
         }
         queue.last_seen_at = Some(now.to_string());
@@ -23944,8 +23941,6 @@ impl SchedulerState {
 
     pub fn terminal_queue_remove(&mut self, issue_numbers: &[u64], now: &str) {
         let host = crate::process::current_hostname();
-        self.person_placed
-            .retain(|number, _| !issue_numbers.contains(number));
         self.terminal_queue_exclusions
             .entry(host.clone())
             .or_default()
@@ -23956,6 +23951,7 @@ impl SchedulerState {
                 .retain(|entry| !issue_numbers.contains(&entry.number));
             queue.last_seen_at = Some(now.to_string());
         }
+        self.forget_places_of_what_left();
         for issue_number in issue_numbers {
             self.cancel_pending_review_dispatch(*issue_number);
         }
@@ -23983,6 +23979,7 @@ impl SchedulerState {
                     .retain(|entry| !issue_numbers.contains(&entry.number));
             }
         }
+        self.forget_places_of_what_left();
     }
 
     pub fn terminal_queue_move(&mut self, number: u64, position: usize, now: &str) -> bool {

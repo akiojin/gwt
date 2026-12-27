@@ -886,7 +886,9 @@ Use this wire through the existing operation; do not attach legacy `body`,
   word) and `evidence`, and tell the user what came of the theme. When one is
   not met, register the missing work under the theme instead.
 - Stop a theme only when the user asks for it: `pm.theme.stop` closes it for
-  now and takes its waiting Issues out of the queue. Bring the work that is
+  now and takes its waiting Issues out of the queue. When a person put one of
+  them in its place, gwt asks them first and nothing is stopped: send it again
+  once they agree. Bring the work that is
   running under it to a clean end yourself, and queue nothing of a stopped
   theme. `pm.theme.restart` opens it and queues those Issues again. `ended` in
   `pm.theme.list` holds the stopped and the finished themes.
@@ -1593,7 +1595,9 @@ body cannot hold `plan` / `tasks` sections.
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
   `scheduler.queue.remove` answers per `host` under `results`: `removed`, and
-  `not_queued` for numbers that did not wait there.
+  `not_queued` for numbers that did not wait there. With `"changed": false`
+  nothing was taken out, because a person put one of them in its place: it
+  answers `asked` or `kept` like a change to the order.
 - `scheduler.status` names in `queued_under_other_names` the Issues that wait
   under another computer name; they never start here. A renamed computer leaves
   its queue under the old name. Ask the user whether that name was this

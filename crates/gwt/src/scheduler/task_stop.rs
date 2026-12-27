@@ -169,6 +169,8 @@ impl SchedulerState {
         if by == Some(TaskStopActor::Person) {
             self.person_moves_in_queue(issue_number, 0, now);
         } else {
+            // It had started, so the place a person once chose is used up.
+            self.person_placed.remove(&issue_number);
             self.terminal_queue_move(issue_number, 0, now);
         }
     }

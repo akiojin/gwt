@@ -1215,7 +1215,8 @@ pub(super) fn run<E: CliEnv>(
         }
         PmCommand::ThemeStop { number } => {
             theme_change_reply(env, out, "pm.theme.stop", number, |client, cache, now| {
-                let left = crate::themes::stop(client, cache, env.repo_path(), number, now)?;
+                let pm = crate::scheduler::AgentAssignmentDecider::Pm;
+                let left = crate::themes::stop(client, cache, env.repo_path(), number, pm, now)?;
                 Ok(serde_json::json!({"stopped": true, "left_the_queue": left}))
             })
         }
