@@ -1734,6 +1734,27 @@ fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
             Some(reviewer),
             "the reviewer of #{issue_number}"
         );
+        // A review model names a model of the tool that did the work.
+        let implementer = if reviewer == "claude" {
+            "codex"
+        } else {
+            "claude"
+        };
+        for (tool, model) in [
+            (reviewer, None),
+            (implementer, Some("its-model".to_string())),
+        ] {
+            assert_eq!(
+                super::super::wizard::review_model_for_tool(
+                    &repo,
+                    issue_number,
+                    tool,
+                    Some("its-model".into())
+                ),
+                model,
+                "#{issue_number} reviewed by {tool}"
+            );
+        }
     }
 }
 

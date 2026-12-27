@@ -1155,6 +1155,16 @@ pub(super) fn run_with_data<E: CliEnv>(
             0
         }
         PrCommand::Ready { number } => {
+            let open_threads = env
+                .fetch_pr_review_threads(number)
+                .map_err(super::io_as_api_error)?
+                .iter()
+                .filter(|thread| !thread.is_resolved)
+                .count();
+            if let Some(reason) = ci_delivery::open_review_refusal(number, Some(open_threads)) {
+                out.push_str(&format!("PR handoff refused: {reason}\n"));
+                return Ok(2);
+            }
             let adjudication_note = (!ready_adjudications.is_empty())
                 .then(|| verification_adjudication_note(&ready_adjudications));
             let pr = dispatch_pr_mutation(
@@ -6613,6 +6623,27 @@ fn main() -> ExitCode {
             before
         );
         env.completion_prs.get_mut(&7).unwrap().inventory.is_draft = true;
+        for (open_threads, told) in [
+            (Some(2), "2 unresolved review"),
+            (None, "could not be read"),
+        ] {
+            let pr = env.completion_prs.get_mut(&7).unwrap();
+            pr.inventory.unresolved_review_threads = open_threads;
+            let mut out = String::new();
+            assert_eq!(
+                run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+                2,
+                "{out}"
+            );
+            assert!(out.contains(told), "{out}");
+        }
+        assert_eq!(
+            env.pr_ready_call_log,
+            vec![7],
+            "an open remark keeps it a draft"
+        );
+        let pr = env.completion_prs.get_mut(&7).unwrap();
+        pr.inventory.unresolved_review_threads = Some(0);
         let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&fixture.repo);
         let registered_prefs = crate::pm_registry::load_pm_prefs(&prefs_path).unwrap();
         let revoke_path = prefs_path.clone();
@@ -6840,6 +6871,26 @@ fn main() -> ExitCode {
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         env.seed_pr(7, seeded_pr());
         seed_readable_pr_body(&mut env);
+
+        // managed-hooks-v2 FR-263: an open remark keeps it a draft, also when
+        // the code under it has changed since.
+        let thread = |is_resolved, is_outdated| crate::cli::PrReviewThread {
+            id: "thread".into(),
+            is_resolved,
+            is_outdated,
+            path: "src/lib.rs".into(),
+            line: None,
+            comments: Vec::new(),
+        };
+        env.pr_review_threads
+            .insert(7, vec![thread(true, false), thread(false, true)]);
+        let mut out = String::new();
+        let code = run(&mut env, PrCommand::Ready { number: 7 }, &mut out).expect("run pr ready");
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("1 unresolved review thread"), "{out}");
+        assert!(env.pr_ready_call_log.is_empty());
+        env.pr_review_threads
+            .insert(7, vec![thread(true, false), thread(true, true)]);
 
         let mut out = String::new();
         let code = run(&mut env, PrCommand::Ready { number: 7 }, &mut out).expect("run pr ready");

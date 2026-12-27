@@ -2,8 +2,8 @@
 id: hooks-redesign-gate-triage
 title: Hooks 再設計 — 3問テストによる gate triage・詰み解消・エージェント自力復旧
 area: skills
-version: 4
-revision: 2
+version: 5
+revision: 1
 status: current
 depends_on:
   - managed-hooks-v2
@@ -133,7 +133,7 @@ Issue #5790（PM prompt-to-action obligation の到達可能性）: 既存の FR
 
 ### Stage H1 — 詰みの解消
 
-- **FR-005**: plan derivation は DE-1 の 4 形状で、理由 enum を持つ `derived` な trivial plan を発行しなければならない。正規の trivial plan に限り empty run から Fresh evidence を作成できなければならない。
+- **FR-005**: plan derivation は DE-1 の 4 形状で、理由 enum を持つ `derived` な trivial plan を発行しなければならない。正規の trivial plan に限り empty run から Fresh evidence を作成できなければならない。（補足、2026-12-27：取り込み先のブランチが分からない時は、自分のブランチと `work/` のブランチを除いたほかのブランチから分かれた所を起点にして、コミット済みの変更も調べる。`merge-base unavailable` の trivial plan は、起点も変更も見つからない時だけに出す。コミット済みの変更を、調べずに確認済みにしない）
 - **FR-006**: repair operation は corrupt ECR/ledger を一意な `.corrupt-*` path へ退避し、corrupt store とは別の trusted repair audit を残し、lease 下で owner ledger、ECR、pointer、fresh generation を atomic に整合させなければならない。
 - **FR-007**: settlement evaluator は facts と severity を分離しなければならない。`MissingUpstream`、offline、`GitStatusError`、`RemoteReadbackError` は warning とし、`PathDirty`、`CommitNotPushed`、`RemoteDiverged` は remote が到達可能で agent が修正できる場合だけ hard block とする。
 - **FR-008**: title guard と `workspace.update` は同じ applicability predicate を共有し、cwd、repository、branch、session authority のいずれかが不成立なら title requirement を発火させてはならない。
@@ -356,3 +356,4 @@ data-model artifact（comment 5112948892）要約: ECR、generation ledger、bin
 - 2026-12-25: v3 r1。意味変更。T-613／T-614 のうち、実行環境の確認の部分を FR-038 と AC-070 として定めた。Issue #3393 の tasks にだけあった条件で、実装には無かった。
 - 2026-12-26: v4 r1。意味変更。FR-020 の suspend の対象と数え方を FR-039・AC-071 に定めた。要件はあったが、対象が書かれておらず、実装も無かった（#3393）。
 - 2026-12-27: v4 r2。意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、廃止または一部置き換えの印を付けた（AC-014、AC-030、AC-051、AC-054）。文面は変えていない。
+- 2026-12-27: v5 r1。意味変更。FR-005 に、取り込み先のブランチが分からない時の起点の決め方を足した。コミット済みの変更があるのに、調べる物が無いとしていた。
