@@ -1948,6 +1948,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
 fn a_start_by_hand_trusts_only_the_folder_that_gwt_made_for_it() {
     use super::super::hand_started_codex_worktree as proof;
     let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
     let main = temp.path().join("project");
     let branch = "work/20261227-1127";
     let made = temp.path().join(branch);
