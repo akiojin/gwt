@@ -143,15 +143,40 @@ fn this_host_started_at() -> Option<gwt_core::timestamp::UtcTimestamp> {
     gwt_core::timestamp::UtcTimestamp::from_unix_seconds(i64::try_from(started).ok()?)
 }
 
+/// The saved window of a launch. A restore gives the Session a window with
+/// another ID, and the launch names the new one only at a later look, so the
+/// next host may find that window alone.
+fn saved_window(
+    root: &Path,
+    window_id: &str,
+    restored: Option<&str>,
+) -> Option<crate::PersistedWindowState> {
+    let mut windows = crate::load_workspace_state(&crate::workspace_state_path(root))
+        .ok()?
+        .windows;
+    let at = windows
+        .iter()
+        .position(|row| row.id == window_id)
+        .or_else(|| {
+            let restored = restored?;
+            windows
+                .iter()
+                .position(|row| row.session_id.as_deref() == Some(restored))
+        })?;
+    Some(windows.swap_remove(at))
+}
+
 /// Read the saved evidence of one acknowledged launch. Every fact is required:
 /// an unreadable or absent one, as in records written before it existed, is no
-/// candidate. `recorded` is the open wait this reading continues, if any.
+/// candidate. `recorded` is the open wait this reading continues, if any, and
+/// `restored` the Session an earlier host already restored for this launch.
 fn read_candidate(
     root: &Path,
     issue_number: u64,
     ack: &SchedulerLaunchConfirmation,
     roster: Option<&crate::agent_names::AgentRoster>,
     recorded: Option<&SchedulerRestoreCandidate>,
+    restored: Option<&str>,
 ) -> Option<SchedulerRestoreCandidate> {
     use crate::cli::execution_state::{
         execution_binding_authorizes_current_generation, ExecutionControlStatus, ExecutionOwnerKey,
@@ -163,11 +188,7 @@ fn read_candidate(
     if scope != project {
         return None;
     }
-    let row = crate::load_workspace_state(&crate::workspace_state_path(root))
-        .ok()?
-        .windows
-        .into_iter()
-        .find(|row| row.id == raw_window)?;
+    let row = saved_window(root, raw_window, restored)?;
     let session_id = row.session_id?;
     if row.linked_issue_number != Some(issue_number)
         || row.status == WindowState::Error
@@ -242,15 +263,12 @@ fn read_restoring_seat(
     issue_number: u64,
     ack: &SchedulerLaunchConfirmation,
     roster: Option<&crate::agent_names::AgentRoster>,
+    restored: Option<&str>,
 ) -> Option<RestoringSeat> {
     use crate::cli::execution_state::{self, ExecutionControlStatus};
     let project = gwt_core::paths::project_scope_hash(root).to_string();
     let (_, raw_window) = scheduler_qualified_window_id(&ack.window_id)?;
-    let row = crate::load_workspace_state(&crate::workspace_state_path(root))
-        .ok()?
-        .windows
-        .into_iter()
-        .find(|row| row.id == raw_window)?;
+    let row = saved_window(root, raw_window, restored)?;
     let load = |session_id: &str| {
         gwt_agent::validate_session_id_path_component(session_id).ok()?;
         gwt_agent::Session::load(
@@ -353,7 +371,14 @@ pub fn refuse_issue_restores(root: &Path, refused: &[(String, String)]) -> io::R
         })
         .filter_map(|&issue| {
             let ack = monitor.acknowledged_launch(issue)?;
-            let candidate = read_candidate(root, issue, ack, monitor.agent_roster.as_ref(), None)?;
+            let candidate = read_candidate(
+                root,
+                issue,
+                ack,
+                monitor.agent_roster.as_ref(),
+                None,
+                monitor.restored_session(issue),
+            )?;
             let released = Some(reason_for(&candidate.session_id)?);
             Some((
                 issue,
@@ -443,6 +468,7 @@ pub(crate) fn admit_issue_restore(
                 ack,
                 monitor.agent_roster.as_ref(),
                 None,
+                monitor.restored_session(issue_number),
             )?,
             expires_at: expires.to_rfc3339(),
             released: None,
@@ -504,6 +530,22 @@ impl SchedulerState {
         self.restore_waits
             .get(&issue_number)
             .filter(|wait| wait.candidate.is_for(ack))
+    }
+
+    /// The Session that a host restored, or still has to, for the launch that is
+    /// bound now. After a restore its window is not the one the launch names.
+    fn restored_session(&self, issue_number: u64) -> Option<&str> {
+        self.recorded_restore_wait(issue_number)
+            .filter(|wait| wait.released.is_none() || wait.restored_at.is_some())
+            .map(|wait| wait.candidate.session_id.as_str())
+    }
+
+    /// The launch that holds the Session `session_id` since its last restore.
+    pub(crate) fn issue_of_restored_session(&self, session_id: &str) -> Option<u64> {
+        self.restore_waits
+            .keys()
+            .copied()
+            .find(|issue| self.restored_session(*issue) == Some(session_id))
     }
 
     /// [`Self::recorded_restore_wait`] as far as it binds the current host: a
@@ -568,9 +610,10 @@ impl SchedulerState {
             .map(|(issue, ack)| {
                 let recorded = self.restore_wait(issue).map(|wait| &wait.candidate);
                 let roster = self.agent_roster.as_ref();
-                let candidate = read_candidate(root, issue, &ack, roster, recorded);
+                let restored = self.restored_session(issue);
+                let candidate = read_candidate(root, issue, &ack, roster, recorded, restored);
                 // An admission may be on disk before this state adopts it.
-                let restoring = read_restoring_seat(root, issue, &ack, roster);
+                let restoring = read_restoring_seat(root, issue, &ack, roster, restored);
                 let seat = ObservedSeat {
                     ack,
                     candidate,
@@ -709,8 +752,10 @@ impl SchedulerState {
         wait.is_open_at(now)
             && self.acknowledged_launch(issue_number).is_some_and(|ack| {
                 let roster = self.agent_roster.as_ref();
-                read_candidate(root, issue_number, ack, roster, Some(&wait.candidate)).as_ref()
-                    == Some(&wait.candidate)
+                let restored = self.restored_session(issue_number);
+                let recorded = Some(&wait.candidate);
+                read_candidate(root, issue_number, ack, roster, recorded, restored).as_ref()
+                    == recorded
             })
     }
 
@@ -1686,6 +1731,53 @@ mod tests {
                 fixture.start + started
             );
         }
+    }
+
+    /// agent-interruption-lifecycle AC-013: gwt ends again before the launch
+    /// names the window that the restore gave the Session. The next host knows
+    /// the seat by the Session that was restored.
+    #[test]
+    fn a_restart_before_the_launch_names_the_restored_window_keeps_the_seat() {
+        let restored = |shown: bool| {
+            let mut fixture = Fixture::new();
+            assert!(fixture.tick(10).is_empty());
+            fixture.save_monitor();
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+            let mut prefs =
+                load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(&fixture.root)).unwrap();
+            let wait = prefs.restore_waits.get_mut(&ISSUE).unwrap();
+            wait.admitted_at = Some(now);
+            wait.admitted_by = RestoreHost::current();
+            if shown {
+                wait.released = Some("restored".into());
+                wait.restored_at = Some(fixture.at(20));
+            }
+            fixture.monitor = SchedulerState::with_prefs(SchedulerConfig::default(), prefs);
+            fixture.save_monitor();
+            fixture.row.id = "project-pane-restored".into();
+            fixture.save_rows();
+            fixture.replace_host(40);
+            fixture
+        };
+        for shown in [false, true] {
+            let mut fixture = restored(shown);
+            assert!(fixture.tick(50).is_empty(), "shown: {shown}");
+            fixture.save_monitor();
+            assert_eq!(fixture.restore(), None, "shown: {shown}");
+
+            // Another agent's window says nothing about the seat.
+            let mut fixture = restored(shown);
+            fixture.row.session_id = Some("another-session".into());
+            fixture.save_rows();
+            assert_eq!(fixture.tick(50), vec![ISSUE], "shown: {shown}");
+        }
+        // A seat that a host refused stays refused in its new window too.
+        let mut fixture = restored(false);
+        fixture
+            .monitor
+            .release_restore_wait(ISSUE, "restore refused: test");
+        fixture.save_monitor();
+        assert_eq!(fixture.restore().as_deref(), Some("no_monitor_row"));
     }
 
     /// A seat this host will not restore is not held, whether the refusal comes
