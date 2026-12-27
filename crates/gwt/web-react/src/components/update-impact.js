@@ -1,9 +1,14 @@
 // What a restart of gwt for an update would stop now, in words. The updates
 // screen and the confirmation before the restart say the same.
-const countOf = (impact, kind) => impact?.blocking.filter(item => item.kind === kind).length ?? 0;
+// An update of an agent tool that gwt runs in the background holds the restart
+// like a pane, but it is no agent, and gwt does not restart before it is done.
+const TOOL_UPDATE = "agent-maintenance";
+const kindOf = item => (item.window_id === TOOL_UPDATE ? "tool_update" : item.kind);
+const countOf = (impact, kind) => impact?.blocking.filter(item => kindOf(item) === kind).length ?? 0;
 
 const KINDS = [
   ["active_pane", "agent"],
+  ["tool_update", "update of an AI tool", "updates of AI tools"],
   ["pending_acquire_claim", "task about to start", "tasks about to start"],
   ["held_verification_lease", "check of finished work", "checks of finished work"],
   ["active_execution", "change being made", "changes being made"],
@@ -19,6 +24,7 @@ export function interruption(impact) {
   const agents = countOf(impact, "active_pane");
   const continuing = Math.min(impact?.continuing_agents ?? 0, agents);
   const others = countOf(impact, "pending_acquire_claim") + countOf(impact, "held_verification_lease");
-  const harmless = agents > 0 && continuing === agents && others === 0;
-  return { agents, continuing, others, stopsWork: Boolean(impact?.blocking.length) && !harmless };
+  const toolUpdate = countOf(impact, "tool_update") > 0;
+  const harmless = agents > 0 && continuing === agents && others === 0 && !toolUpdate;
+  return { agents, continuing, others, toolUpdate, stopsWork: Boolean(impact?.blocking.length) && !harmless };
 }

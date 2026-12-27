@@ -1419,9 +1419,12 @@ __export(update_impact_exports, {
   runningNow: () => runningNow
 });
 module.exports = __toCommonJS(update_impact_exports);
-const countOf = (impact, kind) => impact?.blocking.filter((item) => item.kind === kind).length ?? 0;
+const TOOL_UPDATE = "agent-maintenance";
+const kindOf = (item) => item.window_id === TOOL_UPDATE ? "tool_update" : item.kind;
+const countOf = (impact, kind) => impact?.blocking.filter((item) => kindOf(item) === kind).length ?? 0;
 const KINDS = [
   ["active_pane", "agent"],
+  ["tool_update", "update of an AI tool", "updates of AI tools"],
   ["pending_acquire_claim", "task about to start", "tasks about to start"],
   ["held_verification_lease", "check of finished work", "checks of finished work"],
   ["active_execution", "change being made", "changes being made"]
@@ -1433,8 +1436,9 @@ function interruption(impact) {
   const agents = countOf(impact, "active_pane");
   const continuing = Math.min(impact?.continuing_agents ?? 0, agents);
   const others = countOf(impact, "pending_acquire_claim") + countOf(impact, "held_verification_lease");
-  const harmless = agents > 0 && continuing === agents && others === 0;
-  return { agents, continuing, others, stopsWork: Boolean(impact?.blocking.length) && !harmless };
+  const toolUpdate = countOf(impact, "tool_update") > 0;
+  const harmless = agents > 0 && continuing === agents && others === 0 && !toolUpdate;
+  return { agents, continuing, others, toolUpdate, stopsWork: Boolean(impact?.blocking.length) && !harmless };
 }
 });
 
@@ -7884,7 +7888,8 @@ function Now({ store, canChange, onChange }) {
         " of ",
         atOnce.limit
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__places", "aria-hidden": "true", children: Array.from({ length: atOnce.limit }, (_, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { "data-on": index < atOnce.running ? "" : void 0 }, index)) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__places", "aria-hidden": "true", children: Array.from({ length: atOnce.limit }, (_, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { "data-on": index < atOnce.running ? "" : void 0, "data-held": index >= atOnce.running && index < atOnce.taken ? "" : void 0 }, index)) }),
+      atOnce.taken > atOnce.running ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-held-places": "", children: `${atOnce.taken - atOnce.running} more ${atOnce.taken - atOnce.running === 1 ? "place is" : "places are"} kept by agents that wait or review` }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: atOnce.free ? `${atOnce.free} more can start` : "No more can start now" }),
       canChange ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-hub-action": "change-at-once", onClick: onChange, children: "Change" }) : null
     ] }) : null
@@ -14970,6 +14975,7 @@ const COPY = {
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   nothingStops: "Nothing is running now, so updating stops no work.",
   running: (list) => `Running now: ${list}.`,
+  toolUpdate: "gwt cannot restart until the update of the AI tool is done.",
   allContinue: "The agents keep working while gwt restarts.",
   stops: "If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.",
   someStop: (stopping, agents) => `If you update now, ${stopping} of ${agents} agents stop and the others keep working. Before gwt restarts, it asks you and can wait until all of them finish.`,
@@ -15074,8 +15080,8 @@ function restartNotice(impact) {
   if (!impact) return COPY.restart;
   const running = (0, import_update_impact.runningNow)(impact);
   if (!running.length) return COPY.nothingStops;
-  const { agents, continuing, stopsWork } = (0, import_update_impact.interruption)(impact);
-  const effect = !stopsWork ? COPY.allContinue : !continuing ? COPY.stops : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
+  const { agents, continuing, stopsWork, toolUpdate } = (0, import_update_impact.interruption)(impact);
+  const effect = toolUpdate ? COPY.toolUpdate : !stopsWork ? COPY.allContinue : !continuing ? COPY.stops : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
   return `${COPY.running(running.join(", "))} ${effect}`;
 }
 function Notices({ overview, currentVersion, actions }) {
@@ -19873,11 +19879,12 @@ function UpdateSteps({ current }) {
   )) });
 }
 function restartEffect(impact) {
-  const { agents, continuing, others } = (0, import_update_impact.interruption)(impact);
+  const { agents, continuing, others, toolUpdate } = (0, import_update_impact.interruption)(impact);
   if (!impact.blocking.length) {
     return "Restart now installs the update and restarts gwt.";
   }
   const wait = "Apply after all agents finish waits until nothing is running.";
+  if (toolUpdate) return `gwt cannot restart while an AI tool is being updated. ${wait}`;
   if (!continuing) return `Restart now stops them. ${wait}`;
   const kept = continuing === agents ? "The agents keep working while gwt restarts, and their windows come back." : `${continuing} of ${agents} agents keep working while gwt restarts. Restart now stops the others.`;
   return `${kept}${others ? " Tasks about to start and checks are interrupted, and begin again." : ""} ${wait}`;

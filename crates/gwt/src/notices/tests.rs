@@ -554,6 +554,8 @@ fn checks(tasks: &[(u64, &str)]) -> NoticeSignal {
     NoticeSignal::Checks {
         project_key: PROJECT.into(),
         tasks: Some(tasks),
+        asking: Vec::new(),
+        open: Vec::new(),
     }
 }
 
@@ -564,6 +566,8 @@ fn a_check_that_was_told_is_not_told_again_after_a_restart() {
     let nothing_read = || NoticeSignal::Checks {
         project_key: PROJECT.into(),
         tasks: None,
+        asking: Vec::new(),
+        open: Vec::new(),
     };
     let two = [(7, "Tidy the panel"), (8, "Export")];
     let mut list = NoticeList::default();
@@ -778,4 +782,54 @@ fn a_refused_start_asks_to_sign_in_again() {
         .details
         .as_deref()
         .is_some_and(|told| told.starts_with("the 'claude' CLI")));
+}
+
+/// FR-036: a task that was handed back asks no more once it is answered, put
+/// back or closed, and a refused start once its task is gone.
+#[test]
+fn a_notice_about_a_task_ends_with_what_it_asked_for() {
+    let tasks = |asking: &[u64], open: &[u64]| NoticeSignal::Checks {
+        project_key: PROJECT.into(),
+        tasks: Some(Vec::new()),
+        asking: asking.to_vec(),
+        open: open.to_vec(),
+    };
+    let resolved = |list: &NoticeList, issue| {
+        let row = list.rows.iter().find(|row| row.issue_number == Some(issue));
+        row.unwrap().resolved
+    };
+    let mut list = NoticeList::default();
+    let mut handed_back = issues("error", "Issue #7 needs human [failed]: gave up", Some(7));
+    if let NoticeSignal::Issues { transition, .. } = &mut handed_back {
+        *transition = Some(MonitorNotificationTransition::NeedsHuman);
+    }
+    observe(&mut list, handed_back, 1);
+    let refused = format!(
+        "Issue #8 launch hit transient infrastructure (retry in 30s): {}no usable credentials.",
+        crate::scheduler::TOOL_SIGN_IN_REFUSAL
+    );
+    observe(&mut list, issues("info", &refused, Some(8)), 1);
+
+    observe(&mut list, tasks(&[], &[7, 8]), 2);
+    assert!(
+        !resolved(&list, 7),
+        "this list may be older than the notice"
+    );
+    observe(&mut list, tasks(&[7], &[7, 8]), 3);
+    assert!(!resolved(&list, 7));
+    let saved = serde_json::to_vec(&list.saved()).unwrap();
+    observe(&mut list, tasks(&[], &[7, 8]), 4);
+    assert!(resolved(&list, 7));
+    observe(&mut list, tasks(&[], &[7, 8]), 100);
+    assert!(
+        !resolved(&list, 8),
+        "it is tried again until the person signs in"
+    );
+    observe(&mut list, tasks(&[], &[7]), 101);
+    assert!(resolved(&list, 8));
+
+    // It was answered while gwt was closed.
+    let mut again = NoticeList::from_saved(Some(serde_json::from_slice(&saved).unwrap()));
+    observe(&mut again, tasks(&[], &[7, 8]), 200);
+    assert!(resolved(&again, 7) && !resolved(&again, 8));
 }

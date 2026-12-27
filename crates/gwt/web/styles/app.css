@@ -5988,6 +5988,10 @@ body.route-body {
   background: var(--color-accent);
 }
 
+.gwt-hub__places i[data-held] {
+  border-color: var(--color-accent);
+}
+
 /* One task in line: its title, and where it stands. */
 .gwt-hub__next {
   display: flex;

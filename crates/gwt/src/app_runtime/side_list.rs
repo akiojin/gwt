@@ -358,6 +358,7 @@ impl AppRuntime {
             }
             let decided = self.waiting_decisions.tasks.get(&tab.project_root);
             let mut rows = HashMap::new();
+            let mut places = 0;
             for window in &tab.workspace.persisted().windows {
                 if !crate::runtime_support::window_is_agent_pane(window) {
                     continue;
@@ -368,6 +369,7 @@ impl AppRuntime {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }
+                places += usize::from(self.window_has_a_process(&id));
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;
@@ -463,6 +465,7 @@ impl AppRuntime {
                     .iter()
                     .filter(|task| task.state == SideTaskState::Running)
                     .count(),
+                places,
                 error: tasks.iter().any(|task| task.state == SideTaskState::Error),
                 pm_error,
                 pm: self.pm_row(tab).map(|(row, _)| row.state),

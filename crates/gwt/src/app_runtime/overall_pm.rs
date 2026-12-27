@@ -276,6 +276,11 @@ impl AppRuntime {
         state.keeping.retain(|key| {
             handing_out.contains_key(key) || waiting.iter().any(|delivery| delivery.to == *key)
         });
+        // What was kept before gwt started again goes first as well.
+        let owner = waiting.iter().filter(|delivery| delivery.is_from_owner());
+        state
+            .keeping
+            .extend(owner.map(|delivery| delivery.to.clone()));
         let mut served: HashSet<String> = state.handing_out.keys().cloned().collect();
         for delivery in waiting {
             if !served.insert(delivery.to.clone()) {

@@ -322,7 +322,7 @@ fn a_page_that_connects_later_starts_from_the_list_the_others_have() {
 
 #[test]
 fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
-    use gwt::MonitorInboxState::{Merged, Queued};
+    use gwt::MonitorInboxState::{Launched, Merged, Queued};
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let mut runtime = aggregate_test_runtime(temp.path());
@@ -331,8 +331,11 @@ fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
     runtime.tabs[0]
         .workspace
         .set_linked_issue_number("agent", Some(45));
-    let mut inbox = vec![pm_wake_inbox_item(41, Merged)];
-    inbox.extend([42, 43, 44, 45, 46, 47].map(|number| pm_wake_inbox_item(number, Queued)));
+    let mut inbox = vec![
+        pm_wake_inbox_item(41, Merged),
+        pm_wake_inbox_item(45, Launched),
+    ];
+    inbox.extend([42, 43, 44, 46, 47].map(|number| pm_wake_inbox_item(number, Queued)));
     runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
     let queue: Vec<gwt::scheduler::SchedulerTerminalQueueEntry> = [45, 44, 43, 46, 47]
         .map(|number| {
@@ -370,6 +373,39 @@ fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
         ])
     );
     assert_eq!(change(&mut runtime), None);
+    // project-list-screen FR-005: the row counts the same line.
+    let context = runtime.project_context("a").unwrap();
+    let row = runtime.project_autonomy_view(&context).unwrap();
+    assert_eq!(row.queued_tasks, Some(4), "#45 started");
+}
+
+/// project-list-screen FR-010: gwt starts no more than the number of this
+/// computer, and an agent that waits is one of them.
+#[test]
+fn an_agent_that_waits_keeps_its_place() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    let waiting = |id: &str| {
+        let mut window = sample_window(id, WindowPreset::Agent, WindowProcessStatus::Waiting);
+        window.linked_issue_number = Some(42);
+        window
+    };
+    // One without a process is what an earlier run of gwt left.
+    persisted.windows = vec![waiting("asks"), waiting("left")];
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    runtime.rebuild_window_lookup();
+    insert_test_pane_runtime(&mut runtime, "a::asks");
+    let list = change(&mut runtime).unwrap();
+    let project = &list["projects"][0];
+    assert_eq!(
+        (&project["running"], &project["places"]),
+        (&0.into(), &1.into())
+    );
+    close_test_owner_runtime(&mut runtime, "a::asks");
+    let list = change(&mut runtime).expect("the place is free");
+    assert_eq!(list["projects"][0]["places"], 0);
 }
 
 #[test]
