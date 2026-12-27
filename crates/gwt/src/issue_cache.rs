@@ -2403,6 +2403,7 @@ pub fn refresh_monitor_working_set(
                                 crate::MergedIssueDelivery {
                                     pr_number: d.number,
                                     merge_sha: d.merge_sha.clone(),
+                                    head_sha: d.head_sha.clone(),
                                     merged_at: d.merged_at.clone(),
                                 },
                             )
