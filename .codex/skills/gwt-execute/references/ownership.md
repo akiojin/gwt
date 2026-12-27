@@ -72,3 +72,7 @@ first: executable `GWT_BIN_PATH`, then `command -v gwtd`, then
 `$GWT_PROJECT_ROOT/target/debug/gwtd` or `./target/debug/gwtd`. Run the command
 as `"$GWT_BIN" ...`; if none exists, stop with an actionable `gwtd not found`
 error.
+
+In the gwt repository itself, `execution.*`, `workspace.*`, and `build.*` stay with
+that installed gwtd after the checkout is built; only `verify.*` moves to the
+checkout binary (see gwt-coordination, "gwtd bootstrap order").

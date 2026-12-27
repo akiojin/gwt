@@ -7366,7 +7366,8 @@ impl DeliveringExit {
     ///
     /// `hand_over_due`: the repository's own automation had time to arm the
     /// merge. An unarmed PR that could merge is a person's to merge; making
-    /// the agent start over would change nothing about it.
+    /// the agent start over would change nothing about it. The same goes for a
+    /// PR that GitHub merges once a person approves it: it keeps being watched.
     pub fn decide(
         readback: Option<&gwt_git::pr_status::PrMergeReadback>,
         watch_expired: bool,
@@ -7382,7 +7383,12 @@ impl DeliveringExit {
         readback
             .and_then(Self::from_readback)
             .or_else(|| nobody_merges.then_some(Self::NobodyMerges))
-            .or_else(|| watch_expired.then_some(Self::MergeWatchTimeout))
+            .or_else(|| {
+                (watch_expired
+                    && !readback
+                        .is_some_and(gwt_git::pr_status::PrMergeReadback::waits_for_approval))
+                .then_some(Self::MergeWatchTimeout)
+            })
     }
 }
 
@@ -12846,26 +12852,86 @@ impl SchedulerState {
         }
     }
 
-    /// pr-management FR-006: while GitHub has not said whether a delivered PR
-    /// can merge, the record says so instead of passing for ready. It is
-    /// GitHub's to finish: no notice, no count towards a human.
-    pub fn note_merge_check(
+    /// What a delivered PR that keeps being watched waits for, as the record
+    /// shows it.
+    ///
+    /// pr-management FR-006: while GitHub has not said whether the PR can
+    /// merge, the record says so instead of passing for ready. It is GitHub's
+    /// to finish: no notice, no count towards a human.
+    ///
+    /// issue-monitor-autonomous-mode FR-019: a PR that only waits for an
+    /// approval is a person's to approve. The merge-watch starts when that
+    /// wait is over, and the slot goes back once it outlasted the watch.
+    pub fn note_merge_wait(
         &mut self,
         issue_number: u64,
-        mergeability: gwt_git::pr_status::PrMergeability,
+        readback: &gwt_git::pr_status::PrMergeReadback,
         now: &str,
     ) {
-        let record = self.autonomous_record_mut(issue_number);
-        if mergeability != gwt_git::pr_status::PrMergeability::Unknown {
-            record.gate_hold = None;
-        } else if record.gate_hold.is_none() {
-            record.gate_hold = Some(AutonomousGateHold {
-                reason: "checking: GitHub has not said whether the PR can merge".to_string(),
-                since: now.to_string(),
-                scans: 0,
-                failed_checks: BTreeMap::new(),
-            });
+        let timeout = self.autonomous_tuning.merge_watch_timeout_secs as i64;
+        let approval = readback.waits_for_approval();
+        if !approval && self.delivery_waits_for_approval(issue_number) {
+            // It is GitHub's turn now. The long wait does not make the row one
+            // that lost its launch.
+            self.record_autonomous_heartbeat(issue_number, now);
         }
+        let reason = if approval {
+            crate::scheduler_gate::APPROVAL_REQUIRED
+        } else if readback.mergeability == gwt_git::pr_status::PrMergeability::Unknown {
+            "checking: GitHub has not said whether the PR can merge"
+        } else {
+            self.clear_gate_hold(issue_number);
+            return;
+        };
+        let record = self.autonomous_record_mut(issue_number);
+        if approval {
+            record.delivering_since = Some(now.to_string());
+        }
+        if let Some(hold) = record
+            .gate_hold
+            .as_ref()
+            .filter(|hold| hold.reason == reason)
+        {
+            let outlasted =
+                rfc3339_elapsed_secs(&hold.since, now).is_some_and(|waited| waited >= timeout);
+            if approval && outlasted && self.active_launches.contains(&issue_number) {
+                self.clear_active_tracking(issue_number);
+                if let Some(item) = self
+                    .inbox
+                    .iter_mut()
+                    .find(|item| item.issue.number == issue_number)
+                {
+                    item.launched_window_id = None;
+                }
+            }
+            return;
+        }
+        record.gate_hold = Some(AutonomousGateHold {
+            reason: reason.to_string(),
+            since: now.to_string(),
+            scans: 0,
+            failed_checks: BTreeMap::new(),
+        });
+        if let Some(pr) = record.pr_number.filter(|_| approval) {
+            self.push_autonomous_notice(
+                "warn",
+                issue_number,
+                format!(
+                    "Issue #{issue_number}: PR #{pr} needs an approval on GitHub; it merges by itself after that"
+                ),
+            );
+        }
+    }
+
+    /// Whether the last look at the delivered PR found only an approval missing.
+    pub(crate) fn delivery_waits_for_approval(&self, issue_number: u64) -> bool {
+        self.autonomous_record(issue_number).is_some_and(|record| {
+            record.phase == AutonomousPhase::Delivering
+                && record
+                    .gate_hold
+                    .as_ref()
+                    .is_some_and(|hold| hold.reason == crate::scheduler_gate::APPROVAL_REQUIRED)
+        })
     }
 
     /// Issue #3944 AC-2: ask the PM to steer `issue_number` — a live launch the
@@ -22674,6 +22740,7 @@ impl SchedulerState {
                 self.autonomous_tuning.merge_watch_timeout_secs
             ),
         };
+        self.clear_gate_hold(issue_number);
         ensure_auto_merge_disarm_effect(
             &mut self.pending_effects,
             self.effect_authority_epoch,
@@ -28737,6 +28804,8 @@ impl SchedulerState {
                     // Delivered or closed work is terminal; returning it to the
                     // queue would relaunch something that is already finished.
                     && !self.issue_is_closed(issue_number)
+                    // Its merge-watch ends it, however long a person takes.
+                    && !self.delivery_waits_for_approval(issue_number)
                     && self
                         .stranded_launched_row_age_secs(item, now)
                         .is_some_and(|age| age >= STRANDED_LAUNCHED_ROW_GRACE_SECS)
@@ -59044,6 +59113,7 @@ mod tests {
             state: "OPEN".to_string(),
             mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
             changes_requested: false,
+            approval_required: false,
             auto_merge_enabled: true,
         }
     }
@@ -59084,6 +59154,7 @@ mod tests {
             state: state.to_string(),
             mergeability,
             changes_requested: false,
+            approval_required: false,
             auto_merge_enabled: true,
         };
         assert_eq!(
@@ -59147,7 +59218,8 @@ mod tests {
     /// looking at, and nobody is called for it.
     #[test]
     fn a_delivered_pr_says_that_github_is_still_checking_it() {
-        use gwt_git::pr_status::PrMergeability;
+        let mut checking = mergeable_pr();
+        checking.mergeability = gwt_git::pr_status::PrMergeability::Unknown;
         let mut monitor = delivering_monitor();
         let hold = |monitor: &SchedulerState| {
             monitor
@@ -59155,7 +59227,7 @@ mod tests {
                 .and_then(|record| record.gate_hold.clone())
         };
         for now in ["2026-07-02T01:00:00Z", "2026-07-02T01:05:00Z"] {
-            monitor.note_merge_check(7, PrMergeability::Unknown, now);
+            monitor.note_merge_wait(7, &checking, now);
         }
         let noted = hold(&monitor).unwrap();
         assert!(noted.reason.starts_with("checking: "), "{}", noted.reason);
@@ -59163,8 +59235,80 @@ mod tests {
             (noted.since.as_str(), noted.scans),
             ("2026-07-02T01:00:00Z", 0)
         );
-        monitor.note_merge_check(7, PrMergeability::Mergeable, "2026-07-02T01:10:00Z");
+        monitor.note_merge_wait(7, &mergeable_pr(), "2026-07-02T01:10:00Z");
         assert_eq!(hold(&monitor), None);
+    }
+
+    /// issue-monitor-autonomous-mode FR-019 (AC-192): only a person's approval
+    /// is missing. The PR waits for it without a limit, says so, spends no try
+    /// and keeps no slot; the usual watch starts once somebody approved.
+    #[test]
+    fn a_pr_that_only_needs_an_approval_waits_for_it_without_spending_a_try() {
+        use gwt_git::pr_status::PrMergeability;
+        let mut waiting = mergeable_pr();
+        waiting.approval_required = true;
+        assert_eq!(DeliveringExit::decide(Some(&waiting), true, true), None);
+        for changed in [
+            gwt_git::pr_status::PrMergeReadback {
+                mergeability: PrMergeability::Conflicting,
+                ..waiting.clone()
+            },
+            gwt_git::pr_status::PrMergeReadback {
+                state: "CLOSED".into(),
+                ..waiting.clone()
+            },
+            gwt_git::pr_status::PrMergeReadback {
+                auto_merge_enabled: false,
+                ..waiting.clone()
+            },
+        ] {
+            assert!(DeliveringExit::decide(Some(&changed), true, true).is_some());
+        }
+
+        let mut monitor = delivering_monitor();
+        let _ = monitor.take_autonomous_notices();
+        let scan = |monitor: &mut SchedulerState,
+                    readback: &gwt_git::pr_status::PrMergeReadback,
+                    now: &str| {
+            let expired = monitor.merge_watch_expired(7, now);
+            let exit = DeliveringExit::decide(Some(readback), expired, true);
+            if exit.is_none() {
+                monitor.note_merge_wait(7, readback, now);
+            }
+            assert!(monitor.requeue_stranded_launched_rows(now).is_empty());
+            exit
+        };
+        assert_eq!(scan(&mut monitor, &waiting, "2026-07-02T00:00:00Z"), None);
+        assert_eq!(monitor.active_count(), 1);
+        assert_eq!(scan(&mut monitor, &waiting, "2026-07-02T01:30:00Z"), None);
+        assert_eq!(monitor.active_count(), 0, "the slot goes back");
+        for day in 3..30 {
+            let now = format!("2026-07-{day:02}T00:00:00Z");
+            assert_eq!(scan(&mut monitor, &waiting, &now), None);
+        }
+        let record = monitor.autonomous_record(7).expect("record");
+        assert_eq!(record.phase, AutonomousPhase::Delivering);
+        assert_eq!((record.attempts, record.non_agent_attempts), (0, 0));
+        let hold = record.gate_hold.as_ref().expect("the reason is shown");
+        assert_eq!(hold.reason, "approval: required on GitHub");
+        assert_eq!(hold.since, "2026-07-02T00:00:00Z");
+        assert!(
+            !merge_watch_disarm_prepared(&monitor),
+            "auto-merge stays on"
+        );
+        assert!(monitor.queued_issue_numbers().is_empty());
+        let notices = monitor.take_autonomous_notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].message.contains("PR #99 needs an approval"));
+
+        // Approved: GitHub has the usual time to merge it.
+        let approved = mergeable_pr();
+        assert_eq!(scan(&mut monitor, &approved, "2026-07-29T00:05:00Z"), None);
+        assert_eq!(monitor.autonomous_record(7).unwrap().gate_hold, None);
+        assert_eq!(
+            scan(&mut monitor, &approved, "2026-07-29T01:05:00Z"),
+            Some(DeliveringExit::MergeWatchTimeout)
+        );
     }
 
     #[test]
@@ -59295,6 +59439,7 @@ mod tests {
             state: "OPEN".to_string(),
             mergeability: PrMergeability::Conflicting,
             changes_requested: false,
+            approval_required: false,
             auto_merge_enabled: true,
         };
         assert!(

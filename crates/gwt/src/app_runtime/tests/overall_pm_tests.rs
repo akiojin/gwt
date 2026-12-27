@@ -115,6 +115,24 @@ fn on_a_new_machine_it_waits_for_the_setup_to_start_it() {
     assert!(runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
 }
 
+/// first-run-setup FR-049: its place is no project, and nobody is offered it as
+/// a folder to open.
+#[test]
+fn its_place_is_no_folder_to_open() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    look(&mut runtime);
+    let tab = runtime.tabs.iter().find(|tab| tab.is_overall_pm_home());
+    let place = tab.unwrap().project_root.display().to_string();
+    let found = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "find_project_folders"}),
+    );
+    assert!(!found.is_empty() && !serde_json::to_string(&found).unwrap().contains(&place));
+}
+
 #[test]
 fn turning_it_on_opens_its_place_out_of_sight() {
     let temp = tempdir().unwrap();

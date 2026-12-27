@@ -351,6 +351,19 @@ test("an agent that cannot go on says why and takes no text", () => {
   page.close();
 });
 
+// docker-devcontainer-ui FR-034.
+test("a start that failed in its container can go on without Docker", () => {
+  const failure = { stopped: false, reason: "Docker is not running.", automatic: false, canRetry: true };
+  let started = 0;
+  const page = screen(task([], { failure }), { terminalActions: { startOnHost: () => { started += 1; } } });
+  assert.equal(page.container.querySelector("[data-action=start-on-host]"), null, "nothing says that Docker was the reason");
+  page.model.show(task([], { failure: { ...failure, inDocker: true } }));
+  assert.equal(page.container.querySelector("[data-action=start-on-host]").textContent, "Start without Docker");
+  page.click("[data-action=start-on-host]");
+  assert.equal(started, 1);
+  page.close();
+});
+
 test("a task that could not start stands on the same screen, with its reason and a retry", () => {
   const retried = [];
   let connected = false;

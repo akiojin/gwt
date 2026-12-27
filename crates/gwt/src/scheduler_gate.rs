@@ -993,6 +993,9 @@ pub(crate) const FAILED_CHECK_STEERING: &str =
 /// How a closed gate names a PR a reviewer returned.
 pub(crate) const CHANGES_REQUESTED: &str = "changes requested on GitHub";
 
+/// What a delivered PR waits for when only a person's approval is missing.
+pub(crate) const APPROVAL_REQUIRED: &str = "approval: required on GitHub";
+
 pub(crate) const CHANGES_REQUESTED_STEERING: &str =
     "A reviewer asked for changes on GitHub. Have the comments addressed and the review updated there. Turn auto-merge on again once it is approved.";
 
