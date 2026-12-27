@@ -1696,6 +1696,11 @@ mod tests {
         use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState, UsageWindow, WindowKind};
         let home = tempfile::tempdir().unwrap();
         let _machine = machine(&home, &["claude", "codex"], &["gpt-8-astra", "gpt-8-sol"]);
+        execution_environments::mutate(|store| {
+            store.was_signed_in("claude");
+            Ok(())
+        })
+        .unwrap();
         // A sample, not a key anybody could use.
         let codex = home.path().join(".codex");
         std::fs::create_dir_all(&codex).unwrap();
@@ -1777,6 +1782,11 @@ mod tests {
     fn a_sign_in_that_waits_for_a_yes_decides_nothing_for_the_other_tools() {
         let home = tempfile::tempdir().unwrap();
         let _machine = machine(&home, &["codex", "grok"], &["gpt-8-astra", "gpt-8-sol"]);
+        execution_environments::mutate(|store| {
+            store.was_signed_in("grok");
+            Ok(())
+        })
+        .unwrap();
         let codex = home.path().join(".codex");
         std::fs::create_dir_all(&codex).unwrap();
         let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;

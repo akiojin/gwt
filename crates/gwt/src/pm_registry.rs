@@ -429,13 +429,21 @@ fn project_manager_choice(
     loop {
         let chosen =
             crate::environment_choice::choose_for_project_manager(&places, running)?.clone();
-        // Only a move needs its sign-in confirmed; that may ask the tool.
-        let signed_in = running.is_none_or(|running| running.is_on(&chosen))
-            || chosen.account.as_deref().is_none_or(|id| {
-                store
-                    .account(id)
-                    .is_some_and(|account| crate::account_homes::pool_sign_in(account).is_some())
-            });
+        // Only a move needs its sign-in confirmed; that may ask the tool. A
+        // new start leaves out one its maker refused (scheduler FR-103).
+        let account = chosen.account.as_deref().map(|id| store.account(id));
+        let signed_in = match (running, account) {
+            (_, None) => true,
+            (None, Some(account)) => {
+                !account.is_some_and(crate::account_homes::sign_in_was_refused)
+            }
+            (Some(running), Some(account)) => {
+                running.is_on(&chosen)
+                    || account.is_some_and(|account| {
+                        crate::account_homes::pool_sign_in(account).is_some()
+                    })
+            }
+        };
         // Looking for the sign-in can have shown that it is billed by use.
         let waits = chosen.account.as_ref().is_some_and(|id| {
             paid_use_waits(project_root).is_some_and(|waiting| waiting.contains(id))

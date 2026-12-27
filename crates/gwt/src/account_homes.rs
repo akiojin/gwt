@@ -515,19 +515,26 @@ fn ask_claude_in_the_background(home: Option<&Path>, used: &Path) {
     std::thread::spawn(move || sign_in_state("claude", home.as_deref()));
 }
 
-/// An account whose sign-in was begun and never finished, as far as its files
-/// say. It is no plan that work could wait for.
-pub(crate) fn was_never_signed_in(account: &crate::execution_environments::Account) -> bool {
-    let Some(home) = account.credential_home.as_deref().map(Path::new) else {
+/// Whether nothing in the files of `account` says that it is signed in. A
+/// person who signed out leaves it like one who never signed in, so this alone
+/// does not tell them apart.
+pub(crate) fn files_show_no_sign_in(account: &crate::execution_environments::Account) -> bool {
+    let own = account.credential_home.as_deref().map(PathBuf::from);
+    let Some(home) = own.clone().or_else(|| usual_home(&account.tool)) else {
         return false;
     };
+    let home = home.as_path();
     if account.uses_api_key() || has_file_sign_in(&account.tool, home) {
         return false;
     }
     match resolve_agent_id(&account.tool) {
         Some(AgentId::ClaudeCode) => {
             claude_said_billed(home).is_none()
-                && read_json(&home.join(".claude.json")).is_none_or(|state| {
+                && read_json(&match own {
+                    Some(_) => home.join(".claude.json"),
+                    None => home.with_file_name(".claude.json"),
+                })
+                .is_none_or(|state| {
                     !state["oauthAccount"].is_object() && !has_secret(&state["primaryApiKey"])
                 })
         }

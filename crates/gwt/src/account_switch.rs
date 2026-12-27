@@ -727,7 +727,7 @@ mod tests {
         let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
         std::fs::write(codex.join("auth.json"), by_key).unwrap();
         execution_environments::mutate(|store| {
-            store.register_account("claude");
+            store.was_signed_in("claude");
             store.register_account("codex");
             Ok(())
         })
@@ -898,6 +898,53 @@ mod tests {
         // Put back by a person: it counts as signed in again.
         crate::sign_in_losses::give_back(&refused, &later.to_rfc3339());
         assert_eq!(start(None), first);
+    }
+
+    /// tools-and-accounts FR-008, AC-008: signing out of the plan is no word
+    /// about the sign-in that is billed by use beside it.
+    #[test]
+    fn signing_out_of_a_plan_does_not_hand_the_work_to_what_is_billed_by_use() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        std::fs::write(codex.join("auth.json"), by_key).unwrap();
+        let start = || {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+                .launch_route(gwt_agent::LaunchRoute::Autonomous)
+                .build();
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        let own = Ok(Some("codex".to_string()));
+        // Nobody ever signed in to Claude Code here: it is no plan to wait for.
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(start(), own);
+
+        // A plan that was begun and given up is none either.
+        let (_, plan) =
+            execution_environments::mutate(|store| store.add_pool_account("codex")).unwrap();
+        assert_eq!(start(), own);
+        let signed_in = Path::new(plan.credential_home.as_deref().unwrap()).join("auth.json");
+        std::fs::write(&signed_in, r#"{"tokens":{"refresh_token":"fixture"}}"#).unwrap();
+        assert_eq!(start(), Ok(Some(plan.id.clone())));
+
+        std::fs::remove_file(&signed_in).unwrap();
+        for _ in 0..2 {
+            let refused = start().unwrap_err();
+            assert!(
+                refused.contains("Codex is billed for each use"),
+                "{refused}"
+            );
+        }
+        execution_environments::set_account_used("codex", true).unwrap();
+        assert_eq!(start(), own);
     }
 
     #[test]
