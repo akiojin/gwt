@@ -15436,7 +15436,10 @@ impl AppRuntime {
             return Some("Tasks need a Git project.".to_string());
         }
         if tab.is_some_and(|tab| tab.migration_pending) {
-            return Some("Finish the project migration first, then turn this on.".to_string());
+            let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+            return Some(format!(
+                "{name} did not start. Its folder must be laid out for gwt first. Open the project, choose Change the layout, and then press Start again."
+            ));
         }
         match fill_scheduler_launch_profiles(root) {
             Ok(true) => None,
