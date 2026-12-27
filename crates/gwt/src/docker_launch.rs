@@ -1382,7 +1382,6 @@ fi
             &docker,
             format!(
                 "#!/bin/sh\n\
-                 [ \"$1\" = --version ] && {{ echo 'Docker version 28.3.0, build test'; exit 0; }}\n\
                  cd '{}'\n\
                  for word; do case \"$word\" in ps|up|exec) break;; esac; done\n\
                  echo \"$word\" >> calls\n\
@@ -1398,10 +1397,17 @@ fi
         .unwrap();
         std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _docker = gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &docker);
-        // test-hygiene: allow-production-probe-deadline The answer of a shell script is read once.
-        let runtime =
-            gwt_docker::detect::ResolvedContainerRuntime::resolve(docker.to_str().unwrap())
-                .unwrap();
+        let runtime = gwt_docker::detect::ResolvedContainerRuntime::from_probe_output_for_tests(
+            docker.to_str().unwrap(),
+            gwt_core::process_console::SpawnOutput {
+                exit_code: Some(0),
+                stdout: "Docker version 28.3.0, build test\n".into(),
+                stderr: String::new(),
+                stdout_lines: 1,
+                stderr_lines: 0,
+            },
+        )
+        .unwrap();
         let (plan, _) = phase85_launch_plan(temp.path(), "/workspace");
         let start = |plan: &DockerLaunchPlan| {
             ensure_docker_launch_service_ready(
