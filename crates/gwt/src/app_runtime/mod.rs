@@ -12408,6 +12408,7 @@ impl AppRuntime {
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
             | FrontendEvent::ExportLogs { id, .. }
+            | FrontendEvent::LoadCommandOutput { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -13078,6 +13079,7 @@ impl AppRuntime {
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
             | FrontendEvent::ExportLogs { id, .. }
+            | FrontendEvent::LoadCommandOutput { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -13805,6 +13807,9 @@ impl AppRuntime {
                 scope,
                 project_key,
             } => self.load_logs_scoped_events(&client_id, &id, scope, project_key.as_deref()),
+            FrontendEvent::LoadCommandOutput { id, after } => {
+                self.load_command_output_events(&client_id, &id, after)
+            }
             FrontendEvent::ExportLogs {
                 id,
                 request_id,

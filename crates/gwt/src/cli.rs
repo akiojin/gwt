@@ -83,7 +83,6 @@ pub mod verification_lease;
 pub mod verification_record;
 pub(crate) mod verify_derivation;
 mod work_event_reconcile;
-mod workflow;
 pub(crate) mod workspace;
 pub(crate) mod worktree_gc;
 
@@ -187,7 +186,6 @@ pub enum CliCommand {
     VerifyLease(verification_lease::VerificationLeaseCommand),
     Daemon(DaemonCommand),
     Workspace(WorkspaceCommand),
-    Workflow(WorkflowCommand),
     Pane(PaneCommand),
     Fleet(fleet_disposition::FleetCommand),
     /// SPEC #3700 FR-007: `perf.summary` / `perf.violations` read operations.
@@ -292,12 +290,6 @@ pub type BuildCommand = SkillStateAction;
 
 /// SPEC-2784 command model for `register.*`. Same skill-state lifecycle.
 pub type RegisterCommand = SkillStateAction;
-/// Issue #3267: command model for the `workflow.bypass` JSON operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkflowCommand {
-    /// `workflow.bypass` — arm or clear the self session's owner-guard bypass.
-    Bypass { mode: workflow::WorkflowBypassMode },
-}
 
 /// SPEC-1935 / Issue #2529: command model for `gwt-agent` pane inspection and lifecycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -746,7 +738,6 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Daemon(inner) => daemon::run(env, inner, &mut out)?,
         CliCommand::Workspace(inner) => workspace::run(env, inner, &mut out)?,
-        CliCommand::Workflow(inner) => workflow::run(env, inner, &mut out)?,
         CliCommand::Pane(inner) => pane::run(env, inner, &mut out)?,
         CliCommand::Fleet(inner) => fleet_disposition::run(env, inner, &mut out)?,
         CliCommand::ProviderReset(inner) => provider_reset::run(env, inner, &mut out)?,

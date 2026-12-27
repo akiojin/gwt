@@ -1816,6 +1816,22 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     assert_eq!(exported.1, 1);
     assert!(exported.0.contains("snapshot-project-b") && !exported.0.contains("snapshot-global"));
 
+    // What gwt's own commands printed (FR-029): read off the event loop too.
+    let answered =
+        ask(serde_json::json!({"kind": "load_command_output", "id": logs_a_id, "after": 0}));
+    assert!(answered.is_empty());
+    gwt_core::test_support::wait_until("the output of the commands", || {
+        recorded_events.lock().unwrap().iter().any(|event| {
+            matches!(event, UserEvent::Dispatch(events) if events.iter().any(|event| {
+                matches!(&event.event, BackendEvent::CommandOutput { id, after: 0, .. } if *id == logs_a_id)
+            }))
+        })
+    });
+    let refused = ask(serde_json::json!({"kind": "load_command_output", "id": "no-window"}));
+    assert!(!refused
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::CommandOutput { .. })));
+
     // logs-window FR-028: the page without a project has no Logs window. It
     // reads gwt's own log, and nothing that belongs to a project.
     recorded_events.lock().unwrap().clear();

@@ -340,12 +340,15 @@ pub fn push_command_banner_to_hub(
         Some(dir) => format!("$ {} (cwd={})", label, dir.display()),
         None => format!("$ {label}"),
     };
-    hub.push(crate::process_console::ProcessLine::new(
-        kind,
-        spawn_id,
-        crate::process_console::ProcessStream::Stdout,
-        banner,
-    ));
+    hub.push(
+        crate::process_console::ProcessLine::new(
+            kind,
+            spawn_id,
+            crate::process_console::ProcessStream::Stdout,
+            banner,
+        )
+        .with_part(crate::process_console::ProcessLinePart::Command),
+    );
 }
 
 /// Shared helper: push a synthetic summary line at spawn end with the
@@ -367,12 +370,18 @@ pub fn push_command_summary_to_hub(
         None => "?".to_string(),
     };
     let footer = format!("→ exit={exit} ({duration_ms}ms)");
-    hub.push(crate::process_console::ProcessLine::new(
-        kind,
-        spawn_id,
-        crate::process_console::ProcessStream::Stdout,
-        footer,
-    ));
+    hub.push(
+        crate::process_console::ProcessLine::new(
+            kind,
+            spawn_id,
+            crate::process_console::ProcessStream::Stdout,
+            footer,
+        )
+        .with_part(crate::process_console::ProcessLinePart::End {
+            exit_code,
+            duration_ms,
+        }),
+    );
 }
 
 fn forward_git_lines(spawn_id: u64, stdout: &[u8], stderr: &[u8]) {
@@ -723,7 +732,12 @@ mod tests {
         use crate::process_console::{ProcessConsoleHub, ProcessKind, ProcessStream};
         let hub = ProcessConsoleHub::with_capacity(3);
         let mut lines = hub.subscribe();
-        forward_bytes_to_hub(&hub, 7, ProcessStream::Stdout, b"1\n2\r\n\n3\n\x1b[31m4\x1b[0m\n5");
+        forward_bytes_to_hub(
+            &hub,
+            7,
+            ProcessStream::Stdout,
+            b"1\n2\r\n\n3\n\x1b[31m4\x1b[0m\n5",
+        );
         let kept = hub.snapshot_kind(ProcessKind::Git);
         let kept = kept.iter().map(|line| line.message.as_str());
         assert_eq!(kept.collect::<Vec<_>>(), ["3", "4", "5"]);
