@@ -3,6 +3,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
+import { useAwaitedAnswer } from "../hosts/useAwaitedAnswer.js";
+import { SwitchWait, waitingProps } from "../components/SwitchWait.jsx";
 import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
 
 // Issue #7728: the one project stop/start (design items 56, 179 and 191).
@@ -36,7 +38,8 @@ const COPY = {
   noticeConfirm: "Start",
 };
 
-// `autonomy` carries the runtime inputs: { monitor_enabled, pm_paused, active_agents }
+// `autonomy` carries the runtime inputs: { monitor_enabled, pm_paused, active_agents },
+// `snapshot`, the message of gwt they were read from where it is not this object,
 // and `start_notice` while the next Start also turns automatic work on. Start then
 // says so once before it sends anything.
 export function projectAutonomyState(autonomy) {
@@ -53,10 +56,14 @@ export function projectAutonomyState(autonomy) {
 
 const SWITCHES = { running: "stop", stop_pending: "resume" };
 
+const snapshotOf = autonomy => autonomy?.snapshot ?? autonomy;
+
 // The way back beside the words that say what still finishes.
 export function KeepRunning({ autonomy, onSetRunning }) {
+  const [waiting, press] = useAwaitedAnswer(snapshotOf(autonomy));
   if (projectAutonomyState(autonomy).state !== "stop_pending") return null;
-  return <button type="button" className="task-link" data-action="keep-running" onClick={() => onSetRunning?.(true)}>{COPY.resume}</button>;
+  return <button type="button" className="task-link" data-action="keep-running" {...waitingProps(waiting)}
+    onClick={() => { if (!waiting) press(onSetRunning?.(true)); }}>{COPY.resume}</button>;
 }
 
 // `switchLabel` draws the one operation that fits the state as a switch; the
@@ -64,6 +71,8 @@ export function KeepRunning({ autonomy, onSetRunning }) {
 // puts the state in words beside the switch, and the way back from a stop.
 export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", showState = false, execution = null }) {
   const view = projectAutonomyState(autonomy);
+  const [waiting, press] = useAwaitedAnswer(snapshotOf(autonomy));
+  const setRunning = (...how) => press(onSetRunning?.(...how));
   const rootRef = useRef(null);
   const actionRef = useRef(null);
   const dialogRef = useRef(null);
@@ -125,14 +134,14 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
   const actions = [];
   if (startable) {
     actions.push({ kind: "start", label: COPY.start, run: event => {
-      if (autonomy.start_notice !== true) { onSetRunning?.(true); return; }
+      if (autonomy.start_notice !== true) { setRunning(true); return; }
       actionRef.current = event.currentTarget;
       setNoticing(true);
     } });
   }
   if (view.state === "stop_pending") {
     // It goes on as it ran, so there is nothing new to say first.
-    actions.push({ kind: "resume", label: COPY.resume, run: () => onSetRunning?.(true) });
+    actions.push({ kind: "resume", label: COPY.resume, run: () => setRunning(true) });
   }
   if (stoppable) {
     actions.push({ kind: "stop", label: COPY.stop, run: event => { actionRef.current = event.currentTarget; setWay("finish"); setConfirming(true); } });
@@ -155,16 +164,21 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
             <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}</span>
             <KeepRunning autonomy={autonomy} onSetRunning={onSetRunning} />
           </>}
+          <SwitchWait waiting={waiting} quiet={!showState} />
           <button type="button" role="switch" className="task-switch" aria-label={switchLabel} aria-checked={view.state === "running"}
-            disabled={!main} title={view.label} data-project-autonomy-action={main?.kind} data-state={view.state} onClick={main?.run} />
+            disabled={!main} title={view.label} data-project-autonomy-action={main?.kind} data-state={view.state} {...waitingProps(waiting)}
+            onClick={event => { if (!waiting) main?.run(event); }} />
           {overdueWork && <span className="project-autonomy__state" role="status">{overdueWork}</span>}
         </>
       ) : (
-        <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}{overdueWork && ` · ${overdueWork}`}</span>
+        <>
+          <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}{overdueWork && ` · ${overdueWork}`}</span>
+          <SwitchWait waiting={waiting} />
+        </>
       )}
       {buttons.map(action => (
         <button type="button" className="text-button" key={action.kind}
-          data-project-autonomy-action={action.kind} onClick={action.run}>
+          data-project-autonomy-action={action.kind} {...waitingProps(waiting)} onClick={event => { if (!waiting) action.run(event); }}>
           {action.label}
         </button>
       ))}
@@ -191,12 +205,12 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
               <button type="button" className="text-button" data-project-stop-cancel onClick={close}>{COPY.cancel}</button>
               {notice ? (
                 <button type="button" className="wizard-button primary" data-project-start-confirm
-                  onClick={() => { close(); onSetRunning?.(true, undefined, true); }}>
+                  onClick={() => { close(); setRunning(true, undefined, true); }}>
                   {COPY.noticeConfirm}
                 </button>
               ) : (
                 <button type="button" className="wizard-button destructive" data-project-stop-confirm
-                  onClick={() => { close(); onSetRunning?.(false, force ? confirming : undefined, undefined, !force && way === "now"); }}>
+                  onClick={() => { close(); setRunning(false, force ? confirming : undefined, undefined, !force && way === "now"); }}>
                   {force ? "Force stop" : COPY.confirm}
                 </button>
               )}

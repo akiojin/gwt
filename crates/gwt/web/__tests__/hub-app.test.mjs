@@ -509,6 +509,16 @@ test("a project can stop at once, and its tasks go back to the front", async () 
     return sent().at(-1);
   };
   assert.equal((await stop()).now, undefined);
+  // Until gwt answers, the project still reads as running and takes no second press.
+  const action = document.querySelector('[data-project-autonomy-action="stop"]');
+  assert.equal(document.querySelector("[data-project-autonomy-state]").textContent, "Running");
+  assert.equal(action.getAttribute("aria-disabled"), "true");
+  action.click();
+  await settle();
+  assert.equal(document.querySelector("[data-project-stop-dialog]"), null);
+  socket.deliver(hubState([{ ...projectA, autonomy }]));
+  await settle();
+  assert.equal(action.hasAttribute("aria-disabled"), false, "gwt's answer counts, also when nothing changed");
   assert.deepEqual(await stop("now"), { kind: "set_project_autonomy", project_key: projectA.project_key, running: false, now: true });
   socket.deliver(hubState([{ ...projectA, autonomy: { ...autonomy, active_agents: 0 } }]));
   document.querySelector('[data-project-autonomy-action="stop"]').click();

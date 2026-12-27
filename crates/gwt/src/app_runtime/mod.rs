@@ -15327,7 +15327,10 @@ impl AppRuntime {
             // Nothing starts by halves: without an account the project stays
             // stopped, and the PM with it.
             if let Some(message) = self.scheduler_start_refusal(context) {
-                return self.scheduler_start_refused_events(context, &client_id, message);
+                events = self.scheduler_start_refused_events(context, &client_id, message);
+                // The list on Home waits for this answer too.
+                events.push(self.hub_state_broadcast());
+                return events;
             }
         }
         events.extend(self.set_pm_paused_events(context, !running));

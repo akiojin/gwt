@@ -154,8 +154,9 @@ test("this project starts, stops and works without asking, and never writes a ca
   assert.deepEqual(control.shown, [null]);
   assert.equal(project.querySelector("fieldset").hasAttribute("disabled"), true);
   assert.equal(autonomous(body).disabled, true);
-  surface.applyIssueSettingsStatus({ enabled: true, autonomous_mode: false, active_count: 2, drain: "d" }, "/projects/A");
-  assert.deepEqual(control.shown.at(-1), { monitor_enabled: true, pm_paused: null, active_agents: 2, drain: "d", start_notice: false });
+  const running = { enabled: true, autonomous_mode: false, active_count: 2, drain: "d" };
+  surface.applyIssueSettingsStatus(running, "/projects/A");
+  assert.deepEqual(control.shown.at(-1), { monitor_enabled: true, pm_paused: null, active_agents: 2, drain: "d", start_notice: false, snapshot: running });
   // Issue #7728 AC-2: monitoring has no switch of its own.
   assert.equal(project.querySelector('[aria-label="Monitoring"], [aria-label^="Max active"], [data-settings-candidates], [data-profile-field]'), null);
   assert.doesNotMatch(project.querySelector("[data-settings-issues-controls]").textContent, /label|candidate|Prefer for|This project allocation/i);
@@ -165,6 +166,12 @@ test("this project starts, stops and works without asking, and never writes a ca
   flip(toggle);
   assert.deepEqual(sent, [{ kind: "set_issue_monitor_autonomous_mode", enabled: true }]);
   assert.equal(toggle.checked, false, "wait for the confirmed server status");
+  assert.equal(toggle.getAttribute("aria-disabled"), "true");
+  assert.match(toggle.parentElement.textContent, /Changing…/);
+  flip(toggle);
+  assert.equal(sent.length, 1, "a second press before the answer sends nothing");
+  surface.applyIssueSettingsStatus({ ...running }, "/projects/A");
+  assert.deepEqual([toggle.checked, toggle.hasAttribute("aria-disabled")], [false, false], "what gwt says ends the wait, also a refusal");
   control.send(false, true, false);
   assert.deepEqual(sent.at(-1), { kind: "set_project_autonomy", running: false, force_stop: true });
   for (const [status, note] of [
