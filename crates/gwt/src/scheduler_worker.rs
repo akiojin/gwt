@@ -3549,6 +3549,9 @@ pub fn scan_loaded_scheduler_candidates_for_project_tab(
             }
         })
     });
+    time_candidate_reconciliation_step("sign-in", || {
+        monitor.release_tasks_after_sign_in(now, crate::sign_in_losses::is_back)
+    });
     // Issue #4436 AC-2: a readiness read that could not be completed belongs to
     // the Issue it happened on, not to the whole pass.
     monitor.record_readiness_refresh_failures(&loaded.readiness_failures);

@@ -2871,6 +2871,7 @@ fn scheduler_autonomous_record(
         wait: None,
         wait_control: None,
         needs_human_kind: None,
+        lost_sign_in: None,
         steering: None,
         review_dispatch_hold: None,
         last_failure_message: None,

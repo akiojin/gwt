@@ -172,32 +172,62 @@ fn after_glyph(line: &str) -> &str {
 
 /// Recognize a native request to sign in again without treating a quota reset,
 /// model fallback, or a generic HTTP authorization failure as reauthentication.
+///
+/// The screen keeps the notice after the person signed in and the agent went
+/// on, so one with a later answer or tool call of the agent below it is over.
 pub fn detect_provider_auth_notice(screen: &str) -> Option<UsageProvider> {
     let lines: Vec<&str> = screen.lines().collect();
-    let detected = native_screen_responses(&lines).find_map(|response| {
-        let text = normalize_tail(&response.join("\n"));
-        let haystack = text.to_ascii_lowercase();
-        if states_a_limit_was_reached(&haystack) || is_model_fallback(&haystack) {
-            return None;
+    let mut standing = None;
+    for response in native_screen_responses(&lines) {
+        if let Some(provider) = auth_notice(response) {
+            standing = Some(provider);
+        } else if standing.is_some() && is_agent_output(response[0]) {
+            standing = None;
         }
-        if text.starts_with("■ Your access token could not be refreshed")
-            && (haystack.contains("please log out and sign in again")
-                || haystack.contains("please sign in again"))
-        {
-            Some(UsageProvider::Codex)
-        } else if claude_asks_to_sign_in(after_glyph(&text))
-            || (text.starts_with("API Error: 401 ")
-                && (haystack.contains("oauth access token has expired")
-                    || haystack.contains("oauth token has expired"))
-                && (haystack.contains("re-authenticate to continue")
-                    || haystack.contains("please run /login")))
-        {
-            Some(UsageProvider::ClaudeCode)
-        } else {
-            None
-        }
-    });
-    detected
+    }
+    standing
+}
+
+/// How many requests to sign in again `screen` shows, also ones further up. One
+/// more than before is a new refusal, however much of the old one is left.
+pub fn count_provider_auth_notices(screen: &str) -> usize {
+    let lines: Vec<&str> = screen.lines().collect();
+    responses_from(&lines, 0)
+        .filter(|response| auth_notice(&response[..response.len().min(TAIL_LINES)]).is_some())
+        .count()
+}
+
+/// A line that the CLI starts with the sign of its agent: an answer or a tool
+/// call. What it says about hooks can follow a refusal too.
+fn is_agent_output(line: &str) -> bool {
+    ["⏺ ", "● ", "• "].iter().any(|sign| {
+        line.strip_prefix(sign)
+            .is_some_and(|said| !(said.starts_with("Ran ") && said.contains(" hook")))
+    })
+}
+
+fn auth_notice(response: &[&str]) -> Option<UsageProvider> {
+    let text = normalize_tail(&response.join("\n"));
+    let haystack = text.to_ascii_lowercase();
+    if states_a_limit_was_reached(&haystack) || is_model_fallback(&haystack) {
+        return None;
+    }
+    if text.starts_with("■ Your access token could not be refreshed")
+        && (haystack.contains("please log out and sign in again")
+            || haystack.contains("please sign in again"))
+    {
+        Some(UsageProvider::Codex)
+    } else if claude_asks_to_sign_in(after_glyph(&text))
+        || (text.starts_with("API Error: 401 ")
+            && (haystack.contains("oauth access token has expired")
+                || haystack.contains("oauth token has expired"))
+            && (haystack.contains("re-authenticate to continue")
+                || haystack.contains("please run /login")))
+    {
+        Some(UsageProvider::ClaudeCode)
+    } else {
+        None
+    }
 }
 
 /// The words of Claude Code 2.1.358 when its login no longer works.
@@ -223,6 +253,10 @@ fn native_screen_responses<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = &'a
         .rposition(|line| !line.trim().is_empty())
         .unwrap_or(0)
         .saturating_sub(TAIL_LINES - 1);
+    responses_from(lines, start)
+}
+
+fn responses_from<'a>(lines: &'a [&'a str], start: usize) -> impl Iterator<Item = &'a [&'a str]> {
     let mut fenced = false;
     lines.iter().enumerate().filter_map(move |(index, line)| {
         let trimmed = line.trim();
@@ -887,6 +921,38 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
         ] {
             assert_eq!(detect_provider_auth_notice(words), None, "{words}");
         }
+    }
+
+    #[test]
+    fn a_sign_in_notice_is_over_once_the_agent_goes_on_below_it() {
+        let notice = "⏺ Please run /login · API Error: 401 OAuth token has expired.";
+        let codex = "■ Your access token could not be refreshed. Please log out and sign in again.";
+        for (screen, stands) in [
+            (format!("{notice}\n\n❯ go on"), 1),
+            (format!("{notice}\n⏺ Ran 1 stop hook (ctrl+o to expand)"), 1),
+            (format!("⏺ Bash(ls)\n  ⎿ a\n{notice}"), 1),
+            (format!("{notice}\n\n❯ go on\n\n⏺ Bash(git status)"), 0),
+            (format!("{notice}\n❯ go on\n⏺ Reading it.\n{notice}"), 2),
+            (format!("{codex}\n\n› go on"), 1),
+            (
+                format!("{codex}\n\n› go on\n\n• Working (3s • esc to interrupt)"),
+                0,
+            ),
+        ] {
+            assert_eq!(
+                detect_provider_auth_notice(&screen).is_some(),
+                stands > 0,
+                "{screen}"
+            );
+            assert_eq!(
+                count_provider_auth_notices(&screen),
+                stands.max(1),
+                "{screen}"
+            );
+        }
+        let above = format!("{notice}\n{}", "  more\n".repeat(20));
+        assert_eq!(detect_provider_auth_notice(&above), None);
+        assert_eq!(count_provider_auth_notices(&above), 1);
     }
 
     #[test]

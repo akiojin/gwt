@@ -154,6 +154,14 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       rig.weather({});
       rig.sendPage({ kind: "issue_monitor_requeue", issue_number: NUMBER });
       await rig.goesOn("the agent works after the sign-in");
+      assert.ok(!rig.notices().some(row => row.title === "Sign in again" && row.issue_number === NUMBER));
+    });
+    await step("signed in again, it goes on by itself", async () => {
+      rig.weather({ signedOut: true });
+      await rig.until("the notice on the sign-in", () => rig.notices().some(row => row.title === "Sign in again" && row.issue_number === NUMBER));
+      await sleep(1000);
+      rig.signIn();
+      await rig.goesOn("the agent works without anyone putting its task back");
       assert.equal(rig.lines("claude-starts.jsonl").length, starts, "nobody had to start again");
       await rig.until("no notice asks to sign in", () => !rig.notices().some(row => row.title === "Sign in again"));
     });

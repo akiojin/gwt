@@ -55,7 +55,7 @@ fn enter_failed_launch_settlement_deadline(
     )
 }
 
-fn spawn_owner_worker<T: Send + 'static>(
+pub(super) fn spawn_owner_worker<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> thread::JoinHandle<T> {
     #[cfg(any(test, feature = "test-gh-guard"))]
@@ -12006,6 +12006,11 @@ impl OwnerState {
             return;
         }
         if let Some(runtime) = self.runtimes.get_mut(id) {
+            if let Some(notice) = runtime.policy.sign_in_notice.as_mut() {
+                if let Ok(pane) = runtime.pane.lock() {
+                    notice.answer(std::time::Instant::now(), &pane.screen().contents());
+                }
+            }
             if let Some(latch) = runtime.policy.approval.as_mut() {
                 latch.resolving_fingerprint = latch.active_fingerprint;
                 latch.resolution_started = true;
@@ -12029,7 +12034,11 @@ impl OwnerState {
                             .unwrap_or_default();
                     now + remaining
                 });
-                [runtime.policy.approval_settle_at, quota]
+                let asked = runtime
+                    .policy
+                    .sign_in_notice
+                    .and_then(|notice| notice.due());
+                [runtime.policy.approval_settle_at, quota, asked]
             })
             .flatten()
             .chain(
@@ -12054,6 +12063,11 @@ impl OwnerState {
                     .policy
                     .approval_settle_at
                     .is_some_and(|due| now >= due)
+                    || runtime
+                        .policy
+                        .sign_in_notice
+                        .and_then(|notice| notice.due())
+                        .is_some_and(|due| now >= due)
                     || runtime
                         .policy
                         .quota_candidate_since
@@ -12139,7 +12153,7 @@ impl OwnerState {
             }
         }
         let api_before = runtime.policy.api_error.clone();
-        let outcome = super::runtime_events::observe_screen_policy(
+        let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
                 window_id: id,
@@ -12178,8 +12192,14 @@ impl OwnerState {
             )
         });
         let detail = runtime.detail.clone();
-        if let (Some(failure), Some(agent)) = (&outcome.failure, runtime.agent.as_ref()) {
+        if let (Some(failure), Some(agent)) = (&mut outcome.failure, runtime.agent.as_ref()) {
             super::runtime_events::record_account_limit(&agent.snapshot, failure, now);
+            super::runtime_events::note_lost_sign_in(
+                &agent.snapshot,
+                failure,
+                runtime.policy.sign_in_notice,
+                api_changed,
+            );
         }
         if let Some(fingerprint) = outcome.permission_prompt {
             self.record_owner_permission_prompt(id, fingerprint);
@@ -13408,6 +13428,41 @@ impl OwnerState {
         });
     }
 
+    /// An independent review has no launch of its own. The end of its window
+    /// ends it, but one whose tool is signed out stays open and waits, so it is
+    /// told here (scheduler FR-105).
+    fn report_review_sign_in(
+        &self,
+        id: &str,
+        detail: &str,
+        failure: Option<crate::SchedulerFailure>,
+    ) {
+        let Some(crate::SchedulerFailure::ProviderAuthenticationRequired { .. }) = failure else {
+            return;
+        };
+        let Some(issue) = self
+            .runtimes
+            .get(id)
+            .and_then(|runtime| runtime.agent.as_ref())
+            .filter(|agent| agent.snapshot.review_dispatch)
+            .and_then(|agent| agent.snapshot.linked_issue_number)
+        else {
+            return;
+        };
+        let payload = super::runtime_events::scheduler_agent_failed_payload_with_failure(
+            id,
+            detail,
+            Some(issue),
+            failure.as_ref(),
+        );
+        let (root, id) = (self.root.clone(), id.to_owned());
+        spawn_owner_worker(move || {
+            if let Err(error) = super::monitor::publish(&root, payload) {
+                tracing::warn!(%error, window_id = %id, "the wait of a review for its sign-in was not recorded");
+            }
+        });
+    }
+
     fn runtime_monitor_failure(
         &mut self,
         id: &str,
@@ -13416,6 +13471,7 @@ impl OwnerState {
         terminal: bool,
     ) {
         let Some(launch) = self.monitor_launch(id) else {
+            self.report_review_sign_in(id, detail, failure);
             return;
         };
         self.input_jobs += 1;
