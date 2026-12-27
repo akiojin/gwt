@@ -187,6 +187,12 @@ pub fn pm_context(directive: UserDirective) -> String {
     }
 }
 
+/// What the agent of a task is told when the user takes back what it works on.
+#[must_use]
+pub fn taken_back_context(issue: u64) -> String {
+    format!("What you were asked for was taken back. gwt starts no review, merge or new start for Issue #{issue} until you are told to go on. Start nothing new, change no more files, and undo nothing. If they may have meant only the last thing they asked for, ask once whether the rest of the task goes on. Otherwise say in one or two sentences where the work stands, and end the turn.")
+}
+
 /// What an agent that was asked to pause is told with every later prompt.
 #[must_use]
 pub fn still_paused_context(since: &str) -> String {

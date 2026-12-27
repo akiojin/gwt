@@ -676,6 +676,41 @@ impl LaunchConfig {
         self.env_vars.extend(env);
     }
 
+    /// Take the prompt that [`Self::append_initial_prompt`] added last, so that
+    /// more can be said in the one prompt a tool takes.
+    pub fn take_appended_prompt(&mut self) -> Option<String> {
+        let (args, env) = initial_prompt_transport(&self.agent_id, String::new());
+        if let Some((key, _)) = env {
+            return self.env_vars.remove(&key);
+        }
+        let prompt = self.args.pop()?;
+        for flag in args.iter().rev().skip(1) {
+            if self.args.last() == Some(flag) {
+                self.args.pop();
+            }
+        }
+        Some(prompt)
+    }
+
+    /// Start a new conversation instead of the one this config opens again. The
+    /// builder has already written the arguments, and with those left in, the
+    /// tool would open the old conversation all the same.
+    pub fn start_over(&mut self) {
+        if let Some(id) = self.resume_session_id.take() {
+            const OPENS: &[&str] = &["--resume", "resume", "--session", "--conversation"];
+            let pair = self
+                .args
+                .windows(2)
+                .position(|pair| OPENS.contains(&pair[0].as_str()) && pair[1] == id);
+            if let Some(at) = pair {
+                self.args.drain(at..at + 2);
+            }
+            let joined = format!("--resume={id}");
+            self.args.retain(|arg| *arg != joined);
+        }
+        self.session_mode = SessionMode::Normal;
+    }
+
     /// Take back what [`Self::append_initial_prompt`] or
     /// [`AgentLaunchBuilder::initial_prompt`] added for `prompt`.
     pub fn remove_initial_prompt(&mut self, prompt: &str) {
@@ -2621,6 +2656,55 @@ mod tests {
                 assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
             }
             assert!(!config.permission_decision.effective_skip_permissions);
+        }
+    }
+
+    /// The conversation a launch cannot open again is not named to the tool, for
+    /// any tool, and the first prompt can still be added to.
+    #[test]
+    fn a_launch_that_starts_over_names_no_conversation() {
+        use AgentId::*;
+        for agent in [
+            ClaudeCode,
+            Codex,
+            GrokBuild,
+            Antigravity,
+            OpenCode,
+            OpenClaw,
+            Hermes,
+            MuseCode,
+            QwenCode,
+            ZCode,
+        ] {
+            let build = |mode, id: Option<&str>| {
+                let mut builder = AgentLaunchBuilder::new(agent.clone()).session_mode(mode);
+                if let Some(id) = id {
+                    builder = builder.resume_session_id(id);
+                }
+                builder.build()
+            };
+            let normal = build(SessionMode::Normal, None);
+            let mut config = build(SessionMode::Resume, Some("old-conversation"));
+            assert!(
+                config
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains("old-conversation")),
+                "{agent:?}: {:?}",
+                config.args
+            );
+            config.start_over();
+            assert_eq!(config.args, normal.args, "{agent:?}");
+            assert_eq!(config.session_mode, SessionMode::Normal);
+            assert_eq!(config.resume_session_id, None);
+
+            config.append_initial_prompt("the handoff".into());
+            assert_eq!(
+                config.take_appended_prompt().as_deref(),
+                Some("the handoff"),
+                "{agent:?}"
+            );
+            assert_eq!(config.args, normal.args, "{agent:?}");
         }
     }
 

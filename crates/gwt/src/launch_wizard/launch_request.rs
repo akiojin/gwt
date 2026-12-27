@@ -181,13 +181,19 @@ impl LaunchWizardState {
             builder = builder.linked_issue_number(n);
         }
 
-        let long_initial_prompt = self.initial_prompt.chars().count() > 4_096;
-        let initial_prompt = if long_initial_prompt {
-            self.initial_prompt.as_str()
-        } else {
-            self.initial_prompt.trim()
-        };
         let agent = agent_id_from_key(self.effective_agent_id());
+        // The note must not keep a tool from starting that takes no words.
+        let entered = if self.start_note.is_empty() || !agent.accepts_initial_prompt() {
+            std::borrow::Cow::from(&self.initial_prompt)
+        } else {
+            format!("{}{}", self.initial_prompt.trim(), self.start_note).into()
+        };
+        let long_initial_prompt = entered.chars().count() > 4_096;
+        let initial_prompt = if long_initial_prompt {
+            entered.as_ref()
+        } else {
+            entered.trim()
+        };
         if !initial_prompt.is_empty() && !agent.accepts_initial_prompt() {
             return Err(format!(
                 "{agent} cannot start with a task already entered. Clear the task, launch, and type it in the session."
@@ -1407,6 +1413,41 @@ mod tests {
         assert!(state.build_launch_config().unwrap().args.is_empty());
     }
 
+    /// issue-window-sole-work-surface FR-072: the note of the task follows what
+    /// was typed, and a tool that takes no words still starts.
+    #[test]
+    fn the_start_note_of_the_task_goes_with_what_was_typed() {
+        let mut options = sample_agent_options();
+        options.push(AgentOption {
+            id: "zcode".to_string(),
+            name: "ZCode".to_string(),
+            available: true,
+            installed_version: None,
+            custom_agent: None,
+        });
+        let mut state = LaunchWizardState::open_with(
+            context(branch("work/issue-7"), "work/issue-7"),
+            options,
+            Vec::new(),
+        );
+        state.start_note = "\n\nThe note.".to_string();
+        let last = |state: &LaunchWizardState| {
+            state
+                .build_launch_config()
+                .unwrap()
+                .args
+                .last()
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(last(&state), "The note.");
+        state.initial_prompt = " Start here. ".to_string();
+        assert_eq!(last(&state), "Start here.\n\nThe note.");
+        state.initial_prompt.clear();
+        state.set_agent_id("zcode");
+        assert!(state.build_launch_config().unwrap().args.is_empty());
+    }
+
     #[test]
     fn build_launch_config_maps_hermes_launch_options() {
         let mut options = sample_agent_options();
@@ -1750,6 +1791,12 @@ mod tests {
         state
     }
 
+    fn antigravity_install_command() -> String {
+        gwt_agent::builtin_agent_descriptor_for_command("agy")
+            .and_then(|descriptor| descriptor.distribution.install_shell_command())
+            .expect("Antigravity has an installer")
+    }
+
     /// SPEC-3864 FR-005 / FR-013 (AC-5): an uninstalled pre-install agent
     /// exposes an install affordance.
     #[test]
@@ -1762,9 +1809,7 @@ mod tests {
         assert_eq!(setup.kind, "install");
         assert!(setup.title.contains("not installed"), "{}", setup.title);
         assert!(
-            setup
-                .detail
-                .contains("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
+            setup.detail.contains(&antigravity_install_command()),
             "{}",
             setup.detail
         );
@@ -1863,9 +1908,8 @@ mod tests {
                         .as_ref()
                         .expect("command args override");
                     assert!(
-                        args.iter().any(|arg| arg.contains(
-                            "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-                        )),
+                        args.iter()
+                            .any(|arg| arg.contains(&antigravity_install_command())),
                         "{args:?}"
                     );
                     assert!(config.command_override.is_some());

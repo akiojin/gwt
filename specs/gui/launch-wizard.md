@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 10
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -215,7 +215,7 @@ Windows ユーザーとして、複数プロジェクトや連続 Agent 起動�
 ユーザーとして、Launch Agent で選んだ Host / Docker の切り替え、Docker service、Docker lifecycle が同じ repo を再度開いたときに初期値として復元されてほしい。
 
 1. 同じ repo の最後に成功した session が `runtime_target=Host` で残っている時、その repo で Launch Agent を再度開くと、Docker context が検出できる場合でも `runtime_target` の初期値は `Host` になる。
-2. 同じ repo の最後の session が `runtime_target=Docker` かつ `docker_service=<S>` かつ `docker_lifecycle_intent=<L>` で残っている時、その repo で再度開き現在の Docker context にも `<S>` が存在すると、3値は session の値で復元される。
+2. 同じ repo の最後の session が `runtime_target=Docker` かつ `docker_service=<S>` かつ `docker_lifecycle_intent=<L>` で残っている時、その repo で再度開き現在の Docker context にも `<S>` が存在すると、3値は session の値で復元される。（v11 で一部を置き換え、2026-12-27：`Restart` と `Recreate` は 1 回だけの指示なので復元せず、`Connect` として扱う。`specs/workspace/docker-devcontainer-ui.md` FR-018）
 3. 同じ repo の最後の session が `runtime_target=Docker` で残っている時、その repo の compose 設定が削除されて Docker context が検出されないと、`runtime_target` は FR-013 と同じ規則で `Host` に正規化され、`docker_service` / `docker_lifecycle_intent` も適用されない。
 4. 同じ repo の最後の session が `runtime_target=Docker` かつ saved `docker_service=<S>` で残っている時、現在の Docker context に `<S>` が無ければ FR-013 の正規化（suggested service → first service → Host fallback）に従う。
 5. ある repo で Launch Agent を一度も成功させていない時、その repo で開くと `runtime_target` は Docker context 有無の既定（有 → Docker / 無 → Host）になる。
@@ -663,7 +663,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-163**: Agent preference の復元対象は model、reasoning、version、execution mode、skip permissions、Codex fast mode に限定する（原典 FR-025・2026-05-11 節。ID 重複のため付番変更）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
 - **FR-164**: Agent preference は repo / branch を跨いで適用し、runtime target、Docker service/lifecycle、Windows shell、selected branch、linked issue、resume session id、live window focus state は復元対象に含めない（原典 FR-026・2026-05-11 節。ID 重複のため付番変更。なお runtime / Docker 系の除外は 2026-05-12 節で改訂され、repo-local previous profile path が runtime / Docker 系を担う）
 - **FR-165**: 復元優先順は open Wizard draft、local user last-used agent preference、agent defaults とする（原典 FR-027・2026-05-11 節。ID 重複のため付番変更）（2026-12-25 のオーナー決定で置き換え：モデルと推論は復元しない。保存済みの値は消さず、読まない。ほかの項目の復元は変わらない。後継は FR-183。削除せず明記して残す）
-- **FR-032**: Launch Wizard は repo-local 最新 successful Launch Agent session metadata から `runtime_target` / `docker_service` / `docker_lifecycle_intent` を復元し、通常フォーム初期値に適用する
+- **FR-032**: Launch Wizard は repo-local 最新 successful Launch Agent session metadata から `runtime_target` / `docker_service` / `docker_lifecycle_intent` を復元し、通常フォーム初期値に適用する（v11 で一部を置き換え、2026-12-27：`Restart` と `Recreate` は復元しない。US-18 の 2 の注記）
 - **FR-033**: Saved `runtime_target=Host` の場合、現在の Docker context の有無に関わらず初期 `runtime_target` を `Host` として表示する
 - **FR-034**: Saved `runtime_target=Docker` の場合、現在 Docker context が無ければ `Host` に fallback し、context はあるが saved `docker_service` が現在の services に無ければ既存 FR-013 の正規化 (suggested → first → Host) に従う
 - **FR-035**: Launch Wizard の `runtime_target` / `docker_service` / `docker_lifecycle_intent` の復元優先順は `open Wizard draft` → `repo-local previous session` → `docker context default (context 有 → Docker / 無 → Host)` とする
@@ -818,6 +818,14 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
   - 作業枠は gwt が空いているものを取り、画面には出さない。空きが無い時は、どのツールも選べず、同時に動かす数がいっぱいであることと、できることを出す。
   - モデルと推論は、課題の熟練度から gwt が決める。選んだツールで始まる値を、行に出す。
   - 保存した設定を直す画面も、担当ではなくツールの一覧から選ぶ。前に保存した名前と性格は、消さずに残し、画面には出さない。
+- **FR-190**: 手で始める画面で作業の内容を書くと、前にあった似た作業を最大 5 件出す。始めることは止めない。
+  - 1 件ずつに、種類（前の作業、タスク、仕様、連絡）と題名を、画面の言葉で出す。
+  - gwt に開く画面がある物には「Open」を出す。押すと起動の画面を閉じ、検索の結果を開く時と同じ所で開く。開く画面が無い物（タスクに結び付いていない前の作業など）は、題名だけを出し、押せるように見せない。
+  - 「Open」で離れた時は、書いた内容を失わない。同じプロジェクトで次に手で始める画面を開くと、書いた内容が 1 度だけ戻り、gwt にも渡る。Cancel で閉じた時と、別のプロジェクトでは戻さない。
+  - そのまま新しく始める時は、何も選ばずに進めばよい。
+  - 内容を書かずに始めた時に、後から探し直して知らせることはしない。同じ作業が前にあるかは、PM がタスクを登録する時に確かめるため、担当が始まるたびに意味の検索を動かさない（移行元の記録 work-session-continuation の FR-418 は引き継がない。FR-416 はこの要件に置き換える）。
+- **FR-191**: 課題の作業を始める前の、道具の許可の確かめが終わるまで、起動画面は閉じない。断られたら、書いた依頼文と選んだ値を残したまま、その画面に理由と直し方を出す。人が先に画面を閉じた時は、知らせで出す。進み具合の「Setup」を押すと、どの段からでも最初の選択に戻る。
+- **FR-192**: 人が手で始める入り口（タスクの画面の「Start by hand」、タスクの「Start an agent」、ブランチの「Start here」、課題の無い作業の「Start an agent」）は、どれも同じ 1 枚の「Start by hand」を開く。選ぶのは、始める物（タスク、単発のタスク、端末だけ）、頼むこと、ツール（初めは「gwt picks」）、ブランチ（初めは新しく作る）、動かす場所だけとし、押した入り口の物を選んだ状態で開く。「Start」を 1 回押せば、途中で確かめ直さずに始まる。まだ始められない理由（空きが無い、待っているタスクが無い、頼むことが空、ツールの上限）は、ボタンの横に出す。始められなかった理由と、すでに担当がいる時の選択も、同じ 1 枚の中に出す。Docker を選んだのに動かせない時は、このパソコンへ黙って切り替えず、理由を出す。段に分かれた起動の画面は、人が押す入り口からは開かない。
 
 ## 受け入れ基準
 
@@ -945,6 +953,9 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-122**: 一覧とスライダーで続けて選ぶ間に、前の値を持つ更新が届いても、選んだ値と欄の要素とフォーカスが変わらない。全部の返事が届いた後は、gwt の値が出る（FR-187、FR-188）。
 - **AC-123**: branch 名を書いている途中で更新が届いても、つながりが切れて戻っても、書いた文が残り、起動した時にその名前が送られる（FR-188）。
 - **AC-124**: 課題に対する起動の最初の段に、「gwt が選ぶ」とプロジェクトのツールが並び、担当の名前と性格がどこにも出ない。入っていないツールと上限のツールは、理由つきで押せない。選んだツールで起動要求が作られ、空いている枠が 1 つ使われる。空きが無い時は、次へ進めず、理由が出る。（検証方法：自動テストと画面のテスト）（FR-189）
+- **AC-125**: 内容を書いて似た作業が出た時、開ける物だけに「Open」が並ぶ。押すと、起動の画面が閉じ、その物が開く。もう一度手で始める画面を開くと、書いた内容が戻って gwt にも渡り、その次に開いた時は空になる。別のプロジェクトでは空のまま始まる。（検証方法：自動テスト）（FR-190）
+- **AC-126**: 課題に使えない道具で始めると、画面が開いたまま理由が出て、依頼文が残る。実行場所の段と確認の段から「Setup」を押すと、始め方の選択が出る。（検証方法：Rust 単体テスト）
+- **AC-127**: 4 つの入り口のどれを押しても「Start by hand」が開き、押した物が選ばれている。「Start」の 1 回で、選んだツール、ブランチ、場所の起動要求が 1 つだけ作られ、始まると閉じる。空きが無い時は押せず、理由が出る。端末だけは空きが無くても開ける。失敗した時は、書いた物が残ったまま理由が出て、もう一度押せる。（検証方法：Rust 単体テストと画面のテスト）（FR-192）
 
 ## 非機能要件
 
@@ -966,6 +977,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 
 ## 変更履歴
 
+- v12 r1（2026-12-26、#8153）：意味追加。手で始める画面に出る「前にあった似た作業」から、その物を開けるようにした（FR-190、AC-125）。移行元の記録 work-session-continuation の FR-416 をここへ引き取り、FR-418 は引き継がないと決めた。
 - v9 r1（2026-12-25、#7007、#8149、オーナー決定）：意味変更。エージェントの登録をなくすのに合わせ、起動の画面から担当を選ぶ段を外し、ツールを選ぶ段に替えた（FR-189、AC-124）。
 - v8 r1（2026-12-25、#9181）：意味変更。起動画面を React に移し、描き直しを後回しにする仕組みをなくした。FR-187・FR-188・AC-122・AC-123 を加え、FR-086〜FR-089 と AC-049・AC-050・AC-052 に「置き換え」を明記した。
 - v7 r1（2026-12-25、#8153）：道具の導入で branch と worktree を作らないこと、更新の期限（FR-185・AC-120）、同時の Docker 起動の出力を分けること（FR-186・AC-121）を定めた。
@@ -983,3 +995,6 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - v4 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う FR-111・FR-112 に「置き換え」を明記した。 既存の文面は変えていない。
 - v5 r1（2026-12-23、#8925）：起動と設定で共有するツール別モデル候補を FR-182・AC-118 に定めた。
 - v10 r1（2026-12-26、#8149）：意味変更。モデルと担当を選ぶ昔のシナリオ（US-3・US-13・US-17・US-34）の頭に、FR-183・FR-189 への置き換えを明記した。文面は変えていない。
+- v11 r1（2026-12-26、#7007）：意味変更。始められなかった時に、書いた内容が消えないようにした（FR-191、AC-126）。
+- v13 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。手で始める入り口を、段に分かれた起動の画面から、1 枚の「Start by hand」に替えた（FR-192、AC-127）。モデル、推論、速さ、権限、Docker のサービスは、この 1 枚では選ばない。保存済みの値は消さず、起動は今までと同じ決め方で使う。
+- v14 r1（2026-12-27、#1936）：意味変更。US-18 と FR-032 の復元から、1 回だけの `Restart` と `Recreate` を外した。docker-devcontainer-ui の FR-018・AC-013 と逆だったためである。

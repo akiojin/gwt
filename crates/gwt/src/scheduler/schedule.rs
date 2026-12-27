@@ -1550,7 +1550,7 @@ impl SchedulerState {
             .as_ref()
             .is_some_and(|roster| roster.implementation_enabled_count() == 0)
         {
-            return Some("No implementation members are available: registered Agents are configured or reserved as PM; raise Tasks at once in Settings, under Work".into());
+            return Some("No implementation members are available: registered Agents are configured or reserved as PM; raise Tasks at once in Settings, under Tasks".into());
         }
         let host = crate::process::current_hostname();
         if let Some(foreign) =
@@ -2914,10 +2914,9 @@ mod tests {
         // The slot of the first profile is busy, so the other one is free.
         occupy(&root, &sessions, &roster.members[0].agent_member_id, 99);
         // A cold GUI/daemon restores the saved queue.
-        let mut monitor = SchedulerState::with_prefs(
-            SchedulerConfig::default(),
-            load_scheduler_prefs(&path).unwrap(),
-        );
+        let mut prefs = load_scheduler_prefs(&path).unwrap();
+        prefs.enabled = true;
+        let mut monitor = SchedulerState::with_prefs(SchedulerConfig::default(), prefs);
         monitor
             .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
             .unwrap();

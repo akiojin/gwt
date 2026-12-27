@@ -98,13 +98,14 @@ export function routeWebSocketUrl(locationHref, projectKey) {
 export function renderRouteNotFound(doc, folder = null) {
   doc.title = folder ? `gwt — ${folder.title} did not open` : "gwt — Project not found";
   const content = createDetachedIslandContainer(doc);
-  mountIsland("route-not-found", content, { homeHref: HUB_URL_PATH, folder, projectsHref: HUB_PROJECTS_URL_PATH, openHref: HUB_OPEN_FOLDER_URL_PATH,
+  mountIsland("route-not-found", content, { homeHref: HUB_URL_PATH, folder, projectsHref: HUB_PROJECTS_URL_PATH, openHref: HUB_OPEN_FOLDER_URL_PATH, chooseHref: HUB_OPEN_URL_PATH,
     onRetry: () => doc.defaultView.location.reload() });
   // Issue #7740: every page carries the shared header and footer.
   const view = doc.defaultView;
   const page = createAppChrome({ document: doc, handlers: {
     pm: () => view.location.assign(HUB_URL_PATH),
     projects: () => view.location.assign(HUB_PROJECTS_URL_PATH),
+    open: () => view.location.assign(HUB_OPEN_URL_PATH),
   } }).mountPage();
   replacePage(doc, "route-body", [page.header, page.side, content, page.footer, page.tabs]);
   return content;

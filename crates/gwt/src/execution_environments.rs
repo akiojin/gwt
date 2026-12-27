@@ -759,7 +759,7 @@ impl Store {
             .collect()
     }
 
-    pub(crate) fn for_project(self, root: &Path) -> io::Result<Self> {
+    pub fn for_project(self, root: &Path) -> io::Result<Self> {
         let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))?;
         Ok(self.with_accounts_of(&prefs))
     }
@@ -942,7 +942,7 @@ impl Store {
             .retain(|environment| environment.id != environment_id);
         if self.environments.len() == before {
             return Err(Refusal(
-                "This execution environment no longer exists.".into(),
+                "This tool and account no longer exist here.".into(),
             ));
         }
         self.pm_environment_ids.retain(|id| id != environment_id);
@@ -1040,10 +1040,21 @@ impl Store {
         if !saved.is_empty() {
             return (true, saved);
         }
+        // The account a tool was set up with can be left out here (turned off,
+        // not used by this project) while the tool's others are not.
+        let another = |environment: &ExecutionEnvironment| {
+            self.account(&environment.account_id).is_none()
+                && self
+                    .accounts
+                    .iter()
+                    .any(|account| account.tool == environment.via_tool)
+        };
         let own = self
             .environments
             .iter()
-            .filter(|environment| self.kind(environment) == EnvironmentKind::Set)
+            .filter(|environment| {
+                self.kind(environment) == EnvironmentKind::Set || another(environment)
+            })
             .collect();
         (false, own)
     }
@@ -1054,7 +1065,7 @@ impl Store {
     pub fn set_pm_list(&mut self, environment_ids: &[String]) -> Result<(), Refusal> {
         if environment_ids.is_empty() {
             return Err(Refusal(
-                "Keep at least one execution environment. The Project Manager cannot start a session without one."
+                "Keep at least one tool. The Project Manager cannot start a session without one."
                     .into(),
             ));
         }
@@ -1078,14 +1089,12 @@ impl Store {
         for (index, id) in environment_ids.iter().enumerate() {
             if self.environment(id).is_none() {
                 return Err(Refusal(
-                    "An execution environment on the list no longer exists. Reload and try again."
-                        .into(),
+                    "A tool on the list no longer exists. Reload and try again.".into(),
                 ));
             }
             if environment_ids[..index].contains(id) {
                 return Err(Refusal(
-                    "An execution environment is on the list more than once. Keep one of them."
-                        .into(),
+                    "A tool is on the list more than once. Keep one of them.".into(),
                 ));
             }
         }
@@ -1131,7 +1140,7 @@ impl Store {
             .environments
             .iter_mut()
             .find(|environment| environment.id == environment_id)
-            .ok_or_else(|| Refusal("This execution environment no longer exists.".into()))?;
+            .ok_or_else(|| Refusal("This tool and account no longer exist here.".into()))?;
         if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
             environment.name = name.to_string();
         }
@@ -1262,6 +1271,22 @@ pub fn adopt_signed_in_accounts() -> io::Result<Store> {
 
 /// The definitions as the project at `root` uses them: without the sign-ins it
 /// turned off. Nothing is removed from this computer.
+impl Store {
+    /// The account a conversation goes on with when a person asks for another
+    /// one: the first of the same tool that is signed in.
+    pub fn account_after_asking(
+        &self,
+        current: &str,
+        signed_in: impl Fn(&Account) -> bool,
+    ) -> Option<&str> {
+        let tool = &self.accounts.iter().find(|item| item.id == current)?.tool;
+        self.accounts
+            .iter()
+            .find(|item| item.id != current && item.tool == *tool && signed_in(item))
+            .map(|item| item.id.as_str())
+    }
+}
+
 pub fn load_for_project(root: &Path) -> io::Result<Store> {
     load()?.for_project(root)
 }
@@ -2108,6 +2133,63 @@ mod tests {
         store.set_account_used("claude", true, &servers).unwrap();
         assert_eq!(places(&store), ["codex", "claude"]);
         assert_eq!(store.account_order(&servers), order);
+    }
+
+    /// The same before the person ever moved a row, which is when the Project
+    /// Manager's list is made from the tools.
+    #[test]
+    fn turning_off_the_first_account_of_a_tool_leaves_its_others_to_the_project_manager() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude"), ("codex-2", "codex")]);
+        let places = |used: &Store| -> Vec<String> {
+            crate::pm_registry::project_manager_places(used, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+        store.set_account_used("claude", false, &[]).unwrap();
+        assert_eq!(
+            places(&store.used_by(&Default::default())),
+            ["claude-2", "codex", "codex-2"]
+        );
+
+        // A project that uses only the second one of each.
+        store.set_account_used("claude", true, &[]).unwrap();
+        let prefs = crate::SchedulerPrefs {
+            environments_off: Some(Default::default()),
+            environments_known: Some(ids(&["claude-2", "codex-2"]).into_iter().collect()),
+            ..Default::default()
+        };
+        assert_eq!(places(&store.used_by(&prefs)), ["claude-2", "codex-2"]);
+    }
+
+    /// tools-and-accounts FR-020 and FR-023: what is billed comes last, also
+    /// for the Project Manager and before the accounts were ordered.
+    #[test]
+    fn an_api_key_comes_after_every_plan_until_the_person_moves_it() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let key = store
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == "claude-2")
+            .unwrap();
+        key.api_key_end = Some("1234".into());
+        let places = |store: &Store| -> Vec<String> {
+            crate::pm_registry::project_manager_places(store, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+        assert_eq!(places(&store), ["claude", "codex", "claude-2"]);
+        assert_eq!(places(&store), store.account_order(&[]));
+        let moved = ids(&["claude", "claude-2", "codex"]);
+        store.set_account_order(&moved, &[]).unwrap();
+        assert_eq!(places(&store), moved);
     }
 
     #[test]

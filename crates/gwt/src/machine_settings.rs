@@ -348,8 +348,9 @@ fn set_workers(change: &MachineSettingsChange) -> Result<(), MachineSettingsErro
     .and_then(|policy| {
         policy
             .worker_count
-            .map_or(Ok(()), crate::agent_names::ensure_places)
+            .map_or(Ok(true), crate::agent_names::ensure_places)
     })
+    .map(|_| ())
     .map_err(|error| MachineSettingsError::Storage(error.to_string()))
 }
 
@@ -408,6 +409,27 @@ fn snapshot(
         worktree_cleanup: settings.worktree_cleanup.mode,
         daily_tokens_millions: settings.daily_tokens_millions,
         error: error.or(load_error).map(|error| error.to_string()),
+    }
+}
+
+/// Answer `look_at_projects_folder`: what a person should know while they are
+/// still choosing. The first save says the same.
+pub fn look_at_folder(folder: String) -> BackendEvent {
+    let home = gwt_config::home::user_home();
+    let (note, error) = match chosen_folder(folder.trim(), home.as_deref()) {
+        Ok(path) => {
+            let made = (!path.exists())
+                .then_some("This folder is not there yet. gwt makes it with the first project.");
+            let notes = [made.map(str::to_owned), folder_note(&path, home.as_deref())];
+            let notes: Vec<_> = notes.into_iter().flatten().collect();
+            ((!notes.is_empty()).then(|| notes.join(" ")), None)
+        }
+        Err(error) => (None, Some(error.to_string())),
+    };
+    BackendEvent::ProjectsFolderLook {
+        folder,
+        note,
+        error,
     }
 }
 
@@ -515,6 +537,29 @@ mod tests {
             Settings::load_from_path(&path).unwrap().terminal.shell,
             None
         );
+    }
+
+    /// settings-and-profiles FR-036: a folder is judged while it is chosen, as
+    /// a save would, and nothing is made for it.
+    #[test]
+    fn a_folder_is_looked_at_before_it_is_saved() {
+        let temp = tempfile::tempdir().unwrap();
+        let look = |folder: &Path| match look_at_folder(folder.display().to_string()) {
+            BackendEvent::ProjectsFolderLook { note, error, .. } => (note, error),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(look(temp.path()), (None, None));
+        let new = temp.path().join("OneDrive/Projects");
+        let note = look(&new).0.unwrap();
+        assert!(
+            note.contains("not there yet") && note.contains("OneDrive"),
+            "{note}"
+        );
+        assert!(!new.exists());
+        let file = temp.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(look(&file).1.unwrap().contains("not a folder"));
+        assert!(look(Path::new("relative")).1.is_some());
     }
 
     /// worktree-cleanup FR-022: off until the person chooses, and a project's

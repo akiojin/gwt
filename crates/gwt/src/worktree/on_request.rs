@@ -1,6 +1,6 @@
 //! Removing the worktrees a person picked in Issues or on the Branches screen.
 //!
-//! "Clean Up" on an Issue row, "Clean Up Ready" and the Branches screen send
+//! "Clean Up" on an Issue row, "Clean up what is finished" and the Branches screen send
 //! branches. The row was offered from a background scan or a listing, so the
 //! click authorizes nothing by itself: every branch is judged here, by the
 //! conditions `worktree.remove_merged` and the cleanup of completed tasks share
@@ -71,9 +71,7 @@ fn locate(project_root: &Path, branch: &str) -> Result<Place, String> {
     if !is_gwt_workspace_branch(branch) {
         return Err("not a gwt work/ branch".to_string());
     }
-    if super::protected_by_settings().contains(branch) {
-        return Err("protected in the gwt settings".to_string());
-    }
+    super::settings_let_go_of(branch)?;
     let repo_path =
         dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let git_root = worktree_gc::git_root_for(&repo_path);

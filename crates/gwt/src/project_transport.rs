@@ -135,6 +135,7 @@ impl OutboundEvent {
                     | BackendEvent::SystemSettingsUpdated { .. }
                     | BackendEvent::SystemSettingsError { .. }
                     | BackendEvent::MachineSettings { .. }
+                    | BackendEvent::ProjectsFolderLook { .. }
                     | BackendEvent::SetupChecks { .. }
                     | BackendEvent::FirstRunSetupError { .. }
                     | BackendEvent::AutostartStatus { .. }
@@ -1418,9 +1419,20 @@ impl ClientHub {
 
     /// Remember the size a Project browser sent for one of its panes.
     pub fn record_pane_grid(&self, client_id: &str, pane: &str, cols: u16, rows: u16) {
-        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
-            return;
-        };
+        if let Some(ClientScope::Project(project)) = self.scope(client_id) {
+            self.learn_pane_grid(&project, pane, cols, rows);
+        }
+    }
+
+    /// Remember the size a pane has. Its owner tells it with each screen, so
+    /// that a pane no browser has shown yet has one too.
+    pub fn learn_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) {
         let mut grids = self
             .pane_grids
             .lock()
@@ -1429,7 +1441,7 @@ impl ClientHub {
         if grids.len() >= MAX_PANE_GRIDS {
             grids.clear();
         }
-        grids.insert((project, pane.to_owned()), (cols, rows));
+        grids.insert((project.clone(), pane.to_owned()), (cols, rows));
     }
 
     pub fn pane_grid(
@@ -5355,6 +5367,7 @@ mod tests {
                 crate::ProjectIndexStatusState::Skipped,
                 message,
             )),
+            missing_tools: None,
         }
     }
 
@@ -5455,7 +5468,7 @@ mod tests {
     // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
     // mutates a model the UI never re-reads must survive a lossy flood.
     // Dropping one left the surface waiting until the next reconnect.
-    const REQUEST_TERMINAL_RESPONSES: [&str; 18] = [
+    const REQUEST_TERMINAL_RESPONSES: [&str; 19] = [
         "branch_cleanup_result",
         "clone_project_done",
         "clone_project_parent_selected",
@@ -5473,6 +5486,7 @@ mod tests {
         "team",
         "own_machines",
         "orphan_daemon_result",
+        "project_start_refused",
         "project_closed",
     ];
 

@@ -79,41 +79,14 @@ test.describe("Agent title role and worktree badges", () => {
     await page.screenshot({ path: info.outputPath("independent-review.png") });
   });
 
-  test("Agent Kanban expands, collapses and moves a card through workspace updates", async ({ page }, info) => {
-    if (!liveBase) await installEmbeddedRoutes(page);
-    await installAgentTitleBadgeBackend(page, undefined, true);
-    await page.goto(appUrl);
-    const board = page.locator(".workspace-window[data-id='kanban-1']");
-    const card = board.locator(".agent-kanban-card[data-window-id='agent-3']");
-    await card.getByRole("button", { name: "Expand card" }).click();
-    await expect(card.locator(".terminal-root")).toBeAttached();
-    await card.getByRole("button", { name: "Collapse card" }).click();
-    await expect(card.locator(".terminal-root")).toHaveCount(0);
-    const plan = board.getByRole("region", { name: "Plan agents" });
-    await card.dragTo(plan.locator(".agent-kanban-card-stack"));
-    await expect(plan.locator(".agent-kanban-card-title")).toHaveText("Lyra");
-    await expect(board.getByRole("region", { name: "Active agents" })).toContainText("Drop agents here");
-    await board.screenshot({ path: info.outputPath("kanban-moved.png") });
-  });
-
-  test("late names reach Kanban and live purpose updates reach the open agent in both themes", async ({ page }, info) => {
+  test("late names and live purpose updates reach the open agent, and a saved Agent Kanban stays closed", async ({ page }, info) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
     await page.goto(appUrl);
     const assignedName = info.project.name.includes("light") ? "Maya Clark" : "ミオ・アサノ";
     await page.evaluate(name => (window as any).__assignAgentName(name), assignedName);
-    // The persisted inline placement restores its owning Agent Kanban through
-    // the normal workspace catalog route; its renderer survives the retired list.
-    await expect(page.locator("#fleet-minimap")).toHaveCount(0);
-    const kanban = page.locator(".workspace-window[data-id='kanban-1']");
-    await expect(kanban).toBeVisible();
-    await expect(kanban.locator(".agent-kanban-card[data-window-id='agent-3'] .agent-kanban-card-title"))
-      .toHaveText("Lyra");
-    await expect(kanban.locator(".agent-kanban-card[data-window-id='agent-3'] .agent-kanban-card-meta"))
-      .toContainText("Review cache");
-    const screenshot = info.outputPath("kanban-agent-names.png");
-    await kanban.screenshot({ path: screenshot });
-    await info.attach("Kanban agent names", { path: screenshot, contentType: "image/png" });
+    // The Agent Kanban of an older version stays closed: its place is Tasks now.
+    await expect(page.locator(".workspace-window[data-id='kanban-1']")).toBeHidden();
     await openAgent(page, "agent-1");
     const agentTitle = page.locator('.workspace-window[data-id="agent-1"] .title-text');
     await expect(agentTitle).toHaveText("Fix cache");

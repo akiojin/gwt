@@ -398,7 +398,7 @@ test("result stage: renders summary, per-result rows and Close button", () => {
   const heading = dialogEl.querySelector("h2");
   assert.equal(heading.textContent, "Cleanup result");
   const summary = dialogEl.querySelector(".branch-cleanup-results-summary");
-  assert.match(summary.textContent, /success 1.*partial 0.*failed 1/);
+  assert.equal(summary.textContent, "1 cleaned up, 1 failed");
 
   const items = dialogEl.querySelectorAll(".branch-cleanup-item");
   assert.equal(items.length, 2);

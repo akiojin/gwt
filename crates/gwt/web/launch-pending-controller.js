@@ -11,6 +11,7 @@
 // Keys are namespaced strings shared across surfaces:
 //   `session:<gwt session id>` — Work/Session resume (kanban rows, picker)
 //   `branch:<branch name>`     — Branches-row resume
+//   `close:<work id>`          — Done / Discard of one Work
 
 export const LAUNCH_PENDING_TIMEOUT_MS = 20000;
 
@@ -33,6 +34,7 @@ export function createLaunchPendingController({
 } = {}) {
   const pending = new Map();
   const correlations = new Map();
+  const acceptedResumes = new Set();
   let timeoutNotice = "";
 
   function notify() {
@@ -115,6 +117,9 @@ export function createLaunchPendingController({
   /// `branch` — clears both key namespaces in one call.
   function settleAck(event) {
     let settled = false;
+    if (event?.kind === "workspace_resume_agent_started" && event.operation_id) {
+      acceptedResumes.add(String(event.operation_id));
+    }
     const settleExact = (key) => {
       const entry = pending.get(key);
       if (!entry) return false;
@@ -160,6 +165,12 @@ export function createLaunchPendingController({
     return false;
   }
 
+  /// A Resume of a linked Work is accepted first and started afterwards. Its
+  /// outcome arrives after the ack that settled the button, once.
+  function settleAcceptedResume(event) {
+    return acceptedResumes.delete(String(event?.operation_id || ""));
+  }
+
   function correlatedOperation(key) {
     return correlations.get(key)?.operationId || "";
   }
@@ -197,6 +208,7 @@ export function createLaunchPendingController({
     settle,
     settleAck,
     settleCorrelated,
+    settleAcceptedResume,
     settleWhere,
     isPending,
     pendingCount,
@@ -206,12 +218,20 @@ export function createLaunchPendingController({
   };
 }
 
+export const workClosePendingKey = workId => `close:${workId}`;
+
+/// What the page says when a Work was not closed.
+export function workCloseNotice(event) {
+  const message = typeof event?.error === "string" ? event.error.trim() : "";
+  return message ? { level: "error", title: "The work is not closed", message } : null;
+}
+
 export function launchTimeoutNotice(message) {
   const value = typeof message === "string" ? message.trim() : "";
   if (!value) return null;
   return {
     level: "error",
-    title: "Launch timed out",
+    title: value.startsWith("Close work ") ? "No answer yet" : "Launch timed out",
     message: value,
   };
 }
@@ -314,7 +334,12 @@ export function createContinueWorkDispatcher({
     if (event?.kind !== "continue_work_outcome") {
       return null;
     }
-    return launchPending?.settleCorrelated(event) ? event : null;
+    if (launchPending?.settleCorrelated(event)) return event;
+    // The window shows a Resume that worked; only one that did not has to be told.
+    return launchPending?.settleAcceptedResume(event)
+      && !isStrongContinueWorkSuccess(event)
+      ? event
+      : null;
   }
 
   return {

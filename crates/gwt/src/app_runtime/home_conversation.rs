@@ -150,12 +150,10 @@ impl AppRuntime {
                             &pm_registry::pm_prefs_path_for_repo_path(&root),
                         )
                         .ok();
-                        if let Some(gwt::pm_hold::PmHold::Stopped { block }) = &mut project.pm_hold
-                        {
-                            *block = prefs
-                                .as_ref()
-                                .and_then(|prefs| prefs.start_block.clone())
-                                .map(Into::into);
+                        if let Some(hold) = &mut project.pm_hold {
+                            hold.explain(
+                                prefs.as_ref().and_then(|prefs| prefs.start_block.clone()),
+                            );
                         }
                         let registration = prefs.map(|prefs| {
                             let registration = prefs.registration.clone();
@@ -239,7 +237,11 @@ impl AppRuntime {
 
     /// Why the PM of this project does not answer, when it is not its quota.
     /// The reason of a refused start is read with the conversation.
-    fn pm_hold(&self, root: &Path, window: Option<&str>) -> Option<gwt::pm_hold::PmHold> {
+    pub(super) fn pm_hold(
+        &self,
+        root: &Path,
+        window: Option<&str>,
+    ) -> Option<gwt::pm_hold::PmHold> {
         use gwt::pm_hold::{self, PmHold};
         let Some(window) = window else {
             let starting = self
@@ -385,6 +387,7 @@ impl AppRuntime {
         text: &str,
         request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
+        from: Option<gwt::overall_pm::delivery::FromPhone>,
     ) -> Vec<OutboundEvent> {
         if project_key.is_empty() {
             return self.home_overall_send_events(client_id, text, request_id, attachments);
@@ -407,9 +410,12 @@ impl AppRuntime {
                     client_id,
                     key.to_string(),
                     pm_registry::pm_worktree_path_for_repo_path(root),
-                    text.to_owned(),
                     request_id,
-                    attachments,
+                    super::overall_pm::Said {
+                        text: text.to_owned(),
+                        attachments,
+                        from,
+                    },
                 );
             }
         }

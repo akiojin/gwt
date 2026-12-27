@@ -497,6 +497,36 @@ fn workspace_work_agent_view_attaches_session_history() {
 }
 
 #[test]
+fn work_agent_views_carry_the_color_of_their_tool() {
+    let color = |agent_id: Option<&str>, display_name: &str| {
+        super::super::workspace_work_agent_view_from_ref(
+            &gwt_core::workspace_projection::WorkAgentRef {
+                session_id: "work-1".to_string(),
+                agent_id: agent_id.map(str::to_string),
+                display_name: Some(display_name.to_string()),
+                updated_at: gwt_core::timestamp::UtcTimestamp::now(),
+                attached_by: None,
+            },
+            &super::super::work_session_index(&[]),
+            scanned_without_branches(),
+        )
+        .agent_color
+    };
+    for agent in [
+        gwt_agent::AgentId::Antigravity,
+        gwt_agent::AgentId::MuseCode,
+        gwt_agent::AgentId::Codex,
+    ] {
+        // The name can say anything; it decides nothing.
+        assert_eq!(
+            color(Some(agent.command()), "My claude helper"),
+            Some(agent.default_color())
+        );
+    }
+    assert_eq!(color(None, "Claude Code"), None);
+}
+
+#[test]
 fn start_work_launch_uses_repo_global_work_items_and_worktree_local_event() {
     let _env_guard = env_test_lock()
         .lock()
@@ -1660,6 +1690,14 @@ fn file_attachment_operation_dispatches_failed_progress_without_prompt_on_stage_
             ..
         }
     )));
+    // It stays in the list of errors, as a failed picture does.
+    let recorded = gwt_core::error_ledger::list_since(None).unwrap();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(
+        recorded[0].kind,
+        gwt_core::error_ledger::ErrorKind::AttachmentFailure
+    );
+    assert_eq!(recorded[0].context["operation_id"], "attachment-op-fail");
     assert_eq!(probe.pty.ordinary_input_revision(), before);
 }
 

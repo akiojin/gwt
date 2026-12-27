@@ -116,7 +116,7 @@ Stop 契約が利用するため保持します。旧 agent identity reset は�
 対応しないツールでは、ツール自身の権限確認が残ります。未配送の Issue の作業を新しいセッションで
 始める場合は、起動を拒否します。
 gwt が始める作業のモデルと推論レベルは、gwt が選びます。速さは、この端末に 1 つの設定で、
-**gwt settings → Work** にあります。Ultra Fast は、Codex のモデル一覧がお使いのアカウントと
+**gwt settings → Tasks** にあります。Ultra Fast は、Codex のモデル一覧がお使いのアカウントと
 選択中のモデルで利用可能と示す場合だけ選択肢に出ます。利用できない場合や判定できない場合は
 理由を表示し、保存済みの Ultra Fast 設定は変更しません。非対応の tier が省略される場合は
 Codex の警告が端末に表示されます。[Codex の速度要件](https://learn.chatgpt.com/docs/agent-configuration/speed)も参照してください。
@@ -375,13 +375,13 @@ Issue の新しい作業は、権限の確認なしで動きます。確認を�
 ### 設定
 
 **gwt settings** は、この端末の全部のプロジェクトに効きます。**General**（見た目、更新、言語、
-最初に開く画面）、**PM**、**Work**（**Tasks at once**、**Speed**、終わったタスクのフォルダー）、
-**Environment variables**、**Notifications & messages**、**Measurement**、**System**（ログイン時の
+最初に開く画面）、**PM**、**Tasks**（**Tasks at once**、**Speed**、終わったタスクのフォルダー）、
+**Environment variables**、**Notifications & messages**、**Measurement**、**Phone & system**（ログイン時の
 起動、メニューバーのアイコン、ログ、自分のコンピューター、スマートフォンの接続）があります。
 プロジェクトのページの **Settings** は、そのプロジェクトだけに効きます。印、自動で動かすかと確認なしで
 働くか、アカウント、環境変数、**Team** です。
 
-Autostart は **gwt settings → System → Launch GWT at login** で切り替えます。
+Autostart は **gwt settings → Phone & system → Launch GWT at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
 Run registry / Linux XDG autostart を user scope に登録し、次回 OS ログイン時に
 `gwt` が tray-resident process として起動します。ブラウザは自動では開きません。
@@ -436,7 +436,7 @@ gwt の開発元も持ちません。
   待つ質問、タスク、端末です。gwt に操作を実行させる質問と、公開の場へ送る質問には、
   PC で答えます。
 
-最初は無効です。**gwt settings → System → Phone connection** でオンにし、**Add a phone** を押します。**スマートフォンの実機では、
+最初は無効です。**gwt settings → Phone & system → Phone connection** でオンにし、**Add a phone** を押します。**スマートフォンの実機では、
 まだ確認していません**。Windows では、最初の接続でファイアウォールの確認が出る
 ことがあります。`--bind` は待受アドレスを
 変更するだけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
@@ -1061,13 +1061,13 @@ signal で停止できます。
 既定ではオフで、Windows ではまだ効きません。
 
 エージェントの登録はありません。作業を始める時に、gwt がアカウントの順に、ツールと、枠に余裕のあるアカウントを選びます。
-**gwt settings → Work** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
+**gwt settings → Tasks** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
 続きの作業では、前のセッションのツールとアカウントを優先します。
 Docker service・shell・routing はプロジェクト固有です。
 Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
 Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & tool**（枠に余裕があるツールを gwt が選びます。プロジェクトのツールから自分で選ぶこともできます）、**Launch plan**（ツール・アカウント・ブランチ・実行場所・権限）、**Confirm** の順です。モデルは gwt が作業に合わせて選びます。再開、前回の設定での開始、既存ブランチを開く操作、**Open a terminal** は最初の画面に残ります。Issue の無い起動は、従来の設定フォームのままです。
 前の版でエージェントを登録していた端末では、登録がなくなったことを Home で 1 回だけ知らせます。登録していた名前は履歴に残り、
-動いている作業は続きます。エージェントごとに書いた働き方の文章は **gwt settings → Work** で読んで写せます。新しい作業には渡しません。
+動いている作業は続きます。エージェントごとに書いた働き方の文章は **gwt settings → Tasks** で読んで写せます。新しい作業には渡しません。
 
 Windows の Host 起動では、Launch Agent で Command Prompt、Windows PowerShell、
 PowerShell 7 を選択できます。Docker 起動では引き続きコンテナ内のシェルを使います。
@@ -1123,7 +1123,7 @@ Issue を始めます。
 Issue の無い作業が並びます。今の障害は **Notifications** にも出ます。
 **Settings → This project** の **How work runs** で、**Run automatically** と **Work without asking** を設定します。次に進める作業は PM が決めます。
 Auto-apply updates は **gwt settings → General** で設定します。
-Project settings では、同時に進める数を変えません。端末に 1 つの数で、**gwt settings → Work** にあります。
+Project settings では、同時に進める数を変えません。端末に 1 つの数で、**gwt settings → Tasks** にあります。
 新規起動には引き続き機械の安全上限を適用し、数を変えても実行中のエージェントを停止しません。
 キューに入れるのは PM か人の操作だけです。
 空のキューから新しい作業は起動せず、実行中の作業は継続します。
@@ -1149,7 +1149,7 @@ Auto/Manual の machine policy は全プロジェクトで共通です。Manual 
 PM 窓の会計は別に表示します。
 共通の容量設定の仕様は [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) を参照してください。推奨値を超える入力も許可しますが、
 検証が完走しない可能性と、時間に依存するテストの失敗が無関係な PR を妨げる可能性を警告します。
-画面では、**gwt settings > Work > Tasks at once** がこの端末で同時に進める数で、
+画面では、**gwt settings > Tasks > Tasks at once** がこの端末で同時に進める数で、
 **Do less while this computer is busy** がオンの間は、CPU・メモリ・ディスクが足りない時に gwt が数を減らします。
 自動化からは、`scheduler.config.set` に `{"max_active":4}`（256 以下の正数）を渡して数を決め、
 `{"max_active_mode":"auto"}` でこの切り替えをオンにします。数を減らしても、動いている作業は止めません。
@@ -1324,6 +1324,11 @@ live な gwt launch も無い `work/*` worktree を、そのローカルブラ�
 持つ worktree は残し、そのファイル名を示します。エージェントの作業の記録（`tasks/` と
 `.gwt/`）は、削除の前に `~/.gwt/projects/<repo-hash>/worktree-archive/` へ写します。
 
+コミットしていない変更のある worktree を強制で片付ける時、gwt は先にその変更を取っておきます。
+`worktree.saved_work` は、取っておいた写しを新しい順に、ブランチ、時刻、変わったファイルと一緒に
+一覧にし、新しいブランチとして戻す `git branch` の命令も示します。読むだけの操作です。写しは、
+自分で Git から消すまで残ります。
+
 タスクの Issue が閉じたら、gwt が自分でその worktree を削除することもできます。既定では
 オフです。`~/.gwt/config.toml` で、端末全体またはプロジェクトごとに有効にします。
 
@@ -1359,7 +1364,7 @@ engine = "full" # "incremental"（既定）または "full"
 回収成功として扱いません。すべてのキャッシュが使用中の場合、GC だけでディスク枯渇を
 防げる保証はありません。
 
-Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考え方を使います。
+「Tasks」の `Work without a task` にある `Clean up what is finished` の件数も、worktree 単位で同じ考え方を使います。
 マージ済みまたは差分の無い Workspace は、未コミットの差分が gwt 自身の書き込み
 （`.gwt/` namespace、agent の作業メモ `tasks/todo.md`、materialize された `gwt-*` skill / command、手書きの内容を含まない
 `.codex/hooks.json` / `.claude/settings.local.json`）だけであれば cleanup-ready のまま
@@ -1367,8 +1372,8 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 `tasks/` 内のほかのファイルもローカルの作業として扱います。ブランチは canonical base と
 直接比較するため、リモートの作業ブランチが削除済みでもマージ済み Workspace は整理候補になります。
 
-堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
-`Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
+堆積した worktree を整理するには、`Tasks` の `Work without a task` を展開し、作業ごとの
+`Clean up` または候補をまとめる `Clean up what is finished` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
 削除前に確認画面を表示します。実行すると、
 [worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) の条件で 1 件ずつ調べ直し、
@@ -1668,7 +1673,7 @@ source・actor はサーバーが確定します。読めるのは限られた�
 
 Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
 リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
-**gwt settings > System > My computers** に同じアドレスを入れます。アドレスは、答えることを
+**gwt settings > Phone & system > My computers** に同じアドレスを入れます。アドレスは、答えることを
 確かめてから保存します。ほかのマシン、最後の失敗の理由もここに出て、共有を止めることも
 できます。送ったものはリポジトリに残ります。`~/.gwt/config.toml` では次の設定です。
 
@@ -2331,66 +2336,13 @@ archive を上書きしません。
 永続 event の証拠が一致する場合だけ修復し、terminal 状態とソースファイルを保持します。
 証拠の欠損や曖昧性がある場合は拒否します。
 
-## GitHub Discussions でローカル Board の節目を共有する
+## Board を GitHub Discussions に置く（プレビュー、既定は無効）
 
-別マシンと `decision` / `blocked` / `handoff` を共有するには、PM に scoped な
-`board.config.set` で共有を有効化するよう依頼します。`category:"General"` または
-別のカテゴリー名を指定でき、Discussion 番号や手動での Discussion 作成は不要です。
-現在の Board provider が Local 以外なら `provider:"local"` を明示して切り替えます。
-全体設定や他プロジェクトの設定は維持します。gwt は先に、写す先のリポジトリを示した
-カードで尋ね、承認するまで何も写しません。承認は、このパソコンと、そのリポジトリだけに
-効きます。選んだ内容は `.gwt/work/board.toml` に保存しますが、このファイルだけでは写しません。
-
-```toml
-provider = "local"
-
-[github_discussion]
-owner = "your-org"
-repo = "your-repo"
-category = "General" # 省略時の既定値
-```
-
-各マシンで同じリポジトリとカテゴリーを指定し、GitHub Discussions を有効にして、
-読み書き権限を持つ `gh` 認証を用意してください。共有対象の Board root ごとに
-Discussion を1つ作り、title は owner Issue 番号と短い要約、本文には Board entry ID と
-owner Issue へのリンクを置きます。共有対象の返信はその Discussion のコメントになります。
-`status` / `claim` は返信もローカルに留まり、共有種別は設定で変更できません。
-永続履歴にも root が見つからない返信や、root が共有対象でない返信はローカルに留まります。
-中間の親が local-only や表示範囲外でも、共有対象の子孫は配送します。
-旧設定の `number` は読み込み互換として残りますが、単一の配送先を指定する用途には
-使わず、新しい投稿は話題ごとの Discussion へ配送します。既存の一括 Discussion は残します。
-作成は投稿元のマシンに限定し、新しい投稿の出自記録、または旧 root の Session 履歴で
-判定します。出自を証明できない旧 root は診断を残してローカルに留まります。opt-in 後の
-新しいローカル root は出自を自動記録します。複数マシンの同時移行での重複作成を避けるためです。
-
-Board の読み書き時に最大1分に1回バックグラウンド同期を起動します。明示的な同期と
-診断の確認は `{"schema_version":1,"operation":"board.sync","params":{}}` を
-`gwtd` の標準入力へ送ります。受信した投稿は既存 Board のフィードに表示されます。
-GitHub が返す投稿者の所属が `OWNER` / `MEMBER` / `COLLABORATOR` の root / コメント
-だけを取り込み、それ以外や不明な所属は取り込みません。通常のコメントは安定した
-remote ID を持つ Board 返信になります。encoded 投稿は escalation を開閉できるため、
-所有者・組織メンバー・collaborator を調整相手として信頼できるリポジトリを指定してください。
-公開リポジトリでは共有する Board 本文も公開されます。
-
-同期は bounded best-effort です。追跡は最大50話題で、超過した話題はローカルに留め、
-`board.sync` に上限を表示します。各 tick で repository を1ページ、話題を最大5つずつ
-順に読み、作成・投稿は合計最大5件に制限します。repository の発見が完了するまで
-作成せず、作成応答を失ったときも entry ID を照合してから再試行します。GraphQL の
-実際の cost は既存 GitHub budget に記録し、予算不足なら同期を延期します。
-送信候補はローカルの現在の表示範囲（最大500件）です。長期障害中に範囲外へ出た
-未送信投稿は遡って配送しません。レート制限・認証失効・ネットワーク障害でも
-ローカル Board は利用でき、診断を残して5分後に共有 budget を尊重して再試行します。
-停止中の相手は後の同期で保存済み投稿を受信します。共有を停止するには
-`[github_discussion]` を削除してください。
-
-### Board 全体を GitHub Discussions に置く（プレビュー、既定は無効）
-
-上の共有は節目の投稿だけを話題ごとの Discussion に写します。これとは別に、
-リポジトリの Discussions を Board 全体の共有の置き場にする方式があります。
-設定の「Notifications & messages」で有効にするまで動かず、有効にすると、
-このマシンの全プロジェクトで上の共有に代わって動きます。同じ画面に、だれが読めるか、
-まだ送っていない件数と理由が出て、すぐに試し直せます。設定はこのマシンの
-`~/.gwt/config.toml` に残ります。
+Board は、既定ではこのマシンに留まります。各リポジトリの Discussions を Board の共有の
+置き場にすると、別のマシンや人と同じ投稿を読めます。
+設定の「Notifications & messages」で有効にすると、このマシンの全プロジェクトに効きます。
+同じ画面に、だれが読めるか、まだ送っていない件数と理由が出て、すぐに試し直せます。
+設定はこのマシンの `~/.gwt/config.toml` に残ります。
 
 ```toml
 [board.discussions]
@@ -2410,6 +2362,10 @@ category = "General" # 省略時の既定値
 - 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
   リポジトリに書き込めるアカウントだけです。
 - GitHub リポジトリの無いプロジェクトの Board は変わりません。
+
+以前の gwt は、`.gwt/work/board.toml` に `[github_discussion]` があると、裁定、ブロック、
+引き継ぎを Discussions へ写していました。この写しは無くなりました。使っていたプロジェクトでは、
+そのことを1回だけ知らせます。設定の記述と、すでに写した投稿は、そのまま残ります。
 
 ## Board の置き場所
 
@@ -2474,7 +2430,7 @@ project 固有の規約を明示的に渡すには、
 - **View theme** でテーマを開くと、目的、終わりの条件、タスクが出ます。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。テーマを止めると、待っているタスクは順番待ちから外れ、動いているタスクは区切りのよい所で止まります。何も消えず、再開できます。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
 - エージェントの端末で作業するには、タスクを開いて **Terminal** を選ぶか、**Tasks → Other views → Terminals side by side** で並べます。Esc などのキーは端末へ渡します。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じエージェントで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
-- **gwt settings → Work** には **Tasks at once**（この端末で同時に進める数。全プロジェクトで共有します）と、端末が忙しい間は少なくするかどうかがあります。Project Manager と全部の作業に共通の **speed**（Normal / Fast / Ultra Fast）もここにあり、Claude Code と Codex で効きます。プランとは別に料金がかかる速さは、そこで許可した後だけ使います。
+- **gwt settings → Tasks** には **Tasks at once**（この端末で同時に進める数。全プロジェクトで共有します）と、端末が忙しい間は少なくするかどうかがあります。Project Manager と全部の作業に共通の **speed**（Normal / Fast / Ultra Fast）もここにあり、Claude Code と Codex で効きます。プランとは別に料金がかかる速さは、そこで許可した後だけ使います。
 - 要求したモデルの代わりに別のモデルが動いたときは、タスクと **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。
 - **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・アカウント・モデル・推論・結果とともに並びます。プロジェクト名と GitHub のリポジトリも示します。リポジトリを読み取れないときは、プロジェクト名だけを示します。フォルダーのリモートを変える前など、別のリポジトリで記録されたセッションの課題には **another repository** と付き、このプロジェクトの同じ番号の課題は開きません。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。
 - 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`scheduler.profiles.set` でその ID を指定できます。

@@ -2426,14 +2426,31 @@ impl<'a> SourceRefreshPoll<'a> {
         })
     }
 
-    fn submit_repo_sources(&mut self, root: &Path, repo_hash: &RepoHash) -> Result<(), String> {
+    fn submit_repo_sources(
+        &mut self,
+        root: &Path,
+        repo_hash: &RepoHash,
+        look: SourceLook,
+    ) -> Result<(), String> {
         let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         for scope in REFRESH_REPO_SCOPES {
+            let target = RefreshTarget::base(repo_hash.as_str(), [scope]);
+            if !self.is_looked_at(&target, look) {
+                continue;
+            }
             let snapshot =
                 self.repo_snapshot(scope, repo_scope_source_paths(scope, &root, repo_hash))?;
-            self.submit(RefreshTarget::base(repo_hash.as_str(), [scope]), snapshot)?;
+            self.submit(target, snapshot)?;
         }
         Ok(())
+    }
+
+    fn is_looked_at(&self, target: &RefreshTarget, look: SourceLook) -> bool {
+        look == SourceLook::All
+            || self
+                .previous
+                .target(target)
+                .is_some_and(|old| old.quiet_deadline_millis().is_some())
     }
 
     fn repo_snapshot(
@@ -2498,7 +2515,7 @@ fn submit_repo_source_refreshes(
     root: &Path,
     repo_hash: &RepoHash,
 ) -> Result<(), String> {
-    SourceRefreshPoll::new(broker)?.submit_repo_sources(root, repo_hash)
+    SourceRefreshPoll::new(broker)?.submit_repo_sources(root, repo_hash, SourceLook::All)
 }
 
 fn submit_repo_scope_refresh(
@@ -2522,9 +2539,22 @@ pub fn queue_reports_index_refresh(repo_path: &Path) -> Result<(), String> {
     submit_repo_scope_refresh(&broker, repo_path, &repo_hash, RefreshScope::Reports)
 }
 
+/// Which index sources one look covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceLook {
+    /// The sources of every registered project.
+    All,
+    /// Only those whose index waits for them to stay quiet. They have to be
+    /// looked at again before it is built.
+    Settling,
+}
+
 /// Observe repo-shared sources without starting a model or runner. Called by
 /// the existing GUI drain; unchanged sources never reset the broker quiet window.
-pub fn poll_registered_project_index_sources(broker: &RefreshBroker) -> Result<(), String> {
+pub fn poll_registered_project_index_sources(
+    broker: &RefreshBroker,
+    look: SourceLook,
+) -> Result<(), String> {
     if automatic_background_index_disabled() || test_fixture_status_path().is_some() {
         return Ok(());
     }
@@ -2538,10 +2568,20 @@ pub fn poll_registered_project_index_sources(broker: &RefreshBroker) -> Result<(
     let mut poll = SourceRefreshPoll::new(broker)?;
     for project in projects.values() {
         if let Some(repo_hash) = detect_repo_hash(&project.project_root) {
-            poll.submit_repo_sources(&project.project_root, &repo_hash)?;
+            poll.submit_repo_sources(&project.project_root, &repo_hash, look)?;
         }
         for root in &project.worktree_roots {
             if let Some(repo_hash) = detect_repo_hash(root) {
+                let worktree_hash =
+                    compute_worktree_hash(root).map_err(|error| error.to_string())?;
+                let target = RefreshTarget::overlay(
+                    repo_hash.as_str(),
+                    worktree_hash.as_str(),
+                    REFRESH_FILE_SCOPES,
+                );
+                if !poll.is_looked_at(&target, look) {
+                    continue;
+                }
                 // File scopes share one overlay target and the existing path
                 // policy. Git supplies tracked/unignored files without walking
                 // build outputs; metadata observes edits as well as branch moves.
@@ -2568,16 +2608,7 @@ pub fn poll_registered_project_index_sources(broker: &RefreshBroker) -> Result<(
                     .collect();
                 let files = policy.filter_builtin_denied_paths(root, files);
                 let snapshot = refresh_source_snapshot(&files)?;
-                let worktree_hash =
-                    compute_worktree_hash(root).map_err(|error| error.to_string())?;
-                poll.submit(
-                    RefreshTarget::overlay(
-                        repo_hash.as_str(),
-                        worktree_hash.as_str(),
-                        REFRESH_FILE_SCOPES,
-                    ),
-                    snapshot,
-                )?;
+                poll.submit(target, snapshot)?;
             }
         }
     }
@@ -2712,6 +2743,11 @@ pub fn claim_registered_project_index_refresh(
     broker
         .claim_next_where(|target| registered.contains(target.repo_hash()))
         .map_err(|err| format!("claim project index refresh: {err}"))
+}
+
+/// The project a claim is for.
+pub fn claimed_refresh_project_root(claim: &RefreshClaim) -> Option<PathBuf> {
+    registered_refresh_project(claim.target().repo_hash()).map(|project| project.project_root)
 }
 
 /// Execute one claimed refresh for a registered project. Returns the project
@@ -4804,7 +4840,7 @@ mod tests {
         std::fs::write(cache_root.join("refresh-meta.json"), "{}").unwrap();
         let issue_sources = repo_scope_source_paths(RefreshScope::Issues, &roots[0], &repo_hash);
         REFRESH_SOURCE_READS.with(|reads| *reads.borrow_mut() = RefreshSourceReads::default());
-        poll_registered_project_index_sources(&broker).unwrap();
+        poll_registered_project_index_sources(&broker, SourceLook::All).unwrap();
         REFRESH_SOURCE_READS.with(|reads| {
             let reads = reads.borrow();
             assert_eq!(
@@ -4836,7 +4872,7 @@ mod tests {
         // canonical content revision remains unchanged.
         std::fs::write(cache_root.join("refresh-meta.json"), "{\"refreshed\":true}").unwrap();
         std::fs::write(roots[0].join("lib.rs"), "fn changed_source() {}\n").unwrap();
-        poll_registered_project_index_sources(&broker).unwrap();
+        poll_registered_project_index_sources(&broker, SourceLook::All).unwrap();
         REFRESH_SOURCE_READS.with(|reads| {
             let reads = reads.borrow();
             assert_eq!(
@@ -4875,6 +4911,27 @@ mod tests {
             after.target(&targets[1]).unwrap().quiet_deadline_millis()
         );
 
+        // Issue #8121: between those looks only what waits to stay quiet is
+        // looked at. No file is listed for a target that does not.
+        let quiet =
+            RefreshBroker::open(temp.path().join("quiet"), Duration::from_secs(30)).unwrap();
+        REFRESH_SOURCE_READS.with(|reads| *reads.borrow_mut() = RefreshSourceReads::default());
+        poll_registered_project_index_sources(&quiet, SourceLook::Settling).unwrap();
+        REFRESH_SOURCE_READS.with(|reads| assert!(reads.borrow().fingerprints.is_empty()));
+        assert!(quiet.inspect().unwrap().target(&issue_target).is_none());
+        std::fs::write(cache_root.join("source-revision"), "content-revision-2").unwrap();
+        poll_registered_project_index_sources(&broker, SourceLook::Settling).unwrap();
+        assert_ne!(
+            after.target(&issue_target).unwrap().desired_snapshot(),
+            broker
+                .inspect()
+                .unwrap()
+                .target(&issue_target)
+                .unwrap()
+                .desired_snapshot(),
+            "a change before the quiet deadline is seen"
+        );
+
         std::fs::remove_file(cache_root.join("source-revision")).unwrap();
         let issue_dir = cache_root.join("7");
         std::fs::create_dir_all(issue_dir.join("sections")).unwrap();
@@ -4888,7 +4945,7 @@ mod tests {
         std::fs::write(issue_dir.join("body.md"), &body).unwrap();
         let section_path = issue_dir.join("sections/spec.md");
         std::fs::write(&section_path, "Full specification").unwrap();
-        poll_registered_project_index_sources(&broker).unwrap();
+        poll_registered_project_index_sources(&broker, SourceLook::All).unwrap();
         let legacy_before = broker
             .inspect()
             .unwrap()
@@ -4903,7 +4960,7 @@ mod tests {
         std::fs::write(cache_root.join("refresh-meta.json"), "{\"refreshed\":2}").unwrap();
         std::fs::write(issue_dir.join("body.md"), &body).unwrap();
         std::fs::write(&section_path, "Full specification").unwrap();
-        poll_registered_project_index_sources(&broker).unwrap();
+        poll_registered_project_index_sources(&broker, SourceLook::All).unwrap();
         let legacy_after = broker
             .inspect()
             .unwrap()
@@ -4922,7 +4979,7 @@ mod tests {
             "legacy cache transport rewrites must not resume unchanged input"
         );
         std::fs::write(&section_path, "Changed full specification").unwrap();
-        poll_registered_project_index_sources(&broker).unwrap();
+        poll_registered_project_index_sources(&broker, SourceLook::All).unwrap();
         let section_changed = broker
             .inspect()
             .unwrap()
@@ -4938,7 +4995,7 @@ mod tests {
             format!("{}new ending", "x".repeat(2000)),
         )
         .unwrap();
-        poll_registered_project_index_sources(&broker).unwrap();
+        poll_registered_project_index_sources(&broker, SourceLook::All).unwrap();
         assert_ne!(
             section_changed.desired_snapshot(),
             broker
@@ -5418,6 +5475,89 @@ mod tests {
             crate::issue_cache::take_issue_source_fingerprint_scans(),
             0,
             "fresh TTL and canonical UUID metadata require no complete Issue payload scans"
+        );
+    }
+
+    /// semantic-search-infrastructure AC-132, issue-spec-store AC-026.
+    #[test]
+    fn a_startup_refresh_without_github_goes_on_with_the_local_copy_and_reports_it() {
+        use gwt_core::{error_ledger, test_support::ScopedEnvOverride};
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        // No request can leave: the `gh` this names does not exist.
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", temp.path().join("no-gh"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        run_git_at(
+            &repo,
+            &[
+                "-c",
+                "user.name=Offline",
+                "-c",
+                "user.email=offline@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        let repo_hash = detect_repo_hash(&repo).expect("repo hash");
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
+        let cache = gwt_github::Cache::new(cache_root.clone());
+        // It never saw a full refresh, so the startup asks GitHub.
+        cache
+            .write_snapshot(&gwt_github::IssueSnapshot {
+                author_login: None,
+                number: gwt_github::IssueNumber(7),
+                title: "Kept".into(),
+                body: "body".into(),
+                labels: vec![],
+                state: gwt_github::IssueState::Open,
+                updated_at: gwt_github::UpdatedAt::new("2026-11-12T00:00:00Z"),
+                comments: vec![],
+            })
+            .unwrap();
+        let revision = std::fs::read_to_string(cache_root.join("source-revision")).unwrap();
+        let index_root = temp.path().join("index");
+        let index_meta = index_root.join(repo_hash.as_str()).join("issues/meta.json");
+        std::fs::create_dir_all(index_meta.parent().unwrap()).unwrap();
+        let indexed = serde_json::json!({"source_cache_revision": revision}).to_string();
+        std::fs::write(&index_meta, &indexed).unwrap();
+        let broker = RefreshBroker::open(temp.path().join("broker"), Duration::ZERO).unwrap();
+        let target = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Issues]);
+        broker
+            .submit(RefreshIntent {
+                protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
+                target: target.clone(),
+                desired_epoch: 7,
+                desired_snapshot: "snapshot-7".to_string(),
+                priority: JobPriority::Background,
+                reason: RefreshReason::Startup,
+                resource_class: RefreshResourceClass::Embedding,
+            })
+            .unwrap();
+        let claim = broker.claim_next().unwrap().expect("claimable");
+
+        execute_claimed_project_index_refresh_with(claim, &repo, &index_root, &PanicRunnerSpawner)
+            .expect("the startup goes on without GitHub");
+
+        let snapshot = broker.inspect().unwrap();
+        let refreshed = snapshot.target(&target).unwrap();
+        assert_eq!(refreshed.completed_epoch(), Some(7));
+        assert_eq!(refreshed.last_error(), None);
+        let kept = cache.load_entry(gwt_github::IssueNumber(7)).unwrap();
+        assert_eq!(kept.snapshot.title, "Kept");
+        assert_eq!(std::fs::read_to_string(&index_meta).unwrap(), indexed);
+        let reported = error_ledger::list_since(None).unwrap();
+        assert!(
+            reported
+                .iter()
+                .any(|row| row.kind == error_ledger::ErrorKind::CacheRefreshFailure),
+            "{reported:?}"
         );
     }
 

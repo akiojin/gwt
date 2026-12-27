@@ -2,7 +2,7 @@
 id: notification-error-bus
 title: 通知・エラーバス — project-scoped ログ、通知、ランタイム診断イベントサーフェス
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -158,6 +158,8 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 - **FR-056**: UI trace artifact と Logs snapshot の保存先は対象 window/tab の project store から解決し、process startup の固定 `log_dir` を参照しない。（US-17）
 - **FR-057**: startup fatal path は全 writer の bounded flush を試み、既存の early initialization と fatal error observability を維持する。（US-17）
 - **FR-6678**: Successful uncontended PM preference/receipt stages do not emit INFO events on every acquisition. Keep failure and contention diagnostics. Machine and project diagnostic log directories have a default total size ceiling of 2 GiB in addition to their existing age retention. Keep the current UTC dated JSONL filename and the existing Logs reader contract. Capacity enforcement must cover a single growing current-day file, preserve complete JSONL entries, and coordinate cooperating writers without tracing recursion. Unrelated files are outside cleanup. Existing production logs are not modified by development verification.（#6678、2026-11-03）
+- **FR-8624**: 長く動く gwt の canonical log は、短い間に来た記録をまとめて、1 回の鍵と 1 回の書き込みで残す。待つのは最長 250 ミリ秒で、`ERROR` の記録が入った時、溜まった量が 256 KiB を超えた時、動き始めて 5 秒以内は待たない。待つのは記録専用のスレッドだけで、呼んだ側は待たない。書き込めなかった時は、まとめに入っていた件数を全部、失った数に足す。待ち列の上限と、あふれた時に落として数えることは変えない。
+- **FR-8624a**: 時刻のほかが同じ `WARN` が 60 秒以内の間隔で続く時は、1 件目を書いた後、2、4、8、… 件目だけを書き、`fields.repeated` に何件目かを入れる。60 秒を超えて間が空いたら、新しい 1 件目として書く。ほかの段階の記録はまとめない。画面へ直接届く記録は変えない。
 
 ## 受け入れ基準
 
@@ -187,6 +189,7 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 - **AC-024**: full Rust/frontend/E2E matrix と coverage gate を通し、実行前後で実 HOME の `~/.gwt/projects` に hash(`/`) store が増えないことを確認する。（検証方法：テスト実行。原典 SC-024、US-17）
 - **AC-025**: Controlled temporary-directory tests prove both accumulated dated files and one growing current-day log obey the configured internal size budget, including two cooperating writers.（検証方法：テスト実行。原典 AC-6678-SIZE、#6678）
 - **AC-026**: Issue #6678 passes canonical verification and reaches origin/develop.（検証方法：マージ確認。原典 AC-6678-DELIVERY、#6678）
+- **AC-8624**: 一緒に来た記録は 1 回で書かれ、終わる時に残らない。`ERROR` は待たずに書かれる。同じ `WARN` が 20 件続くと、1、2、4、8、16 件目だけが残り、数が入る。違う `WARN` と、ほかの段階の同じ記録は全部残る。書けなかったまとめは、件数の分だけ失った数が増える。（検証方法：`logging::batch`・`logging::writer` の試験。実機の CPU の比較は #8121 の計測で行う）
 
 ## 非機能要件
 
@@ -212,3 +215,4 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 - v2 r1（2026-12-24、#8149・#8214）：FR-033 に、Developer Mode の「時間を限った採取」の書き出しだけを例外とすることを明記した（オーナー判断 2026-12-06）。ほかの行は変えていない。
 - v1 r1（2026-12-04）：Issue #1924 から転記。原典はコメント格納型で、現行形は 2026-05-20 版（issuecomment-4494569486）に US-16（2026-07-15）・US-17（2026-08-29）・#6678（2026-11-03）の追記を統合したもの。2026-07-28 の棚卸しコメント（issuecomment-5101171037）による状態注記（FR-047／FR-048／AC-016／AC-017 は他に owner のない現行の未完要件、Phase D タスクは実質完了、Tauri 前提は SPEC-2920 により撤回）を転記注記に記録した。番号の対応づけ（SC→AC、NFR→NF、NFR-006 重複の付け替え）は転記注記と `specs/MIGRATION.md` の対応表に記録した。内容の変更はしていない。
 - v3 r1（2026-12-26、#8149）：意味変更。FR-047・FR-048 の今の状態と、端末に重ねる窓の読み替えを明記した。文面は変えていない。
+- v4 r1（2026-12-27、#8624）：意味変更。canonical log の書き込みをまとめ、続く同じ警告を数にする（FR-8624、FR-8624a、AC-8624）。

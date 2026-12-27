@@ -731,6 +731,86 @@ fn agent_activity_abandons_a_pending_quota_candidate() {
     assert!(pane.pty.tree_exit_confirmed());
 }
 
+/// Issue #3616: Claude Code names the limit itself when a turn ends on it, so
+/// the notice on the screen needs no two minutes to be believed. Neither the
+/// report nor the notice makes a hold alone.
+#[test]
+fn a_turn_the_cli_reports_as_refused_holds_as_soon_as_its_notice_shows() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, window_id) =
+        startup_policy_runtime(temp.path(), gwt_agent::AgentId::ClaudeCode);
+    let owner = project_owner_fixture(&mut runtime, &window_id);
+    let pane = owner_runtime_probe(&runtime, &window_id);
+    let paint = |screen: &str| {
+        pane.pane
+            .lock()
+            .unwrap()
+            .process_bytes(format!("\x1b[2J\x1b[H{screen}").as_bytes());
+    };
+    let refused = || {
+        let session = pane.session.as_ref().unwrap();
+        let mut event = runtime_hook_state_for_event("running", "StopFailure", &session.id);
+        event.kind = gwt::RuntimeHookEventKind::Forward;
+        event.status = None;
+        event.project_root = session
+            .project_state_root
+            .as_ref()
+            .map(|root| root.display().to_string());
+        event.agent_session_id = None;
+        owner_fixture_block_on(async {
+            assert_eq!(
+                pane.runtime_hook(&event).await.unwrap(),
+                reqwest::StatusCode::NO_CONTENT,
+            );
+            owner
+                .command(gwt::project_runtime::events::OwnerCommand::Health)
+                .await
+                .unwrap();
+        });
+        owner_runtime_probe(&runtime, &window_id)
+    };
+
+    policy_owner_hook(&owner, &pane, "PreToolUse", "running");
+    paint("> running cargo test");
+    let without_a_notice = refused();
+    assert!(without_a_notice.policy.quota_hold.is_none());
+    assert_eq!(without_a_notice.status, WindowProcessStatus::Running);
+
+    // The turn went on, so the report is spent.
+    policy_owner_hook(&owner, &pane, "PreToolUse", "running");
+    paint(&current_claude_usage_limit_screen());
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let observe = || {
+        owner_fixture_block_on(owner.observe_runtime_policy(
+            &pane.id,
+            pane.incarnation,
+            now,
+            Instant::now(),
+        ))
+        .unwrap();
+        owner_runtime_probe(&runtime, &window_id)
+    };
+    assert!(observe().policy.quota_hold.is_none());
+
+    let held = refused();
+    assert!(held.policy.quota_hold.is_some());
+    assert_eq!(held.status, WindowProcessStatus::Waiting);
+
+    // Reported before the notice was painted.
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    paint("> go on");
+    assert!(refused().policy.quota_hold.is_none());
+    paint(&current_claude_usage_limit_screen());
+    assert!(observe().policy.quota_hold.is_some());
+
+    close_test_owner_runtime(&mut runtime, &window_id);
+    assert!(pane.pty.tree_exit_confirmed());
+}
+
 /// Issue #3616: the notice leaving the screen abandons the candidate too.
 #[test]
 fn a_redrawn_screen_abandons_a_pending_quota_candidate() {
@@ -3849,4 +3929,43 @@ fn app_runtime_scheduled_monitor_waits_for_canvas() {
         1,
         "canvas readiness must resume the normal scheduled worker"
     );
+}
+
+/// The Project Manager's own notice says that it starts a new conversation and
+/// why. The same refusal is not told a second time as a failed restore.
+#[test]
+fn a_refused_conversation_of_the_project_manager_is_told_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let refused = "Cannot resume Claude Code without the original conversation account.";
+    let told = |worktree: &Path, error: &str| {
+        let session = gwt_agent::Session::new(worktree, "", gwt_agent::AgentId::ClaudeCode);
+        runtime
+            .restore_launch_failure_notification_events(
+                "tab-1",
+                &session,
+                super::super::startup::RestoreOrigin::Automatic,
+                true,
+                error.into(),
+            )
+            .len()
+    };
+    let pm = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(&pm).unwrap();
+    assert_eq!(told(&pm, refused), 0);
+    assert_eq!(told(&pm, "The runner is not installed."), 1);
+    assert_eq!(told(&repo, refused), 1, "nobody else tells it for a task");
 }

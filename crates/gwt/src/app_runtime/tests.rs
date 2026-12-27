@@ -1405,7 +1405,7 @@ fn hook_center_registers_a_user_hook_into_the_project_audit() {
         }),
     );
     let listed = serde_json::json!([{
-        "timing": "stop", "script": script.to_string_lossy(), "state": "ready"
+        "timing": "stop", "script": script.to_string_lossy(), "on": true, "state": "ready"
     }]);
     assert_eq!(registered["hooks"], listed);
     assert!(registered["change_error"].is_null());
@@ -2091,6 +2091,7 @@ fn sample_runtime_with_events(
         project_aggregates: HashMap::new(),
         sent_side_list: None,
         notices: Default::default(),
+        board_copies_looked_at: Default::default(),
         next_project_aggregate_revision: 0,
         notification_coordinator: Default::default(),
         project_tab_incarnations,
@@ -2123,6 +2124,7 @@ fn sample_runtime_with_events(
 
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
+        permission_check_wizards: HashMap::new(),
         window_launches: HashMap::new(),
         not_resumed: HashMap::new(),
         initial_launch_workers: HashMap::new(),
@@ -2184,6 +2186,7 @@ fn sample_runtime_with_events(
         waiting_decisions: Default::default(),
         scheduler_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
+        windows_seen_before_a_stop: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
         idle_seats_checked_at: None,
         update_drain_scan_in_flight: false,
@@ -2191,6 +2194,8 @@ fn sample_runtime_with_events(
         project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
+        github_sign_in: Default::default(),
+        github_app_stop: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
         work_known_branch_refs: HashMap::new(),
         work_dirty_branches: HashMap::new(),
@@ -2852,6 +2857,8 @@ fn scheduler_autonomous_record(
         acceptance_snapshot: None,
         criteria_change: None,
         review_criteria: None,
+        bundle_reviews: Vec::new(),
+        person_pause: None,
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,
@@ -2874,6 +2881,7 @@ fn scheduler_autonomous_record(
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
+        tries: Vec::new(),
         switch_halt: None,
         cancelled_claim_phase: None,
     }
@@ -3856,6 +3864,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
                 slice: None,
                 design: None,
+                bundle: Vec::new(),
             }));
         }
         if case == "review" || case == "restored_review" {
@@ -7762,6 +7771,7 @@ fn history_agent_ref_view(
 ) -> gwt::WorkspaceHistoryAgentView {
     gwt::WorkspaceHistoryAgentView {
         session_id: session_id.to_string(),
+        agent_color: None,
         agent_id: agent_id.map(str::to_string),
         display_name: agent_id.map(str::to_string),
         updated_at: updated_at.to_string(),
@@ -10787,6 +10797,7 @@ fn workspace_test_agent_with_conversation(
         stuck: None,
         session_id: session_id.to_string(),
         window_id: None,
+        agent_color: None,
         agent_id: "codex".to_string(),
         agent_name: None,
         display_name: "Codex".to_string(),
@@ -11742,7 +11753,7 @@ fn assert_pm_ensure_spawns_from_default_branch(
     }
     let (snapshot, session) = match completion.result.as_ref().unwrap() {
         super::RemoteOwnerLaunchOutcome::Runtime(snapshot, session) => {
-            (snapshot.clone(), session.clone())
+            (snapshot.as_ref().clone(), session.clone())
         }
         _ => panic!("expected actual PM runtime"),
     };

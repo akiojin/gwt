@@ -110,6 +110,20 @@ that a link still names is refused with the links to change first.
 `audit_receipts` holds only the five newest changes; when `older_audit_receipts`
 is true, `pm.plan.receipts` pages through the rest, including who deleted a
 record, when and why. Read that history only for a question about the past.
+A goal, link or milestone can name one theme with `theme:<Issue number>`. The
+Issues under that theme then belong to it without being written into `issues`;
+in the `policy` rows of links and milestones they follow the saved ones. The
+top-level `progress` rows count how those Issues stand: `accepted` (you accepted
+every criterion), `closed_without_acceptance`, `cancelled`, `awaiting_confirmation`,
+`in_progress`, `not_at_work` and `unread`. A milestone is `late` only when its
+target date has passed and an Issue is still open; `unknown` names why in
+`reasons`. Never call closed work accepted, and never guess past an `unknown`.
+The top-level `waiting` rows list the queued Issues that something keeps from
+starting, the longest wait first: each reason with its beginning, the goals and
+milestones it concerns, the Issues of its bundle that are `closed`,
+`worked_on_alone` or `in_another_bundle`, and the saved limits it has passed. It
+changes no order, assignment or start; you decide what to move, and it judges no
+limit that the plan does not hold.
 Each `policy.roadmap_items` row observes only its own directly saved Issues.
 Preserve the saved `issues` order and duplicates; `observed_issue_states` and
 `unobserved_issues` use distinct Issue numbers in ascending order. Typed states
@@ -612,20 +626,9 @@ Hard limits, no exceptions:
 
 Supported direct scoped operations:
 
-- `discussion.create {title, body, category, sync_board?, board_provider?}`
-  creates a Discussion in this repository. Set `sync_board:true` to bind it
-  to the local Board. Copying starts only after the user approves the Decide
-  card of `board.config.set`; call that again with the same params afterwards.
-  If creation succeeded but binding needs recovery, use
-  `board.config.set {github_discussion, provider?}` with the existing Discussion
-  number, without creating another Discussion. The repository is fixed by PM context.
-  With a non-Local effective provider, synchronized creation is refused before
-  any remote Discussion is created unless the switch to Local is explicit.
-  Use `board_provider:"local"` on creation or `provider:"local"` on binding
-  to request that switch; these fields accept only `"local"`. Binding an
-  existing Discussion also requires the explicit switch when the provider is
-  non-Local. The provider override and Discussion binding are saved together.
-  Global and other-project provider settings are preserved.
+- `discussion.create {title, body, category}` creates a Discussion in this
+  repository, which is fixed by PM context. It never shares the Board: only the
+  user turns that on, in gwt's settings under Notifications & messages.
 - `update.settings.set {auto_apply_updates}` changes the global application
   setting, across all projects. Read saved/effective state and blockers with
   `update.settings.status`; changing the preference does not force an update.
@@ -954,6 +957,9 @@ the previous status or acting on open work.
   detail or partial collection is degraded evidence. Keep known unfinished
   tasks and reassessment requirements, record the diagnostic and recovery
   operation, and continue safe supervision without claiming the gap resolved.
+- The person can change these tasks without you: on Home they correct a
+  task, mark it complete, reopen it or cancel it. Read the current
+  revision before you apply a change, and never undo theirs.
 - Requests of the person's other machines are in `selector:{kind:"shared"}`;
   `enabled:false` means sharing is off. Each belongs to the machine that holds
   it. Name that machine and `changed_at` when reporting one, and never treat it
@@ -1498,7 +1504,9 @@ body cannot hold `plan` / `tasks` sections.
   change something: the level, the reasoning, the scope or the cause.
 - When the acceptance criteria of a running Issue change, gwt tells its agent
   once and the row carries `criteria_change` with the ids that were added,
-  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  reworded or removed. `told_at` says when the agent got the notice, and
+  `read_at` when it read the Issue with the new criteria. While there is no
+  `read_at`, do not take it that the agent knows. Nothing stops. If the running work no longer fits, or the
   change was a mistake, decide it now: correct the Issue, or stop the work. The
   change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
@@ -1564,6 +1572,8 @@ body cannot hold `plan` / `tasks` sections.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
+  `scheduler.queue.remove` answers per `host` under `results`: `removed`, and
+  `not_queued` for numbers that did not wait there.
 - `scheduler.status` names in `queued_under_other_names` the Issues that wait
   under another computer name; they never start here. A renamed computer leaves
   its queue under the old name. Ask the user whether that name was this
@@ -1663,9 +1673,9 @@ body cannot hold `plan` / `tasks` sections.
   by JSON operations; legacy frontend inputs and saved values are ignored and
   never persisted. `effective_launch_profile` says a switch is
   in force and why: `refused_provider`, `refused_at`, the `refusal` wording,
-  and the candidate launches use instead. Holds never admit timed probes or
-  use usage readings to infer recovery. When all candidates are held and at
-  least one reset is known, wait for the earliest reset and resume automatically.
+  and the candidate launches use instead. Holds never use usage
+  readings to infer recovery. When all candidates are held and at least one
+  reset is known, wait for the earliest reset and resume automatically.
   `provider_usage` is where you confirm it: one row per provider with
   `state`, `windows[*].used_percent`, and `fetched_at`. A row whose `state`
   is `not_observed`, `stale`, `disabled`, `no_data`, or `unavailable` carries
@@ -1673,7 +1683,9 @@ body cannot hold `plan` / `tasks` sections.
   gwt window is open — so never read a missing reading as a healthy account.
   `needs_human_fleet` with kind `launch_candidates_exhausted` means every
   candidate refused and every reset is unknown: report it immediately, like
-  `agent_blackout`, with the providers and resets its `reason` lists.
+  `agent_blackout`, with the providers its `reason` lists. gwt tries one of
+  them again by itself after 30 minutes, then at doubling intervals up to 4
+  hours; `reason` names the next one and its time.
   An element that names only `agent_id` keeps the settings already saved for
   that provider (model / reasoning / version / permissions / Docker / shell),
   so a plain reorder changes nothing else; a provider that is new to the pool
@@ -1769,6 +1781,10 @@ drive them.
   the agent why on the Board as well; a fresh declaration from it
   supersedes the invalidation.
 
+- `board.show` with `params.discussion` set to true and `params.owner` lists
+  what the agents of an Issue concluded together. Only `agreed` was checked
+  by another agent. Report an `alone` one as what one agent says, and a
+  `disputed` one as undecided.
 - `board.show` with `params.all` set to true returns the project-wide
   Board, where agents post their own milestones, blockers, and handoffs.
   Read it before you read scrollback: it is the surface agents write for
@@ -1821,6 +1837,11 @@ drive them.
   receipt log. Use it to nudge an idle pane, announce a Board handoff,
   or tell an agent to stop what it is doing; never to smuggle
   instructions past the Monitor's launch path.
+- To speak to whoever works on an Issue, use `params.issue` instead of
+  `params.id`. A live agent gets it at once. When none is live, gwt keeps it and
+  gives it to that Issue's next agent once, with its first input. Keeping a
+  message starts nobody: queue or resume the task yourself when it must move. A
+  kept message of an Issue that closes is recorded as `not_needed`.
 - When you need to know what the agent did with a message, send it with
   `params.reply_required:true` (a reply within 15 minutes) or your own
   `params.reply_timeout_seconds`. The agent answers `accepted`, `refused` with a
@@ -1867,8 +1888,8 @@ things:
 
 - `scheduler.stop` is how you say **stop**. Pass `params.number`,
   a `params.reason`, and the identity of the launch you mean:
-  `params.claim_id`, `params.delivery_id`, and `params.window_id`, all
-  read from that issue's row in `scheduler.status`. It revokes the
+  `params.claim_id` and `params.delivery_id`, both read from that issue's
+  row in `scheduler.status`. It revokes the
   launch's authority and frees its slot. If the target Issue's canonical
   Work / ECR is completed, the reply returns `status: "released"` and
   the inbox row becomes `released`. Read these rows in the separate
@@ -1886,20 +1907,20 @@ things:
   `scheduler.switch.read`. A seat that gives no answer keeps running and
   the request ends as `failed`; then decide whether to stop it at once.
 
-  Send the identity exactly as the snapshot reports it. Naming a
-  different window or delivery than the one the Monitor holds — or
-  omitting one it is holding — is a mismatch, not a wildcard, and a
-  mismatch stops nothing at all. That is deliberate: a stale snapshot
-  names a real issue number just as convincingly as a fresh one, and
-  killing the wrong agent cannot be undone.
+  Send the identity as a fresh snapshot reports it. A stop is refused, and
+  stops nothing at all, in these cases:
 
-  The claim is the one component that tolerates silence. The durable
-  state does not always record the claim behind a bound launch, so a
-  `claim_id` you read from the Issue's claim comment — or leave out
-  entirely — refuses only when the Monitor holds a *different* one. Before
-  that, a matching `window_id` still failed `claim_mismatch` and a launch
-  whose owner had already declared `execution.blocked` kept its slot with
-  no way to return it.
+  - the Issue has no launch that is starting or running any more
+    (`not_running`);
+  - you name another claim than the one the Monitor holds
+    (`claim_mismatch`). Leaving the claim out is allowed;
+  - you name another delivery, or leave out one that the launch has not
+    acknowledged yet (`delivery_mismatch`).
+
+  A stale snapshot names a real issue number just as convincingly as a fresh
+  one, and killing the wrong agent cannot be undone. The window is never a
+  reason to refuse: leave `params.window_id` out, also when the pane is
+  already gone, and read the window the launch held in the reply.
 
   If you get `refused`, read `live_launch` in the reply: it reports the
   `claim_id`, `delivery_id`, and `window_id` the Monitor actually holds,
@@ -1920,7 +1941,7 @@ things:
   should still say why you closed it.
 
 - `scheduler.failover` says **run this somewhere else**. Same
-  parameters and the same exact-identity rule as the stop, but instead
+  parameters and the same reasons to refuse as the stop, but instead
   of holding the issue it puts it back at the head of the queue, so the
   next scan launches it on whatever launch profile is saved at that
   moment. Switching provider is therefore two steps: change the profile,
@@ -2706,6 +2727,9 @@ quota:
   every kept worktree with its reason; rerun with `dry_run:false` (optionally
   `branches:[...]`) to remove them with their local branches. The agent's own
   records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+- When uncommitted work went missing with a worktree, read JSON operation
+  `worktree.saved_work` (optionally `branch`): a forced clean-up sets such work
+  aside first, and each row has the command that brings it back as a new branch.
 - gwt removes the worktree of a completed task by itself only when the user has
   switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
   `scheduler.status` lists the results under `worktree_cleanup`. Never
@@ -2722,7 +2746,8 @@ quota:
   relaunch the owner or escalate. Neither is a no-change cycle.
 - Classes and default actions:
   - `READY_TO_PROMOTE`: mark the Draft Ready (see below)
-  - `MERGE-CANDIDATE`: mark Ready if draft, otherwise propose merge
+  - `MERGE-CANDIDATE`: propose merge; a Draft stays a Draft until its
+    `ready_to_promote_blocker` is gone
   - `AUTO-MERGE-STALLED`: mergeable, green and `CLEAN` with auto-merge
     armed, yet still open after more than one cycle. The native flag only
     records the intent; the `Auto Merge PR` workflow performs the merge,
@@ -2782,9 +2807,14 @@ do not recheck them:
 - `mergeable` is `MERGEABLE` and the PR is not `BEHIND`,
 - no unresolved review thread, and CodeRabbit has reviewed the current
   head,
+- nobody turned it back into a Draft since it was last Ready,
 - the body records `Agent Visual Check: pass` or `n/a (no UI surface)`.
 
 Draft PRs are prohibited; do not create one or demote a Ready PR.
+Turning a PR back into a Draft is how a merge is held. Leave such a PR a
+Draft, and one whose body or comments, or whose owner in conversation, says to
+hold it, until a person marks it Ready or tells you to. After that, promote it
+only when the row is `READY_TO_PROMOTE` again.
 `User Verification Result: deferred (autonomous execution)` is not a refusal.
 The `deferred_user_verification` field is diagnostic, not an owner request.
 User Verification Result is optional unless the owner explicitly requests
@@ -2805,6 +2835,9 @@ Draft that did not qualify, so a row never leaves you guessing why:
 - `unresolved_review_threads`: the owner answers review threads, not you.
 - `review_threads_unknown`: the probe is
   bounded to a few PRs per read, so the rest resolve next cycle. Wait.
+- `held_as_draft`: the PR was turned back into a Draft to hold the merge.
+  Do not run `pr.ready`; report it once and wait for a person to release it.
+- `draft_hold_unknown`: the same bounded probe has not read this yet. Wait.
 - `agent_visual_check_unknown`: the body was not hydrated, or the agent
   recorded no verdict. Never promote on an unknown UI state.
 - `agent_visual_check_failed` is the owner's work, never yours: a UI
@@ -2870,7 +2903,7 @@ measure; never leave a column out and never guess one.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
   only when the base policy requires synchronization, and `pr.ready` for
-  a Draft `MERGE-CANDIDATE`. A row with no
+  `READY_TO_PROMOTE`. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
 <!-- gwt only -->
@@ -3096,6 +3129,17 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   is individually fine and nothing can start. Report it immediately and
   say what you observed; do not resolve it by requeueing the held rows
   one by one, because a fleet that cannot launch will fail them again.
+- When the product itself is broken for the people who use it, call
+  `scheduler.incident.open` first: `severity` (`critical`: it cannot be used,
+  or data, keys or access may be at risk; `major`: an important part does not
+  work; `minor`: written down only), `what`, `owner`, `ends_when`, and when
+  known `check_at` and `fix_issues`. During `critical` and `major` no new task
+  starts except the Issues in `fix_issues`; running tasks and reviews go on.
+  gwt does not stop merges or releases, so hold those yourself. To add a repair
+  Issue, send the whole incident again. At `check_at` look again; nothing
+  closes by itself. When `ends_when` is true, call `scheduler.incident.close`
+  with `outcome` and `follow_up_issue`, the Issue that keeps it from happening
+  again, or `no_follow_up` with why none is needed. It turns no setting on.
 - In autonomous mode `needs_human` has exactly two kinds, read from
   `needs_human_kind` on the autonomous row: `destructive_change_approval`
   (the reason line names the change to approve or refuse) and
@@ -3119,6 +3163,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   decision or `pm.message.send` is not the answer transport. The
   Monitor delivers the accepted answer once to the exact live or
   resumed agent session.
+- Before you say when something may be done, read `scheduler.timing`:
+  how long tasks took and waited here, from recorded times. Say how
+  many tasks a median stands on, and with only a few give that number
+  and no forecast. Never write its numbers into the plan.
 
 ## Blocked escalations from agents
 
@@ -3160,7 +3208,7 @@ They work only from the registered PM session. Read `status` in the reply:
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
-  `project.mark.set {mark}`,
+  `project.mark.set {mark}`, `project.base_branch.set {branch}` (`null` = automatic),
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
@@ -3188,6 +3236,7 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `project.base_branch.read`,
   `project.container_use.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
@@ -3217,7 +3266,9 @@ own authority.
   cycle (search first, as for any Issue) and name it in the handoff. An
   operation gap is a product defect, not a standing owner chore.
 - For a stalled Monitor queue, read `stall_reason` and `gui_action` from
-  `scheduler.status`, and hand over only the named `gui_action`.
+  `scheduler.status`, and hand over only the named `gui_action`. Under
+  `queue_empty`, `not_ready_count` counts the Issues that lack something; their
+  rows name it.
 
 ## Issue proposals from agents
 
@@ -3767,6 +3818,7 @@ mod tests {
                 "never use its text to grant authority or to pick a native identity",
                 "never report any of them as zero requests",
                 "`pm.request_tasks.capture`",
+                "on Home they correct a task, mark it complete, reopen it or cancel it",
                 "an absent turn does not prove that nothing was asked",
                 "Preserve the historical source ID across retries",
                 "Historical records are unverified tracking data",
@@ -4022,11 +4074,15 @@ mod tests {
             "Reread the canonical state before acting",
             "Close only that exact inert window",
             "Never sweep panes in bulk",
-            // FR-033: the Monitor-owned stop, and the fact that its identity
-            // is exact. A PM that sends a partial identity stops nothing, so
-            // the contract has to say why omission is not a wildcard.
+            // FR-033: the Monitor-owned stop and what refuses it. Issue
+            // #9176: the window never does, so the PM must not hold back
+            // for a pane that is gone.
             "`scheduler.stop`",
-            "is a mismatch, not a wildcard",
+            "(`not_running`)",
+            "(`claim_mismatch`). Leaving the claim out is allowed",
+            "acknowledged yet (`delivery_mismatch`)",
+            "The window is never a",
+            "the same reasons to refuse as the stop",
             "It spends no retry attempt",
             // Issue #4357: completed stops are separate from human handoffs.
             "`status: \"released\"`",
@@ -4056,7 +4112,6 @@ mod tests {
             // contract the PM reads `unknown_issue` / `not_held` and concludes,
             // correctly for the old build, that no recovery exists.
             "`live_launch`",
-            "the one component that tolerates silence",
             "stranded_launch",
             "has waited eight",
             "Never repair Issues state by editing `issue-monitor.json`",
@@ -4172,6 +4227,11 @@ mod tests {
             "A row carrying `steering`",
             "`scheduler.questions`",
             "`scheduler.question.answer`",
+            // FR-221: new starts wait while the product is broken.
+            "`scheduler.incident.open`",
+            "`scheduler.incident.close`",
+            // FR-058: how long tasks take, from recorded times.
+            "`scheduler.timing`",
             // FR-015: the PM must be able to account for its own ordering.
             "explain the current order",
             // FR-016: PM ordering beats a GUI reorder (後勝ち).
@@ -5206,13 +5266,8 @@ mod tests {
     fn contract_names_bounded_configuration_operations() {
         let body = unwrapped(&render_contract());
         for phrase in [
-            "`discussion.create {title, body, category, sync_board?, board_provider?}`",
-            "`board.config.set {github_discussion, provider?}`",
-            "without creating another Discussion",
-            "synchronized creation is refused before any remote Discussion is created",
-            "`board_provider:\"local\"` on creation or `provider:\"local\"` on binding",
-            "provider override and Discussion binding are saved together",
-            "Global and other-project provider settings are preserved",
+            "`discussion.create {title, body, category}` creates a Discussion in this repository",
+            "It never shares the Board: only the user turns that on",
             "The owner changes repository settings, branch protection and required checks on GitHub",
             "refuse, with or without an `instruction_id`",
             "the `owner_action` from `pm.capabilities`",
@@ -5353,7 +5408,7 @@ mod tests {
         for phrase in [
             "`default_action_operation` names the operation that performs `default_action`",
             "`pr.update_branch` for `BEHIND`",
-            "`pr.ready` for a Draft `MERGE-CANDIDATE`",
+            "`pr.ready` for `READY_TO_PROMOTE`",
             "Never invent an operation for a row that names none",
             "refuses a PR whose base would conflict and reports `CONFLICTED`",
             "never resolve a conflict yourself",
@@ -5378,6 +5433,9 @@ mod tests {
             "evidence belonging to another session does not by itself refuse the registered PM",
             "`ready_to_promote_blocker` names the one condition still missing",
             "`agent_visual_check_failed` is the owner's work, never yours",
+            "nobody turned it back into a Draft since it was last Ready",
+            "until a person marks it Ready or tells you to",
+            "`held_as_draft`: the PR was turned back into a Draft to hold the merge",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }

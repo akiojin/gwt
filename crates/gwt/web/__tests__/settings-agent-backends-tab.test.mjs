@@ -9,8 +9,8 @@ const AGENT = { id: "fixture-cli", display_name: "Fixture CLI", command: "fixtur
   env: { TOKEN: "***REDACTED***", ANTHROPIC_BASE_URL: "http://proxy.local" } };
 const PROFILE = { id: "fixture", display_name: "Fixture backend", base_url: "https://example.invalid", model: "fixture-model" };
 
-function openAgents() {
-  const page = createSettings();
+function openAgents(deps) {
+  const page = createSettings(deps);
   page.show(page.body);
   const list = panel(page.body, "custom-agents");
   const named = name => list.querySelector(`[aria-label="${name}"]`);
@@ -91,10 +91,9 @@ test("a save that races the removal of its agent brings nothing back", async () 
 });
 
 test("deleting an agent asks first", async () => {
-  const { window, press, receive, sent } = openAgents();
-  receive({ kind: "custom_agent_list", agents: [AGENT] });
   const asked = [];
-  window.confirm = question => { asked.push(question); return asked.length > 1; };
+  const { press, receive, sent } = openAgents({ confirm: async question => { asked.push(question); return asked.length > 1; } });
+  receive({ kind: "custom_agent_list", agents: [AGENT] });
   await press("Delete agent");
   assert.ok(!sent.some(message => message.kind === "delete_custom_agent"));
   await press("Delete agent");

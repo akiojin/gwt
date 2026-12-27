@@ -646,6 +646,7 @@ fn listed_themes(state: &FakeState, wanted: IssueState) -> Vec<ThemeIssue> {
             number: *number,
             title: issue.map(|issue| issue.title.clone()).unwrap_or_default(),
             state: issue.map_or(IssueState::Open, |issue| issue.state),
+            cancelled: false,
             url: url(*number),
             in_repository: true,
         };
@@ -1056,6 +1057,28 @@ impl IssueClient for FakeIssueClient {
         }
         state.parents.insert(issue, parent);
         Ok(())
+    }
+
+    fn list_open_sub_issues(&self, parent: IssueNumber) -> Result<Vec<IssueNumber>, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "list_open_sub_issues", &parent.to_string());
+        let mut children: Vec<_> = state
+            .parents
+            .iter()
+            .filter(|(child, of)| {
+                **of == parent
+                    && state
+                        .issues
+                        .get(child)
+                        .is_some_and(|issue| issue.state == IssueState::Open)
+            })
+            .map(|(child, _)| *child)
+            .collect();
+        children.sort_unstable_by_key(|child| child.0);
+        Ok(children)
     }
 
     fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {

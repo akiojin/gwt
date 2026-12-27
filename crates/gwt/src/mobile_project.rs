@@ -162,6 +162,11 @@ impl MobileAccess {
         &self.project
     }
 
+    /// Which phone it is. This names it and allows nothing.
+    pub fn device_id(&self) -> String {
+        self.connection.device_id()
+    }
+
     /// Repeat right before the effect: access may have ended on the way.
     pub fn is_open(&self, authority: &Arc<RwLock<MobileAuthorization>>, now: u64) -> bool {
         self.connection.belongs_to(authority)
@@ -221,13 +226,14 @@ fn options(item: &DecisionItem) -> Vec<MobileOption> {
 }
 
 fn question(item: &DecisionItem) -> MobileQuestion {
-    let why = [&item.detail_text, &item.reason]
+    let changed = item.changed.as_ref().map(|card| card.summary());
+    let why = [&item.detail_text, &changed, &item.reason]
         .into_iter()
         .flatten()
         .find(|text| !text.is_empty())
         .unwrap_or(&item.materials);
     MobileQuestion {
-        id: item.id.clone(),
+        id: opening(item),
         question: item.question.clone(),
         why: if *why == item.question {
             String::new()
@@ -285,13 +291,22 @@ impl MobileProjectView {
     }
 }
 
+/// The name of a question for the phone. One that the person took up again gets
+/// another, so that an answer to what was open before does not settle it.
+fn opening(item: &DecisionItem) -> String {
+    match item.earlier.len() {
+        0 => item.id.clone(),
+        times => format!("{}#{times}", item.id),
+    }
+}
+
 impl MobileAsk {
     /// Check an ask against the questions that wait in the phone's project.
     pub fn admit(self, waiting: &[DecisionItem]) -> Result<MobileDeed, MobileRefusal> {
         let find = |id: &str| {
             let item = waiting
                 .iter()
-                .find(|item| item.id == id)
+                .find(|item| opening(item) == id)
                 .ok_or(MobileRefusal::Gone)?;
             if on_computer(item) {
                 return Err(MobileRefusal::OnComputer);
@@ -317,15 +332,16 @@ impl MobileAsk {
                 let picked = item.options.get(option).ok_or(MobileRefusal::Gone)?;
                 // As the PC's screens send a pressed option.
                 let text = format!("{}. {picked}", option + 1);
+                let question = item.id.clone();
                 MobileDeed::Answer { question, text }
             }
             Self::Answer { question, text } => {
-                find(&question)?;
+                let question = find(&question)?.id.clone();
                 let text = written(text)?;
                 MobileDeed::Answer { question, text }
             }
             Self::Later { question } => {
-                find(&question)?;
+                let question = find(&question)?.id.clone();
                 MobileDeed::Later { question }
             }
         })
@@ -397,6 +413,12 @@ mod tests {
                 "settings",
                 json!({"target": "pm-operation:update.settings.set"}),
             ),
+            item(
+                "newer settings",
+                json!({"target": "pm-operation:update.settings.set", "changed": {"place": "gwt on this computer",
+                    "changes": [{"at": "2026-12-26T06:00:00Z", "attempt_id": "a",
+                        "rows": [{"label": "Update gwt by itself", "before": "Off", "after": "On"}]}]}}),
+            ),
         ];
         let seen = MobileProjectView::new(&project, &view(items), &[]).unwrap();
         let sent = serde_json::to_value(&seen).unwrap();
@@ -409,8 +431,12 @@ mod tests {
             ])
         );
         assert_eq!(sent["questions"][0]["why"], "It is clearer.");
+        assert_eq!(
+            seen.questions[3].why, "Update gwt by itself: Off → On",
+            "decision-queue FR-033"
+        );
         let places: Vec<_> = seen.questions.iter().map(|item| item.on_computer).collect();
-        assert_eq!(places, [false, true, true]);
+        assert_eq!(places, [false, true, true, true]);
     }
 
     /// FR-034: starting work and one exact operation are allowed at the
@@ -434,6 +460,39 @@ mod tests {
         let project = ProjectKey::parse(PROJECT).unwrap();
         let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
         assert!(seen.questions[0].on_computer);
+    }
+
+    /// The person took the question up again on the computer, so an answer to
+    /// what the phone showed before does not settle it.
+    #[test]
+    fn an_answer_is_for_the_opening_the_phone_showed() {
+        let end = json!({"answer": null, "reopened_at": "2026-12-26T10:00:00Z"});
+        let before = [item("name", json!({}))];
+        let again = [item("name", json!({"earlier": [end]}))];
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let shown = |waiting: &[DecisionItem]| {
+            let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
+            seen.questions[0].id.clone()
+        };
+        let (old, new) = (shown(&before), shown(&again));
+        assert_eq!(old, "name");
+        for ask in ["choose", "answer", "later"] {
+            let sent = |question: &str| {
+                let mut value = json!({"ask": ask, "question": question});
+                match ask {
+                    "choose" => value["option"] = json!(0),
+                    "answer" => value["text"] = json!("Keep it"),
+                    _ => {}
+                }
+                serde_json::from_value::<MobileAsk>(value).unwrap()
+            };
+            assert_eq!(sent(&old).admit(&again), Err(MobileRefusal::Gone));
+            assert!(matches!(
+                sent(&new).admit(&again),
+                Ok(MobileDeed::Answer { question, .. } | MobileDeed::Later { question })
+                    if question == "name"
+            ));
+        }
     }
 
     #[test]

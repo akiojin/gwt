@@ -9,6 +9,8 @@ import { qrPath } from "./qr-code.js";
 const ENDPOINT = "/internal/mobile/panel";
 // Asked only while the person waits for the next step of a pairing.
 const WAITING_MS = 1_000;
+// While it is on and looked at: whether a phone could connect, and why not.
+const ON_MS = 5_000;
 const MOVING = new Set(["preparing", "approve_at_github", "scan", "waiting"]);
 
 const request = action => ({
@@ -52,7 +54,13 @@ export function createPhoneConnection({ window, project }) {
     if (mine !== latest) return;
     if (answer.view) accept(answer.view);
     else update({ error: answer.error });
-    if (shown && moving()) timer = window.setTimeout(() => act({ action: "status" }), WAITING_MS);
+    look();
+  }
+
+  function look() {
+    window.clearTimeout(timer);
+    if (!shown || !(moving() || (model.read().view?.enabled && !window.document.hidden))) return;
+    timer = window.setTimeout(() => act({ action: "status" }), moving() ? WAITING_MS : ON_MS);
   }
 
   const moving = () => MOVING.has(model.read().view?.pairing.stage);
@@ -69,6 +77,7 @@ export function createPhoneConnection({ window, project }) {
     approve: requestId => act({ action: "approve", request_id: requestId }),
     refuse: requestId => act({ action: "refuse", request_id: requestId }),
     endAccess: deviceId => act({ action: "revoke", device_id: deviceId }),
+    fixedPort: on => act({ action: "fixed_port", on }),
     copyCode: () => window.navigator.clipboard.writeText(code),
   });
 
@@ -85,7 +94,10 @@ export function createPhoneConnection({ window, project }) {
       // Closing the tab leaves the code too.
       const left = () => moving() && window.fetch(ENDPOINT, { ...request({ action: "cancel_pairing" }), keepalive: true });
       window.addEventListener("pagehide", left);
+      const back = () => !window.document.hidden && act({ action: "status" });
+      window.document.addEventListener("visibilitychange", back);
       return () => {
+        window.document.removeEventListener("visibilitychange", back);
         window.removeEventListener("pagehide", left);
         shown -= 1;
         island.unmount();

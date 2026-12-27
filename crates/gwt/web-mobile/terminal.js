@@ -4,8 +4,13 @@
 import { Terminal } from "./vendor/xterm.mjs";
 import { fromBase64 } from "./link.js";
 
-const DEFAULT_GRID = { cols: 80, rows: 24 };
+/// The size a new terminal has until the PC's screen shows it. A smaller one
+/// here would push the first lines out of view.
+const DEFAULT_GRID = { cols: 120, rows: 32 };
 const KEPT_BYTES = 512 * 1024;
+/// The windows of a project that are terminals. The others hold gwt's own
+/// screens, of which a phone gets nothing but the name.
+const TERMINALS = ["shell", "claude", "codex", "agent"];
 const KEYS = [
   ["Esc", "\x1b"],
   ["Tab", "\t"],
@@ -27,7 +32,7 @@ export class TerminalScreen {
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.choose = element("select", { ariaLabel: "Terminal" });
     this.choose.onchange = () => this.show(this.choose.value);
-    this.view = element("div", { className: "terminal" });
+    this.view = element("div", { className: "terminal-view" });
     this.line = element("textarea", {
       rows: 1,
       placeholder: "Type here",
@@ -94,7 +99,7 @@ export class TerminalScreen {
   project(tab) {
     if (!tab) return;
     this.title.textContent = tab.title;
-    this.panes = tab.workspace.windows;
+    this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset));
     const known = new Set(this.panes.map(pane => pane.id));
     for (const id of this.content.keys()) if (!known.has(id)) this.content.delete(id);
     this.choose.replaceChildren(
@@ -135,9 +140,13 @@ export class TerminalScreen {
     for (const bytes of chunks) this.terminal.write(bytes);
   }
 
-  /// As large as the whole width allows, and never too small to read.
+  /// The whole width, where letters stay readable that way. A wider terminal
+  /// has to scroll in any case, so its letters keep a comfortable size.
   fontSize(cols) {
-    return Math.min(14, Math.max(10, Math.floor(this.view.clientWidth / cols / 0.61)));
+    const { paddingLeft, paddingRight } = getComputedStyle(this.view);
+    const width = this.view.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+    const whole = Math.floor((width / cols / 0.61) * 2) / 2;
+    return whole < 7 ? 11 : Math.min(14, whole);
   }
 
   resize() {
