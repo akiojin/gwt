@@ -268,14 +268,17 @@ impl AppRuntime {
         let mut notices = std::mem::take(&mut self.notices);
         for signal in signals {
             notices.observe(signal, now, |window_id| {
-                let window = self
-                    .window_lookup
-                    .get(window_id)
-                    .and_then(|address| self.addressed_window(address))
+                let address = self.window_lookup.get(window_id)?;
+                let tab = self.tab(&address.tab_id)?;
+                let window = tab
+                    .workspace
+                    .window(&address.raw_id)
                     .filter(|window| window.preset.is_agent_terminal())?;
                 Some(NoticeAgent {
                     name: window.purpose_title.as_deref().unwrap_or(&window.title),
                     issue_number: window.linked_issue_number,
+                    is_pm: self.window_is_pm(&tab.project_root, window_id, window),
+                    session_id: window.session_id.as_deref(),
                 })
             });
         }

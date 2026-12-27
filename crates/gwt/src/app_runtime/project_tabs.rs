@@ -1128,8 +1128,7 @@ impl AppRuntime {
             events.push(opened);
         }
         if new_tab {
-            let admitted = self.project_execution_admission(&context, &[]).is_ok();
-            if admitted {
+            if self.project_execution_admission(&context, &[]).is_ok() {
                 events.extend(
                     self.restore_prepared_open_project_windows(&tab_id, prepared.window_restores),
                 );
@@ -1139,13 +1138,6 @@ impl AppRuntime {
                 ));
             } else if let Some(state) = self.project_state_mut(&context) {
                 state.project_views.deferred_restores = prepared.window_restores;
-            }
-            if overall_pm && !admitted {
-                // No window ever shows its place, and it runs without one.
-                events.extend(self.ensure_pm_agent_for_tab(
-                    &tab_id,
-                    crate::app_runtime::pm::PmEnsureTrigger::Automatic,
-                ));
             }
             self.spawn_work_events_ingest_for_project_key(
                 prepared.target.project_root.clone(),

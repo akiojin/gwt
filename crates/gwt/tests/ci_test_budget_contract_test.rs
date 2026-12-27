@@ -824,7 +824,7 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
-    assert_eq!(flows.matches("  test(\"").count(), 2);
+    assert_eq!(flows.matches("  test(\"").count(), 4);
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 

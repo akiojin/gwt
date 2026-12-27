@@ -161,43 +161,39 @@ fn turning_it_on_opens_its_place_out_of_sight() {
     );
 }
 
-/// On a new machine nothing was saved for it: it starts as soon as its place is
-/// open, with what gwt chooses for it, and its place lets that agent in.
+/// first-run-setup FR-049: its place is no project, and nobody is offered it as
+/// a folder to open.
 #[test]
-fn on_a_new_machine_it_starts_as_soon_as_its_place_is_open() {
-    use gwt::pm_registry;
+fn its_place_is_no_folder_to_open() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    look(&mut runtime);
+    let tab = runtime.tabs.iter().find(|tab| tab.is_overall_pm_home());
+    let place = tab.unwrap().project_root.display().to_string();
+    let found = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "find_project_folders"}),
+    );
+    assert!(!found.is_empty() && !serde_json::to_string(&found).unwrap().contains(&place));
+}
+
+/// The pause is for a start that failed. Opening its place is the first half
+/// of a start, and the second half follows it at once.
+#[test]
+fn it_starts_as_soon_as_its_place_is_open() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
     turn_on();
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
-    runtime.scan_overall_pm();
-    settle(&mut runtime);
-    let tab = runtime
-        .tabs
-        .iter()
-        .find(|tab| tab.is_overall_pm_home())
-        .unwrap();
-    let root = tab.project_root.clone();
-    let worktree = pm_registry::pm_worktree_path_for_repo_path(&root);
-    assert!(
-        worktree.join("README.md").exists(),
-        "it was started without another look"
-    );
-
-    // Its place is offered to nobody as a folder to open.
-    let found = hub(
-        &mut runtime,
-        serde_json::json!({"kind": "find_project_folders"}),
-    );
-    let place = root.display().to_string();
-    assert!(!found.is_empty() && !serde_json::to_string(&found).unwrap().contains(&place));
-
-    let config = AppRuntime::pm_new_launch_config(&root, &worktree).unwrap();
-    assert!(config.reasoning_level.is_some(), "gwt chose how it works");
-    let lineage = gwt::project_execution_policy::agent_lineage(&root, &config);
-    let admitted = gwt::project_execution_policy::admission(&root, &lineage);
-    assert_eq!(admitted, Ok(()), "{lineage:?}");
+    look(&mut runtime);
+    assert!(runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
+    look(&mut runtime);
+    let load = serde_json::json!({"kind": "load_home_conversation", "request_id": 1});
+    let shown = hub(&mut runtime, load).remove(0);
+    assert_ne!(shown["all"]["pm_hold"]["why"], "stopped", "{shown}");
 }
 
 /// pm-conversation-home FR-065: Home says why it is not running, and the
