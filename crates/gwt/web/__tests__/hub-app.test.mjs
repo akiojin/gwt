@@ -345,6 +345,23 @@ test("a project row says what waits, what runs and the last words, without rebui
     [`/p/${projectA.project_key}?view=issues`, `/p/${projectA.project_key}?view=project-settings`]);
 });
 
+test("the overall Project Manager that comes while Home is open is asked about once", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("home");
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  const asked = () => sockets[0].sent.filter(message => message.kind === "get_machine_settings").length;
+  const home = extra => sockets[0].deliver({ kind: "home_conversation", request_id: 1, pm: null, projects: [], ...extra });
+  const before = asked(), all = { messages: [], new_conversations: [] };
+  home({});
+  assert.equal(asked(), before);
+  home({ all });
+  home({ all });
+  assert.equal(asked(), before + 1, "once, when it came");
+  sockets[0].deliver({ kind: "machine_settings", overall_pm_notice: true });
+  assert.match(document.body.textContent, /One Project Manager for all your projects/);
+});
+
 test("news of the projects keeps the rows, the focus and the search", async () => {
   const { app, document, sockets } = fixture();
   app.showView("projects");

@@ -222,6 +222,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // Manager. Which one shows follows the machine, never a choice on the page.
   const setupEvents = createUiStateStore(null);
   const changeNotice = createDetachedIslandContainer(doc);
+  let overallPm = null;
   const registrationNotice = createRegistrationNotice({ container: changeNotice, send });
   machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
   const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
@@ -545,6 +546,12 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event?.kind === "update_state" && event.state !== "failed") updates.update(() => ({ ...event }));
     if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
     if (event?.kind === "notice_list") { noticeChanges.update(() => ({ ...event })); return; }
+    // The overall Project Manager came while this page is open: gwt may have
+    // something to say about it. A refused answer says nothing of it.
+    if (event?.kind === "home_conversation" && event.pm !== undefined) {
+      if (event.all && overallPm === false) send({ kind: "get_machine_settings" });
+      overallPm = Boolean(event.all);
+    }
     if (event && picker.receive(event)) return;
     if (event && home.receive(event)) return;
     if (event?.kind === "github_apps") { githubAppsReplies.update(() => ({ ...event })); return; }

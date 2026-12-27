@@ -14749,9 +14749,9 @@ __export(RegistrationNotice_exports, {
 });
 module.exports = __toCommonJS(RegistrationNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-function RegistrationNotice({ lines, actions }) {
+function RegistrationNotice({ title, lines, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__notice gwt-hub__change", "aria-labelledby": "registration-notice-title", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "registration-notice-title", children: "You no longer register agents" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "registration-notice-title", children: title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: lines.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: line }, line)) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: actions.read, children: "Got it" })
   ] });
