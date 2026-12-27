@@ -96,7 +96,12 @@ pub(super) fn restored_issue_number(
     {
         return None;
     }
-    monitor.launched_window_issue(window_id)
+    monitor.launched_window_issue(window_id).or_else(|| {
+        // gwt ended again before the launch named the restored window.
+        monitor
+            .issue_of_restored_session(&source.id)
+            .filter(|issue| row.linked_issue_number == Some(*issue))
+    })
 }
 
 pub(crate) fn launch_failure_message(detail: &str) -> String {
