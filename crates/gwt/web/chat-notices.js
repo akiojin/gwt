@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { CONNECTION_OVERLAY_GRACE_MS, LONG_OUTAGE_MS, stillLost } from "./connection-overlay.js";
+import { clockOf } from "./time-format.js";
 
 // What is wrong with gwt as a whole, told where the person already reads: one
 // small line in the chat, and a mark on Home everywhere else
@@ -51,7 +52,6 @@ const COPY = {
   accountsBack: "This project has an account it can use again.",
 };
 
-const clock = at => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Date.now() }) {
   const store = createUiStateStore({ live: [], past: [] });
@@ -108,7 +108,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
       if (next === accounts) return;
       accounts = next;
       if (!waiting) settle("accounts", COPY.accountsBack);
-      else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clock(waiting.until), freeResetHint({ ...waiting, now: now() })));
+      else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clockOf(waiting.until), freeResetHint({ ...waiting, now: now() })));
       else show("accounts", "error", COPY.accountsUnusable);
     },
     // The open projects whose "Run automatically" is off, by name, out of how
@@ -144,7 +144,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
       appStop = next;
       stopped = stop;
       if (!stop) settle("github-app-stop", COPY.appWrites);
-      else show("github-app-stop", "error", COPY.appStopped(stop.reason, stop.retry_at * 1000 > now() ? clock(stop.retry_at * 1000) : ""));
+      else show("github-app-stop", "error", COPY.appStopped(stop.reason, stop.retry_at * 1000 > now() ? clockOf(stop.retry_at * 1000) : ""));
     },
     // What became of a check the person asked for: `{ asking }` or `{ error }`.
     setAppCheck(check) {
@@ -163,7 +163,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
       limitUntil = until;
       if (limitTimer !== null) clearTimeoutFn(limitTimer);
       limitTimer = setTimeoutFn(endLimit, until - now());
-      show("github-limit", "wait", COPY.limit(clock(until)));
+      show("github-limit", "wait", COPY.limit(clockOf(until)));
     },
   };
 }

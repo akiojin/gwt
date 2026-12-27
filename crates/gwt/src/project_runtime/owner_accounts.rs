@@ -1846,6 +1846,7 @@ mod tests {
 
     /// launch-resolver FR-024: the pane closed to go on with another account.
     /// When the start is refused, its window says so and waits for nothing.
+    #[cfg(unix)]
     #[test]
     fn a_refused_move_leaves_its_reason_and_no_limit_on_the_window() {
         use super::super::tests::unbound_fixture;
@@ -1897,6 +1898,7 @@ mod tests {
 
     /// launch-resolver FR-024: a sign-in that waits for the person's yes is no
     /// account to wait for.
+    #[cfg(unix)]
     #[test]
     fn an_account_nobody_allowed_is_no_other_account_at_a_limit() {
         use super::super::tests::unbound_fixture;

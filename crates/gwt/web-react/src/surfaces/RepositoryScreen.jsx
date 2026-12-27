@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { scrollIntoContainer, scrollToTopOf } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { dateAndClock, dateOf } from "../../../web/time-format.js";
 
 // The Branches screen of a project: its local branches, those that are only on
 // GitHub, its worktrees with what keeps each one, and a read-only look into
@@ -117,13 +118,13 @@ const COPY = {
 function shortDate(value) {
   const at = new Date(String(value || "").replace(/^(\S+) (\S+) ([+-]\d\d):?(\d\d)$/, "$1T$2$3:$4"));
   if (Number.isNaN(at.getTime())) return value || "";
-  return at.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  return dateOf(at);
 }
 
 function shortTime(value) {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) return value;
-  return at.toLocaleString("en-US", { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return dateAndClock(at);
 }
 
 function ShowAll({ rows, open, onOpen }) {

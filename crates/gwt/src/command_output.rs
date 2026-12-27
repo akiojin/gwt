@@ -1,13 +1,20 @@
 //! What the commands of gwt itself printed, for the Logs window (logs-window
 //! FR-029).
 
+use std::path::Path;
+
 use gwt_core::process_console::{ProcessConsoleHub, ProcessLine, ProcessLinePart};
 
-use crate::protocol::{BackendEvent, CommandOutputLine, CommandOutputPart};
+use crate::{
+    log_export::shared_text,
+    protocol::{BackendEvent, CommandOutputLine, CommandOutputPart},
+};
 
 /// What the lines of one answer hold at most, as they are sent. Of more than
 /// that the newest are left.
 const MAX_BYTES: usize = 1024 * 1024;
+/// What stands before the folder in the first line of a command.
+const PLACE: &str = " (cwd=";
 /// GitHub answers with everything in one line.
 const MAX_LINE_CHARS: usize = 2000;
 
@@ -48,6 +55,19 @@ fn repeats_a_record(line: &ProcessLine) -> bool {
     line.part == ProcessLinePart::Note && line.spawn_id == 0
 }
 
+/// The list is about all projects, so a folder below the person's own is told
+/// too, without that folder's name.
+fn shared_place(place: &str) -> String {
+    let home = gwt_core::env::var_os("HOME").or_else(|| gwt_core::env::var_os("USERPROFILE"));
+    let own = home
+        .filter(|home| !home.is_empty())
+        .and_then(|home| Path::new(place).strip_prefix(home).ok());
+    match own {
+        Some(own) => format!("~/{}", shared_text(&own.to_string_lossy())),
+        None => shared_text(place),
+    }
+}
+
 fn shown(line: &ProcessLine) -> CommandOutputLine {
     let part = match line.part {
         ProcessLinePart::Command => CommandOutputPart::Start,
@@ -61,7 +81,13 @@ fn shown(line: &ProcessLine) -> CommandOutputLine {
         },
         ProcessLinePart::Note => CommandOutputPart::Note,
     };
-    let mut text = crate::log_export::shared_text(&line.message);
+    let mut text = match line.message.rsplit_once(PLACE) {
+        Some((command, place)) if line.part == ProcessLinePart::Command => {
+            let place = shared_place(place.strip_suffix(')').unwrap_or(place));
+            format!("{}{PLACE}{place})", shared_text(command))
+        }
+        _ => shared_text(&line.message),
+    };
     if let Some((end, _)) = text.char_indices().nth(MAX_LINE_CHARS) {
         let left_out = text[end..].chars().count();
         text.truncate(end);
@@ -166,5 +192,27 @@ mod tests {
         let mut cut: Vec<_> = told["cut"].as_array().unwrap().iter().collect();
         cut.sort_by_key(|kind| kind.to_string());
         assert_eq!(cut, ["gh", "git"]);
+    }
+
+    /// logs-window FR-029: the list tells which project a command was for.
+    #[test]
+    fn a_command_tells_where_it_ran_without_the_persons_name() {
+        let _home = gwt_core::test_support::ScopedEnvOverride::set("HOME", "/home/sample-person");
+        let hub = ProcessConsoleHub::new();
+        let ran = [
+            ("/home/sample-person/work/app", "~/work/app"),
+            ("/home/somebody-else/app", "[REDACTED PATH]"),
+            ("/work/app", "/work/app"),
+        ];
+        for (place, _) in ran {
+            let text = format!("$ git status password=hunter2-example (cwd={place})");
+            push(&hub, 1, &text, ProcessLinePart::Command);
+        }
+        let told = serde_json::to_value(news(&hub, "logs-1".to_string(), 0)).unwrap();
+        for (line, (_, shown)) in told["lines"].as_array().unwrap().iter().zip(ran) {
+            let text = line["text"].as_str().unwrap();
+            assert!(text.ends_with(&format!(" (cwd={shown})")), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
+        }
     }
 }

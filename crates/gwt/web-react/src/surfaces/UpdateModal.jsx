@@ -41,11 +41,12 @@ function UpdateSteps({ current }) {
 }
 
 function restartEffect(impact) {
-  const { agents, continuing, others } = interruption(impact);
+  const { agents, continuing, others, toolUpdate } = interruption(impact);
   if (!impact.blocking.length) {
     return "Restart now installs the update and restarts gwt.";
   }
   const wait = "Apply after all agents finish waits until nothing is running.";
+  if (toolUpdate) return `gwt cannot restart while an AI tool is being updated. ${wait}`;
   if (!continuing) return `Restart now stops them. ${wait}`;
   const kept = continuing === agents
     ? "The agents keep working while gwt restarts, and their windows come back."

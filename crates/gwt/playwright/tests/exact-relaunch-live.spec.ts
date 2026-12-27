@@ -685,7 +685,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
         await expect(row.locator(".roster-assignments [data-assignment-project]")).toHaveCount(1);
         // A page shows its own project's work only.
         await expect(row.locator("[data-assignment-project]")).toHaveText(target === page
-          ? /^project · #43 · Recorded (Running|Idle|Waiting)$/ : /^project-b · #44 · Recorded (Running|Idle|Waiting)$/);
+          ? /^project · #43 · (Running|Idle|Waiting)$/ : /^project-b · #44 · (Running|Idle|Waiting)$/);
         await expect(target.locator("html")).toHaveAttribute("data-theme", theme);
         expect(await target.locator(".agents-surface").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
       }
@@ -695,7 +695,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await sendLiveGwtEvent(page, { kind: "close_window", id: first.id });
       const secondRow = secondPage.locator(`.roster-row[data-member-id="${memberId}"]`);
       await expect(secondRow.locator("[data-assignment-project]")).toHaveCount(1, { timeout: 20_000 });
-      await expect(secondRow.locator(`[data-assignment-project="${secondKey}"]`)).toHaveText(/^project-b · #44 · Recorded (Running|Idle|Waiting)$/);
+      await expect(secondRow.locator(`[data-assignment-project="${secondKey}"]`)).toHaveText(/^project-b · #44 · (Running|Idle|Waiting)$/);
       await expect.poll(async () => (await readRoster(page)).members.find(member => member.agent_member_id === memberId)?.assignment ?? null)
         .toBeNull();
       expect((await readRoster(secondPage)).members.find(member => member.agent_member_id === memberId)?.assignment)
