@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
+import { printFixtureState, startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
 import { openAgent } from "./_helpers/agent-entry";
@@ -48,6 +48,7 @@ test.describe("Issue queue real backend launch", () => {
   test.skip(process.env.GWT_PLAYWRIGHT_QUEUE_LAUNCH !== "1", "requires checkout binaries and isolated provider fixture");
   test.setTimeout(240_000);
   test.use({ viewport: { width: 1600, height: 1100 } });
+  test.afterEach(({}, info) => printFixtureState(info));
 
   test("Issue #3788 Continue resolves a cloned Work with legacy history", async ({ page }, info) => {
     const errors: string[] = [];

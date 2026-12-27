@@ -22,7 +22,7 @@ pub(super) use gh::{
     close_pr_via_gh, comment_on_pr_via_gh, convert_pr_to_draft_via_gh, create_pr_via_gh,
     edit_or_create_repo_guard, edit_pr_via_gh, extract_pr_url,
     fetch_completion_pr_candidates_via_gh, fetch_current_pr_via_gh, fetch_pr_checks_via_gh,
-    fetch_pr_head_sha_via_gh, fetch_pr_quarantine_context_via_gh,
+    fetch_pr_head_sha_via_gh, fetch_pr_head_via_gh, fetch_pr_quarantine_context_via_gh,
     fetch_pr_review_thread_state_via_gh, fetch_pr_review_threads_via_gh, fetch_pr_reviews_via_gh,
     mark_pr_ready_via_gh, number_is_issue_via_gh, parse_available_fields,
     parse_github_remote_url as parse_pr_remote_url, parse_pr_checks_items_json,
@@ -50,6 +50,17 @@ pub struct PrQuarantineContext {
     pub number: u64,
     pub body: String,
     pub comments: Vec<PrQuarantineComment>,
+}
+
+/// Everything `pr.view` compares, from one read of the PR.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrHeadRead {
+    pub body: String,
+    pub head_sha: Option<String>,
+    pub base_ref_name: Option<String>,
+    /// `owner/repo` of the head branch while the PR is open. A closed PR may
+    /// have been followed by another one of the same branch.
+    pub open_head_repository: Option<String>,
 }
 
 pub(super) const DRAFT_PR_REFUSAL: &str =
@@ -1053,10 +1064,11 @@ pub(super) fn run_with_data<E: CliEnv>(
             let pr = env.fetch_pr(number).map_err(super::io_as_api_error)?;
             render_pr(out, &pr);
             *data = Some(serde_json::to_value(&pr).map_err(super::serde_as_api_error)?);
-            let retained = env
-                .fetch_pr_quarantine_context(number)
+            let read = env.fetch_pr_head(number);
+            let retained = read
+                .as_ref()
                 .ok()
-                .and_then(|context| head_check::from_body(&context.body));
+                .and_then(|read| head_check::from_body(&read.body));
             // A passing canonical run on this PR's branch is newer than the
             // marker retained in the PR body at creation, so it wins
             // (Issue #7356); the body marker covers other checkouts.
@@ -1072,7 +1084,17 @@ pub(super) fn run_with_data<E: CliEnv>(
                 record.all_passed && crate::cli::verification_record::integrity_ok(record)
             })
             .filter(|_| {
-                env.fetch_current_pr()
+                // An open PR from this repository's branch is this checkout's
+                // own. Agents ask this every few seconds until the merge, so
+                // only the rest costs another question.
+                let own = env.github_repository().ok().is_some_and(|(owner, repo)| {
+                    read.as_ref()
+                        .ok()
+                        .and_then(|read| read.open_head_repository.as_deref())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(&format!("{owner}/{repo}")))
+                });
+                own || env
+                    .fetch_current_pr()
                     .ok()
                     .flatten()
                     .is_some_and(|current| current.number == number)
@@ -1081,11 +1103,12 @@ pub(super) fn run_with_data<E: CliEnv>(
             let verified =
                 local.or_else(|| retained.as_ref().map(|check| check.verified_head.clone()));
             if let Some(verified) = verified {
-                match env.fetch_pr_head_sha(number) {
+                let base = read
+                    .as_ref()
+                    .ok()
+                    .and_then(|read| read.base_ref_name.clone());
+                match read.map(|read| read.head_sha) {
                     Ok(Some(remote)) => {
-                        let base = env.fetch_completion_pr(number)
-                            .ok()
-                            .map(|snapshot| snapshot.inventory.base_ref_name);
                         let head = retained.as_ref()
                             .map(|check| check.head_branch.as_str())
                             .unwrap_or(&pr.head_ref_name);
