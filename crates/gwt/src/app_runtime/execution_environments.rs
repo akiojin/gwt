@@ -1519,6 +1519,12 @@ impl AppRuntime {
             return Vec::new();
         }
         self.close_pool_account_login(&client_id);
+        // Keep that somebody signed in, before they can sign out again.
+        let _ = self.blocking_tasks.try_spawn(|| {
+            if let Err(error) = environments::mutate(|_| Ok(())) {
+                tracing::warn!(%error, "the new sign-in could not be noted");
+            }
+        });
         vec![OutboundEvent::reply(
             client_id,
             BackendEvent::PoolAccountLoginFinished { login_id },

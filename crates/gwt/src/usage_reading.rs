@@ -49,12 +49,15 @@ pub(crate) fn account_with_room<'a>(
 ) -> (&'a str, Option<Room>) {
     let mut pool = store.accounts_without_extra_charge(tool);
     // Nothing starts on a sign-in its maker refused while another one is there.
-    let taken = |id: &&str| {
-        let account = store.account(id);
-        !account.is_some_and(crate::account_homes::sign_in_was_refused)
-    };
-    if pool.iter().any(taken) {
-        pool.retain(taken);
+    if pool.len() > 1 {
+        let taken = |id: &&str| {
+            let account = store.account(id);
+            !account.is_some_and(crate::account_homes::sign_in_was_refused)
+        };
+        let good: Vec<&str> = pool.iter().copied().filter(taken).collect();
+        if !good.is_empty() {
+            pool = good;
+        }
     }
     if pool.is_empty() {
         pool.push(tool);

@@ -166,6 +166,10 @@ pub struct Store {
     /// before this was kept.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     never_signed_in: BTreeSet<String>,
+    /// Accounts gwt saw signed in on a plan. One that is billed by use now is
+    /// not chosen by the place it had as a plan.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    was_a_plan: BTreeSet<String>,
     /// [`Store::accounts_that_wait_for_a_yes`] of the whole computer, kept
     /// while a project's part of it is taken: leaving a plan out in a project
     /// does not choose what is billed by use.
@@ -234,6 +238,7 @@ impl Default for Store {
             paid_use_allowed: BTreeSet::new(),
             paid_use_asks: false,
             never_signed_in: BTreeSet::new(),
+            was_a_plan: BTreeSet::new(),
             waiting: None,
             paid_speed_allowed: false,
             speed: None,
@@ -684,7 +689,7 @@ impl Store {
 
     /// The sign-ins here that nothing starts on by itself: each use is billed
     /// and nobody chose them (tools-and-accounts FR-008). The one the person
-    /// put first, or that is the only kind there is, is chosen.
+    /// put first, or that is the only kind there ever was, is chosen.
     pub fn accounts_that_wait_for_a_yes(&self) -> BTreeSet<String> {
         if let Some(waiting) = &self.waiting {
             return waiting.clone();
@@ -713,7 +718,7 @@ impl Store {
             })
             .filter(|_| !self.paid_use_asks);
         paid.into_iter()
-            .filter(|id| Some(*id) != first)
+            .filter(|id| Some(*id) != first || self.was_a_plan.contains(*id))
             .cloned()
             .collect()
     }
@@ -725,7 +730,10 @@ impl Store {
             Some(_) => self.never_signed_in.contains(&account.id),
             None => account.origin.is_none(),
         };
-        unseen && crate::account_homes::files_show_no_sign_in(account)
+        unseen
+            && !self.was_a_plan.contains(&account.id)
+            && !paid_by_use(account)
+            && crate::account_homes::files_show_no_sign_in(account)
     }
 
     /// The tool's own account as it is once gwt saw it signed in.
@@ -738,8 +746,18 @@ impl Store {
         own.expect("the tool's own account").origin = Some(AccountOrigin::Adopted);
     }
 
-    /// Keep who finished their first sign-in, before they can sign out again.
-    fn note_first_sign_ins(&mut self) {
+    /// Keep who finished their first sign-in, and on what, before they can
+    /// sign out again or change it. Reads files only.
+    fn note_sign_ins(&mut self) {
+        let plans = self.accounts.iter().filter(|account| {
+            matches!(account.tool.as_str(), "claude" | "codex" | "grok")
+                && !account.uses_api_key()
+                && !self.was_a_plan.contains(&account.id)
+                && !crate::account_homes::files_show_no_sign_in(account)
+                && !paid_by_use(account)
+        });
+        let plans: Vec<String> = plans.map(|account| account.id.clone()).collect();
+        self.was_a_plan.extend(plans);
         let mut waiting = std::mem::take(&mut self.never_signed_in);
         waiting.retain(|id| {
             self.account(id)
@@ -1062,6 +1080,7 @@ impl Store {
         self.accounts_off.remove(account_id);
         self.paid_use_allowed.remove(account_id);
         self.never_signed_in.remove(account_id);
+        self.was_a_plan.remove(account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -1430,7 +1449,7 @@ pub fn mutate<T>(change: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result
     let mut store = load()?;
     let before = store.clone();
     let result = change(&mut store)?;
-    store.note_first_sign_ins();
+    store.note_sign_ins();
     if store != before {
         let bytes = serde_json::to_vec_pretty(&store).map_err(io::Error::other)?;
         crate::scheduler::durable_atomic_write(&path(), &bytes)?;
@@ -1631,7 +1650,7 @@ pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
         })
         .collect();
     let mut noted = current.clone();
-    noted.note_first_sign_ins();
+    noted.note_sign_ins();
     if signed_in.is_empty() && noted == current {
         return Ok(current);
     }

@@ -881,6 +881,8 @@ mod tests {
         crate::sign_in_losses::record(&refused, later);
         assert!(account_homes::sign_in_was_refused(&store.accounts[0]));
         assert_eq!(start(None), first, "the other one is not signed in");
+        let pm = || crate::pm_registry::project_manager_place(home.path(), "codex", None).account;
+        assert_eq!(pm().as_deref(), Some("codex"), "it says what is wrong");
         sign_in(Path::new(second.credential_home.as_deref().unwrap()));
         assert_eq!(start(None), Ok(Some(second.id.clone())));
         // Its room is that of the account that starts.
@@ -893,8 +895,7 @@ mod tests {
             UtcTimestamp::now(),
         );
         assert_eq!(roomy, second.id);
-        let pm = crate::pm_registry::project_manager_place(home.path(), "codex", None);
-        assert_eq!(pm.account.as_deref(), Some(second.id.as_str()));
+        assert_eq!(pm().as_deref(), Some(second.id.as_str()));
         assert_eq!(start(Some("codex")), first, "chosen by name");
 
         // Put back by a person: it counts as signed in again.
@@ -945,6 +946,40 @@ mod tests {
                 "{refused}"
             );
         }
+        execution_environments::set_account_used("codex", true).unwrap();
+        assert_eq!(start(), own);
+    }
+
+    /// The same account, signed in on a plan first and by an API key later,
+    /// keeps its place in the order but not the choice.
+    #[test]
+    fn a_plan_that_becomes_billed_by_use_waits_for_a_yes() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let sign_in = |auth: &str| std::fs::write(codex.join("auth.json"), auth).unwrap();
+        sign_in(r#"{"tokens":{"refresh_token":"fixture"}}"#);
+        execution_environments::mutate(|store| {
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let start = || {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+                .launch_route(gwt_agent::LaunchRoute::Autonomous)
+                .build();
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        let own = Ok(Some("codex".to_string()));
+        assert_eq!(start(), own);
+        sign_in(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#);
+        let refused = start().unwrap_err();
+        assert!(
+            refused.contains("Codex is billed for each use"),
+            "{refused}"
+        );
         execution_environments::set_account_used("codex", true).unwrap();
         assert_eq!(start(), own);
     }
