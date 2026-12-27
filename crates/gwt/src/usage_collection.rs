@@ -1276,6 +1276,7 @@ mod tests {
                 number: 42,
                 head_ref: "work/issue-42".into(),
                 base_ref: Some("develop".into()),
+                head_sha: None,
                 merge_sha: None,
                 merged_at: Some(timestamp.clone()),
                 updated_at: timestamp,

@@ -50,6 +50,7 @@ fn reconciliation(
             branch.to_string(),
             MergedIssueDelivery {
                 pr_number,
+                head_sha: None,
                 merge_sha: Some("c0ffee".to_string()),
                 merged_at: Some("2026-09-06T00:00:00Z".to_string()),
             },

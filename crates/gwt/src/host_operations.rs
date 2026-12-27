@@ -549,6 +549,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
     (
+        "HomePmSend",
+        "Write to the PM on gwt's Home. What arrives there counts as the user's own words, so a PM never sends it.",
+    ),
+    (
         "HomeReopenDecision",
         "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
     ),
@@ -587,6 +591,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     (
         "RestartPmAgent",
         "Press Restart in gwt's Settings, under PM. It stops the PM that is running.",
+    ),
+    (
+        "ResumeNextPoolAccount",
+        "gwt moves a session on by itself when its account runs out. To do it sooner, press Resume on the next sign-in beside the session on gwt's Accounts screen.",
     ),
     ("SaveApiKeyAccount", SIGN_IN),
     ("SaveCopilotAccount", SIGN_IN),
@@ -1330,6 +1338,14 @@ pub fn run(
             &intent,
             &request.session_id,
             before.clone(),
+            // A change to settings is approved against the ones on the card.
+            // Others show what runs right now, which moves by itself.
+            operation
+                .snapshot
+                .is_some_and(|snapshot| {
+                    snapshot.starts_with("settings.") || snapshot.starts_with("project.")
+                })
+                .then_some(&before),
             || ConfirmationText {
                 materials: card(operation, params, &before, &reason),
                 note: "gwt runs this only after you approve it, and only once with these values."
@@ -1804,6 +1820,46 @@ mod tests {
         assert!(audit.contains("confirmation_requested") && audit.contains(&other));
         assert!(audit.contains("\"succeeded\""));
         assert!(!audit.contains(authority::AUTONOMOUS));
+    }
+
+    /// Issue #9170 AC-4.
+    #[test]
+    fn an_approval_does_not_reach_settings_that_changed_after_it() {
+        let fixture = fixture();
+        let approve = |response: HostOperationResponse| {
+            assert_eq!(response.status, HostOperationStatus::ConfirmationRequired);
+            let id = response.decision_id.unwrap();
+            queue::answer(
+                &fixture.repo,
+                &id,
+                queue::APPROVE_OPERATION,
+                AnsweredBy::User,
+            )
+            .unwrap();
+            id
+        };
+        let mut sent = Vec::new();
+        let mut call = |enabled: bool| {
+            fixture
+                .call(
+                    "settings.autostart.set",
+                    json!({"enabled":true}),
+                    &mut sent,
+                    json!({"kind":"autostart_status","enabled":enabled}),
+                )
+                .unwrap()
+        };
+        let first = approve(call(false));
+        let second = approve(call(true));
+        assert_ne!(first, second, "the card shows what is set now");
+        assert_eq!(call(true).status, HostOperationStatus::Done);
+        assert_eq!(
+            sent.iter()
+                .filter(|name| **name == "settings.autostart.set")
+                .count(),
+            1
+        );
+        assert!(fixture.audit().contains("confirmation_outdated"));
     }
 
     #[test]

@@ -34,12 +34,17 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod incident;
 mod person_pause;
 mod person_stop;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
+pub use incident::{
+    change_project_incident, ClosedIncident, IncidentAction, IncidentFollowUp, IncidentSeverity,
+    ProjectIncident, ProjectIncidents,
+};
 pub use person_pause::{PersonPause, PersonPauseReading};
 pub use person_stop::{stop_project_for_person, PersonStops};
 pub use schedule::{
@@ -485,7 +490,21 @@ pub enum MergedIssueSettlementAction {
 pub struct MergedIssueDelivery {
     pub pr_number: u64,
     pub merge_sha: Option<String>,
+    /// The commit the PR's branch had when it was merged, once it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
     pub merged_at: Option<String>,
+}
+
+/// A delivery that was corrected after its review failed and merged before
+/// anybody reviewed the correction (Issue #9047).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectedDelivery {
+    pub pr_number: u64,
+    /// The merged commit that still waits for an independent review.
+    pub head_sha: String,
+    /// The earlier commit whose review failed.
+    pub failed_sha: String,
 }
 
 /// Durable record that one delivery was settled (Issue #3917 AC-4): the same
@@ -1222,6 +1241,9 @@ pub struct SchedulerPrefs {
     /// What a person turned off on the screen; only a person turns it on again.
     #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
     pub person_stops: PersonStops,
+    /// What is broken for the project's users, and what was before it.
+    #[serde(default, skip_serializing_if = "ProjectIncidents::is_empty")]
+    pub incidents: ProjectIncidents,
     /// Issue #8950: explicit launch instructions and the Session each opened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_reservations: Vec<LaunchReservation>,
@@ -1652,6 +1674,7 @@ impl Default for SchedulerPrefs {
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
             person_stops: PersonStops::default(),
+            incidents: ProjectIncidents::default(),
             launch_reservations: Vec::new(),
             schema_version: SCHEDULER_PREFS_SCHEMA_VERSION,
             enabled: false,
@@ -4793,6 +4816,9 @@ pub struct SchedulerStatusView {
     /// What a person turned off, and when.
     #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
     pub person_stops: PersonStops,
+    /// What is broken for the project's users while new starts may wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident: Option<ProjectIncident>,
     /// Distinct Issues requiring a human response in the current observation.
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
@@ -4987,6 +5013,10 @@ pub struct SchedulerAgentStatus {
     /// Issue #7845 AC-3: open sub-issues the inbox did not admit, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub_issue_exclusions: Vec<SchedulerSubIssueExclusion>,
+    /// Issue #9044: rows that left the inbox and that the next scan asks
+    /// GitHub about. Nothing says yet that anything is wrong with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_departures: Vec<u64>,
     /// Issue #4413 AC-1: where these numbers came from. See
     /// [`SchedulerStatusSource`]; absent in pre-#4413 publications, which
     /// only a live monitor could have written.
@@ -5311,6 +5341,8 @@ pub enum SchedulerStallReason {
     MaxActiveSaturated,
     /// Every queued Issue is waiting out its retry backoff.
     RetryBackoff,
+    /// Something of the project is broken, and new starts wait for its end.
+    Incident,
     QueueEmpty,
     /// No live monitor answered, or it predates this field.
     Unknown,
@@ -6148,6 +6180,10 @@ pub struct AutonomousIssueSummary {
     /// Independent review evidence for the currently reviewed SHA.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_failure: Option<AutonomousReviewFailure>,
+    /// Issue #9047: the merged correction that waits for a review. The PM asks
+    /// for it with `scheduler.review_merged_evidence`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_review: Option<CorrectedDelivery>,
     /// Issue #7810 AC-2: the inputs keeping the reviewed PR's gate closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_hold: Option<AutonomousGateHold>,
@@ -6186,6 +6222,8 @@ pub struct SchedulerState {
     task_stops: BTreeMap<u64, TaskStopRecord>,
     #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
     person_stops: PersonStops,
+    #[serde(default, skip_serializing_if = "ProjectIncidents::is_empty")]
+    incidents: ProjectIncidents,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     launch_reservations: Vec<LaunchReservation>,
     /// Waiting launches this process already offered to the GUI.
@@ -6231,6 +6269,9 @@ pub struct SchedulerState {
     /// Issue #7845 AC-3: open sub-issues the last scan left out of the inbox.
     #[serde(skip)]
     sub_issue_exclusions: Vec<SchedulerSubIssueExclusion>,
+    /// Issue #9044: rows that left the inbox before GitHub could be asked why.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unconfirmed_departures: BTreeMap<u64, SchedulerIssue>,
     pub config: SchedulerConfig,
     #[serde(default)]
     max_active_agents_mode: SchedulerMaxActiveMode,
@@ -7060,6 +7101,9 @@ pub struct AutonomousIssueRecord {
     /// `None` while review is in flight; `Some(true/false)` once it returns.
     #[serde(default)]
     pub review_passed: Option<bool>,
+    /// Issue #9047: the merged correction of a failed delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrected_delivery: Option<CorrectedDelivery>,
     /// Issue #3844: the agent's own statement that its silence is a wait, not
     /// a stall. While in force (see [`AUTONOMOUS_WAIT_MAX_SECS`]) stuck/idle
     /// detection skips this record. Cleared when the launch ends.
@@ -7823,6 +7867,9 @@ pub const SCHEDULER_EVENT_HISTORY_CAP: usize = 100;
 /// Bound for [`SchedulerState::pending_autonomous_notices`]: unattended
 /// operation with no GUI connected must not grow the queue without limit.
 const AUTONOMOUS_NOTICE_CAP: usize = 100;
+/// Why an Issue whose merged delivery failed its review stays open.
+const FAILED_MERGED_REVIEW: &str =
+    "merged delivery has a failed independent acceptance review; resolve the review before closing";
 /// How long an Issue stopped for memory waits before it starts again.
 const MEMORY_SUSPEND_SECS: u64 = 300;
 /// Why such an Issue waits, on its autonomous record.
@@ -7862,7 +7909,42 @@ impl AutonomousIssueRecord {
     }
 
     pub(crate) fn failed_review_veto(&self) -> bool {
-        self.review_passed == Some(false) || self.unresolved_merged_review().is_some()
+        (self.review_passed == Some(false) && !self.failed_delivery_was_corrected())
+            || self.unresolved_merged_review().is_some()
+    }
+
+    /// Whether the commit whose review failed is not the one that merged. Its
+    /// verdict then says nothing about the merged source, which completes the
+    /// Issue only on a review of its own.
+    fn failed_delivery_was_corrected(&self) -> bool {
+        self.corrected_delivery
+            .as_ref()
+            .is_some_and(|corrected| self.reviewed_sha.as_ref() == Some(&corrected.failed_sha))
+    }
+
+    /// Notice that `delivery` merged another commit than the failed one.
+    fn note_corrected_delivery(&mut self, delivery: &MergedIssueDelivery) {
+        let (Some(head_sha), Some(failed_sha)) = (&delivery.head_sha, &self.reviewed_sha) else {
+            return;
+        };
+        if self.review_passed != Some(false)
+            || self.pr_number != Some(delivery.pr_number)
+            || head_sha == failed_sha
+        {
+            return;
+        }
+        self.corrected_delivery = Some(CorrectedDelivery {
+            pr_number: delivery.pr_number,
+            head_sha: head_sha.clone(),
+            failed_sha: failed_sha.clone(),
+        });
+        if self
+            .steering
+            .as_ref()
+            .is_some_and(|request| request.reason == FAILED_MERGED_REVIEW)
+        {
+            self.steering = None;
+        }
     }
 
     /// The latest review of merged source, while it has not passed and no
@@ -8029,6 +8111,7 @@ impl AutonomousIssueRecord {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            corrected_delivery: None,
             wait: None,
             wait_control: None,
             needs_human_kind: None,
@@ -10081,6 +10164,7 @@ impl SchedulerState {
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
             person_stops: PersonStops::default(),
+            incidents: ProjectIncidents::default(),
             launch_reservations: Vec::new(),
             offered_launch_reservations: BTreeSet::new(),
             agent_schedule_source: None,
@@ -10122,6 +10206,7 @@ impl SchedulerState {
             label_excluded_issues: BTreeSet::new(),
             issue_parents: BTreeMap::new(),
             sub_issue_exclusions: Vec::new(),
+            unconfirmed_departures: BTreeMap::new(),
             priority_order: Vec::new(),
             priority_launch_now: None,
             priority_reason_note: None,
@@ -10235,6 +10320,7 @@ impl SchedulerState {
         state.agent_switch_intents = prefs.agent_switch_intents.clone();
         state.task_stops = prefs.task_stops.clone();
         state.person_stops = prefs.person_stops.clone();
+        state.incidents = prefs.incidents.clone();
         state.launch_reservations = prefs.launch_reservations.clone();
         state.max_active_agents_mode = prefs.max_active_agents_mode;
         state.max_active_last_change = prefs.max_active_last_change.clone();
@@ -10426,6 +10512,7 @@ impl SchedulerState {
             agent_switch_intents: self.agent_switch_intents.clone(),
             task_stops: self.kept_task_stops(),
             person_stops: self.person_stops.clone(),
+            incidents: self.incidents.clone(),
             launch_reservations: self.launch_reservations.clone(),
             schema_version: if self.agent_registry_revision.is_some() {
                 2
@@ -11669,11 +11756,19 @@ impl SchedulerState {
         if let Some(control) = &mut wait_control {
             control.ended = true;
         }
-        if wait_control.is_some() || !record.merged_evidence_reviews.is_empty() {
+        // The correction still waits for its review after the slot is free.
+        let corrected_delivery = record
+            .corrected_delivery
+            .filter(|_| !self.issue_is_closed(issue_number));
+        if wait_control.is_some()
+            || !record.merged_evidence_reviews.is_empty()
+            || corrected_delivery.is_some()
+        {
             self.autonomous_records.insert(
                 issue_number,
                 AutonomousIssueRecord {
                     wait_control,
+                    corrected_delivery,
                     merged_evidence_reviews: record.merged_evidence_reviews,
                     ..AutonomousIssueRecord::new(issue_number)
                 },
@@ -14430,6 +14525,7 @@ impl SchedulerState {
         self.agent_switch_intents = disk.agent_switch_intents.clone();
         self.task_stops = disk.task_stops.clone();
         self.person_stops = disk.person_stops.clone();
+        self.incidents = disk.incidents.clone();
         self.launch_reservations = disk.launch_reservations.clone();
         // SPEC #3914 FR-012: the pool has no daemon control of its own for
         // GUI saves, so disk owns it; a stale in-memory copy must not shrink it.
@@ -17800,7 +17896,12 @@ impl SchedulerState {
             return None;
         }
         if candidates.is_empty() {
-            return Some(Reason::QueueEmpty);
+            let held = |number: &u64| self.incident_holding(*number).is_some();
+            return Some(if self.queue.iter().any(held) {
+                Reason::Incident
+            } else {
+                Reason::QueueEmpty
+            });
         }
         if !candidates
             .iter()
@@ -17818,7 +17919,10 @@ impl SchedulerState {
         use SchedulerStallReason as Reason;
         let reason = self.stall_reason_at(now)?;
         let max_active = self.effective_max_active_agents();
-        if matches!(reason, Reason::Disabled | Reason::Unknown)
+        if matches!(
+            reason,
+            Reason::Disabled | Reason::Incident | Reason::Unknown
+        )
             || (reason == Reason::MaxActiveSaturated && max_active > 0)
         {
             return None;
@@ -18177,6 +18281,7 @@ impl SchedulerState {
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
             person_stops: self.person_stops.clone(),
+            incident: self.incidents.open.clone(),
             needs_human_count,
             decision_waits: self.decision_waits(),
             max_active_agents: self.effective_max_active_agents(),
@@ -18239,6 +18344,7 @@ impl SchedulerState {
                                 criteria: attempts.failed_criteria.clone(),
                                 findings: attempts.findings.clone(),
                             }),
+                        awaiting_review: record.corrected_delivery.clone(),
                         gate_hold: record.gate_hold.clone(),
                         // A count that started over has no tries yet.
                         tries: record
@@ -18528,6 +18634,7 @@ impl SchedulerState {
             verification_capacity: None,
             max_active_agents_scope: machine_max_active_scope(),
             sub_issue_exclusions: self.sub_issue_exclusions.clone(),
+            unconfirmed_departures: self.unconfirmed_departures.keys().copied().collect(),
             // Issue #4413: this is the live driver talking about itself. Only
             // a reader that failed to reach one may downgrade the provenance.
             source: SchedulerStatusSource::Daemon,
@@ -18965,6 +19072,7 @@ impl SchedulerState {
         let queued = self
             .queue
             .iter()
+            .filter(|issue_number| self.incident_holding(**issue_number).is_none())
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
             .filter(|issue_number| {
@@ -18975,6 +19083,7 @@ impl SchedulerState {
         let held = self
             .failed_issues
             .keys()
+            .filter(|issue_number| self.incident_holding(**issue_number).is_none())
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
             .filter(|issue_number| {
@@ -19089,7 +19198,7 @@ impl SchedulerState {
         {
             return;
         }
-        let reason = "merged delivery has a failed independent acceptance review; resolve the review before closing";
+        let reason = FAILED_MERGED_REVIEW;
         if self.autonomous_mode {
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             self.request_autonomous_steering(issue_number, reason, &now);
@@ -19349,6 +19458,9 @@ impl SchedulerState {
         for number in delivered {
             if let Some(record) = self.autonomous_records.get_mut(&number) {
                 record.last_failure_message = None;
+                if let Some(delivery) = self.merged_deliveries.get(&number) {
+                    record.note_corrected_delivery(delivery);
+                }
             }
         }
         self.reconcile_delivered_failures();
@@ -20388,6 +20500,7 @@ impl SchedulerState {
                     || self.delivered_verification_launch_held(*issue_number)
                     || self.open_pr_launch_held(*issue_number)
                     || self.launch_source_exclusion(*issue_number).is_some()
+                    || self.incident_holding(*issue_number).is_some()
                     || self.scan_dependency_exclusion(*issue_number).is_some()
                     || self.agent_schedule_launch_exclusion(*issue_number).is_some()
         )
@@ -20919,6 +21032,7 @@ impl SchedulerState {
         record.pr_number = Some(pr_number);
         record.reviewed_sha = Some(reviewed_sha.into());
         record.review_passed = None;
+        record.corrected_delivery = None;
         record.gate_hold = None;
     }
 
@@ -21219,6 +21333,9 @@ impl SchedulerState {
         if self.delivered_verification_launch_held(issue_number) {
             return Some(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
+        if let Some(reason) = self.incident_exclusion(issue_number) {
+            return Some(reason);
+        }
         self.agent_schedule_launch_exclusion(issue_number)
             .map(|reason| format!("schedule admission: {reason}"))
     }
@@ -21239,7 +21356,10 @@ impl SchedulerState {
         {
             return false;
         }
-        if !review_dispatch && self.agent_schedule_launch_exclusion(issue_number).is_some() {
+        if !review_dispatch
+            && (self.incident_holding(issue_number).is_some()
+                || self.agent_schedule_launch_exclusion(issue_number).is_some())
+        {
             return false;
         }
         let max_active = self.effective_max_active_agents();
@@ -24021,6 +24141,9 @@ impl SchedulerState {
                 "merged source is awaiting a passing independent evidence review".to_string(),
             );
         }
+        if let Some(reason) = self.incident_exclusion(issue_number) {
+            reasons.push(reason);
+        }
         if let Some(reason) = self.agent_schedule_launch_exclusion_in(prefs, issue_number) {
             reasons.push(reason);
         }
@@ -24490,6 +24613,7 @@ impl SchedulerState {
         while let Some(request) = self.pending_launches.pop_front() {
             if requests.len() < capacity
                 && self.launch_source_exclusion(request.issue_number).is_none()
+                && self.incident_holding(request.issue_number).is_none()
                 && self
                     .launch_dependency_exclusion(request.issue_number)
                     .is_none()
@@ -25243,6 +25367,7 @@ impl SchedulerState {
                     && !self.launch_admission_is_held_at(now)
                     && self.retry_ready_for_saved_profile(issue_number, now)
                     && self.launch_source_exclusion(issue_number).is_none()
+                    && self.incident_holding(issue_number).is_none()
                     && self.scan_dependency_exclusion(issue_number).is_none()
                     && (self.saved_switch_resume(issue_number).is_none()
                         || self.agent_schedule_launch_exclusion(issue_number).is_none())
@@ -32092,7 +32217,7 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
     expected_project_tab_id: Option<&str>,
     now: &str,
 ) -> SchedulerScanSummary {
-    let mut previous_inbox = monitor
+    let previous_inbox = monitor
         .inbox
         .iter()
         .map(|item| (item.issue.number, item.issue.clone()))
@@ -32190,25 +32315,40 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
     if let Some(diagnosis) = drive_diagnosis {
         monitor.last_error = Some(diagnosis);
     }
-    if monitor.inbox.len() >= previous_inbox.len() {
+    let shrank = monitor.inbox.len() < previous_inbox.len();
+    // Rows that an earlier scan could not ask about. One that is listed again
+    // is accounted for.
+    let mut departed = std::mem::take(&mut monitor.unconfirmed_departures);
+    departed.retain(|number, _| {
+        monitor.inbox_item(*number).is_none() && !issues.iter().any(|issue| issue.number == *number)
+    });
+    if !shrank && departed.is_empty() {
         return summary;
     }
     let previous_count = previous_inbox.len();
+    let previous_numbers = previous_inbox.keys().copied().collect::<Vec<_>>();
+    let waiting = departed.keys().copied().collect::<BTreeSet<_>>();
+    if shrank {
+        departed.extend(
+            previous_inbox
+                .into_iter()
+                .filter(|(number, _)| monitor.inbox_item(*number).is_none()),
+        );
+    }
     // Identify the observation before filtering expected removals. Proposal and
     // commit scans (including different drivers and times) share this ID.
     let identity = serde_json::json!([
         scheduler_prefs_path_for_repo_path(project_root)
             .display()
             .to_string(),
-        previous_inbox.keys().collect::<Vec<_>>(),
+        previous_numbers,
         monitor
             .inbox
             .iter()
             .map(|item| item.issue.number)
             .collect::<BTreeSet<_>>(),
-        previous_inbox
+        departed
             .iter()
-            .filter(|(number, _)| monitor.inbox_item(**number).is_none())
             .map(|(number, issue)| (number, &issue.updated_at))
             .collect::<Vec<_>>()
     ]);
@@ -32217,28 +32357,37 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
         Sha256::digest(identity.to_string())
     );
     // Live absence retires membership, but is not proof of GitHub Closed for
-    // fault classification. Confirm missing rows with the existing bounded
-    // readback; unreadable/Open rows remain faults rather than disappearing.
+    // fault classification. Ask GitHub about the missing rows, as many as one
+    // scan may. Issue #9044: a row nobody could ask about yet waits for the
+    // next scan; an unreadable row and one that is Open for no known reason
+    // stay faults rather than disappearing.
     let mut remote = None;
     let mut probes = 0;
+    let mut removed = Vec::new();
     crate::scheduler_worker::time_candidate_reconciliation_step("missing-requery", || {
-        previous_inbox.retain(|number, issue| {
-            if monitor.inbox_item(*number).is_some() {
-                return true;
-            }
-            if monitor.label_excluded_issues.contains(number)
-                || delabelled_observations.contains(number)
+        for (number, issue) in departed {
+            if monitor.label_excluded_issues.contains(&number)
+                || delabelled_observations.contains(&number)
                 || issues.iter().any(|observed| {
-                    observed.number == *number && observed.state == SchedulerIssueState::Closed
+                    observed.number == number && observed.state == SchedulerIssueState::Closed
                 })
             {
-                return false;
+                continue;
             }
-            if source != SchedulerCandidateSource::Live
-                || probes >= crate::scheduler_worker::SCHEDULER_TARGETED_REFRESH_LIMIT
+            if source != SchedulerCandidateSource::Live {
+                // Only a complete list is followed up.
+                if waiting.contains(&number) {
+                    monitor.unconfirmed_departures.insert(number, issue);
+                } else {
+                    removed.push(number);
+                }
+                continue;
+            }
+            if probes >= crate::scheduler_worker::SCHEDULER_TARGETED_REFRESH_LIMIT
                 || !crate::scheduler_worker::readback_fan_out_has_budget()
             {
-                return true;
+                monitor.unconfirmed_departures.insert(number, issue);
+                continue;
             }
             probes += 1;
             let Some((owner, repo)) = remote
@@ -32247,28 +32396,44 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
                 })
                 .as_ref()
             else {
-                return true;
+                removed.push(number);
+                continue;
             };
             // Issue #8651 (FR-8651-1): each re-query has its own bounded budget
             // and leaves the launch reserve, like every other scan readback.
-            !crate::scheduler_worker::run_budgeted_readback_stage(
+            let answer = crate::scheduler_worker::run_budgeted_readback_stage(
                 crate::scheduler_worker::SchedulerScanStage::CandidateReconciliation,
                 || {
                     crate::scheduler_worker::try_refresh_scheduler_candidate(
                         project_root,
                         owner,
                         repo,
-                        issue,
+                        &issue,
                     )
                 },
             )
-            .is_ok_and(|refreshed| refreshed.state == SchedulerIssueState::Closed)
-        });
+            .map_err(|error| error.to_string());
+            match answer {
+                Ok(seen) if seen.state == SchedulerIssueState::Closed => {}
+                // It stood here for its queue label, and that is gone.
+                Ok(seen)
+                    if has_queue_label(&issue)
+                        && !has_queue_label(&seen)
+                        && !monitor.terminal_queue_contains(number) => {}
+                Err(error) if crate::issue_cache::is_pull_request_refusal(&error) => {}
+                Err(error) if crate::scheduler_worker::is_readback_budget_deferral(&error) => {
+                    monitor.unconfirmed_departures.insert(number, issue);
+                }
+                _ => removed.push(number),
+            }
+        }
     });
-    let removed = previous_inbox
-        .into_keys()
-        .filter(|number| monitor.inbox_item(*number).is_none())
-        .collect::<Vec<_>>();
+    if !monitor.unconfirmed_departures.is_empty() {
+        tracing::info!(
+            unconfirmed = ?monitor.unconfirmed_departures.keys().collect::<Vec<_>>(),
+            "Issues that left the inbox are unconfirmed; the next scan asks about them"
+        );
+    }
     if !removed.is_empty() {
         let message = format!(
             "Issues inbox population shrank: {} -> {}; removed issues: {removed:?}; source: {source:?}",
@@ -33955,6 +34120,7 @@ mod tests {
                 assignment_waits: Vec::new(),
                 max_active_agents_scope: machine_max_active_scope(),
                 sub_issue_exclusions: Vec::new(),
+                unconfirmed_departures: Vec::new(),
                 source: SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
                 queue: Vec::new(),
@@ -36153,6 +36319,7 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            corrected_delivery: None,
             wait: None,
             wait_control: None,
             needs_human_kind: None,
@@ -36293,6 +36460,7 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            corrected_delivery: None,
             wait: None,
             wait_control: None,
             needs_human_kind: None,
@@ -36379,6 +36547,7 @@ mod tests {
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,
+                corrected_delivery: None,
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
@@ -36465,6 +36634,7 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            corrected_delivery: None,
             wait: None,
             wait_control: None,
             needs_human_kind: None,
@@ -36540,6 +36710,7 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            corrected_delivery: None,
             wait: None,
             wait_control: None,
             needs_human_kind: None,
@@ -60211,6 +60382,50 @@ mod tests {
         }
     }
 
+    /// Issue #9047: a verdict on an earlier commit does not hold what merged.
+    #[test]
+    fn a_failed_review_does_not_hold_the_corrected_delivery_that_merged() {
+        let candidate = checked_issue(42);
+        let mut monitor = launched_monitor_for_issue(candidate, "tab-1::agent-42");
+        monitor.set_autonomous_mode(true);
+        monitor.set_auto_close_merged_issues_with_effect_revocation(Some(true));
+        monitor.begin_review(42, 7, "aaa");
+        monitor.record_review_verdict(42, false);
+        let plan = monitor.inbox_item(42).unwrap().launch_plan.clone();
+        let branch = plan.unwrap().branch_name;
+        let merged = |head: Option<&str>| {
+            let merged_at = (parse_rfc3339_utc(IDLE_NOW).unwrap() + time::Duration::hours(1))
+                .to_rfc3339_seconds();
+            let mut delivery = merged_delivery(7, "merge", &merged_at);
+            delivery.head_sha = head.map(str::to_string);
+            BTreeMap::from([(branch.clone(), delivery)])
+        };
+        for reviewed in [None, Some("aaa")] {
+            monitor.record_merged_deliveries(&merged(reviewed));
+            assert!(!monitor.merged_issue_close_allowed(42), "{reviewed:?}");
+        }
+        monitor.record_merged_deliveries(&merged(Some("bbb")));
+        assert!(monitor.merged_issue_close_allowed(42));
+        let waiting = |monitor: &SchedulerState| {
+            let status = monitor.agent_status().gui_status.unwrap();
+            let row = status.autonomous_issues.into_iter().next().unwrap();
+            row.awaiting_review.map(|corrected| corrected.head_sha)
+        };
+        assert_eq!(waiting(&monitor).as_deref(), Some("bbb"));
+
+        // The agent is done, so its slot is free while the review is awaited.
+        monitor.record_merged(42);
+        assert_eq!(monitor.active_count(), 0);
+        let mut restored = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        assert_eq!(waiting(&restored).as_deref(), Some("bbb"));
+
+        // The correction gets its own verdict, and a failed one holds again.
+        restored.begin_review(42, 7, "bbb");
+        assert_eq!(waiting(&restored), None);
+        restored.record_review_verdict(42, false);
+        assert!(restored.autonomous_record(42).unwrap().failed_review_veto());
+    }
+
     #[test]
     fn autonomous_failed_review_merge_retains_live_partial_ownership() {
         let candidate = spec_issue(42, SchedulerReadiness::ReadyWithOpenTasks, IDLE_NOW);
@@ -60534,6 +60749,7 @@ mod tests {
         MergedIssueDelivery {
             pr_number,
             merge_sha: Some(sha.to_string()),
+            head_sha: None,
             merged_at: Some(merged_at.to_string()),
         }
     }
@@ -63594,6 +63810,7 @@ mod tests {
                             42,
                             MergedIssueDelivery {
                                 pr_number: 420,
+                                head_sha: None,
                                 merge_sha: Some("merge42".into()),
                                 merged_at: Some("2026-09-07T03:00:00Z".into()),
                             },
