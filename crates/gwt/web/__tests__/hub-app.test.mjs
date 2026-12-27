@@ -572,7 +572,7 @@ test("a failed open is reported without a link", () => {
   assert.equal(alert.getAttribute("role"), "alert");
   assert.match(alert.textContent, /could not open.*not a Git repository.*Choose/i);
   sockets[0].deliver({ kind: "project_open_error", message: "TypeError: repo_0x56" });
-  assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
+  assert.match(alert.textContent, /could not open.*not available here.*Check/i);
   assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
   sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
   assert.match(alert.textContent, /for the tasks failed.*Open the project/);
