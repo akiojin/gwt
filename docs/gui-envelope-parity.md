@@ -154,8 +154,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SelectKnowledgeBridgeEntry` | GUI 内部 | — | Knowledge ウィンドウ内の選択とプレビューを更新する。 |
 | `EditIssue` | 対応 | `issue.edit`, `issue.comment`, `issue.close` | 選択中の課題の題名を変える、コメントを足す、閉じる。課題詳細を更新する。 |
 | `EditIssueSubtask` | 一部対応 | `issue.edit` | 課題本文の子課題を追加・削除し、選択中の課題詳細を更新する。エンベロープでは本文を編集できる。 |
-| `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
-| `RunWorkspaceCleanup` | 一部対応 | `worktree.remove_merged` | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。`worktree.remove_merged` は `branches` で名指しでき、取り込み済みで、誰も使っておらず、消して困るものが無いときだけ消す。リモートのブランチの削除と、フォルダーの強制削除は GUI だけで行う。 |
+| `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。PM が消す時は、ブランチを全部載せたカードの承認が要る。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
+| `RunWorkspaceCleanup` | 一部対応 | `worktree.remove_merged` | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。`worktree.remove_merged` は `branches` で名指しでき、取り込み済みで、誰も使っておらず、消して困るものが無いときだけ消す。PM が消す時は、フォルダーとブランチを全部載せたカードの承認が要る。リモートのブランチの削除と、フォルダーの強制削除は GUI だけで行う。 |
 | `SyncBranchCleanup` | GUI 内部 | — | 再接続したブラウザへ実行中のクリーンアップの履歴を再配信する。 |
 | `ClearBranchCleanupStatus` | GUI 内部 | — | 確認済みクリーンアップの GUI 進捗履歴を破棄する。 |
 | `RebuildIndexCell` | 対応 | `index.rebuild` | インデックスの対象スコープを指定して再構築する。 |
