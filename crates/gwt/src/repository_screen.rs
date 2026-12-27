@@ -231,7 +231,7 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
         .map(|base| merged_branches(&git_root, base))
         .transpose()?
         .unwrap_or_default();
-    let gone = gwt_git::list_gone_branches(&git_root).map_err(|error| error.to_string())?;
+    let missing = gwt_git::missing_upstreams(&git_root).map_err(|error| error.to_string())?;
     let listed = gwt_git::WorktreeManager::new(&git_root)
         .list()
         .map_err(|error| error.to_string())?;
@@ -307,8 +307,11 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
             RepositoryBranch {
                 shared: gwt_git::is_protected_branch(&entry.name),
                 pm: is_pm_branch(&entry.name),
-                upstream_gone: gone.contains(&entry.name),
-                upstream: entry.upstream,
+                upstream_gone: missing.gone.contains(&entry.name),
+                // Named, but not on GitHub yet: "No upstream (not pushed yet)".
+                upstream: entry
+                    .upstream
+                    .filter(|_| !missing.unpublished.contains(&entry.name)),
                 ahead: entry.ahead,
                 behind: entry.behind,
                 updated: entry.last_commit_date,

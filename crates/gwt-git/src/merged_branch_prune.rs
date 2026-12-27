@@ -449,6 +449,7 @@ fn count_commits_ahead(repo_path: &Path, base_branch: &str, commit: &str) -> Opt
 /// `--prune` also drops tracking refs for branches a previous pass already
 /// deleted, which is what keeps a repeated sweep from re-proposing them.
 pub fn refresh_remote_refs(repo_path: &Path) -> Result<(), String> {
+    crate::branch::note_published_branches(repo_path);
     // Pruning shares the scan's maintenance budget. Every Git boundary must
     // honor it, including the ancestry fan-out, to preserve the launch reserve.
     let output =

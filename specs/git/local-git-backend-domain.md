@@ -2,7 +2,7 @@
 id: local-git-backend-domain
 title: Local Git Backend Domain（Ref / Worktree・Inventory・Cleanup）
 area: git
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -72,6 +72,7 @@ supersedes_issues:
 
 - same-name local/remote ref がある場合、`All` projection は 1 つの canonical inventory entry で `hasLocal`／`hasRemote` を区別する
 - upstream が gone の local branch は inventory と worktree instance の両方で `isGone` を保持するが、即 cleanup 候補とは同一視しない
+- gwt が作り、まだ一度も GitHub に送っていない branch は、gone ではない。Git はどちらも `[gone]` と答えるので、作った時に付けた印で見分ける（FR-013）
 - local branch に worktree が複数あるなど 1 ref → multiple instances の状態を検出した場合、domain は ambiguity を明示し、暗黙に 1 つを選ばない
 - remote-only ref は inventory に存在しても worktree instance projection へ昇格してはならない
 - display name、issue linkage、tool usage が欠けても branch name fallback で projection を維持しなければならない
@@ -92,6 +93,7 @@ supersedes_issues:
 - **FR-010**: GitHub API を必要としない local Git backend responsibilities は本 spec で定義されなければならない
 - **FR-011**: domain は inventory snapshot、worktree projection、action resolution、detail hydration、cache invalidation の reusable backend interface を定義しなければならない
 - **FR-012**: #1654、#1647、#1649、#1714、#1643 は adjacent owner または consumer として本 domain を参照し、local Git behavior を再定義してはならない
+- **FR-013**: gwt が作った branch には、作った時に「まだ GitHub に無い」と印を付ける。GitHub にあると分かった時（gwt が送った、`origin` の追跡する ref がある）に、印を消す。消された branch の ref を片付ける fetch の前にも確かめる。印のある branch は、追跡先が無くても gone と判定せず、片付けの候補にしない。送ったことを見ていない時は、残す方へ倒す。統合先に入っているかの判定は変えない
 
 ## 受け入れ基準
 
@@ -122,6 +124,7 @@ supersedes_issues:
 - **AC-025**: worktree create/focus resolution rules が明示されている（原典 acceptance checklist）
 - **AC-026**: worktree display name／linkage／safety が domain-owned のままである（原典 acceptance checklist）
 - **AC-027**: shell consumers が Sidebar 固有の前提なしに domain を使える（原典 acceptance checklist）
+- **AC-028**: Given gwt が作り、コミットのある branch をまだ送っていない、When 片付けの候補を調べる、Then gone にも候補にもならない。送った後に GitHub で消えると、だれが送った物でも gone になる（FR-013）
 
 ## 非機能要件
 
@@ -167,3 +170,4 @@ supersedes_issues:
 - v1（2026-12-04、#8148）：Issue #1644 から転記。原典はコメント格納型（spec artifact 一式）。内容は原文どおりとし、ID の対応づけのみ行った。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1644 のコメント 4083139439）と箇条単位で照合し、Given／When の句が落ちていた受け入れ基準 6 件（AC-002・AC-010〜AC-014）の文面を原典の Acceptance Scenario の全文へ差し替えた。追加 0 件。
 - v3 r1（2026-12-26、#8149）：意味変更。一覧の切り替えと呼び名の順に、今の形を明記した。文面は変えていない。
+- v4 r1（2026-12-28、#7670）：意味変更。まだ送っていない branch を、GitHub で消された branch と分けた（FR-013・AC-028）。gwt は作った時に追跡先の名前だけを決めるため、送れなかった branch の、ここにしか無いコミットが、終わった物として片付けに出ていた。
