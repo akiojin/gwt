@@ -65,9 +65,11 @@ function open(kept = keptWords()) {
   const screen = new TerminalScreen(document.body, connection, element, kept);
   // What a phone measures: how many columns and rows its screen has room for.
   let room = [45, 30];
+  Object.defineProperty(screen.view, "offsetWidth", { value: 45, configurable: true });
   screen.measure = () => room && { cols: room[0], rows: room[1] };
   const turn = async (...size) => {
     room = size;
+    Object.defineProperty(screen.view, "offsetWidth", { value: size[0], configurable: true });
     screen.resize();
     await new Promise(resolve => setTimeout(resolve, 250));
   };

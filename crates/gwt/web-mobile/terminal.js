@@ -45,9 +45,10 @@ export class TerminalScreen {
     // for. Whether the PC gave it:
     this.fitted = Boolean(kept.size);
     // The keyboard takes lines away while it is open. The terminal keeps the
-    // ones it has without, so that a program is not drawn anew each time.
+    // size it has without, by the width of the screen, so that a program is
+    // not drawn anew each time.
     this.keyboard = false;
-    this.lines = new Map();
+    this.sizes = new Map();
     // The computer is away: what is pressed waits for it.
     this.away = false;
     this.title = element("h1", { className: "session-title" }, "gwt");
@@ -122,11 +123,11 @@ export class TerminalScreen {
   }
 
   askToFit() {
-    const wanted = this.measure();
+    const width = this.view.offsetWidth;
+    const wanted = (this.keyboard && this.sizes.get(width)) || this.measure();
     if (!wanted) return;
-    if (!this.keyboard) this.lines.set(wanted.cols, wanted.rows);
+    if (!this.keyboard) this.sizes.set(width, wanted);
     if (!this.kept.fits || !this.shown || this.away) return;
-    if (this.keyboard) wanted.rows = this.lines.get(wanted.cols) ?? wanted.rows;
     const id = this.shown;
     if (this.isOurs(id, wanted)) return;
     this.kept.size = { id, ...wanted };
