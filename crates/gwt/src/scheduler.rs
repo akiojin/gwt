@@ -114,8 +114,8 @@ pub use bundle::{
 pub use delivery_limits::{DeliveryLimits, DeliveryLimitsChange, DeliveryLimitsView};
 mod start_gate;
 pub use start_gate::{
-    agreed_first_order_waits_for_the_start, ask_about_outside_issue, first_order_that_starts,
-    hold_until_first_order, propose_first_order, read_start_gate, refresh_start_gate,
+    agreed_first_order_waits_for_the_start, ask_about_outside_issue, hold_until_first_order,
+    propose_first_order, read_start_gate, refresh_start_gate, start_after_first_order,
     take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
 };
 pub use start_wait::{

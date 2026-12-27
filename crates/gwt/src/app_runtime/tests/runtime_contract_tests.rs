@@ -1727,7 +1727,12 @@ pub(super) fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEven
                 Some(UserEvent::FirstOrderAgreed {
                     project_root,
                     client_id,
-                }) => events.extend(runtime.start_with_the_first_order(&project_root, client_id)),
+                    not_started,
+                }) => events.extend(runtime.start_with_the_first_order(
+                    &project_root,
+                    client_id,
+                    not_started,
+                )),
                 Some(UserEvent::Dispatch(dispatched)) => events.extend(dispatched),
                 Some(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
                     events.extend(runtime.handle_remote_runtime_command_complete(*completion))
@@ -1775,6 +1780,15 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
     })
     .unwrap();
     gwt::hold_until_first_order(&repo, false).unwrap();
+    let codex = gwt_config::home::user_home().unwrap().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+    std::fs::write(codex.join("auth.json"), plan).unwrap();
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        Ok(())
+    })
+    .unwrap();
     let enabled = || gwt::load_scheduler_prefs(&path).unwrap().enabled;
     let mut answer = |option: usize, before: &dyn Fn()| {
         let card = gwt::scheduler::propose_first_order(&repo, "#41, then #42").unwrap();
@@ -1788,10 +1802,14 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
                 answer: card.options[option].clone(),
             },
         );
-        drain_decision_queue(&mut runtime);
-        card.question
+        let told = drain_decision_queue(&mut runtime);
+        let told = told.iter().any(|event| {
+            matches!(&event.event, BackendEvent::SchedulerToast { message, .. }
+                if message.contains("did not start the project"))
+        });
+        (card.question, told)
     };
-    let said = answer(1, &|| {});
+    let (said, _) = answer(1, &|| {});
     assert!(
         said.contains("As soon as you agree") && said.contains("your plan"),
         "{said}"
@@ -1806,16 +1824,17 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
             prefs.enabled = false;
         })
         .unwrap();
+        std::fs::remove_file(gwt_core::decision_queue::queue_path(&repo)).unwrap();
         gwt::hold_until_first_order(&repo, false).unwrap();
     };
-    answer(0, &|| {
+    let (_, told) = answer(0, &|| {
         gwt::scheduler::stop_project_for_person(&repo).unwrap()
     });
-    assert!(!enabled());
+    assert!(!enabled() && told, "it says why nothing starts");
 
     again();
-    answer(0, &|| {});
-    assert!(enabled(), "no press of Start is needed");
+    let (_, told) = answer(0, &|| {});
+    assert!(enabled() && !told, "no press of Start is needed");
 }
 
 /// The session that waits was restarted since: its conversation runs in another
