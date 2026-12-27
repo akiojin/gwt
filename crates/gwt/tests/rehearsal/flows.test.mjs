@@ -175,7 +175,11 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     });
     await step("an update restarts gwt, and the agent goes on", async () => {
       const impact = await rig.update();
-      assert.equal(impact.continuing_agents, before.length, JSON.stringify(impact));
+      // Every agent at work goes on. The PM that rests between two requests is
+      // not at work, so the dialog counts it on neither side.
+      const working = impact.blocking.filter(({ kind }) => kind === "active_pane").length;
+      assert.ok(working > 0, JSON.stringify(impact));
+      assert.equal(impact.continuing_agents, working, JSON.stringify(impact));
       await rig.openProject();
       await same(before, "the agent works after the update");
     });
