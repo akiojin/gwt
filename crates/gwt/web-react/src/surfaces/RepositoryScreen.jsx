@@ -79,7 +79,7 @@ const COPY = {
   },
   saved: {
     title: "Saved before a cleanup",
-    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in this project: it makes a new branch and changes none that you have.",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
     unread: "The saved changes could not be read. Choose Refresh to try again.",
     at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
     files: count => `${plural(count, "file")} changed`,
@@ -87,7 +87,7 @@ const COPY = {
     copy: "Copy command",
     copied: "Command copied.",
     notCopied: "The command could not be copied. Copy it from below.",
-    copyOf: branch => `Copy the command that brings back the changes of ${branch}`,
+    copyOf: (branch, time) => `Copy command to bring back ${branch}, saved ${time}`,
     older: (shown, total) => `The latest ${shown} of ${total} are listed.`,
   },
   files: {
@@ -359,7 +359,7 @@ function SavedWork({ view, actions }) {
                 </details>
               </span>
               <span className="repo-screen__cell-action repo-screen__saved-action">
-                <button type="button" data-repo-restore title={entry.restore} aria-label={copy.copyOf(entry.branch)} onClick={() => actions.copyRestore(entry)}>{copy.copy}</button>
+                <button type="button" data-repo-restore title={entry.restore} aria-label={copy.copyOf(entry.branch, shortTime(entry.saved_at))} onClick={() => actions.copyRestore(entry)}>{copy.copy}</button>
                 <span className="repo-screen__faint" role="status">{answered ? (answered.copied ? copy.copied : copy.notCopied) : ""}</span>
               </span>
               {answered && !answered.copied ? <code className="repo-screen__mono repo-screen__saved-command">{entry.restore}</code> : null}

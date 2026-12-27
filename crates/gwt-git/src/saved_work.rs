@@ -84,7 +84,8 @@ pub fn list_saved_work(
     Ok((saved, total))
 }
 
-/// The files each commit changed, one a line, from one Git call.
+/// The files each commit changed, one a line, from one Git call. What the
+/// person set for their own `git log` changes nothing here.
 fn changed_files<'a>(
     repo_path: &Path,
     commits: impl Iterator<Item = &'a str>,
@@ -98,6 +99,9 @@ fn changed_files<'a>(
         "--no-walk=unsorted",
         "--no-show-signature",
         "--no-renames",
+        "--no-relative",
+        "--ignore-submodules=none",
+        "-O/dev/null",
         "--name-only",
         "--format=%x00%H",
     ];
@@ -252,6 +256,41 @@ mod tests {
         run(repo, &command);
         assert_eq!(run(repo, &["rev-parse", command[1]]), old);
         assert_eq!(run(repo, &["rev-parse", "HEAD"]), base);
+    }
+
+    #[test]
+    fn the_changed_files_do_not_depend_on_the_persons_own_git_settings() {
+        let dir = repository();
+        let repo = dir.path();
+        std::fs::create_dir(repo.join("sub")).unwrap();
+        std::fs::write(repo.join("before.txt"), "the same words\n".repeat(20)).unwrap();
+        run(repo, &["add", "-A"]);
+        run(repo, &["commit", "-q", "-m", "base"]);
+        let base = run(repo, &["rev-parse", "HEAD"]);
+        run(repo, &["mv", "before.txt", "sub/after.txt"]);
+        run(repo, &["commit", "-q", "-m", "saved"]);
+        run(repo, &["update-ref", "refs/gwt/rescue/a/3", "HEAD"]);
+        run(repo, &["checkout", "-q", "--orphan", "alone"]);
+        run(repo, &["commit", "-q", "-m", "saved, without a parent"]);
+        run(repo, &["update-ref", "refs/gwt/rescue/a/2", "HEAD"]);
+        run(repo, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+        run(repo, &["update-ref", "refs/gwt/rescue/a/1", "HEAD"]);
+        for (name, value) in [
+            ("diff.renames", "true"),
+            ("diff.relative", "true"),
+            ("diff.orderFile", "no-such-file"),
+            ("log.showRoot", "false"),
+            ("log.showSignature", "true"),
+        ] {
+            run(repo, &["config", name, value]);
+        }
+
+        let (saved, _) = list_saved_work(&repo.join("sub"), None, 10).unwrap();
+        assert_eq!(saved[0].files, ["before.txt", "sub/after.txt"]);
+        assert_eq!(saved[0].based_on.as_deref(), Some(base.as_str()));
+        assert_eq!(saved[1].files, ["sub/after.txt"]);
+        assert_eq!(saved[1].based_on, None);
+        assert_eq!(saved[2].file_count, 0);
     }
 
     #[test]

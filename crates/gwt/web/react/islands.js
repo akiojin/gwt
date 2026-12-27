@@ -6066,6 +6066,10 @@ function Detail({ model, row, headingRef, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: place.on, disabled: place.onlyOne || model.saving, onChange: () => onUse(place.id, !place.on) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Use this account on this computer" })
         ] }),
+        place.paid ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__hint", "data-paid": true, children: [
+          place.paid,
+          "."
+        ] }) : null,
         place.onlyOne ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Keep at least one account on. Nothing could start without it." }) : null
       ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
@@ -15438,7 +15442,7 @@ const COPY = {
   },
   saved: {
     title: "Saved before a cleanup",
-    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in this project: it makes a new branch and changes none that you have.",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
     unread: "The saved changes could not be read. Choose Refresh to try again.",
     at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
     files: (count) => `${plural(count, "file")} changed`,
@@ -15446,7 +15450,7 @@ const COPY = {
     copy: "Copy command",
     copied: "Command copied.",
     notCopied: "The command could not be copied. Copy it from below.",
-    copyOf: (branch) => `Copy the command that brings back the changes of ${branch}`,
+    copyOf: (branch, time) => `Copy command to bring back ${branch}, saved ${time}`,
     older: (shown, total) => `The latest ${shown} of ${total} are listed.`
   },
   files: {
@@ -15660,7 +15664,7 @@ function SavedWork({ view, actions }) {
           ] })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-action repo-screen__saved-action", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-restore": true, title: entry.restore, "aria-label": copy.copyOf(entry.branch), onClick: () => actions.copyRestore(entry), children: copy.copy }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-restore": true, title: entry.restore, "aria-label": copy.copyOf(entry.branch, shortTime(entry.saved_at)), onClick: () => actions.copyRestore(entry), children: copy.copy }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", role: "status", children: answered ? answered.copied ? copy.copied : copy.notCopied : "" })
         ] }),
         answered && !answered.copied ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "repo-screen__mono repo-screen__saved-command", children: entry.restore }) : null

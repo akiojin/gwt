@@ -81,7 +81,7 @@ export function createRepositoryScreen({
 
   function reload() {
     waiting.delete("check");
-    patch({ loading: true, error: null, checking: null, checkError: null });
+    patch({ loading: true, error: null, checking: null, checkError: null, savedCopied: null });
     request("load", { action: "load" }, ({ view }) => show(view), error => patch({ loading: false, error }));
   }
 
@@ -220,6 +220,7 @@ export function createRepositoryScreen({
       if (model.read().files.path === path) patchFiles({ copied });
     },
     copyRestore: async ({ commit, restore }) => {
+      patch({ savedCopied: null });
       let copied = true;
       try { await copyText(restore); } catch { copied = false; }
       patch({ savedCopied: { commit, copied } });

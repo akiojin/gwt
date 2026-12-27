@@ -432,6 +432,8 @@ test("the changes gwt set aside are listed with the command that brings one back
   assert.match(page.text("[data-repo-saved-copy] [role=status]"), /could not be copied/);
   assert.equal(page.text(".repo-screen__saved-command"), copy.restore, "the command can still be taken by hand");
 
+  await page.open({ ...VIEW, saved_work: { total: 1, copies: [copy] } });
+  assert.equal(page.text("[data-repo-saved-copy] [role=status]"), "", "a new read starts without the old answer");
   await page.open({ ...VIEW, saved_work: null });
   assert.match(page.text("[data-repo-saved] [role=alert]"), /could not be read/);
 });
