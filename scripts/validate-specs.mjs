@@ -67,6 +67,19 @@ export function withoutFences(body) {
   return kept;
 }
 
+// A title may stand with the ID: `**FR-074（execution lifecycle）**`. The files
+// moved from Issues also have `- FR-065:` without the bold.
+const CRITERION = "((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)";
+const DEFINITION = new RegExp(
+  `^\\s*[-*]\\s+(?:\\*\\*${CRITERION}(?:\\s*(?:（[^*]*）|\\([^*]*\\))|\\s*[:：])?\\*\\*|${CRITERION}\\s*[:：])`,
+);
+
+/** The ID a line of a spec defines (spec-management FR-025), if it does. */
+export function definedCriterion(line) {
+  const match = DEFINITION.exec(line);
+  return match?.[1] ?? match?.[2];
+}
+
 function listSpecFiles(specsDir) {
   const files = [];
   if (!existsSync(specsDir)) return files;
