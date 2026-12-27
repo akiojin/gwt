@@ -2270,9 +2270,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       terminalFitScheduler = createTerminalFitScheduler({ fitTerminal });
 
+      // Until when a fit of this page only draws, and leaves the size to another one.
+      const unsizedTerminals = new Map();
       const phoneGrids = createPhoneGrids({
-        // A fit that only looks at the element's size would see no change.
-        refit: id => scheduleTerminalFit(id, true),
+        // A fit that only looks at the element's size would see no change, so
+        // each one is made whole. What it sends is `sendGeometry`'s to decide.
+        refit(id, here) {
+          if (here || document.hasFocus()) unsizedTerminals.delete(id);
+          else unsizedTerminals.set(id, performance.now() + 2_000);
+          scheduleTerminalFit(id, true);
+        },
         release: id => send({ kind: "use_terminal_here", id }),
         changed: showPhoneGrid,
       });
@@ -2577,6 +2584,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function sendGeometry(windowId, cols, rows) {
+        // The phone sizes it, or another page where a person uses it now.
+        if (phoneGrids.has(windowId) || unsizedTerminals.get(windowId) > performance.now()) return;
         send(updateTerminalGridMessage(windowId, cols, rows));
       }
 
@@ -3256,6 +3265,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         pendingSnapshotMap.delete(windowId);
         terminalOutputBatcher.clear(windowId);
         renderedTerminalPackets.delete(windowId);
+        phoneGrids.forget(windowId);
+        unsizedTerminals.delete(windowId);
         removePmWindowState(windowId);
         return true;
       }

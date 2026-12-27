@@ -580,7 +580,7 @@ async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
     assert_eq!(stage.github.lock().mailboxes.len(), 1, "no new mailbox");
 }
 
-// mobile-remote-access FR-030, AC-028
+// mobile-remote-access FR-030, AC-038
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_has_the_size_of_the_screen_that_used_it_last() {
     let stage = stage(unix_now).await;

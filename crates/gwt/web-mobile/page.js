@@ -11,6 +11,8 @@ const RETRY_MS = [0, 2_000, 5_000];
 
 /// How long the last screens of a lost connection stay while it comes back.
 const HOLD_MS = 8_000;
+/// And the time a computer that is there again has to send all of them.
+const ENOUGH_MS = 3_000;
 
 let attempt = null;
 let session = null;
@@ -110,7 +112,9 @@ visualViewport?.addEventListener("resize", () => {
   root.classList.toggle("keyboard", Boolean(keyboard));
   root.style.height = keyboard ? `${visualViewport.height}px` : "";
   if (keyboard || !document.activeElement?.matches("input, select, textarea")) scrollTo(0, 0);
-  shown?.view.resize();
+  if (!shown) return;
+  shown.view.keyboard = Boolean(keyboard);
+  shown.view.resize();
 });
 
 function stop() {
@@ -134,7 +138,8 @@ function clear() {
 /// can be written, but nothing is sent until the computer is there again.
 function away(is) {
   if (!shown || shown.away === is) return;
-  shown.away = is;
+  shown.away = shown.view.away = is;
+  shown.since = Date.now();
   shown.project.node.classList.toggle("away", is);
   shown.notice.hidden = !is;
 }
@@ -390,16 +395,18 @@ async function resume(tries = RETRY_MS) {
   stop();
   const control = (attempt = new AbortController());
   let step = "finding";
-  let held = Boolean(shown);
-  const hold = setTimeout(() => {
+  away(true);
+  // From when nothing arrived any more, which is before the connection ended.
+  const left = shown ? HOLD_MS - (Date.now() - shown.since) : 0;
+  let held = left > 0;
+  const hold = held && setTimeout(() => {
     held = false;
     if (attempt === control && !control.signal.aborted && !session) progress(step);
-  }, HOLD_MS);
-  if (!held) clearTimeout(hold);
+  }, left);
   control.signal.addEventListener("abort", () => clearTimeout(hold), { once: true });
   const progress = now => {
     step = now;
-    if (held) return away(true);
+    if (held) return;
     screen({
       tone: "run",
       mark: "…",
@@ -488,10 +495,28 @@ async function present(computer, connection) {
     shown = build(ProjectScreen, TerminalScreen, connection, asks);
   }
   const { project, view } = shown;
+  // What is seen is old until all of it came again, or a moment has passed for
+  // a computer that has nothing more to send.
+  const missing = new Set(["terminal", ...(project.view ? ["project"] : [])]);
+  let silent = false;
+  let enough;
+  const judge = () => session?.connection === connection && away(silent || missing.size > 0);
+  const arrived = event => {
+    if (event.kind === "workspace_state") {
+      enough ??= setTimeout(() => (missing.clear(), judge()), ENOUGH_MS);
+      if (!view.shown) missing.delete("terminal");
+    }
+    if (event.kind === "terminal_snapshot" && event.id === view.shown) missing.delete("terminal");
+    if (event.kind === "mobile_project") missing.delete("project");
+    judge();
+  };
   session = { connection };
   attempt = null;
   connection.onEvent = event => {
-    if (event.kind === "mobile_project") return project.receive(event);
+    if (event.kind === "mobile_project") {
+      project.receive(event);
+      return arrived(event);
+    }
     if (event.kind === "mobile_ask_result") return asks.receive(event);
     if (event.kind === "computer") {
       if (typeof event.name !== "string" || !event.name || event.name === computer.hostName) return;
@@ -499,12 +524,14 @@ async function present(computer, connection) {
       return saveComputer(computer).catch(() => {});
     }
     view.receive(event);
-    // What is seen is the computer's again from here on.
-    away(false);
+    arrived(event);
     const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
     if (title) project.title.textContent = title;
   };
-  connection.onAway = away;
+  connection.onAway = is => {
+    silent = is;
+    judge();
+  };
   connection.onEnd = () => {
     session = null;
     away(true);
@@ -644,7 +671,11 @@ if (window.top === window.self) {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || session) return;
     newest = renew();
-    if (!attempt) {
+    // Its last screens stay as long as after any other loss, from now on.
+    if (shown) shown.since = Date.now();
+    // The storage may not answer after the phone changed networks.
+    if (!attempt && remembered) resume();
+    else if (!attempt) {
       loadComputer().then(computer => computer && resume(), () => {});
     }
   });

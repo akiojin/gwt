@@ -168,11 +168,13 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   assert.deepEqual(screen.terminal.sizes, [[45, 30, "wide text"]], "what was made for the old size is drawn first");
   assert.equal(screen.terminal.options.fontSize, 11);
 
-  // The keyboard takes lines away while a line is typed; a turn is another width.
-  screen.line.focus?.();
-  Object.defineProperty(document, "activeElement", { value: screen.line, configurable: true });
+  // The keyboard takes lines away while a line is typed, also from a press
+  // while it is open; a turn is another width.
+  screen.keyboard = true;
   await turn(45, 12);
+  screen.use();
   assert.equal(sizes.length, 1);
+  screen.keyboard = false;
   await turn(90, 14);
   assert.deepEqual(sizes.at(-1), ["b", 90, 14]);
   screen.receive(grid("b", 90, 14));
@@ -181,9 +183,14 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   await turn(45, 30);
   assert.equal(sizes.length, 2, "the computer uses it now");
   assert.equal(screen.terminal.cols, 120);
+  screen.keyboard = true;
+  await turn(45, 12);
   write("ls");
   send();
-  assert.deepEqual(sizes.at(-1), ["b", 45, 30], "typing here takes it back");
+  assert.deepEqual(sizes.at(-1), ["b", 45, 30], "typing here takes it back, with all its lines");
+  screen.keyboard = false;
+  await turn(45, 30);
+  assert.equal(sizes.length, 3);
   assert.deepEqual(sent, [["b", "ls\r"]]);
 
   // Another terminal is seen as it was drawn, and gets the size as well.
@@ -191,17 +198,49 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   screen.receive(snapshot("a", "old"));
   screen.receive(grid("a", 80, 24));
   screen.show("a");
-  assert.deepEqual([screen.terminal.text, screen.terminal.sizes], ["old", [[80, 24, "old"]]]);
-  await turn(45, 30);
+  assert.deepEqual([screen.terminal.text, screen.terminal.sizes.at(-1)], ["old", [80, 24, "old"]]);
+  screen.use();
   assert.deepEqual(sizes.at(-1), ["a", 45, 30]);
+  screen.receive(grid("a", 45, 30));
+  screen.away = true;
+  screen.use();
+  await turn(90, 14);
+  assert.deepEqual(sizes.at(-1), ["a", 45, 30], "nothing is sent to a computer that is away");
   screen.dispose();
 
-  // A connection that comes back goes on as it was left.
-  const again = open(kept);
-  again.screen.receive(project("a", "b"));
-  await again.turn(45, 30);
-  assert.deepEqual(again.sizes, [["a", 45, 30]]);
-  again.screen.dispose();
+  // New screens after a longer loss go on as it was left, and wait for the
+  // size the terminal has now.
+  const back = open(kept);
+  back.screen.receive(project("a", "b"));
+  await back.turn(90, 14);
+  assert.deepEqual(back.sizes, []);
+  back.screen.receive(grid("a", 45, 30));
+  await back.turn(90, 14);
+  assert.deepEqual(back.sizes, [["a", 90, 14]]);
+  back.screen.receive(grid("a", 90, 14));
+  back.screen.dispose();
+
+  // It was used on the computer meanwhile.
+  const later = open(kept);
+  later.screen.receive(project("a", "b"));
+  later.screen.receive(grid("a", 120, 32));
+  await later.turn(45, 30);
+  assert.deepEqual(later.sizes, [], "it is not taken back");
+  later.screen.dispose();
+});
+
+test("a terminal nobody chose here keeps its size", async () => {
+  const { screen, sizes, turn } = open();
+  screen.receive(project("a", "b"));
+  screen.receive(grid("b", 120, 40));
+  screen.receive(grid("a", 100, 30));
+  screen.use();
+  screen.receive(grid("b", 45, 30));
+  screen.receive(project("a"));
+  await turn(45, 30);
+  assert.equal(screen.shown, "a", "it took the place of a closed one");
+  assert.deepEqual(sizes, [["b", 45, 30]]);
+  screen.dispose();
 });
 
 test("a computer that cannot size a terminal leaves it as it is", async () => {

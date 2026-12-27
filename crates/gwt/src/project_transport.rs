@@ -1460,14 +1460,41 @@ impl ClientHub {
             return false;
         };
         self.set_pane_grid(&project, pane, size, false);
+        self.tell_phone_grid(&project, pane, None);
+        true
+    }
+
+    fn tell_phone_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        grid: Option<(u16, u16)>,
+    ) {
         self.dispatch(vec![OutboundEvent::project(
-            project,
+            project.clone(),
             BackendEvent::TerminalPhoneGrid {
                 id: pane.to_owned(),
-                grid: None,
+                grid,
             },
         )]);
-        true
+    }
+
+    /// A closed pane's id is given to a later one, which starts afresh.
+    fn forget_closed_panes(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        workspace: &crate::AppStateView,
+    ) {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(owner, pane), _| {
+                owner != project
+                    || workspace
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.workspace.windows.iter().any(|open| open.id == *pane))
+            });
     }
 
     /// A phone uses this pane now: it gets the phone's size, and the browsers
@@ -1487,13 +1514,7 @@ impl ClientHub {
             return None;
         }
         self.set_pane_grid(project, pane, size, true);
-        self.dispatch(vec![OutboundEvent::project(
-            project.clone(),
-            BackendEvent::TerminalPhoneGrid {
-                id: pane.to_owned(),
-                grid: Some(size),
-            },
-        )]);
+        self.tell_phone_grid(project, pane, Some(size));
         Some(size)
     }
 
@@ -1531,6 +1552,9 @@ impl ClientHub {
             return;
         }
         self.set_pane_grid(project, pane, (cols, rows), false);
+        if known.is_some_and(|grid| grid.by_phone) {
+            self.tell_phone_grid(project, pane, None);
+        }
     }
 
     fn set_pane_grid(
@@ -1827,6 +1851,11 @@ impl ClientHub {
         let mut dead_clients: Vec<String> = Vec::new();
         for outbound in events {
             let target = outbound.target.clone();
+            if let (DispatchTarget::Project(project), BackendEvent::WorkspaceState { workspace }) =
+                (&target, &outbound.event)
+            {
+                self.forget_closed_panes(project, workspace);
+            }
             let client_id = match &target {
                 DispatchTarget::Client(id) => Some(id.as_str()),
                 _ => None,
@@ -4065,6 +4094,47 @@ mod tests {
             Some(3)
         );
         assert!(!fresh.is_revoked());
+    }
+
+    // mobile-remote-access FR-030
+    #[test]
+    fn a_pane_that_takes_a_closed_ones_id_does_not_get_its_phones_size() {
+        use super::{ClientHub, ClientScope};
+        let project = gwt_core::paths::project_scope_hash(std::path::Path::new("/mobile-fixture"));
+        let clients = ClientHub::default();
+        clients.register_scoped("browser".into(), ClientScope::Project(project.clone()));
+        let open = |windows: serde_json::Value| {
+            let workspace = crate::AppStateView {
+                app_version: "test".into(),
+                tabs: vec![serde_json::from_value(serde_json::json!({
+                    "id": "tab", "project_key": project.as_str(), "title": "", "project_root": "",
+                    "project_scope": "", "kind": "git",
+                    "workspace": {"viewport": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "windows": windows},
+                }))
+                .unwrap()],
+                active_tab_id: None,
+                recent_projects: Vec::new(),
+            };
+            clients.dispatch(vec![super::OutboundEvent::project(
+                project.clone(),
+                super::BackendEvent::WorkspaceState { workspace },
+            )]);
+        };
+        clients.take_pane_grid(&project, "tab::shell-1", 45, 30);
+        clients.take_pane_grid(&project, "tab::shell-2", 45, 30);
+        // Only the other terminal of this Project is still open.
+        open(serde_json::json!([{
+            "id": "tab::shell-2", "title": "Shell", "preset": "shell", "status": "running",
+            "geometry": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}, "z_index": 1,
+        }]));
+        assert_eq!(
+            clients.record_pane_grid("browser", "tab::shell-1", 120, 32),
+            Ok(())
+        );
+        assert_eq!(
+            clients.record_pane_grid("browser", "tab::shell-2", 120, 32),
+            Err((45, 30))
+        );
     }
 
     #[test]

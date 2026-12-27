@@ -2890,7 +2890,7 @@ test("ready fit and refresh queues run without hidden animation frames", (t) => 
   assert.equal(fits.pendingCount() + refreshes.pendingCount(), 0);
 });
 
-// mobile-remote-access FR-030, AC-028
+// mobile-remote-access FR-030, AC-038
 test("a terminal a phone uses keeps the phone's size here, until it is used here", () => {
   const calls = [];
   const grids = terminalViewportReflow.createPhoneGrids({
@@ -2908,7 +2908,7 @@ test("a terminal a phone uses keeps the phone's size here, until it is used here
   assert.deepEqual(took(), []);
 
   grids.receive({ id: "one", grid: [45, 28] });
-  assert.deepEqual(took(), [["changed", "one"], ["refit", "one"]]);
+  assert.deepEqual(took(), [["changed", "one"], ["refit", "one", false]]);
   // However often the page fits, the program is sized once.
   for (let turn = 0; turn < 3; turn += 1) addon.fit();
   assert.deepEqual(took(), [["resize", 45, 28]]);
@@ -2917,7 +2917,7 @@ test("a terminal a phone uses keeps the phone's size here, until it is used here
   assert.deepEqual(took(), [], "the answer to a refused size starts nothing new");
 
   assert.equal(grids.use("one"), true);
-  assert.deepEqual(took(), [["release", "one"], ["changed", "one"], ["refit", "one"]]);
+  assert.deepEqual(took(), [["release", "one"], ["changed", "one"], ["refit", "one", true]]);
   addon.fit();
   assert.deepEqual(took(), [["resize", 120, 32]]);
   grids.receive({ id: "one", grid: null });
@@ -2934,9 +2934,12 @@ test("a terminal a phone uses keeps the phone's size here, until it is used here
   // Another window of this project used it, or gwt started again.
   grids.receive({ id: "one", grid: [45, 28] });
   grids.receive({ id: "one", grid: null });
-  assert.deepEqual(took().at(-1), ["refit", "one"]);
+  assert.deepEqual(took().at(-1), ["refit", "one", false], "the page it was used in sizes it");
   grids.receive({ id: "one", grid: [45, 28] });
   grids.reconnect();
   assert.equal(grids.has("one"), false);
-  assert.deepEqual(took().at(-1), ["refit", "one"]);
+  assert.deepEqual(took().at(-1), ["refit", "one", true]);
+  grids.receive({ id: "one", grid: [45, 28] });
+  grids.forget("one");
+  assert.equal(grids.has("one"), false, "a closed terminal's id starts afresh");
 });

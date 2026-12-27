@@ -41,9 +41,15 @@ export class TerminalScreen {
     // after it. `size` counts that output alone, as a new snapshot can be as
     // long as the last.
     this.content = new Map();
-    // The size this phone asked for, and whether the PC gave it.
-    this.asked = null;
-    this.fitted = false;
+    // `kept.size` is the size this phone asked for and the terminal it was
+    // for. Whether the PC gave it:
+    this.fitted = Boolean(kept.size);
+    // The keyboard takes lines away while it is open. The terminal keeps the
+    // ones it has without, so that a program is not drawn anew each time.
+    this.keyboard = false;
+    this.lines = new Map();
+    // The computer is away: what is pressed waits for it.
+    this.away = false;
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.choose = element("select", { ariaLabel: "Terminal" });
     this.choose.onchange = () => {
@@ -88,8 +94,8 @@ export class TerminalScreen {
   /// The same terminals over a new connection, which sends their screens again.
   follows(connection) {
     this.connection = connection;
-    if (!this.fitted) this.asked = null;
-    this.fitSoon();
+    // The computer may have taken a terminal back meanwhile. Its sizes tell.
+    for (const pane of this.content.values()) pane.sized = false;
   }
 
   type(data) {
@@ -101,30 +107,37 @@ export class TerminalScreen {
   /// A person uses the shown terminal on this phone: from now on it has this
   /// screen's size, until it is used on the computer.
   use() {
+    if (this.away) return;
     this.kept.fits = true;
-    this.fitSoon(0);
+    clearTimeout(this.settling);
+    this.askToFit();
   }
 
-  fitSoon(wait = SETTLE_MS) {
+  fitSoon() {
     clearTimeout(this.settling);
-    if (wait) this.settling = setTimeout(() => this.askToFit(), wait);
-    else this.askToFit();
+    this.settling = setTimeout(() => {
+      // Not before this connection told the size the terminal has now.
+      if (this.shown && this.paneOf(this.shown).sized) this.askToFit();
+    }, SETTLE_MS);
   }
 
   askToFit() {
-    if (!this.kept.fits || !this.shown) return;
     const wanted = this.measure();
     if (!wanted) return;
+    if (!this.keyboard) this.lines.set(wanted.cols, wanted.rows);
+    if (!this.kept.fits || !this.shown || this.away) return;
+    if (this.keyboard) wanted.rows = this.lines.get(wanted.cols) ?? wanted.rows;
     const id = this.shown;
-    const before = this.asked?.id === id ? this.asked : null;
-    // The keyboard takes lines away for a moment. The terminal keeps them, so
-    // that a program is not drawn anew each time, and the last lines show.
-    if (before?.cols === wanted.cols && wanted.rows < before.rows && this.line === document.activeElement) return;
-    if (same(before, wanted)) return;
-    this.asked = { id, ...wanted };
+    if (this.isOurs(id, wanted)) return;
+    this.kept.size = { id, ...wanted };
     this.fitted = same(this.paneOf(id).grid, wanted);
     this.connection.size(id, wanted);
     if (this.fitted) this.letters(wanted);
+  }
+
+  /// Whether this is the size this phone asked for that terminal.
+  isOurs(id, grid) {
+    return this.kept.size?.id === id && same(this.kept.size, grid);
   }
 
   /// The columns and rows this screen has room for, or nothing while it is
@@ -169,24 +182,31 @@ export class TerminalScreen {
 
   /// A pane has a new size. The output so far was made for the one before.
   sized(id, pane, grid) {
-    if (same(pane.grid, grid)) return;
+    const first = !pane.sized;
+    pane.sized = true;
+    if (same(pane.grid, grid) && !first) return;
     pane.grid = grid;
     if (pane.parts.length === 1) pane.parts = [grid];
     else pane.parts.push(grid);
     if (id !== this.shown) return;
-    const ours = this.asked?.id === id && same(this.asked, grid);
+    const ours = this.isOurs(id, grid);
     // The size was this phone's until the computer took the terminal back.
-    if (!ours && this.fitted) {
-      this.asked = null;
-      this.kept.fits = false;
-    }
+    if (!ours && this.fitted) this.leave();
     this.fitted = ours;
     this.apply(grid);
+    if (first) this.fitSoon();
+  }
+
+  /// The terminal has another size than this phone's, until it is used here.
+  leave() {
+    this.kept.size = null;
+    this.kept.fits = false;
+    this.fitted = false;
   }
 
   paneOf(id) {
     let pane = this.content.get(id);
-    if (!pane) this.content.set(id, (pane = { grid: DEFAULT_GRID, parts: [DEFAULT_GRID], size: 0 }));
+    if (!pane) this.content.set(id, (pane = { grid: DEFAULT_GRID, sized: false, parts: [DEFAULT_GRID], size: 0 }));
     return pane;
   }
 
@@ -205,14 +225,16 @@ export class TerminalScreen {
     );
     this.choose.hidden = this.panes.length < 2;
     if (known.has(this.shown)) return;
+    // Nobody chose the one that takes the place of a closed one.
+    if (this.shown || !known.has(this.kept.terminal)) this.leave();
     const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
     this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
     if (!latest) this.view.textContent = "No terminal is open in this project.";
   }
 
   show(id) {
-    if (id !== this.shown) {
-      this.asked = null;
+    if (id !== this.kept.size?.id) {
+      this.kept.size = null;
       this.fitted = false;
     }
     this.shown = id;
@@ -227,6 +249,7 @@ export class TerminalScreen {
     this.terminal?.dispose();
     this.terminal = null;
     this.view.replaceChildren();
+    this.followed = 0;
     if (!this.shown) return;
     const [grid, ...parts] = this.paneOf(this.shown).parts;
     const style = getComputedStyle(document.documentElement);
@@ -265,20 +288,22 @@ export class TerminalScreen {
   }
 
   /// Keep the line with the cursor in view where the screen is lower than the
-  /// terminal, as it is above a keyboard.
+  /// terminal, as it is above a keyboard, unless the person reads elsewhere.
   follow() {
-    if (!this.terminal || !this.fitted) return;
+    const { scrollTop, scrollHeight, clientHeight } = this.view;
+    if (!this.terminal || (Math.abs(scrollTop - this.followed) > 24 && scrollTop + clientHeight < scrollHeight - 24)) return;
     const { rows, buffer } = this.terminal;
     const height = this.view.querySelector(".xterm-screen")?.clientHeight;
     if (!height) return;
     const line = ((buffer.active.cursorY + 1) * height) / rows;
     this.view.scrollTop = Math.max(0, line + 16 - this.view.clientHeight);
+    this.followed = this.view.scrollTop;
   }
 
   /// The whole width, where letters stay readable that way. A wider terminal
   /// has to scroll in any case, so its letters keep a comfortable size.
   fontSize({ cols, rows }) {
-    if (this.fitted && same(this.asked, { cols, rows })) return FITTED_FONT;
+    if (this.fitted && same(this.kept.size, { cols, rows })) return FITTED_FONT;
     const { paddingLeft, paddingRight } = getComputedStyle(this.view);
     const width = this.view.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
     const whole = Math.floor((width / cols / 0.61) * 2) / 2;

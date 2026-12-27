@@ -186,10 +186,23 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await info.attach("phone-terminal-fits-466", { path: shot, contentType: "image/png" });
 
   // A line is typed: the screen is lower, and the program is left as it is.
+  // The browser of the tests has no keyboard of its own to open.
+  const keyboard = (height: number | null) => page.evaluate(height => {
+    if (height) Object.defineProperty(visualViewport!, "height", { value: height, configurable: true });
+    else delete (visualViewport as any).height;
+    visualViewport!.dispatchEvent(new Event("resize"));
+  }, height);
+  const send = page.getByRole("button", { name: "Send" });
   await page.getByRole("textbox", { name: "Text to send" }).focus();
-  await page.setViewportSize({ width: 466, height: 420 });
+  await keyboard(380);
+  await expect.poll(async () => (await send.boundingBox())!.y, "the line stands above the keyboard").toBeLessThan(380);
+  await view.click();
   await page.waitForTimeout(400);
   expect(await sizes()).toHaveLength(1);
+  const lowered = info.outputPath("phone-terminal-keyboard-466.png");
+  await page.screenshot({ path: lowered });
+  await info.attach("phone-terminal-keyboard-466", { path: lowered, contentType: "image/png" });
+  await keyboard(null);
   // On its side the phone has room for other columns.
   await page.setViewportSize({ width: 800, height: 420 });
   await expect.poll(async () => (await sizes()).at(-1)!.cols).toBeGreaterThan(cols);

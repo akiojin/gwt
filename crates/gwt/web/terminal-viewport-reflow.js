@@ -1074,14 +1074,15 @@ const SMALLEST_LETTERS = 5;
  * mobile-remote-access FR-030: a terminal has the size of the screen that used
  * it last. While that is a phone, this page draws it at the phone's columns
  * and rows, so that every fit of the page ends there, until a person uses the
- * terminal here.
+ * terminal here. `refit(id, here)` says whether this page then sizes the
+ * terminal; of several pages only the one a person uses does.
  */
 export function createPhoneGrids({ refit, release, changed }) {
   const grids = new Map();
-  const drop = (windowId) => {
+  const drop = (windowId, here) => {
     if (!grids.delete(windowId)) return false;
     changed(windowId);
-    refit(windowId);
+    refit(windowId, here);
     return true;
   };
   return {
@@ -1111,24 +1112,28 @@ export function createPhoneGrids({ refit, release, changed }) {
       };
     },
     receive({ id, grid }) {
-      if (!grid) return drop(id);
+      if (!grid) return drop(id, false);
       const [cols, rows] = grid;
       const held = grids.get(id);
       if (held?.cols === cols && held.rows === rows) return false;
       grids.set(id, { cols, rows });
       changed(id);
-      refit(id);
+      refit(id, false);
       return true;
     },
     use(windowId) {
       if (!grids.has(windowId)) return false;
       release(windowId);
-      return drop(windowId);
+      return drop(windowId, true);
     },
     /** A restarted gwt does not know the phone's sizes. It names the ones that
      *  still hold when this page sends its own. */
     reconnect() {
-      for (const windowId of [...grids.keys()]) drop(windowId);
+      for (const windowId of [...grids.keys()]) drop(windowId, true);
+    },
+    /** A later terminal can get the id of one that was closed. */
+    forget(windowId) {
+      grids.delete(windowId);
     },
   };
 }
