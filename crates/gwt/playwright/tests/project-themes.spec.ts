@@ -243,7 +243,7 @@ test.describe("Themes", () => {
     const errors = captureErrors(page);
     const { tasks } = await open(page, THEMES, {
       requests: [
-        { key: "report", parent_key: null, title: "Send the sales report every Monday", status: "in_progress", assignee: null, wait_reason: null,
+        { key: "report", source_key: "f".repeat(64), parent_key: null, title: "Send the sales report every Monday", status: "in_progress", assignee: null, wait_reason: null,
           next_action: "Check the numbers of last week", review_required: false, child_progress: { total: 2, completed: 1, cancelled: 0 } },
         { key: "data", parent_key: "report", title: "Collect the sales data", status: "completed", assignee: null, wait_reason: null, next_action: null, review_required: false },
       ],
@@ -252,6 +252,7 @@ test.describe("Themes", () => {
         original: { text: "Can you send me the sales report every Monday morning?" }, purpose: { text: "Know last week's sales before the Monday meeting." },
         editable_draft: { id: "", title: "Send the sales report every Monday", purpose: "Know last week's sales before the Monday meeting.",
           completion_conditions: ["The report arrives before 9 AM"], issue_numbers: [7015], goal_ids: [], assignee: null },
+        issue_numbers: [7015], unverified: false,
         completion_conditions: [{ text: "The report arrives before 9 AM" }], completion_condition_total: 1, evidence: [], evidence_total: 0,
         history: [{ revision: 1, action: "decompose", actor_kind: "pm", actor_id: { text: "pm" }, at: "2026-12-26T01:00:00Z", reason: { text: "Asked on Home" } }], history_total: 1,
       },
@@ -272,6 +273,8 @@ test.describe("Themes", () => {
     await expect(request.getByRole("heading", { level: 1, name: "Send the sales report every Monday" })).toBeFocused();
     await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(request.locator("[data-request-original]")).toContainText("Can you send me the sales report");
+    await expect(request.locator("[data-request-message]")).toBeVisible();
+    await expect(request.locator('[data-request-task="7015"]')).toBeVisible();
     await page.screenshot({ path: info.outputPath("request-page.png"), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await request.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);

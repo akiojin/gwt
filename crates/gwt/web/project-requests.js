@@ -13,10 +13,10 @@ const CHANGED = "This request changed meanwhile, so nothing was sent. It is show
 const CLOSED = Object.freeze({ key: null, form: null, problem: null });
 const BEFORE_IT_ENDS = ["pending", "in_progress", "waiting"];
 
-export function createProjectRequests({ document, window, pm, getPmWindowId, send, onChange = () => {}, onClose = () => {}, scheduleFrame }) {
+export function createProjectRequests({ document, window, pm, getPmWindowId, send, onOpenIssue = () => {}, onOpenMessage = null, onChange = () => {}, onClose = () => {}, scheduleFrame }) {
   const model = createUiStateStore({ ...CLOSED, view: null }, { scheduleFrame });
   const waiting = new Map();
-  let shown = false, listed = "", sentChange = null;
+  let shown = false, listed = "", sentChange = null, reviewed = null;
 
   const pmState = () => pm.readPmWindowState().windows[getPmWindowId()] ?? null;
   const listOf = state => ({ overview: state?.requestTasks ?? null, problem: state?.requestTasksError ?? null });
@@ -51,9 +51,17 @@ export function createProjectRequests({ document, window, pm, getPmWindowId, sen
       reading: detail?.status === "loading", error: state ? detail?.error ?? null : NOT_RUNNING,
       sending: mutation?.status === "pending", sendError: mutation?.status === "error" ? mutation.error : null,
       canComplete: BEFORE_IT_ENDS.includes(status) && data?.review_required === false,
-      canCancel: BEFORE_IT_ENDS.includes(status) || status === "completed", canReopen: status === "completed",
+      canCorrect: status !== "cancelled", canCancel: BEFORE_IT_ENDS.includes(status) || status === "completed", canReopen: status === "completed" || status === "cancelled",
+      // What was carried over from an earlier conversation is in no talk that gwt keeps.
+      message: onOpenMessage && data && !data.unverified && data.original ? row?.source_key ?? null : null,
     };
   }
+
+  // Which end of the request the person answers when they open it again.
+  const ending = () => {
+    const { key } = model.read(), detail = pmState()?.taskDetail;
+    return detail?.key === key && detail.data ? `${detail.data.status}|${detail.data.history_total}` : null;
+  };
 
   function syncList() {
     // Each report brings a new copy, mostly with the same records.
@@ -86,13 +94,18 @@ export function createProjectRequests({ document, window, pm, getPmWindowId, sen
     },
     // The request stays, so going forward in the browser shows it again.
     close: () => { model.update(state => ({ ...state, form: null, problem: null })); onClose(); },
+    openIssue: number => onOpenIssue(number),
+    openMessage: () => onOpenMessage?.(model.read().view.message),
     readAgain: () => read(model.read().key),
-    startChange: form => model.update(state => ({ ...state, form, problem: null })),
+    startChange: form => { reviewed = ending(); model.update(state => ({ ...state, form, problem: null })); },
     cancelChange: () => model.update(state => (state.view?.sending ? state : { ...state, form: null, problem: null })),
     // `complete`, `cancel`, `reopen` and `update` change the record alone: no
     // agent, task or pull request.
     confirmChange: (change, words) => {
-      const id = getPmWindowId();
+      const id = getPmWindowId(), before = reviewed;
+      reviewed = ending();
+      // It was opened and ended again while the person wrote: they read it first.
+      if (change === "reopen" && before !== reviewed) { model.update(state => ({ ...state, problem: CHANGED })); return; }
       const message = change === "complete" ? pm.requestPmTaskComplete(id, words.text, words.text)
         : change === "update" ? pm.requestPmTaskUpdate(id, words.reason, words.draft)
           : change === "cancel" ? pm.requestPmTaskCancel(id, words.text) : pm.requestPmTaskReopen(id, words.text);

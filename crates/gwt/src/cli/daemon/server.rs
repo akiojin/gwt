@@ -2876,7 +2876,7 @@ fn spawn_scheduler_worker(
                                     // Fall through to the ordinary scan start below in this same driver pass.
                                 } else {
                                     let immediate_admission = matches!(&control, SchedulerControl::ScanNow | SchedulerControl::LaunchNow(_));
-                                    let review_deferred = matches!(&control, SchedulerControl::ReviewDispatchDeferred(_));
+                                    let review_deferred = matches!(&control, SchedulerControl::ReviewDispatchDeferred { .. });
                                     let launch_ack = matches!(&control, SchedulerControl::Launched { .. });
                                     let window_snapshot = matches!(&control, SchedulerControl::WindowSnapshot { .. });
                                     let project_drain = matches!(&control, SchedulerControl::ProjectDrain);
@@ -3031,7 +3031,7 @@ fn spawn_scheduler_worker(
                         );
                         break;
                     };
-                    let review_deferred = matches!(&accepted.control, SchedulerControl::ReviewDispatchDeferred(_));
+                    let review_deferred = matches!(&accepted.control, SchedulerControl::ReviewDispatchDeferred { .. });
                     let immediate_admission = matches!(&accepted.control, SchedulerControl::ScanNow | SchedulerControl::LaunchNow(_));
                     let authority_epoch_before_retry = monitor.effect_authority_epoch();
                     let retry_baseline = monitor.clone();
@@ -4344,8 +4344,12 @@ enum SchedulerControl {
     /// SPEC #3200 T-046/FR-024: arm/disarm the unattended autonomous mode kill
     /// switch. Disarming stops new autonomous candidates on the next scan.
     AutonomousMode(bool),
-    /// A host-wide update drain postponed an unstarted review window.
-    ReviewDispatchDeferred(crate::AutonomousReviewDispatch),
+    /// A host-wide update drain, or a computer without room, postponed an
+    /// unstarted review window. Only the latter names its refusal.
+    ReviewDispatchDeferred {
+        dispatch: crate::AutonomousReviewDispatch,
+        refusal: Option<String>,
+    },
     /// SPEC #3200 FR-015: a review agent reported its verdict for a reviewed SHA.
     ReviewVerdict {
         issue_number: u64,
@@ -5633,8 +5637,11 @@ fn apply_routine_scheduler_control(
             );
             false
         }
-        SchedulerControl::ReviewDispatchDeferred(dispatch) => {
-            monitor.requeue_review_dispatch_for_update_drain(&dispatch);
+        SchedulerControl::ReviewDispatchDeferred { dispatch, refusal } => {
+            match refusal {
+                Some(refusal) => monitor.requeue_refused_review_dispatch(&dispatch, &refusal, now),
+                None => monitor.requeue_review_dispatch_for_update_drain(&dispatch),
+            };
             false
         }
         SchedulerControl::ReviewVerdict {
@@ -7547,7 +7554,7 @@ fn project_autonomy_drain_control_keeps_started_work_across_retries() {
 #[cfg(test)]
 #[test]
 fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "event": "control", "source_pid": u32::MAX,
         "payload": { "review_dispatch_deferred": {
             "issue_number": 5062, "pr_number": 42, "reviewed_sha": "abc123",
@@ -7555,7 +7562,11 @@ fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
         } },
     });
     assert!(
-        matches!(decode_scheduler_control(payload), Some(SchedulerControl::ReviewDispatchDeferred(dispatch)) if dispatch.issue_number == 5062 && dispatch.pr_number == 42)
+        matches!(decode_scheduler_control(payload.clone()), Some(SchedulerControl::ReviewDispatchDeferred { dispatch, refusal: None }) if dispatch.issue_number == 5062 && dispatch.pr_number == 42)
+    );
+    payload["payload"]["refusal"] = "no room".into();
+    assert!(
+        matches!(decode_scheduler_control(payload), Some(SchedulerControl::ReviewDispatchDeferred { refusal: Some(refusal), .. }) if refusal == "no room")
     );
 }
 
@@ -8814,7 +8825,11 @@ fn decode_scheduler_control_in_repo(
                 {
                     return None;
                 }
-                return Some(SchedulerControl::ReviewDispatchDeferred(dispatch));
+                let refusal = payload
+                    .get("refusal")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                return Some(SchedulerControl::ReviewDispatchDeferred { dispatch, refusal });
             }
             if let Some(review) = payload.get("merged_evidence_review") {
                 if !monitor_control_is_from_resident_pm(

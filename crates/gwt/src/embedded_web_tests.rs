@@ -76,8 +76,8 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
         );
     }
     // The numbers carry their words for a screen reader (gui-full-refresh FR-009).
-    // Issue #8516: the error cell counts agents, distinct from error notifications.
-    for label in ["Running", "Blocked", "Agent errors", "Idle"] {
+    // They count tasks, with the words the navigation has for them.
+    for label in ["Running", "Needs you", "Error", "Idle"] {
         assert!(
             strip.contains(&format!("label=\"{label}\"")),
             "status strip must name `{label}` in plain words"
@@ -100,7 +100,8 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
         );
     }
     let metadata = root_js_module_source("/project-page-metadata.js");
-    assert!(metadata.contains("${running} running · ${blocked} blocked"));
+    assert!(metadata
+        .contains(r#"${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you"#));
     assert!(!metadata.contains("RUN ${running}"));
     let shell = root_js_module_source("/operator-shell.js");
     assert!(!shell.contains("Q${queue} A${active}"));

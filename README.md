@@ -1827,23 +1827,24 @@ revisions. Missing or unreadable data returns a diagnostic and recovery read.
 Reading a receipt observes its recorded outcome; it does not acknowledge a new
 durable write.
 
-On Home, open **Themes** and choose a **Project** to see what you asked for and
-how far it is. **Standing instructions** appear separately. Finishing a theme leaves
-those instructions in effect.
+A project's **Tasks** screen lists what you asked its PM under **What you asked
+the PM**, and how far each request is. **Standing instructions** are on the
+Settings screen. Finishing a request leaves those instructions in effect.
 
-Select **View theme details** and enter a **Reason** before making a change.
+Press a request to see what you wrote, how the PM understood it, its tasks and
+its history. **Show in the conversation** goes to your message, and a task's
+number opens the task. A request carried over from an earlier conversation says
+that gwt did not see it being written.
 
-- When the full data is available, edit the title, purpose or completion
-  criteria and choose **Save correction**.
-- To finish a theme, add **Evidence** and choose **Mark complete**.
-  If it requires PM reassessment, wait for the PM to review it and
-  choose **Reload details** before trying again.
-- **Reopen theme** returns a finished theme to the PM for reassessment.
+- When the full data is available, **Correct this** changes the title, purpose or
+  completion criteria. Say why, and choose **Save**.
+- **Mark as done** asks what shows that it is done. While the PM still has to
+  check the request again, the button is not there.
+- **Open again** returns a finished or cancelled request to the PM.
   The PM checks the current criteria and records the next action.
   To finish it again, include at least one reference to fresh evidence
-  that no earlier review of it used. If you see `stale_review`, reload the
-  details and check the current criteria.
-- **Cancel theme** stops tracking it, without stopping agents or changing Issues
+  that no earlier review of it used.
+- **Cancel request** stops tracking it, without stopping agents or changing Issues
   or pull requests.
 
 What you write to the PM waits as a pending request without the PM doing
