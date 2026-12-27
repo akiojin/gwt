@@ -2,8 +2,8 @@
 id: runtime-daemon
 title: Runtime Daemon (gwtd) — gwt front door と gwtd の責務分界・bundle 更新・状態語彙
 area: core
-version: 6
-revision: 2
+version: 7
+revision: 1
 status: current
 depends_on:
   - gwt-cli
@@ -14,6 +14,7 @@ issues:
   - 2077
   - 9051
   - 9064
+  - 8631
 supersedes_issues:
   - 2077
 ---
@@ -263,6 +264,8 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **AC-074**: `gwtctl` で呼んだ操作に、フックの判定が `gwtd` と同じ許可と拒否を返す。（検証方法：自動テスト。FR-054）
 - **AC-075**: gwtd が受け取らない間に出力が上限を超えると、読み取りが待ち、受け取ると進む。ずっと受け取らない時も、決まった時間で進む。（検証方法：自動テスト。FR-055）
 - **AC-076**: 保存先の短い処理が、設定の読み書きに使う時間より長く続いても、gwtd はその処理が終わると始まる。同じプロジェクトの gwtd がすでに動いていれば、始まらない。（検証方法：自動テスト。FR-056）
+- **AC-077**: Linux で `gwtd` を起動した時に、画面の部品（GTK とその仲間）を読み込まない。（検証方法：`gwtd` が読み込む部品の一覧を調べる自動テスト。NF-008）
+- **AC-078**: 一度に多く使って解放したメモリーは、`release` を呼んだ後にシステムへ戻る。（検証方法：Linux で、使う前後のメモリーを比べる自動テスト。NF-009）
 
 ## 非機能要件
 
@@ -273,6 +276,8 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **NF-005**: frontend clients は daemon 導入後も単一の live event source を共有し、client ごとに runtime source が分岐しないこと（原典 NFR-005）。
 - **NF-006**: public `gwt hook ...` / `gwtd hook ...` hot path は、互換用 hidden helper のためだけに追加 process spawn を要求してはならない（原典 NFR-006）。
 - **NF-007**: hook timing 診断は opt-in の side channel に記録し、Claude/Codex hook protocol の stdout/stderr を汚してはならない（原典 NFR-007）。
+- **NF-008**: フックは担当の操作のたびに `gwtd` を 1 つ起動する。`gwtd` は、その操作に要らない物を、始まる時に読み込んだり作ったりしない。人に許可を求める画面（GTK）は、出す時に初めて読み込む。読み込めない時は、画面が無い時と同じく、許可しない。
+- **NF-009**: 本体（gwt）は、使い終わったメモリーを、1 分に 1 回、システムへ返す（Linux の glibc だけ）。起動やページを開いた時に一度だけ要った分を、動いている間ずっと持ち続けない。
 
 ## 依存仕様
 
@@ -306,3 +311,4 @@ runtime session の状態は `Not Started`（FR-029〜032）、`Idle`（FR-023�
 - v5 r1（2026-12-25）：意味変更。受け取りが追いつかない出力でメモリーが増え続けないよう、読み取りを待たせる決まり（FR-055、AC-075）を足した。
 - v6 r1（2026-12-26）：意味変更。始まる時に、ほかの gwtd の短い処理を待つ決まり（FR-056、AC-076）を足した。待たずにあきらめ、混んだ Windows で始まれないことがあった。
 - v6 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、廃止または一部置き換えの印を付けた（AC-014、AC-015、AC-046、AC-060）。文面は変えていない。
+- v7 r1（2026-12-27、#8631）：意味変更。`gwtd` が始まる時に読み込む物の決まり（NF-008、AC-077）と、使い終わったメモリーを返す決まり（NF-009、AC-078）を足した。担当 5 人の計測で、フックの起動の CPU が本体と gwtd の合計と同じくらいあり、本体のメモリーの約半分が使い終わった物だった（docs/perf/issue-8631/seats.md）。

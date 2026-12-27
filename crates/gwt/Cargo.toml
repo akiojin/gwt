@@ -182,11 +182,6 @@ windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", 
 windows-registry = "0.101"
 windows-result = "0.101"
 
-# Native reset consent must not delegate approval to PATH's zenity. Keep the
-# existing rfd/portal folder picker unchanged and fail promptly without DISPLAY.
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.19"
-
 [features]
 # Issue #3675 AC-2: arms the unsandboxed-gh spawn guard at process start (see
 # src/test_guard.rs). Enabled for every test target through the self

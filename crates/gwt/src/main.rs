@@ -12274,6 +12274,7 @@ fn main() -> std::io::Result<()> {
                 // While a project cannot be read it is tried again each minute.
                 if settle_at <= std::time::Instant::now() {
                     settle_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    gwt_core::freed_memory::release();
                     // The one speed (work-slots FR-017), taken over once.
                     if !speed_is_settled {
                         match gwt::earlier_agents::settle_speed() {

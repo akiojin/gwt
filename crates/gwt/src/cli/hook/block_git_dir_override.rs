@@ -36,10 +36,14 @@ pub(super) fn evaluate_bash_command_in(command: &str, worktree_root: &Path) -> O
         .flat_map(|words| words[1..].iter().map(String::as_str))
         .collect();
     let text = without_messages(command);
-    let overrides = |pattern: &Regex| {
-        pattern.is_match(&text) || scripts.iter().any(|script| pattern.is_match(script))
+    // Every pattern needs the name itself. This runs in a new process for each
+    // command an agent runs, and compiling the patterns was a quarter of it.
+    let overrides = |name: &str, pattern: fn() -> &'static Regex| {
+        std::iter::once(text.as_ref())
+            .chain(scripts.iter().copied())
+            .any(|text| text.contains(name) && pattern().is_match(text))
     };
-    if overrides(re_git_dir()) {
+    if overrides("GIT_DIR", re_git_dir) {
         return Some(HookOutput::pre_tool_use_permission(
             "\u{1F6AB} GIT_DIR environment variable override is not allowed",
             format!(
@@ -51,7 +55,7 @@ pub(super) fn evaluate_bash_command_in(command: &str, worktree_root: &Path) -> O
             ),
         ));
     }
-    if overrides(re_git_work_tree()) {
+    if overrides("GIT_WORK_TREE", re_git_work_tree) {
         return Some(HookOutput::pre_tool_use_permission(
             "\u{1F6AB} GIT_WORK_TREE environment variable override is not allowed",
             format!(

@@ -21,6 +21,7 @@ pub mod error_ledger;
 pub mod fd_limit;
 pub mod feedback;
 pub mod file_version;
+pub mod freed_memory;
 pub mod github_budget;
 pub mod github_conditional;
 pub mod github_identity;

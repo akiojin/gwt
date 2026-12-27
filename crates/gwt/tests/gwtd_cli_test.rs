@@ -2220,3 +2220,21 @@ fn scheduler_status_lists_the_candidates_of_an_ambiguous_layout_root() {
          response: {response}"
     );
 }
+
+/// Each tool call of each agent starts a gwtd. With GTK linked, about seventy
+/// libraries were loaded first, which was most of the time it took.
+#[cfg(target_os = "linux")]
+#[test]
+fn gwtd_starts_without_the_desktop_libraries() {
+    // glibc's loader prints what it would load, and does not run the program.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gwtd"))
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .output()
+        .expect("list the libraries of gwtd");
+    let loaded = String::from_utf8_lossy(&output.stdout);
+
+    assert!(loaded.contains("libc.so"), "{loaded}");
+    for desktop in ["libgtk", "libgdk", "libgio", "libgobject", "libglib"] {
+        assert!(!loaded.contains(desktop), "{desktop} is loaded:\n{loaded}");
+    }
+}
