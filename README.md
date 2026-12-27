@@ -1251,9 +1251,10 @@ See [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) for the shared capa
 the recommendation are allowed, with a warning that verification may not finish and
 timing-dependent test failures may block unrelated PRs. In the app, **gwt settings > Tasks > Tasks at once** is the number for
 this computer, and **Do less while this computer is busy** lets gwt start fewer while
-CPU, memory or disk space is short. Automation sets the number with
-`scheduler.config.set` and `{"max_active":4}`, a positive value up to 256, and turns the
-switch on with `{"max_active_mode":"auto"}`. A smaller number does not stop running
+CPU, memory or disk space is short. The number is 1 to 32. The Project Manager lowers it
+with `scheduler.config.set` and `{"max_active":2}`, and turns the switch on with
+`{"max_active_mode":"auto"}`. It raises the number only after you approve the card of
+`settings.machine.set`. A smaller number does not stop running
 work. `scheduler.status` reports the effective limit,
 `max_active_agents_override` (the shared requested value), `max_active_agents_scope: "machine"`,
 and the shared `agent_capacity` measurement. `agent_roster_capacity` and
@@ -1357,7 +1358,7 @@ recorded_at). Omitting reason preserves this latest reasoned decision as history
 it does not prove freshness or continued applicability and is null without a note.
 Null, blank and non-string reasons are rejected. The
 `scheduler.config.set` operation can stop processing, disable autonomous
-mode, or set a positive `max_active` limit. For a conditional settings change,
+mode, or lower the `max_active` limit. For a conditional settings change,
 read `saved_config` and `config_token` from `scheduler.status`, then pass that
 token as `expected_config_token` to `config.set`. A mismatch leaves preferences
 unchanged and requests no scan; read status again and reconsider the change.

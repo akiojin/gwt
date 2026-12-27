@@ -58,7 +58,7 @@ function fixture({ sendResult = "sent", side } = {}) {
     onOpenWindow: id => calls.windows.push(id),
     onStart: name => calls.started.push(name),
     onCleanUp: checked => calls.cleanUps.push(checked),
-    copyText: async text => { calls.copied.push(text); },
+    copyText: async text => { if (page.copyFails) throw new Error("no clipboard"); calls.copied.push(text); },
     scheduleFrame: callback => { callback(); return () => {}; },
   });
   document.body.appendChild(screen.element);
@@ -402,4 +402,38 @@ test("an agent in a worktree shows what its task does now", async () => {
   side.update(() => ({ tasks: [], more: [{ windowId: agent.window_id, state: "running", stateLabel: "Running" }] }));
   await settle();
   assert.equal(page.find(".repo-screen__cell-agents .task-mark").dataset.state, "running");
+});
+
+test("the changes gwt set aside are listed with the command that brings one back", async () => {
+  const page = fixture();
+  await page.open();
+  assert.equal(page.find("[data-repo-saved]"), null, "nothing set aside, nothing shown");
+
+  const copy = {
+    branch: "work/issue-31", saved_at: "2026-12-26T10:15:30Z", commit: "c0ffee", based_on: "0123456789abcdef",
+    files: ["src/a.rs", "資料.txt"], file_count: 25, restore: "git branch recovered/work/issue-31-x c0ffee",
+  };
+  await page.open({ ...VIEW, saved_work: { total: 32, copies: [copy] } });
+  const section = page.text("[data-repo-saved]");
+  assert.match(section, /^Saved before a cleanup32/);
+  assert.match(section, /work\/issue-31Saved Dec 26, 2026.*, on top of 012345678925 files changed/);
+  assert.match(section, /src\/a\.rs資料\.txtand 23 more/);
+  assert.match(section, /The latest 1 of 32 are listed\./);
+  assert.doesNotMatch(section, /delete(?!s them)|remove(?!d their)/i, "it only shows and copies");
+  const asked = page.sent.length;
+  await page.click("[data-repo-restore]");
+  assert.deepEqual(page.copied, [copy.restore]);
+  assert.match(page.text("[data-repo-saved-copy] [role=status]"), /^Command copied\.$/);
+  assert.equal(page.sent.length, asked, "the backend changes nothing");
+  assert.equal(page.find(".repo-screen__saved-command"), null);
+
+  page.copyFails = true;
+  await page.click("[data-repo-restore]");
+  assert.match(page.text("[data-repo-saved-copy] [role=status]"), /could not be copied/);
+  assert.equal(page.text(".repo-screen__saved-command"), copy.restore, "the command can still be taken by hand");
+
+  await page.open({ ...VIEW, saved_work: { total: 1, copies: [copy] } });
+  assert.equal(page.text("[data-repo-saved-copy] [role=status]"), "", "a new read starts without the old answer");
+  await page.open({ ...VIEW, saved_work: null });
+  assert.match(page.text("[data-repo-saved] [role=alert]"), /could not be read/);
 });

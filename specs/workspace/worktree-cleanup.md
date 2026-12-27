@@ -3,7 +3,7 @@ id: worktree-cleanup
 title: "完了したタスクの worktree の片付け（消す条件・残す条件・記録の写し）"
 area: workspace
 version: 10
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-completion-settlement
@@ -34,7 +34,7 @@ supersedes_issues: []
 - `target/` だけを消す回収（`worktree.gc_build_artifacts` と低容量時の自動 GC）：specs/core/canonical-verification-throughput.md の FR-023・FR-024 の所掌。
 - リモートの作業ブランチの削除：#4130・#3970 の所掌。
 - 片付けの入口・確認画面・進捗・結果の表示：specs/gui/repository-browser-window.md の所掌。
-- 退避用の参照（`refs/gwt/rescue/`）の保持期間と削除、画面での表示：#8069 に残す。一覧だけを本仕様で定める（FR-024・FR-025）。
+- 退避用の参照（`refs/gwt/rescue/`）の保持期間と削除：#8069 に残す。一覧だけを本仕様で定める（FR-024・FR-025）。画面での表示は repository-browser-window FR-099 で定める。
 - 機能を有効にする前から溜まっている worktree の一括削除。`worktree.remove_merged` を人の指示で使う。
 - 占有量の一覧表示と、生成物だけを選んで消す操作：#8807 に残す。
 - 統合先に入ったことを Git の履歴で示せない作業（squash マージ、外部のリポジトリでだけ着地した作業）の worktree の削除、入れ子の worktree とサブモジュールの削除、低容量時の worktree 本体の回収：#5767 に残す。本仕様ではすべて残す。
@@ -166,3 +166,4 @@ supersedes_issues: []
 - v10 r1（2026-12-27、#9170）：意味変更。`worktree.remove_merged` で PM が消す時は、利用者の承認が要る（FR-015）。
 - v9 r1（2026-12-26、#8069）：意味変更。片付けの前に取っておいた変更の一覧（FR-024・FR-025・AC-015）を加えた。
 - v8 r1（2026-12-26、#9045）：意味変更。PR のマージを通らずに閉じた Issue の Work を完了にすることを FR-023 と AC-014 に加えた。worktree を消す条件と残す条件は変えていない。
+- v10 r2（2026-12-27、#8069）：意味を変えない整理。取っておいた変更の画面での表示を repository-browser-window FR-099 で定めたので、対象外の行から外した。

@@ -8588,7 +8588,7 @@ const HowItRuns = ({ rows, number, actions }) => /* @__PURE__ */ (0, import_jsx_
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-title", children: row.title }),
       row.note && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-status", children: row.note })
     ] }),
-    row.value && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-value", children: row.value })
+    row.value && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-value", children: row.opens === "accounts" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "open-accounts", onClick: actions.openAccounts, children: row.value }) : row.value })
   ] }, row.id)) }),
   /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "issue-detail-run-note", children: [
     "To change this, ",
@@ -11916,6 +11916,8 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectState = (state) => state;
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 const day = (unix) => new Date(unix * 1e3).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+const clockTime = (unix) => new Date(unix * 1e3).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const moment = (unix, now) => day(unix) === day(now) ? clockTime(unix) : `${day(unix)}, ${clockTime(unix)}`;
 const Outside = ({ href, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "phone-link", href, target: "_blank", rel: "noopener noreferrer", children });
 const Press = ({ primary = false, onClick, children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button${primary ? " primary" : ""}`, onClick, ...rest, children });
 function Guarded({ title, help, question, label, keep, onConfirm }) {
@@ -12047,7 +12049,11 @@ function Stopped({ stopped: { unsaved, cause }, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: unsaved === "ended_access" ? "Stopped. When you turn it on again, gwt first saves that the access ended. If you quit gwt before that, the phone is allowed again." : "Stopped. Turn it on again and add the phone once more.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on again" }) })
   ] });
 }
-function Phones({ devices, link, actions }) {
+function presenceOf(presence, now) {
+  if (!presence?.last) return "";
+  return presence.connected ? `Connected since ${moment(presence.last, now)}. ` : `Last connected ${moment(presence.last, now)}. `;
+}
+function Phones({ devices, presence, link, now, actions }) {
   const allowed = devices.filter((device) => !device.revoked);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
@@ -12059,7 +12065,7 @@ function Phones({ devices, link, actions }) {
       Guarded,
       {
         title: device.name,
-        help: `Access ends on ${day(device.expires_at)}.`,
+        help: `${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`,
         question: "End this phone’s access? It is cut off at once and needs a new code to connect again.",
         label: "End access",
         keep: "Keep",
@@ -12091,17 +12097,26 @@ function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, action
     ] })
   ] });
 }
+function GithubProblem({ link, now, actions }) {
+  const until = link.github_wait_until > now ? link.github_wait_until : null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem phone-again", role: "status", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      link.github_problem,
+      ".",
+      until && ` gwt asks again at ${moment(until, now)}.`,
+      " New connections wait until this is solved; phones already connected keep working."
+    ] }),
+    !until && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-row-control", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.lookAgain, "aria-disabled": link.looking_again || void 0, children: link.looking_again ? "Trying…" : "Try again now" }) })
+  ] });
+}
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const idle = pairing.stage === "none" || pairing.stage === "paired";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "phone-problem", role: "status", children: [
-      link.github_problem,
-      ". New connections wait until this is solved; phones already connected keep working."
-    ] }),
+    link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GithubProblem, { link, now, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.", children: idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
     !idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "phone-pairing", role: "group", "aria-label": "Add a phone", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairing, { pairing, page: view.page, qr, now, actions }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, link, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link, now, actions }),
     link.last_failure && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
       "Last connection that did not work: ",
       link.last_failure,
@@ -12128,7 +12143,7 @@ function PhoneConnection({ store, actions }) {
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: error }),
     !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : view.stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stopped, { stopped: view.stopped, actions }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
-      view.devices.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, link: view.link, actions })
+      view.devices.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
   ] });
 }
@@ -14301,7 +14316,7 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed · ${Math.max(0, total - completed)} left`,
+  progress: ({ total, completed, completedToday }) => `${plural(total, "task")} under it · ${completed} completed${completedToday ? `, ${completedToday} of them today` : ""} · ${Math.max(0, total - completed)} left`,
   back: "Tasks",
   kind: (total) => `Theme · ${plural(total, "task")} under it`,
   github: (number) => `This theme is a GitHub Issue: #${number}`,
@@ -14371,7 +14386,7 @@ function Progress({ theme }) {
     {
       className: "project-themes__bar",
       role: "progressbar",
-      "aria-label": COPY.progress(theme.total, theme.completed),
+      "aria-label": COPY.progress(theme),
       "aria-valuemin": 0,
       "aria-valuemax": theme.total,
       "aria-valuenow": theme.completed,
@@ -14473,7 +14488,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-themes__progress", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-themes__row-text", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__row-title", children: COPY.progressTitle }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: COPY.progress(theme.total, theme.completed) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: COPY.progress(theme) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { theme })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { status: theme.status })
@@ -15491,6 +15506,19 @@ const COPY = {
     outcomes: { removed: "Cleaned up", proposed: "Can be cleaned up", kept: "Kept", failed: "Failed" },
     records: (path) => `Its records are in ${path}`
   },
+  saved: {
+    title: "Saved before a cleanup",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
+    unread: "The saved changes could not be read. Choose Refresh to try again.",
+    at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
+    files: (count) => `${plural(count, "file")} changed`,
+    more: (count) => `and ${count} more`,
+    copy: "Copy command",
+    copied: "Command copied.",
+    notCopied: "The command could not be copied. Copy it from below.",
+    copyOf: (branch, time) => `Copy command to bring back ${branch}, saved ${time}`,
+    older: (shown, total) => `The latest ${shown} of ${total} are listed.`
+  },
   files: {
     title: "Files",
     lead: "Read only. Files that Git ignores and files that usually hold secrets are not shown.",
@@ -15672,6 +15700,43 @@ function Worktrees({ view, side, actions, onView }) {
     rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "repo-screen__table", children: firstRows(rows, view.showAll.worktrees).map((worktree) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WorktreeRow, { side, worktree, view, actions, onView }, worktree.path)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__empty", children: copy.empty }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowAll, { rows, open: view.showAll.worktrees, onOpen: () => actions.showAll("worktrees") }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoCleanup, { view, actions })
+  ] });
+}
+function SavedWork({ view, actions }) {
+  const { saved_work: saved } = view.view;
+  const copy = COPY.saved;
+  if (saved === void 0 || saved?.total === 0) return null;
+  const copies = saved?.copies ?? [];
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "repo-screen__section", "aria-label": copy.title, "data-repo-saved": true, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
+      copy.title,
+      saved ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__count", children: saved.total }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: copy.lead }),
+    saved ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: copy.unread }),
+    copies.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "repo-screen__table", children: copies.map((entry) => {
+      const unnamed = entry.file_count - entry.files.length;
+      const answered = view.savedCopied?.commit === entry.commit ? view.savedCopied : null;
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "repo-screen__row repo-screen__row--saved", "data-repo-saved-copy": entry.commit, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-name", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__mono repo-screen__name", children: entry.branch }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", children: copy.at(shortTime(entry.saved_at), entry.based_on) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "repo-screen__saved-files", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: copy.files(entry.file_count) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "repo-screen__mono", children: [
+              entry.files.map((file) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: file }, file)),
+              unnamed > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: copy.more(unnamed) }) : null
+            ] })
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-action repo-screen__saved-action", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-restore": true, title: entry.restore, "aria-label": copy.copyOf(entry.branch, shortTime(entry.saved_at)), onClick: () => actions.copyRestore(entry), children: copy.copy }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", role: "status", children: answered ? answered.copied ? copy.copied : copy.notCopied : "" })
+        ] }),
+        answered && !answered.copied ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "repo-screen__mono repo-screen__saved-command", children: entry.restore }) : null
+      ] }, `${entry.commit}:${entry.branch}`);
+    }) }) : null,
+    saved && saved.total > copies.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: copy.older(copies.length, saved.total) }) : null
   ] });
 }
 function Picked({ view, actions }) {
@@ -15877,6 +15942,7 @@ function RepositoryScreen({ store, side, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Branches, { view, actions, onView }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OnGithub, { view, actions }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Worktrees, { side, view, actions, onView }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SavedWork, { view, actions }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Files, { view, actions, sectionRef: filesRef, viewerRef }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Picked, { view, actions })
     ] }) : null
@@ -18884,6 +18950,9 @@ const COPY = {
   waiting: (rest) => `${rest} more waiting`,
   fewer: "Show fewer",
   notSorted: (count) => `${count} ${count === 1 ? "message is" : "messages are"} not sorted into requests yet.`,
+  someThemes: "This repository has more open issues than one read covers, so some themes may be missing.",
+  readRest: "Read the rest",
+  readingRest: "Reading the rest…",
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: (rest) => `Show more (${rest} left)`
@@ -19287,7 +19356,7 @@ function List({ view, selected, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section task-unread", "aria-hidden": "true", children: [70, 52, 63, 45].map((width) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { width: `${width}%` } }, width)) })
     ] }) : null,
     view.searchNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note issue-search-gap", role: "status", children: view.searchNote }) : null,
-    view.themeNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: view.themeNote }) : null,
+    view.themeNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThemeNote, { note: view.themeNote, onReadRest: actions.readRestOfThemes }) : null,
     view.notResumed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NotResumed, { view: view.notResumed, actions }) : null,
     view.empty ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-empty issue-list-empty", "data-kind": view.empty.kind, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: view.empty.title }),
@@ -19336,6 +19405,12 @@ function List({ view, selected, actions }) {
     ] }) : null
   ] });
 }
+const ThemeNote = ({ note, onReadRest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", role: "status", "data-some-themes": "", children: [
+  COPY.someThemes,
+  " ",
+  note.more ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "read-rest", "aria-disabled": note.reading || void 0, onClick: onReadRest, children: note.reading ? COPY.readingRest : COPY.readRest }) : null,
+  note.error ? ` ${note.error}` : null
+] });
 function TasksScreen({ view, selected, actions }) {
   if (!view.split && !view.results) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { view, selected, actions });
   const head = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-subhead", children: [
@@ -20154,23 +20229,45 @@ __export(WorkspaceStateNotice_exports, {
 });
 module.exports = __toCommonJS(WorkspaceStateNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectNotice = (notice) => notice;
-function WorkspaceStateNotice({ store, send }) {
-  const notice = (0, import_useStoreSelector.useStoreSelector)(store, selectNotice, { frame: true });
-  if (!notice) return null;
+const moment = (unix) => new Date(unix * 1e3).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const Press = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
+function Notice({ notice, send }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  if (asking && notice.copy_from) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
+        "Go back to the copy made ",
+        moment(notice.copy_from),
+        "?"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What gwt noted about this project after that will be missing. The record it cannot read is kept next to the copy." })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(false), children: "Not now" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { autoFocus: true, onClick: () => {
+      setAsking(false);
+      send({ kind: "restore_workspace_state_copy", copy_from: notice.copy_from });
+    }, children: "Go back" })
+  ] });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt could not read its record of this project" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: notice.restore_problem ? `Going back to the copy did not work: ${notice.restore_problem}` : "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What went wrong" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: notice.message }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: notice.path })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => send({ kind: "retry_workspace_state_load" }), children: "Try again" })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => send({ kind: "retry_workspace_state_load" }), children: "Try again" }),
+    notice.copy_from && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(true), children: "Go back to a copy…" })
   ] });
+}
+function WorkspaceStateNotice({ store, send }) {
+  const notice = (0, import_useStoreSelector.useStoreSelector)(store, selectNotice, { frame: true });
+  return notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { notice, send }) : null;
 }
 });
 

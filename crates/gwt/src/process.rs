@@ -235,34 +235,104 @@ pub fn is_descendant_of(pid: u32, ancestor: u32) -> Result<bool, sysinfo::Error>
     ancestry::is_descendant_of(pid, ancestor)
 }
 
-/// The command lines of the processes from `ancestor` down to `pid`, both
-/// included. `None` when the two are unrelated or the chain can't be read.
-pub(crate) fn command_lines_below(pid: u32, ancestor: u32) -> Option<Vec<Vec<String>>> {
+/// The command lines of the processes above `pid` and its own, the oldest
+/// first, and whether they lead to `ancestor`. Where they do not, or one of
+/// them can't be read, only the nearest ones that carry `mark` in their
+/// environment are returned.
+pub(crate) fn command_lines_above(
+    pid: u32,
+    ancestor: Option<u32>,
+    mark: (&str, &str),
+) -> (Vec<Vec<String>>, bool) {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-    let chain: Vec<Pid> = ancestry::chain_below(pid, ancestor)
-        .ok()??
-        .into_iter()
-        .map(Pid::from_u32)
-        .collect();
-    let mut system = System::new().ok()?;
+    let (chain, reached) = ancestry::chain_above(pid, ancestor);
+    let chain: Vec<Pid> = chain.into_iter().map(Pid::from_u32).collect();
+    let Ok(mut system) = System::new() else {
+        return (Vec::new(), false);
+    };
+    let read = |system: &mut System, what: ProcessRefreshKind| {
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&chain), true, what);
+    };
+    let lines = |system: &System, belongs: &dyn Fn(&sysinfo::Process) -> bool| {
+        let mut lines: Vec<Vec<String>> = chain
+            .iter()
+            .map_while(|pid| system.process(*pid).filter(|process| belongs(process)))
+            .map(|process| {
+                let line = process.cmd().iter();
+                line.map(|arg| arg.to_string_lossy().into_owned()).collect()
+            })
+            .collect();
+        lines.reverse();
+        lines
+    };
+    let nothing = ProcessRefreshKind::nothing;
+    read(&mut system, nothing().with_cmd(UpdateKind::Always));
+    if reached {
+        let lines = lines(&system, &|_| true);
+        if lines.len() == chain.len() {
+            return (lines, true);
+        }
+    }
+    let mark = std::ffi::OsString::from(format!("{}={}", mark.0, mark.1));
+    read(&mut system, nothing().with_environ(UpdateKind::Always));
+    (
+        lines(&system, &|process| process.environ().contains(&mark)),
+        false,
+    )
+}
+
+/// Whether a process above `pid`, up to the gwt that started it, has the
+/// environment variable `name` with a value. What can't be read shows nothing.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn runs_with_variable_above(pid: u32, name: &str) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let (chain, _) = ancestry::chain_above(pid, None);
+    let above: Vec<Pid> = chain[1..].iter().copied().map(Pid::from_u32).collect();
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
     system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&chain),
+        ProcessesToUpdate::Some(&above),
         true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
     );
-    chain
-        .iter()
-        .map(|pid| {
-            system.process(*pid).map(|process| {
-                process
-                    .cmd()
-                    .iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect()
+    let prefix = format!("{name}=");
+    let mut inside = above.iter().take_while(|pid| {
+        !system
+            .process(**pid)
+            .is_some_and(|p| keeps_windows(p.cmd()))
+    });
+    inside.any(|pid| {
+        system.process(*pid).is_some_and(|process| {
+            process.environ().iter().any(|entry| {
+                let entry = entry.to_string_lossy();
+                entry
+                    .strip_prefix(&prefix)
+                    .is_some_and(|value| !value.trim().is_empty())
             })
         })
-        .collect()
+    })
+}
+
+/// Whether this command line is the gwt that starts what runs in the windows:
+/// the app, its daemon or a seat host. What it inherited says nothing about
+/// them.
+fn keeps_windows(argv: &[std::ffi::OsString]) -> bool {
+    let mut argv = argv.iter().map(|arg| arg.to_string_lossy());
+    let Some(program) = argv.next() else {
+        return false;
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+    let name = name.to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "gwt" => true,
+        "gwtd" => argv.any(|arg| arg == "daemon" || arg == crate::seat_host::SEAT_HOST_ARG),
+        _ => false,
+    }
 }
 
 /// Runtime callers include the exact process, ordinary descendants, and a
@@ -963,5 +1033,28 @@ mod tests {
         assert!(!is_process_alive(i32::MAX as u32));
         assert!(!is_process_alive(u32::MAX - 7));
         assert_eq!(super::host_process_liveness(u32::MAX - 7), Some(false));
+    }
+
+    /// A person's terminal in a gwt that an agent started stays the person's.
+    #[test]
+    fn only_the_gwt_that_starts_windows_ends_the_look_for_a_session() {
+        let line = |argv: &[&str]| argv.iter().map(Into::into).collect::<Vec<_>>();
+        for keeps in [
+            &["/Applications/gwt.app/Contents/MacOS/gwt"][..],
+            &["C:\\Program Files\\gwt\\GWT.exe"],
+            &["/usr/bin/gwtd", "daemon", "start"],
+            &["gwtd", crate::seat_host::SEAT_HOST_ARG],
+        ] {
+            assert!(super::keeps_windows(&line(keeps)), "{keeps:?}");
+        }
+        for other in [
+            &[][..],
+            &["gwtd"],
+            &["gwtd", "hook", "event", "Stop"],
+            &["claude", "daemon"],
+            &["/bin/zsh", "-l"],
+        ] {
+            assert!(!super::keeps_windows(&line(other)), "{other:?}");
+        }
     }
 }

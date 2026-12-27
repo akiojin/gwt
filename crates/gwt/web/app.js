@@ -3711,6 +3711,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
+        agentAccountChoice: id => worksTelemetryModel.read().by_window?.[id]?.account_choice,
         toolName: knownToolName,
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false, title } = {}) => {
@@ -5605,6 +5606,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderedRosterNames = names;
         renderAllKnowledgeBridgeWindows();
       });
+      // An open task shows them, and a roster may bring them later than the names.
+      worksTelemetryModel.subscribeFrame(state => JSON.stringify(Object.entries(state.by_window ?? {})
+        .map(([id, facts]) => [id, facts.model, facts.environment, facts.account_choice])), () => renderAllKnowledgeBridgeWindows());
       rosterModel.subscribe(state => state.revision, () => {
         if (rosterShown && !scheduleModel.read().pending) requestAgentSchedule();
       });
