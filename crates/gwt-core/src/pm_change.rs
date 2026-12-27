@@ -67,6 +67,12 @@ const WORDS: &[(&str, &str, &str, &str)] = &[
         MACHINE,
     ),
     (
+        "branch.prune_merged",
+        "delete merged branches on GitHub",
+        "deleted merged branches on GitHub",
+        REPOSITORY,
+    ),
+    (
         "container.change",
         "start, stop or rebuild a container",
         "started, stopped or rebuilt a container",
@@ -252,6 +258,12 @@ const WORDS: &[(&str, &str, &str, &str)] = &[
         "changed whether gwt reads your Claude usage",
         MACHINE,
     ),
+    (
+        "worktree.remove_merged",
+        "delete finished folders and their branches",
+        "deleted finished folders and their branches",
+        PROJECT,
+    ),
 ];
 
 pub fn words(operation: &str) -> Option<Words> {
@@ -289,6 +301,11 @@ impl ChangeRow {
             _ => format!("{}: {}", self.label, self.after),
         }
     }
+}
+
+/// Whether a card shows `value` as it is, with nothing masked as a secret.
+pub fn shows_in_full(value: &str) -> bool {
+    crate::user_instruction::redact(value) == value
 }
 
 /// One run of an operation, or the one run that is asked for.
@@ -732,6 +749,9 @@ fn rows(operation: &str, params: &Value, before: &Value, exact: bool) -> Vec<Cha
         after,
     };
     match operation {
+        // The asker names every folder and branch; the parameters only say
+        // where it looked for them.
+        "branch.prune_merged" | "worktree.remove_merged" => return Vec::new(),
         "actions.release_policy.add" | "actions.diagnostic.policy.add" => {
             let words = |allowed| {
                 if allowed {
@@ -845,7 +865,7 @@ fn rows(operation: &str, params: &Value, before: &Value, exact: bool) -> Vec<Cha
 mod tests {
     use super::*;
     use crate::pm_authorization::{
-        needs_confirmation, needs_ratification, HOST_OPERATIONS, OPERATIONS,
+        needs_confirmation, needs_ratification, CONFIRMED_DELETIONS, HOST_OPERATIONS, OPERATIONS,
     };
     use serde_json::json;
 
@@ -862,6 +882,7 @@ mod tests {
     fn every_operation_that_reaches_a_card_has_plain_words() {
         let all: Vec<&str> = OPERATIONS
             .iter()
+            .chain(CONFIRMED_DELETIONS)
             .copied()
             .chain(HOST_OPERATIONS.iter().map(|(name, _)| *name))
             .collect();

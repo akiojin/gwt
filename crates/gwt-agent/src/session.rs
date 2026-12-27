@@ -492,6 +492,10 @@ pub struct Session {
     /// disk still names one.
     #[serde(default, deserialize_with = "saved_docker_lifecycle_intent")]
     pub docker_lifecycle_intent: DockerLifecycleIntent,
+    /// The place was chosen for this work alone: a launch that runs where the
+    /// project's last one ran does not look at it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_once: bool,
     #[serde(default)]
     pub linked_issue_number: Option<u64>,
     /// Independent review dispatch, distinct from a producing agent session.
@@ -768,6 +772,7 @@ impl Session {
             account_switches: Vec::new(),
             docker_lifecycle_intent: DockerLifecycleIntent::Connect,
             linked_issue_number: None,
+            place_once: false,
             review_dispatch: false,
             launch_route: LaunchRoute::Manual,
             launch_origin: SessionLaunchOrigin::Launch,
@@ -814,6 +819,7 @@ impl Session {
         session.codex_fast_mode = config.codex_fast_mode;
         session.runtime_target = config.runtime_target;
         session.docker_service = config.docker_service.clone();
+        session.place_once = config.place_once;
         session.docker_lifecycle_intent = config.docker_lifecycle_intent.without_one_time_action();
         session.linked_issue_number = config.linked_issue_number;
         session.review_dispatch = config

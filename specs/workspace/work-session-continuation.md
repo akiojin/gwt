@@ -2,8 +2,8 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 10
-revision: 2
+version: 11
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -2683,9 +2683,12 @@ Acceptance scenarios:
 
 ### 2026-10-13 Addendum — 記帳に使う gwtd バイナリを取り違えない（PM 登録）
 
-- **FR-W-BIN-1**: 記帳系の operation（Work・execution・build lifecycle・issue.monitor の書き込み・pr.*）を、稼働中の Host と daemon protocol version または build identity が一致しない gwtd から実行した場合は、書き込みの前に拒否する。拒否文には、使うべきインストール版バイナリの絶対パス（`GWT_BIN_PATH` か既定のインストール先）を示す。検証系（verify.* の command 実行、cargo / test）は対象外とする。
+- **FR-W-BIN-1**: 記帳系の operation（Work・execution・build lifecycle・issue.monitor の書き込み・pr.*）を、稼働中の Host と daemon protocol version または build identity が一致しない gwtd から実行した場合は、書き込みの前に拒否する。拒否文には、使うべきインストール版バイナリの絶対パス（`GWT_BIN_PATH` か既定のインストール先）を示す。検証系（verify.* の command 実行、cargo / test）は対象外とする。（2026-12-27 の時点で、まだ作っていない）
 
-- **FR-W-BIN-2**: gwt-coordination / gwt-build-spec / gwt-execute の skill 本文に、「記帳はインストール版（`GWT_BIN_PATH`）の gwtd、検証と build は checkout」という区別を明記する。
+- **FR-W-BIN-2**: gwt-coordination / gwt-verify / gwt-execute の skill 本文と AGENTS.md に、次の区別を明記する（v11 で書き直し）。
+  - 作業の記録（`execution.*`・`workspace.*`・`build.*`・`issue.*`・`pr.*`・`board.*`）は、インストール版（`GWT_BIN_PATH`）の gwtd で行う。`build.*` は作業の段階の記録で、何も build しない。
+  - 検証（`verify.*`）と、checkout で足した operation は、checkout の gwtd で行う。`verify.run` は結果の保存もするので、その保存は checkout の gwtd に任せる。`execution.complete` の時に、インストール版が読む。
+  - 記録の形を足す変更では、checkout の gwtd が保存した物を、インストール版が読めないことがある。その時は `execution.repair` をしない（正しい記録が脇へ移される）。インストール版で `verify.plan` と `verify.run` をやり直す。それも断られたら Board に書き、PM に任せる。新しい形は、別の HOME でだけ試す。
 
 ### Issue #3447: merged worktree bookkeeping cleanup
 
@@ -3656,3 +3659,4 @@ Acceptance scenarios:
 - v9 r1（2026-12-26、#8509）：意味変更。identity のゲートが、PowerShell から渡す 1 つの envelope と `gwtd.exe` を読むようにした（Issue #8509 の節、AC-8509-1〜4）。
 - v10 r1（2026-12-27、#8153）：FR-386、FR-391 に、完了と記録する条件（#5041）と、記録した完了は branch の更新だけでは戻らないことを書いた。動きは変えていない。
 - v10 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 22 件に、置き換えの印を付けた（廃止 9 件：SC-210、SC-211、SC-218、SC-228、SC-238、SC-312、SC-341、AS-90.68、AC-13。一部置き換え 13 件：SC-213、SC-216、SC-220、SC-233、SC-237、SC-256、SC-301、SC-370、AS-90.70、AS-90.71、SC-468、AC-10、AC-15）。文面は変えていない。
+- v11 r1（2026-12-27、#8149）：意味変更。FR-W-BIN-2 に、gwt 自身を直す時の gwtd の使い分けを書いた。オーナーの決定（「インストール済みのgwt」）。AGENTS.md と担当への案内は、これまで逆のことを書いていた。

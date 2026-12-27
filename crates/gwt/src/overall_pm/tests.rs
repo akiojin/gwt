@@ -419,6 +419,10 @@ fn home_shows_the_question_the_overall_pm_asked_itself() {
     let card = shown.messages[0].decision.as_ref().unwrap();
     assert_eq!(card.project_key, home());
     assert_eq!(card.decision.options, ["a", "b"]);
+    // It comes with its queue, so that it is answered like a project's.
+    let own = shown.own.as_ref().unwrap();
+    assert_eq!((&own.project_key, own.waiting_count), (&home(), 1));
+    assert_eq!(own.decisions[0].id, card.decision.id);
 
     // Taken back, it waits no more and stays in the chat with why.
     let id = card.decision.id.clone();
@@ -426,6 +430,8 @@ fn home_shows_the_question_the_overall_pm_asked_itself() {
     queue::withdraw(&home_root(), &id, gone, "Dec 24", "Too late.", by).unwrap();
     let shown = view();
     assert_eq!((shown.waiting_total, shown.messages.len()), (0, 1));
+    let own = shown.own.as_ref().unwrap();
+    assert_eq!((own.waiting_count, own.withdrawn.len()), (0, 1));
     let ended = &shown.messages[0].decision.as_ref().unwrap().decision;
     assert_eq!(ended.withdrawal.as_ref().unwrap().reason, "Too late.");
 

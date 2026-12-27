@@ -347,7 +347,7 @@ fn build_knowledge_launch_wizard_session_from_inputs(
         wizard,
         workspace_resume_context,
         agent_kanban_target: None,
-        auto_submit_after_runtime_resolution: false,
+        auto_submit_after_runtime_resolution: None,
         scheduler_profile_save: None,
         scheduler_launch_issue_number: None,
         origin: super::LaunchWizardOrigin::Knowledge,
@@ -2306,7 +2306,8 @@ impl AppRuntime {
         Self::apply_agent_configuration_state(&mut wizard);
         wizard.mark_runtime_context_unresolved();
         if let Some(number) = linked_issue_number.filter(|_| workspace_resume_context.is_none()) {
-            let (place, tools) = issue_plan_tools(project_root, number, &self.installed_tools());
+            let (place, tools) =
+                issue_plan_tools(project_root, number, &self.installed_tools(), false);
             wizard.enable_issue_plan(place, tools);
         }
         let origin = if workspace_resume_context.is_some() {
@@ -2321,7 +2322,7 @@ impl AppRuntime {
             wizard,
             workspace_resume_context,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: false,
+            auto_submit_after_runtime_resolution: None,
             scheduler_profile_save: None,
             scheduler_launch_issue_number: None,
             origin,
@@ -3026,6 +3027,7 @@ impl AppRuntime {
         }
 
         let mut config = builder.build();
+        config.place_once = session.place_once;
         gwt::session_launch::stay_on_model_server(&mut config, session);
         // Preserve the display name when resuming.
         if !session.display_name.is_empty() {
@@ -3431,7 +3433,7 @@ impl AppRuntime {
             wizard,
             workspace_resume_context,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: false,
+            auto_submit_after_runtime_resolution: None,
             scheduler_profile_save: None,
             scheduler_launch_issue_number: None,
             origin: super::LaunchWizardOrigin::StartWork,
@@ -3558,7 +3560,45 @@ impl AppRuntime {
         Vec::new()
     }
 
-    pub(crate) fn open_scheduler_launch_wizard_events(
+    /// Give the open launch what the queue's own launch has: its prompt, and
+    /// the way back to the task for how it ends.
+    pub(super) fn work_as_the_queue_would(
+        &mut self,
+        context: &super::ProjectContext,
+        project_root: &Path,
+        base_branch_name: &str,
+        issue_number: u64,
+        linked_issue_kind: gwt::LinkedIssueKind,
+        branch: Option<&str>,
+    ) {
+        let target_branch = branch.map_or_else(
+            || knowledge_launch_target_branch_name(linked_issue_kind, issue_number),
+            str::to_string,
+        );
+        let delivery =
+            gwt::scheduler_owner_branch_delivery(project_root, base_branch_name, &target_branch);
+        let Some(session) = self.launch_wizard_for_mut(context) else {
+            return;
+        };
+        session.scheduler_launch_issue_number = Some(issue_number);
+        session.origin = super::LaunchWizardOrigin::Scheduler;
+        // The prompt of the scheduler carries the note itself.
+        session.wizard.start_note.clear();
+        session
+            .wizard
+            .apply(gwt::LaunchWizardAction::SetInitialPrompt {
+                value: issue_launch_prompt(
+                    linked_issue_kind,
+                    project_root,
+                    base_branch_name,
+                    issue_number,
+                    &[],
+                    delivery,
+                ),
+            });
+    }
+
+    pub(crate) fn open_scheduler_configure_wizard_events(
         &mut self,
         context: &super::ProjectContext,
         client_id: &str,
@@ -3569,7 +3609,7 @@ impl AppRuntime {
             return Vec::new();
         }
         let project_root = context.project_root.clone();
-        self.open_scheduler_launch_wizard_events_for_project(
+        self.open_scheduler_configure_wizard_events_for_project(
             client_id,
             &project_root,
             issue_number,
@@ -3577,7 +3617,20 @@ impl AppRuntime {
         )
     }
 
-    fn open_scheduler_launch_wizard_events_for_project(
+    fn initialize_scheduler_settings_roster(
+        &self,
+        project_root: &Path,
+    ) -> Result<gwt::agent_names::AgentRoster, String> {
+        gwt::mutate_scheduler_prefs_recovering(
+            &gwt::scheduler_prefs_path_for_repo_path(project_root),
+            &gwt::SchedulerPrefs::recovery_default(),
+            |_| (),
+        )
+        .map_err(|error| error.to_string())?;
+        gwt::agent_names::read_project_roster(project_root, &self.sessions_dir)
+    }
+
+    fn prepare_queue_launch_wizard(
         &mut self,
         client_id: &str,
         project_root: &Path,
@@ -3663,31 +3716,14 @@ impl AppRuntime {
             previous_profiles,
         ) {
             Ok(()) => {
-                let target_branch =
-                    knowledge_launch_target_branch_name(linked_issue_kind, issue_number);
-                let delivery = gwt::scheduler_owner_branch_delivery(
+                self.work_as_the_queue_would(
+                    &context,
                     &project_root,
                     &base_branch_name,
-                    &target_branch,
+                    issue_number,
+                    linked_issue_kind,
+                    None,
                 );
-                if let Some(session) = self.launch_wizard_for_mut(&context) {
-                    session.scheduler_launch_issue_number = Some(issue_number);
-                    session.origin = super::LaunchWizardOrigin::Scheduler;
-                    // The prompt of the scheduler carries the note itself.
-                    session.wizard.start_note.clear();
-                    session
-                        .wizard
-                        .apply(gwt::LaunchWizardAction::SetInitialPrompt {
-                            value: issue_launch_prompt(
-                                linked_issue_kind,
-                                &project_root,
-                                &base_branch_name,
-                                issue_number,
-                                &[],
-                                delivery,
-                            ),
-                        });
-                }
                 vec![
                     OutboundEvent::reply(
                         client_id,
@@ -3718,38 +3754,6 @@ impl AppRuntime {
         }
     }
 
-    pub(crate) fn open_scheduler_configure_wizard_events(
-        &mut self,
-        context: &super::ProjectContext,
-        client_id: &str,
-        issue_number: u64,
-        linked_issue_kind: gwt::LinkedIssueKind,
-    ) -> Vec<OutboundEvent> {
-        if !self.project_context_is_current(context) {
-            return Vec::new();
-        }
-        let project_root = context.project_root.clone();
-        self.open_scheduler_configure_wizard_events_for_project(
-            client_id,
-            &project_root,
-            issue_number,
-            linked_issue_kind,
-        )
-    }
-
-    fn initialize_scheduler_settings_roster(
-        &self,
-        project_root: &Path,
-    ) -> Result<gwt::agent_names::AgentRoster, String> {
-        gwt::mutate_scheduler_prefs_recovering(
-            &gwt::scheduler_prefs_path_for_repo_path(project_root),
-            &gwt::SchedulerPrefs::recovery_default(),
-            |_| (),
-        )
-        .map_err(|error| error.to_string())?;
-        gwt::agent_names::read_project_roster(project_root, &self.sessions_dir)
-    }
-
     fn open_scheduler_configure_wizard_events_for_project(
         &mut self,
         client_id: &str,
@@ -3766,7 +3770,7 @@ impl AppRuntime {
         let previous = self
             .launch_wizard_for(&context)
             .map(|session| session.wizard_id.clone());
-        let events = self.open_scheduler_launch_wizard_events_for_project(
+        let events = self.prepare_queue_launch_wizard(
             client_id,
             project_root,
             issue_number,
@@ -3999,7 +4003,7 @@ impl AppRuntime {
             wizard,
             workspace_resume_context: None,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: false,
+            auto_submit_after_runtime_resolution: None,
             scheduler_profile_save: Some(SchedulerProfileSaveContext {
                 client_id: client_id.to_string(),
                 issue_number: None,
@@ -7080,8 +7084,12 @@ impl AppRuntime {
                     linked_issue_kind,
                 ) {
                     Ok(()) => {
-                        let (place, tools) =
-                            issue_plan_tools(&project_root, issue_number, &self.installed_tools());
+                        let (place, tools) = issue_plan_tools(
+                            &project_root,
+                            issue_number,
+                            &self.installed_tools(),
+                            false,
+                        );
                         if let Some(session) = self.launch_wizard_for_mut(&context) {
                             session.wizard.enable_issue_plan(place, tools);
                         }
@@ -8083,8 +8091,11 @@ impl AppRuntime {
                         });
                     let agent_member_id = session.wizard.issue_plan_place().map(str::to_string);
                     let alongside = (session.origin == super::LaunchWizardOrigin::AddAgent
+                        // One press never adds a second agent: it shows the
+                        // one that already works there.
                         || (session.scheduler_launch_issue_number.is_some()
-                            && monitor_issue.is_none()))
+                            && monitor_issue.is_none()
+                            && !session.wizard.starts_in_one_go()))
                         && config.session_mode == gwt_agent::SessionMode::Normal
                         && matches!(
                             config.execution_intent,
@@ -8479,13 +8490,15 @@ impl AppRuntime {
                         .map(|profiles| profiles.with_repo_local(Some(open_set.clone().into())));
                 }
                 session.wizard.apply_runtime_context(hydration);
-                let auto_submit = std::mem::take(&mut session.auto_submit_after_runtime_resolution)
-                    && session.wizard.error.is_none();
+                let auto_submit = session
+                    .auto_submit_after_runtime_resolution
+                    .take()
+                    .filter(|_| session.wizard.error.is_none());
                 self.store_launch_wizard(session);
-                if auto_submit {
+                if let Some(client_id) = auto_submit {
                     return self.handle_launch_wizard_action_for_client(
                         &context,
-                        None,
+                        Some(&client_id),
                         gwt::LaunchWizardAction::Submit,
                     );
                 }
@@ -8512,10 +8525,14 @@ impl AppRuntime {
 /// tried. One that cannot start stays on the list with the reason. Settings
 /// that cannot be read offer nothing, which leaves the launch on the settings
 /// form.
+///
+/// A start `from_queue` takes no place here: gwt gives it one as it gives the
+/// queue's own launches, which also frees the places of agents that ended.
 pub(super) fn issue_plan_tools(
     project_root: &Path,
     issue_number: u64,
     installed: &[String],
+    from_queue: bool,
 ) -> (Option<String>, Vec<gwt::LaunchWizardToolCandidate>) {
     let Ok(prefs) =
         gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
@@ -8545,10 +8562,7 @@ pub(super) fn issue_plan_tools(
                 .any(|id| gwt_agent::resolve_agent_id(id).as_ref() == Some(&agent))
         })
     };
-    let full = free.is_none().then(|| {
-        "As many tasks run now as this computer is set to. Start this one after another ends, or raise \"Tasks at once\" in gwt settings."
-            .to_string()
-    });
+    let full = (free.is_none() && !from_queue).then(|| gwt::agent_names::NO_FREE_PLACE.to_string());
     let profile = |only: Option<&str>| {
         let member = &place.agent_member_id;
         let candidate = match only {
@@ -8600,7 +8614,10 @@ pub(super) fn issue_plan_tools(
             profile,
         });
     }
-    (free.map(|member| member.agent_member_id.clone()), tools)
+    let place = free
+        .filter(|_| !from_queue)
+        .map(|member| member.agent_member_id.clone());
+    (place, tools)
 }
 
 fn agent_settings_launch_defaults(
@@ -9927,6 +9944,19 @@ fn with_inherited_runtime(
         profile.resolve_inherited_runtime(cache.previous_profiles(project_root).repo_local());
     }
     profile
+}
+
+/// Whether the queue would start this task in Docker now. Reads settings and
+/// sessions, so not on the event loop.
+pub(super) fn scheduler_starts_in_docker(
+    cache: &LaunchWizardMemoryCache,
+    project_root: &Path,
+    number: u64,
+) -> bool {
+    scheduler_launch_profile_choice(cache, &[], project_root, Some(number), None)
+        .profiles
+        .repo_local()
+        .is_some_and(|profile| profile.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker)
 }
 
 fn with_environment_runtime(

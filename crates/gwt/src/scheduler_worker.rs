@@ -5206,7 +5206,9 @@ fn advance_one_autonomous_issue(
                     run_budgeted_readback_stage(SchedulerScanStage::MergeabilityReadback, || {
                         gwt_git::pr_status::try_fetch_pr_merge_readback(repo_path, pr)
                     });
-                let expired = monitor.merge_watch_expired(issue_number, now);
+                // GitHub out of reach does not end a wait for a person.
+                let expired = monitor.merge_watch_expired(issue_number, now)
+                    && !(readback.is_err() && monitor.delivery_waits_for_approval(issue_number));
                 let hand_over_due = monitor.merge_hand_over_due(issue_number, now);
                 if let Some(exit) =
                     crate::DeliveringExit::decide(readback.as_ref().ok(), expired, hand_over_due)
@@ -5219,7 +5221,7 @@ fn advance_one_autonomous_issue(
                     );
                     monitor.exit_delivering(issue_number, pr, exit, now);
                 } else if let Ok(readback) = &readback {
-                    monitor.note_merge_check(issue_number, readback.mergeability, now);
+                    monitor.note_merge_wait(issue_number, readback, now);
                 }
                 readback?;
             }
@@ -12939,6 +12941,8 @@ case "$*" in
     printf '%s\n' '{"mergeCommit":null}' ;;
   'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
+  'pr view 7 --json state,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest')
+    cat "$GWT_TEST_GATE_FIXTURES/merge.json" ;;
   issue\ view\ 42\ *)
     cat "$GWT_TEST_GATE_FIXTURES/issue.json" ;;
   *) printf '%s\n' "unexpected gh call: $*" >&2; exit 1 ;;
@@ -13102,6 +13106,63 @@ esac
         assert_eq!(
             record.steering.as_ref().unwrap().reason,
             crate::scheduler_gate::REVIEWER_AGREED_STEERING
+        );
+
+        // issue-monitor-autonomous-mode AC-192: the base branch asks for an
+        // approval. The delivered PR waits for it, also while GitHub cannot
+        // be read, and the usual watch is back once somebody approved.
+        let mut monitor = reviewed.clone();
+        monitor.begin_delivering(42);
+        let merge = temp.path().join("merge.json");
+        let mut watch = |decision: Option<&str>, now: &str| {
+            match decision {
+                Some(decision) => std::fs::write(
+                    &merge,
+                    serde_json::json!({
+                        "state": "OPEN", "mergeable": "MERGEABLE",
+                        "mergeStateStatus": "BLOCKED", "reviewDecision": decision,
+                        "autoMergeRequest": {"mergeMethod": "MERGE"}
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+                None => std::fs::remove_file(&merge).unwrap(),
+            }
+            let outcome = advance_one_autonomous_issue(
+                &mut monitor,
+                &issues,
+                "owner/repo",
+                temp.path(),
+                "main",
+                None,
+                b"secret",
+                42,
+                now,
+            );
+            assert_eq!(outcome.is_ok(), decision.is_some());
+            let record = monitor.autonomous_record(42).unwrap();
+            (
+                record.phase,
+                record.non_agent_attempts,
+                record.gate_hold.is_some(),
+            )
+        };
+        let delivering = crate::AutonomousPhase::Delivering;
+        for (decision, now) in [
+            (Some("REVIEW_REQUIRED"), "2026-11-23T09:00:00Z"),
+            (Some("REVIEW_REQUIRED"), "2026-11-25T09:00:00Z"),
+            (None, "2026-11-26T09:00:00Z"),
+            (Some("REVIEW_REQUIRED"), "2026-11-27T09:00:00Z"),
+        ] {
+            assert_eq!(watch(decision, now), (delivering, 0, true), "{now}");
+        }
+        assert_eq!(
+            watch(Some("APPROVED"), "2026-11-27T09:05:00Z"),
+            (delivering, 0, false)
+        );
+        assert_eq!(
+            watch(Some("APPROVED"), "2026-11-27T10:05:00Z"),
+            (crate::AutonomousPhase::Idle, 1, false)
         );
 
         // managed-hooks-v2 AS-0707r-136: the person paused the task in its

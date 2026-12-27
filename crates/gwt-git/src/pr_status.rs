@@ -5192,6 +5192,9 @@ pub struct PrMergeReadback {
     /// has neither approved it nor withdrawn the review since. GitHub itself
     /// holds the merge only where the base branch requires reviews.
     pub changes_requested: bool,
+    /// `reviewDecision == REVIEW_REQUIRED`: the base branch asks for an
+    /// approval that nobody has given yet, and GitHub merges nothing before.
+    pub approval_required: bool,
     /// `autoMergeRequest` is set: GitHub merges the PR once it may. The gate
     /// readback does not ask for it and leaves it false.
     pub auto_merge_enabled: bool,
@@ -5201,6 +5204,17 @@ impl PrMergeReadback {
     /// Closed without being merged: nothing will ever merge it.
     pub fn closed_unmerged(&self) -> bool {
         self.state == "CLOSED"
+    }
+
+    /// GitHub merges the PR by itself as soon as somebody approves it.
+    pub fn waits_for_approval(&self) -> bool {
+        self.state == "OPEN"
+            && self.approval_required
+            && self.auto_merge_enabled
+            && matches!(
+                self.mergeability,
+                PrMergeability::Mergeable | PrMergeability::Unknown
+            )
     }
 }
 
@@ -5221,6 +5235,9 @@ pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
         changes_requested: field("reviewDecision")
             .trim()
             .eq_ignore_ascii_case("CHANGES_REQUESTED"),
+        approval_required: field("reviewDecision")
+            .trim()
+            .eq_ignore_ascii_case("REVIEW_REQUIRED"),
         auto_merge_enabled: value
             .get("autoMergeRequest")
             .is_some_and(|request| !request.is_null()),
@@ -5415,6 +5432,26 @@ mod tests {
             assert_eq!(read(&json).changes_requested, returned, "{decision}");
         }
         assert!(!read(r#"{"state":"OPEN","mergeable":"MERGEABLE"}"#).changes_requested);
+        let waits = |state: &str, mergeable: &str, decision: &str, auto: &str| {
+            read(&format!(
+                r#"{{"state":"{state}","mergeable":"{mergeable}","mergeStateStatus":"BLOCKED","reviewDecision":"{decision}","autoMergeRequest":{auto}}}"#
+            ))
+            .waits_for_approval()
+        };
+        assert!(waits("OPEN", "MERGEABLE", "REVIEW_REQUIRED", "{}"));
+        assert!(waits("OPEN", "UNKNOWN", "REVIEW_REQUIRED", "{}"));
+        for (state, mergeable, decision, auto) in [
+            ("OPEN", "MERGEABLE", "REVIEW_REQUIRED", "null"),
+            ("OPEN", "MERGEABLE", "APPROVED", "{}"),
+            ("OPEN", "MERGEABLE", "CHANGES_REQUESTED", "{}"),
+            ("OPEN", "CONFLICTING", "REVIEW_REQUIRED", "{}"),
+            ("CLOSED", "MERGEABLE", "REVIEW_REQUIRED", "{}"),
+        ] {
+            assert!(
+                !waits(state, mergeable, decision, auto),
+                "{state} {mergeable} {decision} {auto}"
+            );
+        }
         assert!(
             try_fetch_pr_merge_readback_with(Path::new("/repo"), 7, |_, _| Ok(GhCliOutput {
                 success: false,

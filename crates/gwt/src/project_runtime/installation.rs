@@ -5669,7 +5669,7 @@ mod owner_admission_tests {
         let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
-        let admit = |runs_on: gwt_agent::LaunchRuntimeTarget, admitted: bool| {
+        let admit = |runs_on: gwt_agent::LaunchRuntimeTarget, member: bool, admitted: bool| {
             let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
             let candidate = prefs.registered_launch_profiles_for_issue(43)[0].clone();
             assert_eq!(candidate.agent_id, "claude");
@@ -5712,7 +5712,7 @@ mod owner_admission_tests {
                     runtime_handles: &runtime_handles,
                     known_names: &known,
                     metadata: OwnerLaunchMetadata {
-                        selected_agent_member_id: Some(id.clone()),
+                        selected_agent_member_id: member.then(|| id.clone()),
                         launch_feedback_context: Some(LaunchFeedbackContext {
                             client_id: "test".into(),
                             title: "test".into(),
@@ -5748,7 +5748,9 @@ mod owner_admission_tests {
             assert_eq!(config.env_vars.get("GWT_AGENT_MEMBER_ID"), Some(&id));
             // Issue #9052: the Session keeps which level chose its model.
             assert_eq!(config.model.as_deref(), Some("opus"));
+            config.place_once = !member;
             let session = crate::session_launch::initialize_launch_session(&root, &root, &config);
+            assert_eq!(session.place_once, !member);
             assert_eq!(
                 session.model_rank,
                 crate::launch_wizard::model_ranks::rank_record(
@@ -5765,7 +5767,7 @@ mod owner_admission_tests {
                 .unwrap();
         };
         use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
-        admit(Host, true);
+        admit(Host, true, true);
         // Issue #4777 AC-RUN3: an environment is shared by every project, so
         // one set to Docker starts on the host where a project has no Docker.
         crate::execution_environments::mutate(|store| {
@@ -5774,14 +5776,17 @@ mod owner_admission_tests {
             Ok(())
         })
         .unwrap();
-        admit(Host, true);
+        admit(Host, true, true);
         std::fs::write(
             root.join("docker-compose.yml"),
             "services:\n  app:\n    image: alpine\n",
         )
         .unwrap();
-        admit(Docker, true);
-        admit(Host, false);
+        admit(Docker, true, true);
+        admit(Host, true, false);
+        // launch-wizard FR-193: "Launch now" takes no place by itself, so a
+        // person can start the queue's work here this once.
+        admit(Host, false, true);
     }
 
     /// Issue #7628 AC-1/AC-2: the wizard guard sees only bound panes on the
