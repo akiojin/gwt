@@ -981,6 +981,18 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
     ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
 });
 
+test("a pull request that was open when the task ended is not said to be open", async t => {
+  const work = { id: "w", pr_number: 21, pr_url: "https://github.com/example/repo/pull/21", pr_state: "OPEN" };
+  const page = await mount({ surface: { getActiveWorkProjection: () => ({ active_works: [work] }) } });
+  t.after(page.close);
+  const entry = issue(6, null, { state: "closed", related_work_refs: [{ id: "w" }] });
+  page.show([entry]);
+  page.openDetail(entry);
+  assert.equal(page.body.querySelector(".issue-pull-request dd").textContent, "Not read since the task ended");
+  assert.match(page.body.textContent, /PR #21/);
+  assert.doesNotMatch(page.body.textContent, /PR #21 · OPEN/);
+});
+
 test("tasks that one agent does together name each other, and the PM can be asked to separate them", async t => {
   const asked = [];
   const page = await mount({ surface: { askProjectManager: request => asked.push(request) } });

@@ -738,10 +738,15 @@ export function issueWindowHeaderModel({
   };
 }
 
+// The state of a pull request is read less often than the task's: one that was
+// open when the task ended says nothing about now.
+const taskEnded = entry => issueEntryStateKey(entry) === "closed" || ["merged", "released"].includes(entry?.monitor_state);
+
 // FR-053: what gwt already read about the pull request. Nothing is asked
 // from GitHub here, and what was not observed is never shown as passed.
-function issuePullRequestFacts(work, record) {
+function issuePullRequestFacts(work, record, ended) {
   const state = String(work?.pr_state || "").trim();
+  if (ended && /^open$/i.test(state)) return [["State", "Not read since the task ended"]];
   const facts = [["State", state ? state[0].toUpperCase() + state.slice(1).toLowerCase() : "Not observed"]];
   const settled = ["merged", "closed"].includes(state.toLowerCase());
   if (!record || settled) return facts;
@@ -2989,8 +2994,7 @@ export function createKnowledgeKanbanSurface({
             badge: { ...row.primary, ...(row.primary.key === "agent:idle" ? { label: "Agent is idle" } : null), explained: { text: issueStateExplanation(row.primary, entry), key: `detail-state-${number}` } },
             reason: task.halted || task.paused ? task.reason : waitsForPerson ? row.secondary.find(item => item.key === "reason")?.label
               : [stuck?.label, stuck?.reason].filter(Boolean).join(": "),
-            // The state of a pull request is read less often than the task's.
-            pr: work?.pr_number ? `PR #${work.pr_number}${prState && !(["merged", "released"].includes(entry.monitor_state) && /^open$/i.test(prState)) ? ` · ${prState}` : ""}` : "",
+            pr: work?.pr_number ? `PR #${work.pr_number}${prState && !(taskEnded(entry) && /^open$/i.test(prState)) ? ` · ${prState}` : ""}` : "",
             labels: visibleKnowledgeLabels(detail.labels || []),
           },
           queuedBy: entry.queued_by ? { label: `Queued by: ${source}`,
@@ -3098,7 +3102,7 @@ export function createKnowledgeKanbanSurface({
           closed: detail.state?.toLowerCase() === "closed",
           agents: agents.map(issueDetailAgent),
           pullRequest: work?.pr_number ? { number: work.pr_number, url: String(work.pr_url || "").trim(),
-            facts: issuePullRequestFacts(work, issueAutonomousRecord(number)) } : null,
+            facts: issuePullRequestFacts(work, issueAutonomousRecord(number), taskEnded(entry)) } : null,
           together: open ? sharedAgentOf(number, schedulerModel.read().inboxByIssue) : [],
           run: howItRuns(detail.work, { open, toolName, formatTime,
             agents: agents.map(target => ({ id: target.id, name: windowDisplayTitle?.(target) || target.title || "Agent", account: agentAccount(target.id) })) }),
