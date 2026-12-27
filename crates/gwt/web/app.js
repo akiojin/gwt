@@ -72,7 +72,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createConnectionOverlay, NOT_SENT, whileDisconnected } from "/connection-overlay.js";
       import { createChatNotices, githubStopOf, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
-      import { formatObservedTime, formatClockTime } from "/time-format.js";
+      import { formatObservedTime, formatClockTime, waitInWords } from "/time-format.js";
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
@@ -3730,7 +3730,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           allProjectWindowIds()
             .map((windowId) => workspaceWindowById(windowId))
             .filter(Boolean),
-        windowCatalogModel,
+        windowCatalogModel, taskAsked: appChrome.taskAsked,
         pendingIndexOpenTargetsByPreset,
         knowledgeKindForPreset,
         focusWindowLocally,
@@ -4076,7 +4076,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const pm = windows.find(data => data.is_pm && data.session_id);
         const waiting = pm && catalog.runtimeStates?.[pm.id] === "waiting";
         return JSON.stringify({ windowId: pm?.id || "",
-          waiting: waiting ? `Waiting for input${catalog.waitingDetails?.[pm.id] ? ` · ${catalog.waitingDetails[pm.id]}` : ""}` : "" });
+          waiting: waiting ? `Waiting for input${catalog.waitingDetails?.[pm.id] ? ` · ${waitInWords(catalog.waitingDetails[pm.id]) || catalog.waitingDetails[pm.id]}` : ""}` : "" });
       }, terminal => pmSettingsPanel.applyTerminal(JSON.parse(terminal)));
 
       const pmRestartRejection = createUiStateStore(null);
@@ -5766,6 +5766,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
+        askedOf: appChrome.taskAsked.of,
         finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
         toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });
@@ -5773,7 +5774,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       taskScreen = createTaskScreen({
         document, send, project: routeProjectKey,
         read: readTaskSources,
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store, chatNotices.store],
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store, chatNotices.store, appChrome.side],
         onGithubRetry: () => githubApps.recheck(answer => chatNotices.setAppCheck(answer)),
         openTerminal: openTaskTerminal,
         terminalActions,

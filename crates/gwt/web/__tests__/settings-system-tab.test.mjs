@@ -48,7 +48,7 @@ test("every machine setting has one place", () => {
   surface.applySystemSettingsEvent({ kind: "system_settings", agent_resource: { preset: "custom" } });
   show(body);
   const titles = id => rowTitles(panel(body, id));
-  assert.deepEqual(titles("general"), ["Theme", "Output Language", "When gwt opens", "Terminal shell", "Settings folder",
+  assert.deepEqual(titles("general"), ["Theme", "Language agents write in", "When gwt opens", "Terminal shell", "Settings folder",
     "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools", "Node.js", "Docker"]);
   assert.deepEqual(titles("pm"), []);
   assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Let tasks give way to your own work", "How tasks share this computer", "Priority of a task",

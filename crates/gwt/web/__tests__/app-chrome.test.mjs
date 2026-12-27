@@ -387,7 +387,7 @@ test("the header says what the PM of this project does, and a press opens its se
     return button().textContent;
   };
   assert.equal(now("running"), "PM running");
-  assert.equal(now("limit"), "PM waits for its limit");
+  assert.equal(now("limit"), "PM at its limit");
   assert.equal(now("waiting"), "PM waits for you");
   assert.equal(now("stopped"), "PM not running");
   assert.equal(now("stopped", { pm_error: true }), "PM stopped with an error");

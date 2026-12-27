@@ -15,7 +15,7 @@ const CHANGELOG_URL = "https://github.com/akiojin/gwt/blob/main/CHANGELOG.md";
 // Every string this surface shows.
 const COPY = {
   title: "gwt updates",
-  lead: "The version of gwt on this machine, its updates and what changed.",
+  lead: "The version of gwt on this computer, its updates and what changed.",
   phase: {
     checking: "Checking…",
     unchecked: "Not checked yet",
@@ -50,7 +50,7 @@ const COPY = {
     : "Everything has finished. gwt updates shortly."),
   waitingList: "What the update waits for",
   stopWaiting: "Stop waiting",
-  noAssetWhy: "This release has no download for this machine.",
+  noAssetWhy: "This release has no download for this computer.",
   releasePage: "Open the release page",
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   nothingStops: "Nothing is running now, so updating stops no work.",
