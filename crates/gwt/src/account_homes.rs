@@ -189,6 +189,16 @@ pub fn own_login_command(tool: &str) -> io::Result<AccountLogin> {
     })
 }
 
+/// Whether the sign-in of `account` is still here, but its maker no longer
+/// takes it (scheduler FR-103).
+pub(crate) fn sign_in_was_refused(account: &crate::execution_environments::Account) -> bool {
+    let home = account.credential_home.as_deref().map(PathBuf::from);
+    !account.uses_api_key()
+        && home
+            .or_else(|| usual_home(&account.tool))
+            .is_some_and(|home| crate::sign_in_losses::is_lost(&account.tool, Some(&home)))
+}
+
 pub fn pool_sign_in(account: &crate::execution_environments::Account) -> Option<SignIn> {
     let home = account.credential_home.as_deref().map(Path::new);
     if home.is_some_and(|home| !is_managed_home(&account.tool, &account.id, home)) {
@@ -198,11 +208,7 @@ pub fn pool_sign_in(account: &crate::execution_environments::Account) -> Option<
         // The key is read when a session starts, not each time a screen asks.
         return home.map(|_| SignIn { identity: None });
     }
-    let used = home
-        .map(Path::to_path_buf)
-        .or_else(|| usual_home(&account.tool));
-    if used.is_some_and(|home| crate::sign_in_losses::is_lost(&account.tool, Some(&home))) {
-        // It is still here, but its maker no longer takes it.
+    if sign_in_was_refused(account) {
         return None;
     }
     if resolve_agent_id(&account.tool) == Some(AgentId::Copilot) {

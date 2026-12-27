@@ -330,6 +330,24 @@ fn account_for_launch(
             execution_environments::paid_use_reason(tool)
         ));
     }
+    // A sign-in its maker refused starts nothing while another one is there
+    // (scheduler FR-103). Alone it stays, so that the tool says what is wrong.
+    let refused: Vec<String> = store
+        .accounts
+        .iter()
+        .filter(|account| account.tool == tool && account_homes::sign_in_was_refused(account))
+        .map(|account| account.id.clone())
+        .collect();
+    let another = |account: &Account| {
+        account.tool == tool
+            && !refused.contains(&account.id)
+            && account_homes::pool_sign_in(account).is_some()
+    };
+    if preferred.is_none() && !refused.is_empty() && store.accounts.iter().any(another) {
+        store
+            .accounts
+            .retain(|account| !refused.contains(&account.id));
+    }
     // New work starts with the first account that has room. An agent's leaves
     // the Project Manager its share, and the Project Manager itself would go
     // on from a fuller one right after (Issue #9052).
@@ -821,6 +839,65 @@ mod tests {
         execution_environments::set_account_used("codex", true).unwrap();
         assert_eq!(start(Autonomous, Host, Some("codex")), own);
         assert!(start(Autonomous, Host, None).is_ok());
+    }
+
+    /// Scheduler FR-103, AC-067: with two plans of one tool, the one its maker
+    /// refused starts nothing while the other is there.
+    #[test]
+    fn new_work_leaves_out_the_account_whose_sign_in_was_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let sign_in = |home: &Path| {
+            let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+            std::fs::write(home.join("auth.json"), plan).unwrap();
+        };
+        sign_in(&codex);
+        let (store, second) = execution_environments::mutate(|store| {
+            store.register_account("codex");
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        let start = |account: Option<&str>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex)
+                .launch_route(gwt_agent::LaunchRoute::Autonomous)
+                .build();
+            config.execution_account_id = account.map(str::to_owned);
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        let first = Ok(Some("codex".to_string()));
+        assert_eq!(start(None), first);
+
+        let later = UtcTimestamp::now()
+            .checked_add(std::time::Duration::from_secs(60))
+            .unwrap();
+        let refused = crate::sign_in_losses::LostSignIn {
+            tool: "codex".into(),
+            home: codex.clone(),
+            since: later.to_rfc3339(),
+        };
+        crate::sign_in_losses::record(&refused, later);
+        assert!(account_homes::sign_in_was_refused(&store.accounts[0]));
+        assert_eq!(start(None), first, "the other one is not signed in");
+        sign_in(Path::new(second.credential_home.as_deref().unwrap()));
+        assert_eq!(start(None), Ok(Some(second.id.clone())));
+        // Its room is that of the account that starts.
+        let (roomy, _) = crate::usage_reading::account_with_room(
+            &[],
+            &store,
+            "codex",
+            "",
+            0.0,
+            UtcTimestamp::now(),
+        );
+        assert_eq!(roomy, second.id);
+        assert_eq!(start(Some("codex")), first, "chosen by name");
+
+        // Put back by a person: it counts as signed in again.
+        crate::sign_in_losses::give_back(&refused, &later.to_rfc3339());
+        assert_eq!(start(None), first);
     }
 
     #[test]
