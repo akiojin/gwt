@@ -2316,9 +2316,7 @@ pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
         || crate::machine_agent_admission::is_manual_capacity_hold(message)
         || crate::agent_registry::is_roster_read_timeout(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
-        || START_WAIT_REFUSALS
-            .iter()
-            .any(|refusal| message.starts_with(refusal))
+        || is_start_wait_refusal(message)
 }
 
 /// An earlier Issue is still open.
@@ -2334,7 +2332,8 @@ pub const TOOL_SIGN_IN_REFUSAL: &str = "provider_unauthenticated: ";
 /// Why gwt put a task back whose sign-in is there again.
 const SIGNED_IN_AGAIN: &str = "signed in again";
 
-/// How long at most a start waits before it looks at the sign-in again.
+/// How long at most a start waits before it looks at the sign-in, or the yes to
+/// paid use, again.
 const TOOL_SIGN_IN_RETRY_SECS: u64 = 5 * 60;
 
 const START_WAIT_REFUSALS: [&str; 5] = [
@@ -2344,6 +2343,19 @@ const START_WAIT_REFUSALS: [&str; 5] = [
     CAPACITY_READ_REFUSAL,
     TOOL_SIGN_IN_REFUSAL,
 ];
+
+/// What a start waits for on this computer. The person's yes to a tool that is
+/// billed for each use names the tool first.
+fn is_start_wait_refusal(message: &str) -> bool {
+    START_WAIT_REFUSALS
+        .iter()
+        .any(|refusal| message.starts_with(refusal))
+        || waits_for_a_yes_to_paid_use(message)
+}
+
+fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
+    message.contains(crate::execution_environments::PAID_USE_WAITS)
+}
 
 /// Last attempt, last successful readback, and last failure remain inspectable
 /// after a restart. Foreign claims are evidence, never an arbitration decision.
@@ -12078,9 +12090,7 @@ impl SchedulerState {
     pub fn record_transient_launch_retry(&mut self, issue_number: u64, message: String, now: &str) {
         let streak = if gwt_agent::is_transient_launch_failure(&message)
             || crate::agent_registry::is_roster_read_timeout(&message)
-            || START_WAIT_REFUSALS
-                .iter()
-                .any(|refusal| message.starts_with(refusal))
+            || is_start_wait_refusal(&message)
         {
             self.autonomous_record(issue_number)
                 .filter(|record| {
@@ -12105,7 +12115,7 @@ impl SchedulerState {
         if message == crate::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE {
             backoff = backoff.max(crate::project_runtime::installation::MONITOR_STALE_RETRY_SECS);
         }
-        if message.starts_with(TOOL_SIGN_IN_REFUSAL) {
+        if message.starts_with(TOOL_SIGN_IN_REFUSAL) || waits_for_a_yes_to_paid_use(&message) {
             // The person may sign in at any moment.
             backoff = backoff.min(TOOL_SIGN_IN_RETRY_SECS);
         }
@@ -52311,6 +52321,11 @@ mod tests {
     fn a_start_that_only_waits_is_never_a_failed_try() {
         for refusal in [
             provider_unauthenticated_message("codex"),
+            // Each use of the tool is billed and nobody has said yes to that.
+            format!(
+                "{}.",
+                crate::execution_environments::paid_use_reason("codex")
+            ),
             format!("{DEPENDENCY_ADMISSION_REFUSAL}42: Issue #41 is open"),
             format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),
             format!("{ADMISSION_READ_REFUSAL}busy"),
@@ -52371,10 +52386,10 @@ mod tests {
                 now = next;
             }
             assert!(waits[1] > waits[0], "{refusal}: {waits:?}");
-            if refusal.starts_with(TOOL_SIGN_IN_REFUSAL) {
+            if refusal.starts_with(TOOL_SIGN_IN_REFUSAL) || waits_for_a_yes_to_paid_use(&refusal) {
                 assert_eq!(
                     waits[5], TOOL_SIGN_IN_RETRY_SECS as i64,
-                    "a sign-in is noticed soon"
+                    "{refusal}: what the person changes is noticed soon"
                 );
             }
         }
