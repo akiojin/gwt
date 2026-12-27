@@ -88,8 +88,11 @@ const ACCEPT_BACKOFF_MS: u64 = 50;
 const SCHEDULER_SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 const SCHEDULER_SCAN_BUDGET_CEILING: Duration = Duration::from_secs(60);
 const SCHEDULER_SCAN_RETRY_DELAY: Duration = Duration::from_secs(5);
-/// How long a finished scan waits before it is saved again.
-const SCHEDULER_SCAN_SAVE_RETRY_DELAY: Duration = Duration::from_secs(2);
+/// How long a finished scan, or an effect about to run, waits before it is
+/// saved again.
+const SCHEDULER_SAVE_RETRY_DELAY: Duration = Duration::from_secs(2);
+/// How often in a row an effect is saved again before the next scan takes over.
+const SCHEDULER_EFFECT_SAVE_TRIES: u8 = 5;
 const SCHEDULER_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// The prefs read-lock-modify-write budget (Issue #4033, SPEC #4740).
 const SCHEDULER_PREFS_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
@@ -563,6 +566,8 @@ impl OwnerDaemonFixture {
                         .cloned(),
                 );
             })),
+            #[cfg(test)]
+            missed_effect_saves: None,
             #[cfg(test)]
             effect_override: None,
             #[cfg(test)]
@@ -1128,6 +1133,85 @@ async fn rejected_scan_does_not_restart_a_failed_pending_effect() {
         !observed.unwrap(),
         "a rejected scan must not retry an effect that already failed during that scan"
     );
+}
+
+/// A store that was busy when an effect was about to run costs seconds, not the
+/// wait for the next scan.
+#[cfg(test)]
+#[tokio::test]
+async fn an_effect_runs_soon_after_its_save_met_a_busy_store() {
+    let _prefs_budget = pin_prefs_hang_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    let scope = RuntimeScope::new(
+        "abcdef0123456789",
+        "feedfacecafebeef",
+        root.clone(),
+        gwt_core::daemon::RuntimeTarget::Host,
+    )
+    .unwrap();
+    crate::save_scheduler_prefs(
+        &crate::scheduler_prefs_path_for_repo_path(&root),
+        &crate::SchedulerPrefs {
+            enabled: true,
+            effect_authority_epoch: 7,
+            pending_effects: vec![crate::PendingSchedulerEffect::prepared(
+                "release:42:claim-42",
+                7,
+                crate::SchedulerEffectPayload::ReleaseClaim {
+                    issue_number: 42,
+                    claim_id: "claim-42".into(),
+                    owner: "host/session".into(),
+                },
+            )],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let missed = Arc::new(AtomicUsize::new(2));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let (ran_tx, mut ran_rx) = mpsc::unbounded_channel();
+    let shutdown = Arc::new(DaemonShutdown::new());
+    let worker = spawn_scheduler_worker_with_lease(
+        scope,
+        BroadcastHub::new(),
+        shutdown.clone(),
+        crate::SchedulerConfig::default(),
+        gwt_core::deadline_budget::HANG_GUARD,
+        SchedulerWorkerTestHooks {
+            // No scan ends, so none can be what runs the effect.
+            scan_override: Some(Arc::new(move |monitor| {
+                let _ = release_rx.lock().unwrap().recv();
+                Ok(monitor)
+            })),
+            missed_effect_saves: Some(missed.clone()),
+            effect_override: Some(Arc::new(move |_, _| {
+                let _ = ran_tx.send(());
+                SchedulerEffectOutcome::Release(Err(
+                    gwt_github::client::OwnerMutationError::PreSubmit(
+                        gwt_github::ApiError::Network("offline".into()),
+                    ),
+                ))
+            })),
+            admission_override: Some(Arc::new(Ok)),
+            ..Default::default()
+        },
+        None,
+    );
+    // test-hygiene: allow-wall-clock-deadline The effect itself ends the wait; the timeout only bounds a broken fixture.
+    let ran = tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, ran_rx.recv()).await;
+    drop(release_tx);
+    shutdown.request();
+    // test-hygiene: allow-wall-clock-deadline Bound teardown after releasing the blocked scan.
+    tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ran, Ok(Some(())));
+    assert_eq!(missed.load(Ordering::SeqCst), 0);
 }
 
 /// A successful heartbeat must not turn routine scans into fresh GitHub reads;
@@ -1755,6 +1839,9 @@ struct SchedulerWorkerTestHooks {
     admission_override: Option<Arc<SchedulerScanOverride>>,
     #[cfg(test)]
     effect_override: Option<Arc<SchedulerEffectOverride>>,
+    /// How many saves before an effect still miss.
+    #[cfg(test)]
+    missed_effect_saves: Option<Arc<AtomicUsize>>,
     #[cfg(test)]
     capacity_override: Option<Arc<SchedulerCapacityOverride>>,
     /// Issue #3737: the clocks the driver looks at for a sleep, and how often.
@@ -2613,6 +2700,8 @@ fn spawn_scheduler_worker(
         let mut admission_requested = false;
         let mut in_flight_admission: Option<InFlightSchedulerScan> = None;
         let mut effect_execution_requested = !monitor.pending_effects().is_empty();
+        let mut effect_save_retry_at: Option<Instant> = None;
+        let mut effect_saves_missed = 0u8;
         let mut effect_turns = SchedulerEffectTurns::default();
         let mut in_flight_effect: Option<InFlightSchedulerEffect> = None;
         let mut effect_permit = SchedulerEffectPermit::new();
@@ -3098,6 +3187,10 @@ fn spawn_scheduler_worker(
                     scan_retry_at = None;
                     periodic_scan_requested = scheduler_needs_periodic_scan(&monitor, &prefs_path);
                 }
+                _ = wait_for_scheduler_deadline(effect_save_retry_at) => {
+                    effect_save_retry_at = None;
+                    effect_execution_requested = true;
+                }
                 _ = wait_for_scheduler_deadline(admission_watchdog_deadline) => {
                     if let Some(admission) = in_flight_admission.as_mut() {
                         admission.watchdog_fired = true;
@@ -3226,7 +3319,7 @@ fn spawn_scheduler_worker(
                                     revision: captured_revision,
                                     authority_epoch: captured_authority_epoch,
                                     handle: tokio::spawn(async move {
-                                        tokio::time::sleep(SCHEDULER_SCAN_SAVE_RETRY_DELAY).await;
+                                        tokio::time::sleep(SCHEDULER_SAVE_RETRY_DELAY).await;
                                         Ok(*kept)
                                     }),
                                     deadline: captured_deadline,
@@ -3651,6 +3744,13 @@ fn spawn_scheduler_worker(
                 let current_permit = effect_permit.capture_for_project(&scope.project_root);
                 let selection_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                 let effect = while_others_run(|| {
+                    #[cfg(test)]
+                    if test_hooks.missed_effect_saves.as_ref().is_some_and(|left| {
+                        left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                            .is_ok()
+                    }) {
+                        return Err(SchedulerEffectNotSaved);
+                    }
                     select_scheduler_effect_in_turn(
                         &prefs_path,
                         &mut monitor,
@@ -3659,7 +3759,17 @@ fn spawn_scheduler_worker(
                         &mut effect_turns,
                     )
                 });
-                if let Some((effect, allow_submit)) = effect {
+                effect_saves_missed = if effect.is_err() {
+                    effect_saves_missed.saturating_add(1)
+                } else {
+                    0
+                };
+                // A store that was busy for a moment does not cost the wait for
+                // the next scan.
+                effect_save_retry_at = (1..=SCHEDULER_EFFECT_SAVE_TRIES)
+                    .contains(&effect_saves_missed)
+                    .then(|| Instant::now() + SCHEDULER_SAVE_RETRY_DELAY);
+                if let Ok(Some((effect, allow_submit))) = effect {
                     let authority_current = effect.authority_epoch
                         == monitor.effect_authority_epoch()
                         && match &effect.payload {
@@ -9817,7 +9927,14 @@ fn fence_next_scheduler_effect_with_permit(
 ) -> Option<crate::PendingSchedulerEffect> {
     let turns = SchedulerEffectTurns::default();
     fence_next_scheduler_effect_in_turn(prefs_path, monitor, permit, now, &turns)
+        .ok()
+        .flatten()
 }
+
+/// The attempt could not be written down, so the effect did not run and is
+/// still ready.
+#[derive(Debug, PartialEq, Eq)]
+struct SchedulerEffectNotSaved;
 
 fn fence_next_scheduler_effect_in_turn(
     prefs_path: &Path,
@@ -9825,7 +9942,7 @@ fn fence_next_scheduler_effect_in_turn(
     permit: &SchedulerEffectPermitToken,
     now: &str,
     turns: &SchedulerEffectTurns,
-) -> Option<crate::PendingSchedulerEffect> {
+) -> Result<Option<crate::PendingSchedulerEffect>, SchedulerEffectNotSaved> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + scheduler_prefs_timeout(),
     );
@@ -9874,7 +9991,7 @@ fn fence_next_scheduler_effect_in_turn(
     match transaction {
         Ok(_) => {
             *monitor = candidate;
-            fenced
+            Ok(fenced)
         }
         Err(error) => {
             refresh_monitor_after_wait_error(monitor, &error);
@@ -9882,7 +9999,7 @@ fn fence_next_scheduler_effect_in_turn(
                 error = %error,
                 "Issues effect fence commit failed"
             );
-            None
+            Err(SchedulerEffectNotSaved)
         }
     }
 }
@@ -10202,6 +10319,8 @@ fn select_scheduler_effect(
 ) -> Option<(crate::PendingSchedulerEffect, bool)> {
     let mut turns = SchedulerEffectTurns::default();
     select_scheduler_effect_in_turn(prefs_path, monitor, permit, now, &mut turns)
+        .ok()
+        .flatten()
 }
 
 fn select_scheduler_effect_in_turn(
@@ -10210,7 +10329,7 @@ fn select_scheduler_effect_in_turn(
     permit: &SchedulerEffectPermitToken,
     now: &str,
     turns: &mut SchedulerEffectTurns,
-) -> Option<(crate::PendingSchedulerEffect, bool)> {
+) -> Result<Option<(crate::PendingSchedulerEffect, bool)>, SchedulerEffectNotSaved> {
     log_claims_awaiting_inbox(monitor);
     // Each waiting effect asks the policy of the same repository.
     let effect = gwt_core::repo_hash::with_repo_identity_memo(|_| {
@@ -10245,7 +10364,10 @@ fn select_scheduler_effect_in_turn(
                         && !scheduler_project_submission_permitted(effect, permit))
             })
             .cloned()
-    })?;
+    });
+    let Some(effect) = effect else {
+        return Ok(None);
+    };
     let selected = if effect.state == crate::SchedulerEffectState::Attempting {
         // These operations read back their stable claim/settlement identity
         // before writing. Other uncertain effects retain read-only recovery.
@@ -10256,13 +10378,13 @@ fn select_scheduler_effect_in_turn(
         ) && scheduler_project_submission_permitted(&effect, permit);
         Some((effect, allow_submit))
     } else {
-        fence_next_scheduler_effect_in_turn(prefs_path, monitor, permit, now, turns)
+        fence_next_scheduler_effect_in_turn(prefs_path, monitor, permit, now, turns)?
             .map(|effect| (effect, true))
     };
     if let Some((effect, _)) = &selected {
         turns.record(effect, monitor.pending_effects());
     }
-    selected
+    Ok(selected)
 }
 
 fn expire_scheduler_effect_at_watchdog(
@@ -29288,6 +29410,7 @@ exit 1
                 "2026-07-27T00:01:00Z",
                 &mut super::SchedulerEffectTurns::default(),
             )
+            .unwrap()
             .expect("a claim is ready");
             assert_eq!(effect.effect_id, "claim:41");
             crate::project_execution_policy::LOOKS.get() - before
@@ -29353,6 +29476,7 @@ exit 1
                     "2026-07-27T00:01:00Z",
                     &mut turns,
                 )
+                .unwrap()
                 .expect("something is ready")
                 .0
             };
@@ -31103,6 +31227,45 @@ exit 1
         assert_eq!(fenced.state, crate::SchedulerEffectState::Attempting);
         let persisted = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
         assert_eq!(persisted.pending_effects, vec![fenced]);
+    }
+
+    /// A busy store is told apart from having nothing to run.
+    #[test]
+    fn an_effect_that_could_not_be_saved_stays_ready() {
+        let temp = TempDir::new().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let prefs = crate::SchedulerPrefs {
+            pending_effects: vec![crate::PendingSchedulerEffect::prepared(
+                "release:42",
+                0,
+                crate::SchedulerEffectPayload::ReleaseClaim {
+                    issue_number: 42,
+                    claim_id: "claim-42".into(),
+                    owner: "host/session".into(),
+                },
+            )],
+            ..Default::default()
+        };
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+        let mut monitor = test_monitor_with_prefs(crate::SchedulerConfig::default(), prefs);
+        let permit = super::SchedulerEffectPermitToken::always_open();
+        let mut turns = super::SchedulerEffectTurns::default();
+        let mut select = |monitor: &mut crate::SchedulerState| {
+            super::select_scheduler_effect_in_turn(
+                &prefs_path,
+                monitor,
+                &permit,
+                "2026-12-27T00:00:00Z",
+                &mut turns,
+            )
+        };
+        let lock = scheduler_prefs_lock_for_test(&prefs_path);
+        assert_eq!(select(&mut monitor), Err(super::SchedulerEffectNotSaved));
+        drop(lock);
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let (effect, submit) = select(&mut monitor).unwrap().expect("it is still ready");
+        assert_eq!((effect.effect_id.as_str(), submit), ("release:42", true));
     }
 
     /// Issue #7550: on a 1.3 MB project record the fence decodes the committed
