@@ -2904,7 +2904,7 @@ impl AppRuntime {
         let session_worktree_exists = session.worktree_path.as_path().exists();
         if !session_exact_resume_materializable(&project_root, &session) {
             return reply_error(
-                "This Session cannot be resumed on this machine because its branch is no longer available; use Workspace Continue or Launch Agent to start a new Work.".to_string(),
+                "This session cannot go on here because its branch is not on this computer any more. Start the task again from Tasks.".to_string(),
             );
         }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
-import { ProviderUsage as ProviderUsageCard } from "./ProviderUsage.jsx";
+import { Consumption, ProviderUsage as ProviderUsageCard } from "./ProviderUsage.jsx";
 import { localTimeLabel } from "./time-labels.js";
 import { AddAccount } from "./AddAccount.jsx";
 import { AccountColumn } from "./AccountColumn.jsx";
@@ -140,6 +140,8 @@ function Detail({ model, row, headingRef, actions }) {
   const planOf = item => item.account?.id || item.environment.accountId;
   const sharing = (model.rows || []).filter(item => item.id !== row.id && planOf(item) === planOf(row));
   const usageKnown = usage && usage.status.kind !== "unknown";
+  // What is left is told by nobody, but this computer may know what was used.
+  const used = usage && !usageKnown ? getAccountUsage(usage.provider, usage.poolAccountId)?.consumption : null;
   const save = change => {
     const runtime = environment.runtime || {};
     onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
@@ -205,7 +207,12 @@ function Detail({ model, row, headingRef, actions }) {
             <div className="exec-env__usage-slot" data-usage-slot={`${usage.provider}:${usage.poolAccountId}`}>
               <ProviderUsageCard {...getAccountUsage(usage.provider, usage.poolAccountId)} />
             </div>
-          ) : <p className="exec-env__hint">{`${usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.`}</p>}
+          ) : (
+            <>
+              <p className="exec-env__hint">{`${used ? `${row.toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.`}</p>
+              {used ? <div className="exec-env__usage-slot" data-tokens-used=""><Consumption data={used} /></div> : null}
+            </>
+          )}
           <LastLimit usage={usage} />
           {usage?.provider === "claude_code" ? (
             <>

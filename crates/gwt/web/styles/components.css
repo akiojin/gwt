@@ -5495,6 +5495,11 @@ button.workspace-board-ref:focus-visible {
   outline-offset: 2px;
 }
 
+.settings-use-list { margin: var(--space-1) 0 0; padding: 0; list-style: none; max-width: 28rem; }
+.settings-use-list > li { display: flex; justify-content: space-between; gap: var(--space-3); }
+.settings-use-list > li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.settings-use-list > li > :last-child { flex: none; font-variant-numeric: tabular-nums; }
+
 :root[data-theme] .settings-help {
   margin: 0;
   font-family: var(--font-body);

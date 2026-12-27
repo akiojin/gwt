@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::{
     claude, codex,
     consumption::{self, ConsumptionEvent, EventSpan, ProviderConsumption},
+    grok,
     incremental::{JsonlCache, ListedFile, ListingMemory},
     model_context, ProviderUsage, SessionUsage, UsageProvider, UsageState,
 };
@@ -236,6 +237,27 @@ impl ClaudeTranscript {
     }
 }
 
+/// The turns of one Grok conversation, as its own log closes them.
+#[derive(Default)]
+struct GrokLog {
+    turns: Vec<AnswerUsage>,
+    /// The use of a turn is not in the log, or not all of it.
+    incomplete: bool,
+}
+
+impl GrokLog {
+    fn apply(&mut self, line: &str) {
+        match grok::completed_turn(line) {
+            Some(Some((turn, complete))) => {
+                self.turns.push(turn);
+                self.incomplete |= !complete;
+            }
+            Some(None) => self.incomplete = true,
+            None => {}
+        }
+    }
+}
+
 /// The original ordering selects the newest matching transcript if a session has copies.
 struct TranscriptPaths {
     ordered: Vec<ListedFile>,
@@ -251,6 +273,11 @@ impl TranscriptPaths {
     ) -> Self {
         let conversation = |path: &Path| match provider {
             UsageProvider::Codex => codex::rollout_session_id(path).map(str::to_owned),
+            UsageProvider::GrokBuild => path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
             _ => path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -273,6 +300,7 @@ impl TranscriptPaths {
         let ordered = memory.list(now, may_grow, |mut list| match provider {
             UsageProvider::Codex => codex::rollouts_listed_by(home, &mut list),
             UsageProvider::ClaudeCode => claude::transcripts_listed_by(home, &mut list),
+            UsageProvider::GrokBuild => grok::logs_listed_by(home, &mut list),
             _ => Vec::new(),
         });
         let mut by_session = HashMap::new();
@@ -322,6 +350,7 @@ pub struct ConversationUsage {
 pub struct UsageCache {
     codex: JsonlCache<CodexTranscript>,
     claude: JsonlCache<ClaudeTranscript>,
+    grok: JsonlCache<GrokLog>,
     transcript_paths: HashMap<UsageProvider, HashMap<PathBuf, TranscriptPaths>>,
     listings: HashMap<(UsageProvider, PathBuf), ListingMemory>,
     open_conversations: HashSet<String>,
@@ -355,6 +384,7 @@ impl UsageCache {
         }
         self.codex.retain(|path| keep.contains(path));
         self.claude.retain(|path| keep.contains(path));
+        self.grok.retain(|path| keep.contains(path));
     }
 
     fn paths(&mut self, home: &Path, provider: UsageProvider) -> &TranscriptPaths {
@@ -537,7 +567,7 @@ impl UsageCache {
         id: &str,
     ) -> Option<ConversationUsage> {
         if provider == UsageProvider::GrokBuild {
-            return super::grok::conversation_usage(home, id);
+            return grok::conversation_usage(home, id);
         }
         let mut complete = true;
         let file = self
@@ -602,6 +632,16 @@ impl UsageCache {
         self.consumption(homes, UsageProvider::ClaudeCode, week_start, now)
     }
 
+    /// Over the homes of several accounts, as for Claude.
+    pub fn grok_consumption(
+        &mut self,
+        homes: &[&Path],
+        week_start: UtcTimestamp,
+        now: UtcTimestamp,
+    ) -> ProviderConsumption {
+        self.consumption(homes, UsageProvider::GrokBuild, week_start, now)
+    }
+
     fn consumption(
         &mut self,
         homes: &[&Path],
@@ -652,6 +692,16 @@ impl UsageCache {
                         );
                     }
                 }
+                UsageProvider::GrokBuild => {
+                    if let Some(log) = self.grok.read_listed(&file, GrokLog::apply) {
+                        partial |= log.incomplete;
+                        let turns = log
+                            .turns
+                            .iter()
+                            .filter(|turn| turn.answer.is_none_or(|answer| answers.insert(answer)));
+                        events.extend(turns.map(|turn| (turn.at, turn.used)));
+                    }
+                }
                 _ => {}
             }
         }
@@ -662,7 +712,7 @@ impl UsageCache {
     }
 
     pub fn bytes_read(&self) -> u64 {
-        self.codex.bytes_read() + self.claude.bytes_read()
+        self.codex.bytes_read() + self.claude.bytes_read() + self.grok.bytes_read()
     }
 }
 
@@ -671,6 +721,49 @@ mod tests {
     use super::*;
     use crate::usage::{claude, codex, consumption};
     use std::{fs, io::Write};
+
+    /// multi-account-pool-proxy AC-008: what Grok used is added up from its logs.
+    #[test]
+    fn grok_consumption_adds_up_the_turns_of_every_home_once() {
+        let now = UtcTimestamp::now();
+        let turn = |id: &str, output: u64| {
+            serde_json::json!({"timestamp": now.timestamp(), "params": {"update": {
+                "sessionUpdate": "turn_completed", "prompt_id": id,
+                "usage": {"inputTokens": 100, "cachedReadTokens": 40, "outputTokens": output}}}})
+            .to_string()
+                + "\n"
+        };
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let write = |home: &Path, text: String| {
+            let session = home.join("sessions/%2Frepo/s-1");
+            fs::create_dir_all(&session).unwrap();
+            fs::write(session.join("updates.jsonl"), text).unwrap();
+            fs::write(session.join("summary.json"), "{}").unwrap();
+        };
+        write(first.path(), turn("p-1", 7));
+        // The other account went on with a copy of the conversation.
+        write(second.path(), turn("p-1", 7) + &turn("p-2", 5));
+        let mut cache = UsageCache::default();
+        let mut read = || {
+            cache.begin_poll();
+            let homes = [first.path(), second.path()];
+            let read = cache.grok_consumption(&homes, now - SignedDuration::days(7), now);
+            cache.end_poll();
+            read
+        };
+        let sums = read();
+        let today = sums.today;
+        assert_eq!((today.input, today.cached, today.output), (120, 80, 12));
+        assert_eq!(sums.this_week, today);
+        assert!(!sums.partial);
+        assert_eq!(read(), sums);
+
+        // A turn whose use the log does not say makes the sums a lower bound.
+        let silent = turn("p-3", 1).replace("inputTokens", "unnamed");
+        write(first.path(), turn("p-1", 7) + &silent);
+        let sums = read();
+        assert_eq!((sums.today.output, sums.partial), (12, true));
+    }
 
     /// Issue #8121: Codex ids of another length are found by their suffix.
     #[test]

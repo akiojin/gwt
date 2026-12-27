@@ -642,6 +642,14 @@ impl Poller {
             let week_start = week_start_for(accounts, UsageProvider::ClaudeCode, now);
             out.push(self.transcripts.claude_consumption(&homes, week_start, now));
         }
+        // Grok says nowhere how much is left; what it used is in its own logs
+        // on this computer. Who has none is not told a zero.
+        let homes = crate::account_homes::grok_history_homes(store);
+        if homes.iter().any(|home| home.join("sessions").is_dir()) {
+            let homes: Vec<_> = homes.iter().map(PathBuf::as_path).collect();
+            let week_start = week_start_for(accounts, UsageProvider::GrokBuild, now);
+            out.push(self.transcripts.grok_consumption(&homes, week_start, now));
+        }
         self.cached_consumption = out.clone();
         self.last_consumption_at = Some(now);
         out
@@ -2567,6 +2575,36 @@ mod tests {
             });
         }
         assert_eq!(today(&store), (20, 101));
+    }
+
+    /// multi-account-pool-proxy AC-008: Grok's own logs, and no row without any.
+    #[test]
+    fn consumption_reads_what_grok_used_from_its_own_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let grok = dir.path().join(".grok");
+        let _grok = gwt_core::test_support::ScopedEnvOverride::set("GROK_HOME", &grok);
+        let config = UsageConfig {
+            codex_enabled: false,
+            ..UsageConfig::default()
+        };
+        let mut poller = Poller::default();
+        let mut used = || {
+            poller.transcripts.begin_poll();
+            let rows = poller.consumption(&config, &Default::default(), &[], now(), true);
+            poller.transcripts.end_poll();
+            rows.into_iter()
+                .find(|row| row.provider == UsageProvider::GrokBuild)
+                .map(|row| (row.today.input, row.today.cached, row.today.output))
+        };
+        assert_eq!(used(), None);
+        let session = grok.join("sessions/%2Frepo/s-1");
+        std::fs::create_dir_all(&session).unwrap();
+        let turn = serde_json::json!({"timestamp": now().timestamp(), "params": {"update": {
+            "sessionUpdate": "turn_completed", "prompt_id": "p-1",
+            "usage": {"inputTokens": 100, "cachedReadTokens": 40, "outputTokens": 7}}}});
+        std::fs::write(session.join("updates.jsonl"), format!("{turn}\n")).unwrap();
+        assert_eq!(used(), Some((60, 40, 7)));
     }
 
     #[test]
