@@ -2898,8 +2898,9 @@ test("a terminal a phone uses keeps the phone's size here, until it is used here
     release: id => calls.push(["release", id]),
     changed: id => calls.push(["changed", id]),
   });
-  const terminal = { cols: 120, rows: 32, resize(cols, rows) { Object.assign(this, { cols, rows }); calls.push(["resize", cols, rows]); } };
-  const own = { proposeDimensions: () => ({ cols: 120, rows: 32 }), fit: () => terminal.resize(120, 32) };
+  const terminal = { options: { fontSize: 14 }, cols: 120, rows: 32, resize(cols, rows) { Object.assign(this, { cols, rows }); calls.push(["resize", cols, rows]); } };
+  const room = () => Math.floor(32 * 14 / terminal.options.fontSize);
+  const own = { proposeDimensions: () => ({ cols: 120, rows: room() }), fit: () => terminal.resize(120, 32) };
   const addon = grids.fitAddon("one", terminal, own);
   const took = () => calls.splice(0);
   assert.deepEqual(addon.proposeDimensions(), { cols: 120, rows: 32 });
@@ -2907,7 +2908,7 @@ test("a terminal a phone uses keeps the phone's size here, until it is used here
   assert.deepEqual(took(), []);
 
   grids.receive({ id: "one", grid: [45, 28] });
-  assert.deepEqual(took(), [["changed", "one"], ["refit", "one", false]]);
+  assert.deepEqual(took(), [["changed", "one"], ["refit", "one"]]);
   // However often the page fits, the program is sized once.
   for (let turn = 0; turn < 3; turn += 1) addon.fit();
   assert.deepEqual(took(), [["resize", 45, 28]]);
@@ -2916,18 +2917,26 @@ test("a terminal a phone uses keeps the phone's size here, until it is used here
   assert.deepEqual(took(), [], "the answer to a refused size starts nothing new");
 
   assert.equal(grids.use("one"), true);
-  assert.deepEqual(took(), [["release", "one"], ["changed", "one"], ["refit", "one", true]]);
+  assert.deepEqual(took(), [["release", "one"], ["changed", "one"], ["refit", "one"]]);
   addon.fit();
   assert.deepEqual(took(), [["resize", 120, 32]]);
   grids.receive({ id: "one", grid: null });
   assert.deepEqual(took(), [], "the word that it is free again is this page's own");
 
+  // A phone taller than this window: every line shows, in smaller letters.
+  grids.receive({ id: "one", grid: [45, 44] });
+  addon.fit();
+  assert.deepEqual([terminal.rows, terminal.options.fontSize], [44, 10]);
+  grids.use("one");
+  addon.fit();
+  assert.deepEqual([terminal.rows, terminal.options.fontSize], [32, 14]);
+
   // Another window of this project used it, or gwt started again.
   grids.receive({ id: "one", grid: [45, 28] });
   grids.receive({ id: "one", grid: null });
-  assert.deepEqual(took().at(-1), ["refit", "one", true]);
+  assert.deepEqual(took().at(-1), ["refit", "one"]);
   grids.receive({ id: "one", grid: [45, 28] });
   grids.reconnect();
   assert.equal(grids.has("one"), false);
-  assert.deepEqual(took().at(-1), ["refit", "one", true]);
+  assert.deepEqual(took().at(-1), ["refit", "one"]);
 });

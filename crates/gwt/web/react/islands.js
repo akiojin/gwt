@@ -2503,6 +2503,7 @@ define("src/hosts/terminal.js", (module, require) => {
 var terminal_exports = {};
 __export(terminal_exports, {
   focusTerminal: () => focusTerminal,
+  markPhoneGrid: () => markPhoneGrid,
   moveTerminal: () => moveTerminal,
   setPaneHidden: () => setPaneHidden,
   writeTerminal: () => writeTerminal
@@ -2520,6 +2521,9 @@ function setPaneHidden(element, hidden) {
 function moveTerminal(terminal, place) {
   const element = terminal?.element;
   if (element && element.parentElement !== place) place.appendChild(element);
+}
+function markPhoneGrid(root, held) {
+  root?.toggleAttribute("data-phone-grid", held);
 }
 });
 
@@ -3113,6 +3117,7 @@ __export(islands_exports, {
   loadPageModule: () => import_page.loadPageModule,
   markPageRoute: () => import_page.markPageRoute,
   markPageView: () => import_page.markPageView,
+  markPhoneGrid: () => import_terminal.markPhoneGrid,
   mountIsland: () => mountIsland,
   moveTerminal: () => import_terminal.moveTerminal,
   nameMain: () => import_page.nameMain,
@@ -20344,6 +20349,7 @@ export const {
   loadPageModule,
   markPageRoute,
   markPageView,
+  markPhoneGrid,
   mountIsland,
   moveTerminal,
   nameMain,

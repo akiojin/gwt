@@ -105,7 +105,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createGithubSignIn } from "/github-sign-in.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
-      import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
+      import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, markPhoneGrid, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNoticeCards, createNoticeList } from "/notice-list.js";
       import { createNotificationStorage } from "/notification-storage.js";
@@ -2271,22 +2271,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       terminalFitScheduler = createTerminalFitScheduler({ fitTerminal });
 
       const phoneGrids = createPhoneGrids({
-        refit: scheduleTerminalFit,
+        // A fit that only looks at the element's size would see no change.
+        refit: id => scheduleTerminalFit(id, true),
         release: id => send({ kind: "use_terminal_here", id }),
-        changed: markPhoneGrid,
+        changed: showPhoneGrid,
       });
-      function markPhoneGrid(windowId) {
-        const root = terminalMap.get(windowId)?.terminalContainer;
-        if (!root) return;
-        const held = phoneGrids.has(windowId), note = root.querySelector(".terminal-phone-note");
-        if (held === Boolean(note)) return;
-        if (note) return note.remove();
-        const line = document.createElement("p");
-        line.className = "terminal-phone-note";
-        line.setAttribute("role", "status");
-        line.textContent = "Sized for your phone. Click here to use it on this computer.";
-        root.append(line);
+      function showPhoneGrid(windowId) {
+        markPhoneGrid(terminalMap.get(windowId)?.terminalContainer, phoneGrids.has(windowId));
       }
+      const phoneGridModel = createUiStateStore(null);
+      phoneGridModel.subscribe(state => state, state => state && phoneGrids.receive(state));
 
       // SPEC-2014 Phase C4: coalesce pointermove-driven `style.width/height`
       // writes via requestAnimationFrame. Without this, fast trackpads /
@@ -3167,7 +3161,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         });
         return () => {
           for (const kind of ["pointerdown", "keydown"]) terminalContainer.removeEventListener(kind, useHere, true);
-          terminalContainer.querySelector(".terminal-phone-note")?.remove();
+          markPhoneGrid(terminalContainer, false);
           copyCleanup();
           imagePasteCleanup();
           fileDropCleanup();
@@ -3205,7 +3199,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           runtime.terminal,
           { readOnly },
         );
-        markPhoneGrid(windowId);
+        showPhoneGrid(windowId);
         if (typeof reconcileAttachmentProgress === "function") reconcileAttachmentProgress();
         // Reparenting is a reveal even when Agents never selects this window.
         scheduleInitialFitHandshake(windowId);
@@ -3419,7 +3413,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           readOnly: options.readOnly === true,
         };
         terminalMap.set(windowId, runtime);
-        markPhoneGrid(windowId);
+        showPhoneGrid(windowId);
         if (typeof reconcileAttachmentProgress === "function") reconcileAttachmentProgress();
         decoderMap.set(windowId, new TextDecoder());
         runtime.snapshotWriteCoordinator = createTerminalSnapshotWriteCoordinator({
@@ -5166,7 +5160,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             applyPmWindowReceiveEvent(event);
             break;
           case "terminal_phone_grid":
-            phoneGrids.receive(event);
+            phoneGridModel.update(() => ({ id: event.id, grid: event.grid }));
             break;
           case "terminal_status":
             terminalStatusModel.update(() => ({

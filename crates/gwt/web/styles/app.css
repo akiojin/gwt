@@ -599,7 +599,8 @@ body {
 }
 
 /* The terminal has the size a phone gave it (mobile-remote-access FR-030). */
-.terminal-phone-note {
+[data-phone-grid]::after {
+  content: "Sized for your phone. Click here to use it on this computer.";
   position: absolute;
   right: var(--space-3);
   bottom: var(--space-3);
@@ -610,7 +611,7 @@ body {
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
-  font-size: 13px;
+  font-size: var(--type-sm);
   cursor: pointer;
 }
 

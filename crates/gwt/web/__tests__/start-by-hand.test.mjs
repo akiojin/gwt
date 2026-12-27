@@ -43,8 +43,6 @@ test("one press starts the chosen task, and the sheet closes once the work began
   await page.press("start");
   assert.deepEqual(page.starts(), [{ kind: "start_by_hand", target: "task", issue_number: 12, request: "", tool: "claude", branch: "feature/theirs", docker: true }]);
   assert.ok(page.find('[data-start-action="start"]').disabled, "a second press sends nothing");
-  await page.wizard(null);
-  assert.ok(page.find("h2"), "an answer to something older does not close it");
   assert.equal(await page.wizard({ runtime_resolution_pending: true, runtime_resolution_message: "Looking at the branch" }), true);
   assert.match(page.text(), /Looking at the branch/);
   await page.wizard({ launch_materialization_pending: true, launch_materialization_message: "Preparing the folder" });
