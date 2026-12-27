@@ -209,6 +209,7 @@ fn paid_by_use(account: &Account) -> bool {
 pub(crate) fn own_sign_in_is_paid_by_use(tool: &str) -> bool {
     let mut store = Store::default();
     store.register_account(tool);
+    store.learn_how_it_is_billed(tool);
     store.accounts.iter().any(paid_by_use)
 }
 
@@ -694,8 +695,14 @@ impl Store {
         let first = order
             .iter()
             .find(|id| {
-                self.account(id)
-                    .is_some_and(|account| !crate::account_homes::was_never_signed_in(account))
+                self.account(id).is_some_and(|account| {
+                    // Nothing starts by itself on the others, so they are no
+                    // plan to wait for.
+                    let takes_work = gwt_agent::resolve_agent_id(&account.tool)
+                        .is_some_and(|tool| tool.supports_monitor_initial_prompt());
+                    (takes_work || crate::pm_registry::pm_agent_is_supported(&account.tool))
+                        && !crate::account_homes::was_never_signed_in(account)
+                })
             })
             .filter(|_| !self.paid_use_asks);
         paid.into_iter()
@@ -2433,6 +2440,9 @@ mod tests {
         assert!(store.tool_waits_for_a_yes("codex"));
         store.set_account_used("codex", true, &[]).unwrap();
         assert!(!waits(&store));
+
+        // A tool that takes no work by itself is no plan to wait for.
+        assert!(!waits(&store_with(&["gh", "codex"])));
 
         // Nor by leaving the plan out in one project.
         let mut store = store_with(&["claude", "codex"]);

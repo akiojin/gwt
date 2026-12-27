@@ -297,6 +297,10 @@ fn project_manager_tools(store: &crate::execution_environments::Store, saved: &s
     if !ordered {
         tools.sort_by_key(|tool| tool != saved);
     }
+    // One that nothing starts on by itself decides nothing for the others.
+    if tools.iter().any(|tool| !store.tool_waits_for_a_yes(tool)) {
+        tools.retain(|tool| !store.tool_waits_for_a_yes(tool));
+    }
     let offers = |tool: &String| matches!(model_for(tool, PM_LEVEL), RankedModel::Model(_));
     if tools.iter().any(offers) {
         tools.retain(offers);

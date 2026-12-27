@@ -476,31 +476,35 @@ fn claude_is_billed_by_use(
             })
         };
         if !on_a_plan || let_in() {
+            ask_claude_in_the_background(home, used);
             return true;
         }
     }
     if on_a_plan {
         return false;
     }
-    if let Some((_, at)) = said {
-        ask_claude_again(home, used, at);
-        return true;
+    let billed = said.is_some() || state().is_some_and(|state| has_secret(&state["primaryApiKey"]));
+    if billed {
+        ask_claude_in_the_background(home, used);
     }
-    state().is_some_and(|state| has_secret(&state["primaryApiKey"]))
+    billed
 }
 
-/// A person may have signed in to a plan since.
-fn ask_claude_again(home: Option<&Path>, used: &Path, asked: Instant) {
-    if asked.elapsed() < CLAUDE_ASKED_AGAIN {
+/// Work waits for this: nobody asked yet, or a person may have signed in to a
+/// plan since.
+fn ask_claude_in_the_background(home: Option<&Path>, used: &Path) {
+    static ASKED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+    if cfg!(test) {
         return;
     }
-    let mut said = CLAUDE_SAID_BILLED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    match said.get_mut(used) {
-        Some(entry) if entry.1 == asked => entry.1 = Instant::now(),
-        _ => return,
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if asked
+        .get(used)
+        .is_some_and(|at| at.elapsed() < CLAUDE_ASKED_AGAIN)
+    {
+        return;
     }
+    asked.insert(used.to_path_buf(), Instant::now());
     let home = home.map(Path::to_path_buf);
     std::thread::spawn(move || sign_in_state("claude", home.as_deref()));
 }
@@ -528,6 +532,7 @@ pub(crate) fn was_never_signed_in(account: &crate::execution_environments::Accou
                 .is_some_and(|config| config.contains("cli_auth_credentials_store"));
             !elsewhere && !home.join("auth.json").exists()
         }
+        Some(AgentId::GrokBuild) => true,
         _ => false,
     }
 }

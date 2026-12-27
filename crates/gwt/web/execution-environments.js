@@ -334,7 +334,7 @@ export function connectionRows(view, pools, environments) {
     return pool.accounts.map(account => ({
       ...base, id: account.id, account, shares: shareChoices(view, account),
       name: pool.accounts.length === 1 ? environment.name : account.name,
-      connection: `${services.get(account.id) || pool.toolName} sign-in`,
+      connection: view?.accounts_paid_by_use?.includes(account.id) ? `${pool.toolName}, billed for each use` : `${services.get(account.id) || pool.toolName} sign-in`,
       signIn: account.signIn, usage: account.usage,
       state: rowState({ environment, signIn: account.signIn, usage: account.usage }),
       deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
@@ -375,7 +375,7 @@ export function accountColumn(view, rows) {
     const who = account.key_end ? `API key ••••${account.key_end}`
       : account.email || row.usage?.accountLabel || row.account?.signInIdentity || account.name;
     const maker = MAKERS[account.tool] || "";
-    const product = account.key_end ? "API" : account.service_name || account.tool_name;
+    const product = account.key_end ? "API" : paid.has(id) ? account.tool_name : account.service_name || account.tool_name;
     return [{
       id, kind: account.key_end ? "api_key" : "sign_in",
       maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named,

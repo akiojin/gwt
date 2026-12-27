@@ -172,7 +172,11 @@ fn account_for_launch(
     let Some(env_key) = env_key else {
         // gwt hands over no sign-in here, but what is turned off starts nothing
         // with the tool's own either (tools-and-accounts FR-021, FR-031).
-        if let Ok(store) = execution_environments::load() {
+        let store = execution_environments::load();
+        if store.is_err() {
+            refuse_unread_paid_use(config, tool)?;
+        }
+        if let Ok(store) = store {
             store.learn_how_it_is_billed(tool);
             if store.tool_is_off(tool) {
                 return Err(turned_off_refusal(config));
@@ -237,7 +241,11 @@ fn account_for_launch(
         );
         // tools-and-accounts FR-031: a tool the project uses no account of does
         // not start here, whatever it would sign in with.
-        if let Ok(store) = execution_environments::load() {
+        let store = execution_environments::load();
+        if store.is_err() {
+            refuse_unread_paid_use(config, tool)?;
+        }
+        if let Ok(store) = store {
             if let Some(root) = project_root {
                 if store.project_leaves_out(&project_prefs(root)?, tool) {
                     return Err(left_out_refusal(config));
@@ -262,13 +270,7 @@ fn account_for_launch(
                 .is_none()
                 && config.execution_account_id.is_none() =>
         {
-            if !started_by_hand(config) && execution_environments::own_sign_in_is_paid_by_use(tool)
-            {
-                return Err(format!(
-                    "{}.",
-                    execution_environments::paid_use_reason(tool)
-                ));
-            }
+            refuse_unread_paid_use(config, tool)?;
             tracing::warn!(%error, "Could not read execution accounts; using the existing launch environment");
             return Ok(None);
         }
@@ -423,6 +425,17 @@ fn account_for_launch(
         copilot: credentials.copilot,
         key,
     }))
+}
+
+/// Without the list of accounts nobody can have said yes.
+fn refuse_unread_paid_use(config: &LaunchConfig, tool: &str) -> Result<(), String> {
+    if started_by_hand(config) || !execution_environments::own_sign_in_is_paid_by_use(tool) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}.",
+        execution_environments::paid_use_reason(tool)
+    ))
 }
 
 /// Whether a person started this work, or the conversation it goes on with,

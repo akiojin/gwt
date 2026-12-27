@@ -305,6 +305,21 @@ impl SchedulerPrefs {
         tools.retain(|tool| !used.tool_waits_for_a_yes(tool));
     }
 
+    /// The level of work that has none yet. What waits for a yes offers none
+    /// while another tool can start.
+    fn level_that_can_start(
+        &self,
+        store: Option<&Store>,
+        tools: &[String],
+        level: Proficiency,
+    ) -> Proficiency {
+        let mut open = tools.to_vec();
+        if let Some(store) = store {
+            self.leave_out_what_waits_for_a_yes(store, &mut open);
+        }
+        first_level_offered(if open.is_empty() { tools } else { &open }, level)
+    }
+
     fn knows(&self, id: &str) -> bool {
         self.environments_known
             .as_ref()
@@ -500,7 +515,7 @@ impl SchedulerPrefs {
             let tools = self
                 .environment_tools_in(store)
                 .unwrap_or_else(|| own_tool.map(str::to_string).into_iter().collect());
-            work.level = first_level_offered(&tools, work.level);
+            work.level = self.level_that_can_start(store, &tools, work.level);
         }
         work
     }
@@ -531,7 +546,9 @@ impl SchedulerPrefs {
         let its_places =
             crate::pm_registry::project_manager_places(store, "", &self.provider_quota_holds);
         let project_manager = environment_choice::choose_for_project_manager(&its_places, None);
-        let known = tools.iter().any(|tool| has_levels(tool));
+        let known = tools
+            .iter()
+            .any(|tool| has_levels(tool) && !store.tool_waits_for_a_yes(tool));
         tools
             .into_iter()
             .filter(|tool| {
@@ -648,11 +665,13 @@ impl SchedulerPrefs {
             tools.into_iter().collect()
         });
         if !work.level_decided {
-            work.level = first_level_offered(&tools, work.level);
+            work.level = self.level_that_can_start(Some(&store), &tools, work.level);
         }
         let places = self.places(&store, tools.clone(), work.level, false, |_| true);
-        let known = tools.iter().any(|tool| has_levels(tool));
         let used = store.used_by(self);
+        let known = tools
+            .iter()
+            .any(|tool| has_levels(tool) && !used.tool_waits_for_a_yes(tool));
         let reason = |tool: &String| {
             let name = gwt_agent::resolve_agent_id(tool)
                 .map_or(tool.clone(), |agent| agent.display_name().to_string());
@@ -1750,6 +1769,27 @@ mod tests {
         assert_eq!(prefs.unavailable_tools_reason(1), "");
         used(10.0);
         assert_eq!(pick(&prefs, 1).as_deref(), Some("claude"));
+    }
+
+    /// What waits for a yes must not keep a plan with fewer models from
+    /// starting: neither the level of the work nor the Project Manager's.
+    #[test]
+    fn a_sign_in_that_waits_for_a_yes_decides_nothing_for_the_other_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["codex", "grok"], &["gpt-8-astra", "gpt-8-sol"]);
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let by_key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        std::fs::write(codex.join("auth.json"), by_key).unwrap();
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("codex", "codex"), ("grok", "grok")]);
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("grok"));
+        assert_eq!(prefs.unavailable_tools_reason(1), "");
+        let store = execution_environments::load().unwrap().used_by(&prefs);
+        let places =
+            crate::pm_registry::project_manager_places(&store, "codex", &Default::default());
+        let tools: Vec<_> = places.iter().map(|place| place.tool.as_str()).collect();
+        assert_eq!(tools, ["grok"]);
     }
 
     /// launch-resolver FR-023, AC-022: no payment on top of a plan before the
