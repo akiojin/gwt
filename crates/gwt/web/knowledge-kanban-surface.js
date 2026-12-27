@@ -3572,7 +3572,7 @@ export function createKnowledgeKanbanSurface({
           who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
           reason: fact("reason") || (wait?.scope === "issue" ? wait.text : "") || stuck?.reason || cause,
-          notes: [{ key: "unwatched", text: unwatched ? "gwt cannot follow it: its hooks do not work" : "" }, { key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
+          notes: [{ key: "unwatched", text: unwatched ? "gwt cannot follow this agent: its hooks do not work" : "" }, { key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
             // Who holds the task is already the reason it is stuck.
             .filter(key => key !== "elsewhere" || stuck?.kind !== "conflict")
             .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))]

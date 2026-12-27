@@ -213,7 +213,7 @@ test("the Tasks screen says that gwt cannot write to GitHub, and which task it c
   const bar = () => page.body.querySelector('[data-role="github-stop"]');
   const note = number => page.body.querySelector(`[data-issue-number="${number}"] [data-key="unwatched"]`)?.textContent ?? null;
   assert.equal(bar(), null);
-  assert.deepEqual([note(4), note(5)], ["gwt cannot follow it: its hooks do not work", null]);
+  assert.deepEqual([note(4), note(5)], ["gwt cannot follow this agent: its hooks do not work", null]);
   stop = { title: "gwt cannot write to GitHub" };
   show();
   assert.equal(bar().textContent, "gwt cannot write to GitHub.");
