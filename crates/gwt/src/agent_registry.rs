@@ -11653,6 +11653,52 @@ mod tests {
     }
 
     #[test]
+    fn restored_storage_keeps_only_agents_the_older_roster_knows_on_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (_, key, _, other) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let machine = gwt_core::paths::gwt_home().join("machine-state");
+        let old = machine.join("agent-registry.json");
+        fs::rename(path(), &old).unwrap();
+        let sources = machine.join("agent-registry-sources");
+        fs::create_dir_all(&sources).unwrap();
+        for entry in [&key, &other] {
+            fs::rename(record_path(entry), sources.join(format!("{entry}.json"))).unwrap();
+        }
+        assert!(migrate_to_final_storage().unwrap());
+        // An older gwt repeats the name of a field it does not know.
+        let shown = serde_json::from_slice::<Core>(&fs::read(&old).unwrap())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            shown.contains("A newer gwt has changed this data"),
+            "{shown}"
+        );
+
+        let known = load().unwrap().unwrap().roster.unwrap().members[0]
+            .agent_member_id
+            .clone();
+        let dir = gwt_core::paths::gwt_sessions_dir();
+        let save = |member: &str| {
+            let mut session =
+                gwt_agent::Session::new(home.path(), "main", gwt_agent::AgentId::ClaudeCode);
+            session.repo_hash = Some(key.clone());
+            session.agent_member_id = Some(member.into());
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&dir).unwrap();
+            dir.join(format!("{}.toml", session.id))
+        };
+        let (kept, later) = (save(&known), save("hired-after-the-cutover"));
+        let kept_bytes = fs::read(&kept).unwrap();
+        restore_schema5().unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), kept_bytes);
+        let later = gwt_agent::Session::load(&later).unwrap();
+        assert_eq!(later.agent_member_id, None);
+    }
+
+    #[test]
     fn final_storage_retries_standalone_conversion_with_legacy_history() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());

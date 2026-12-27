@@ -6,8 +6,10 @@ use crate::scheduler::durable_atomic_write as write;
 use serde_json::{json, Map, Value};
 
 const UPDATE: &str = "Agent storage requires migration. Start the updated gwt or daemon first.";
-const FENCE: &[u8] = br#"{"schema_version":6,"message":"Update gwt to continue"}"#;
-const PM_FENCE: &[u8] = br#"{"settings":"Update gwt to continue"}"#;
+// An older gwt shows its parser's complaint, which names an unknown field but
+// not its value. So the sentence for the person is the field name.
+const FENCE: &[u8] = br#"{"A newer gwt has changed this data. Start the newer gwt, or follow its README to return to this version":true,"schema_version":6}"#;
+const PM_FENCE: &[u8] = br#"{"settings":"A newer gwt has changed this data. Start the newer gwt, or follow its README to return to this version"}"#;
 
 fn generation_id(key: &str, agents: &ProjectAgents) -> io::Result<String> {
     Ok(fingerprint(
@@ -513,6 +515,43 @@ pub fn migrate_to_final_storage() -> io::Result<bool> {
     Ok(plan.core || !plan.projects.is_empty())
 }
 
+/// A schema 5 gwt cannot list any Agent while one saved Session names a member
+/// its roster lacks. Members hired after the cutover leave with the new roster,
+/// so their Sessions stay as conversations without a registered Agent.
+fn release_sessions_of_later_members() -> io::Result<()> {
+    let Some(registry) = read_registry(&old_core())? else {
+        return Ok(());
+    };
+    let dir = gwt_core::paths::gwt_sessions_dir();
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&dir)? {
+        let file = entry?.path();
+        if file.extension().is_none_or(|kind| kind != "toml") {
+            continue;
+        }
+        // The older gwt leaves out a Session it cannot read, too.
+        let Ok(session) = gwt_agent::Session::load(&file) else {
+            continue;
+        };
+        let Some(member) = session.agent_member_id.as_deref() else {
+            continue;
+        };
+        let key = session.repo_hash.clone().unwrap_or_else(|| {
+            let root = session.project_state_root.as_deref();
+            gwt_core::paths::project_scope_hash(root.unwrap_or(&session.worktree_path)).to_string()
+        });
+        if resolve(&registry, &key, member).is_err() {
+            gwt_agent::session::update_session_if_changed(&dir, &session.id, |saved| {
+                saved.agent_member_id = None;
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Restore the pre-cutover generation. The caller has stopped the desktop
 /// app and daemon. Preserve the displaced generation for manual recovery.
 pub fn restore_schema5() -> io::Result<RegistryStatus> {
@@ -531,7 +570,7 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
     }
     let mut keys = project_keys_with(record_path)?;
     keys.extend(plan.projects.iter().cloned());
-    let _writers = writer_guards(&keys)?;
+    let writers = writer_guards(&keys)?;
     if plan.core {
         read_registry(&backup(&old_core()))?.ok_or_else(|| invalid("Missing Agent backup"))?;
     }
@@ -626,6 +665,12 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
     clear_marker(&path())?;
     clear_marker(&marker())?;
     clear_marker(&pending())?;
+    // Session locks are taken outside the registry locks. The rollback marker
+    // still keeps gwt from starting, and lets a retry finish this step.
+    drop(writers);
+    if plan.core {
+        release_sessions_of_later_members()?;
+    }
     clear_marker(&rolling_back())?;
     Ok(RegistryStatus {
         phase: RegistryPhase::Inactive,
