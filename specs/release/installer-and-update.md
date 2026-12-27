@@ -3,7 +3,7 @@ id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
 version: 16
-revision: 2
+revision: 3
 status: current
 depends_on:
   - runtime-daemon
@@ -244,7 +244,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-081**: macOS の権限要求は GWT / `GWT Update Helper` から開始され、認証ダイアログが `osascript` ではなく GWT または GWT Update Helper と識別できる状態で表示されなければならない。
 - **FR-082**: helper の登録、認証、実行が失敗した場合、backend は silent に `osascript` fallback を実行してはならない。`legacy_fallback_available`、失敗 stage、理由、log path を含む update error を frontend に返さなければならない。（置き換え、2026-12-26、#2041：黙って `osascript` に戻らない規則は有効。戻る先が無いので `legacy_fallback_available` は返さず、理由を適用の結果に書いて、今の版を残す）
 - **FR-083**: legacy `osascript` fallback は、frontend が「旧方式の macOS 認証ダイアログでは osascript と表示される可能性がある」と明示した GWT modal を表示し、ユーザーが `apply_update_legacy_fallback_confirmed` を送った場合にのみ実行してよい。（廃止済み：2026-12-26、#2041。旧方式へ戻る道を持たない）
-- **FR-084**: helper 搭載前の旧バージョンから helper 搭載版へ更新する最初の 1 回は既存 `osascript` prompt が表示されうる。この migration limitation は release note または update UI / manual update guidance で説明されなければならない。
+- **FR-084**: helper 搭載前の旧バージョンから helper 搭載版へ更新する最初の 1 回は既存 `osascript` prompt が表示されうる。この migration limitation は release note または update UI / manual update guidance で説明されなければならない。（2026-12-27 補足：更新前の版が出す窓なので、更新の案内として README の macOS の節に、対象の版 v9.186.0 以前と DMG で入れ替える方法を書く）
 - **FR-085**: macOS 実機の視覚検証で、helper primary path の認証ダイアログが GWT / GWT Update Helper と識別でき、`osascript` prompt ではないことを screenshot または同等 evidence で確認するまで、Ready PR / merge してはならない。（置き換え、2026-12-26、#2041：新しい入れ替えの道で、確かめる所は同じ）
 
 ### 2026-07-19 追補: 更新 CTA と alerts の右下共有レイアウト
@@ -575,3 +575,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v15 r1（2026-12-26、#9199）：意味変更。FR-2041-3 に、`--version` を知らない前の版の gwt へ戻せることを足した。
 - v16 r1（2026-12-26、#7007、全体のモックとの比べ直し）：意味変更。更新の失敗の `Open log` は、gwt が動くパソコンでファイルを開かず、画面の中の gwt のログを開く（FR-065、AC-025、AC-047）。
 - v16 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 16 件に、廃止または置き換えの印を付けた（AC-001、AC-006、AC-009、AC-014、AC-016、AC-019、AC-021、AC-022、AC-026、AC-064、AC-076、AC-077、AC-084、AC-088、AC-090、AC-104）。
+- v16 r3（2026-12-27、#2041）：意味を変えない補足。FR-084 の説明を書く場所を README と明記した。どこにも書かれていなかったためである。

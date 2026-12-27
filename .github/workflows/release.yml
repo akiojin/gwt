@@ -355,8 +355,14 @@ jobs:
           cd dist
           cp ../target/${{ matrix.target }}/release/gwt .
           cp ../target/${{ matrix.target }}/release/gwtd .
-          tar -czf ${{ matrix.archive_name }} gwt gwtd
-          rm gwt gwtd
+          menu=()
+          # The entry of the application menu and its icon (README, Linux).
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp ../assets/icons/icon.png gwt.png
+            menu=(gwt.desktop gwt.png)
+          fi
+          tar -czf ${{ matrix.archive_name }} gwt gwtd "${menu[@]}"
+          rm -f gwt gwtd gwt.png
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:

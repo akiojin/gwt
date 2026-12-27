@@ -76,6 +76,31 @@ pub struct MachineSettingsChange {
     pub overall_pm_notice_read: Option<bool>,
 }
 
+impl MachineSettingsChange {
+    /// Whether every number is one that can be saved.
+    pub fn check_numbers(&self) -> Result<(), MachineSettingsError> {
+        if self
+            .measurement_retention_days
+            .is_some_and(|days| !(1..=MAX_RETENTION_DAYS).contains(&days))
+        {
+            return Err(MachineSettingsError::InvalidRetention);
+        }
+        if self
+            .worker_count
+            .is_some_and(|count| !(1..=MAX_WORKERS).contains(&count))
+        {
+            return Err(MachineSettingsError::InvalidWorkerCount);
+        }
+        if self
+            .daily_tokens_millions
+            .is_some_and(|millions| millions > MAX_DAILY_TOKENS)
+        {
+            return Err(MachineSettingsError::InvalidDailyTokens);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum MachineSettingsError {
     #[error("this shell is not available on this computer")]
@@ -285,24 +310,7 @@ pub fn apply_change(
             gwt_config::home::user_home().as_deref(),
         )?)),
     };
-    if change
-        .measurement_retention_days
-        .is_some_and(|days| !(1..=MAX_RETENTION_DAYS).contains(&days))
-    {
-        return Err(MachineSettingsError::InvalidRetention);
-    }
-    if change
-        .worker_count
-        .is_some_and(|count| !(1..=MAX_WORKERS).contains(&count))
-    {
-        return Err(MachineSettingsError::InvalidWorkerCount);
-    }
-    if change
-        .daily_tokens_millions
-        .is_some_and(|millions| millions > MAX_DAILY_TOKENS)
-    {
-        return Err(MachineSettingsError::InvalidDailyTokens);
-    }
+    change.check_numbers()?;
     Settings::update_at_path(path, |settings| {
         if let Some(shell) = shell {
             settings.terminal.shell = shell;
