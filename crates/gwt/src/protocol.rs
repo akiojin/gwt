@@ -1411,6 +1411,9 @@ pub enum FrontendEvent {
         /// The task the tools are read for.
         #[serde(default)]
         issue_number: Option<u64>,
+        /// The queue's own work on it starts, which waits for no free place.
+        #[serde(default)]
+        from_queue: bool,
     },
     /// Start what the sheet says, in one go. It reports as a launch does.
     StartByHand {
@@ -1871,12 +1874,6 @@ pub enum FrontendEvent {
     OpenScheduler,
     #[serde(rename = "list_issue_monitor")]
     ListScheduler,
-    #[serde(rename = "issue_monitor_launch_now")]
-    SchedulerLaunchNow {
-        issue_number: u64,
-        #[serde(default)]
-        linked_issue_kind: Option<crate::LinkedIssueKind>,
-    },
     /// Issue #3628 (AC-3): return an issue whose launch is gone to the queue,
     /// without launching anything.
     ///

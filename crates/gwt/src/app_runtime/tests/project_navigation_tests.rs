@@ -1981,6 +1981,7 @@ fn app_runtime_start_by_hand_launches_after_one_press_and_says_why_it_cannot() {
         tool: None,
         branch: None,
         docker: false,
+        from_queue: false,
     };
 
     let refused = runtime.handle_frontend_event(

@@ -2250,6 +2250,21 @@ fn app_runtime_scheduler_auto_launch_keeps_existing_settings_wizard() {
     );
 }
 
+/// "Launch now" on a task: a start by hand of the queue's own work.
+fn launch_now(issue_number: u64) -> FrontendEvent {
+    FrontendEvent::StartByHand {
+        ask: gwt::start_by_hand::StartByHandAsk {
+            target: gwt::start_by_hand::StartByHandTarget::Task,
+            issue_number: Some(issue_number),
+            request: String::new(),
+            tool: None,
+            branch: None,
+            docker: false,
+            from_queue: true,
+        },
+    }
+}
+
 #[test]
 fn app_runtime_scheduler_launch_now_ignores_auto_max_active_setting() {
     let _env_lock = env_test_lock()
@@ -2275,21 +2290,13 @@ fn app_runtime_scheduler_launch_now_ignores_auto_max_active_setting() {
     let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
 
-    let events = runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 3165,
-            linked_issue_kind: Some(LinkedIssueKind::Spec),
-        },
-    );
+    let events = runtime.handle_frontend_event("client-1".to_string(), launch_now(3165));
 
-    assert!(events.iter().any(|event| {
-        matches!(
-            &event.event,
-            BackendEvent::SchedulerToast { message, issue_number, .. }
-                if message == "Issues launch prepared" && *issue_number == Some(3165)
-        )
-    }));
+    assert!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::LaunchWizardState { wizard: Some(view) } if view.one_go)),
+        "{events:?}"
+    );
     assert!(
         runtime
             .project_state(&runtime.test_context())
@@ -2353,13 +2360,7 @@ fn a_github_limit_reaches_every_page_once_and_answers_launch_now() {
     assert_eq!(limits(&told), [Some(refusal)]);
     assert!(limits(&runtime.scheduler_daemon_status_events(&repo, before)).is_empty());
 
-    let events = runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 3165,
-            linked_issue_kind: Some(LinkedIssueKind::Issue),
-        },
-    );
+    let events = runtime.handle_frontend_event("client-1".to_string(), launch_now(3165));
     assert!(events.iter().any(|event| matches!(
         &event.event,
         BackendEvent::SchedulerToast { level, message, .. }
@@ -2595,47 +2596,9 @@ fn app_runtime_scheduler_launch_now_wires_launch_feedback_to_issue_row() {
         sample_agent_options(),
     );
 
-    let _events = runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 3165,
-            linked_issue_kind: Some(LinkedIssueKind::Spec),
-        },
-    );
-
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::LaunchWizardAction {
-            action: LaunchWizardAction::UseStartMethod {
-                method: gwt::LaunchWizardStartMethodKind::ConfigureAndStart,
-            },
-        },
-    );
-    resolve_launch_wizard_runtime_confirmation(
-        &mut runtime,
-        &recorded_events,
-        "Issues launch now runtime resolution",
-    );
-    let confirm_events = runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::LaunchWizardAction {
-            action: LaunchWizardAction::Submit,
-        },
-    );
-    assert!(
-        confirm_events
-            .iter()
-            .any(|event| matches!(event.event, BackendEvent::LaunchWizardState { .. })),
-        "runtime submit should move to the launch confirmation step"
-    );
-
-    let launch_events = runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::LaunchWizardAction {
-            action: LaunchWizardAction::Submit,
-        },
-    );
-
+    // One press: the place is resolved and the launch goes on by itself.
+    let _events = runtime.handle_frontend_event("client-1".to_string(), launch_now(3165));
+    let launch_events = resolve_one_go_launch(&mut runtime, &recorded_events);
     assert!(
         launch_events.iter().any(|event| {
             matches!(
@@ -2645,7 +2608,7 @@ fn app_runtime_scheduler_launch_now_wires_launch_feedback_to_issue_row() {
                 } if wizard.launch_materialization_pending
             )
         }),
-        "confirm submit should report materialization progress before creating an agent window"
+        "the start should report materialization progress before creating an agent window"
     );
     let launch_events = dispatch_launch_materialization_request(
         &mut runtime,
@@ -2668,6 +2631,46 @@ fn app_runtime_scheduler_launch_now_wires_launch_feedback_to_issue_row() {
             .any(|context| context.scheduler_issue_number == Some(3165)),
         "manual Issues launches must report launch completion/failure back to the row"
     );
+}
+
+/// launch-wizard FR-193: the task began while the sheet was open. One press
+/// shows the agent that works on it and starts no second one beside it.
+#[test]
+fn launch_now_shows_the_agent_that_already_works_on_the_task() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    runtime.launch_wizard_cache = LaunchWizardMemoryCache::load_with_agent_options(
+        &temp.path().join("sessions"),
+        sample_agent_options(),
+    );
+    runtime.handle_frontend_event("client-1".to_string(), launch_now(3165));
+
+    let window_id = combined_window_id("tab-1", "agent-1");
+    let mut session = sample_active_agent_session("tab-1", &window_id);
+    session.branch_name = "work/issue-3165".to_string();
+    session.window_id = window_id.clone();
+    runtime.active_agent_sessions.insert(window_id, session);
+    resolve_one_go_launch(&mut runtime, &recorded_events);
+    dispatch_launch_materialization_request(&mut runtime, &recorded_events, "Launch now");
+
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 1);
+    assert!(runtime.pending_launch_feedback_contexts.is_empty());
+    assert!(runtime.launch_wizard_for(&runtime.test_context()).is_none());
 }
 
 #[test]
@@ -3327,13 +3330,7 @@ fn app_runtime_scheduler_launch_now_uses_owner_delivery_prompt() {
     run_git(&repo, &["branch", "work/issue-3165", "origin/develop"]);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 3165,
-            linked_issue_kind: Some(LinkedIssueKind::Issue),
-        },
-    );
+    runtime.handle_frontend_event("client-1".to_string(), launch_now(3165));
     let equal = &runtime
         .project_state(&runtime.test_context())
         .expect("test project state")
@@ -3362,13 +3359,8 @@ fn app_runtime_scheduler_launch_now_uses_owner_delivery_prompt() {
         gwt_core::timestamp::UtcTimestamp::MIN,
     )
     .unwrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 3165,
-            linked_issue_kind: Some(LinkedIssueKind::Issue),
-        },
-    );
+    runtime.take_launch_wizard(&runtime.test_context());
+    runtime.handle_frontend_event("client-1".to_string(), launch_now(3165));
     let ahead = &runtime
         .project_state(&runtime.test_context())
         .expect("test project state")
@@ -3390,6 +3382,27 @@ fn app_runtime_scheduler_launch_now_uses_owner_delivery_prompt() {
     assert!(
         !ahead.contains("certify Issue #3165 with issue.settle"),
         "{ahead}"
+    );
+
+    // launch-wizard FR-193: the prompt speaks of the branch the person chose.
+    run_git(&repo, &["branch", "feature/kept", "origin/develop"]);
+    runtime.take_launch_wizard(&runtime.test_context());
+    let FrontendEvent::StartByHand { mut ask } = launch_now(3165) else {
+        unreachable!()
+    };
+    ask.branch = Some("feature/kept".into());
+    runtime.handle_frontend_event("client-1".to_string(), FrontendEvent::StartByHand { ask });
+    let chosen = &runtime
+        .project_state(&runtime.test_context())
+        .expect("test project state")
+        .launch_wizard
+        .as_ref()
+        .expect("chosen branch launch wizard")
+        .wizard
+        .initial_prompt;
+    assert!(
+        chosen.contains("certify Issue #3165 with issue.settle"),
+        "{chosen}"
     );
 }
 
