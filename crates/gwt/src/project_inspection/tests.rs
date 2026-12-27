@@ -139,6 +139,7 @@ fn a_github_project_reports_what_was_read() {
             base_branch: Some("develop".into()),
             branches: vec!["develop".into(), "main".into()],
             required_checks: Some(3),
+            force_push_refused: None,
             issues: Some(IssueSummary {
                 open: 4,
                 more: false,
@@ -149,6 +150,36 @@ fn a_github_project_reports_what_was_read() {
             folder: None,
         }
     );
+}
+
+// first-run-setup FR-027: the same two conditions as the scheduler's.
+#[test]
+fn a_branch_that_takes_force_pushes_is_told_apart() {
+    let inspected = |rules: Value, protection: (u16, Value)| {
+        let report = inspect_app(&[
+            ("", 200, repository(true)),
+            (
+                "/branches/develop",
+                200,
+                serde_json::json!({ "protection": { "required_status_checks": { "contexts": ["Test"] } } }),
+            ),
+            ("/rules/branches/develop?per_page=100", 200, rules),
+            ("/branches/develop/protection", protection.0, protection.1),
+        ]);
+        assert_eq!(report.required_checks, Some(1));
+        report.force_push_refused
+    };
+    let none = || serde_json::json!([]);
+    let allows =
+        |enabled: bool| serde_json::json!({ "allow_force_pushes": { "enabled": enabled } });
+    assert_eq!(inspected(none(), (200, allows(false))), Some(true));
+    assert_eq!(inspected(none(), (200, allows(true))), Some(false));
+    let by_rule = serde_json::json!([{ "type": "non_fast_forward" }]);
+    assert_eq!(inspected(by_rule, (404, Value::Null)), Some(true));
+    let unprotected = serde_json::json!({ "message": "Branch not protected" });
+    assert_eq!(inspected(none(), (404, unprotected)), Some(false));
+    let hidden = serde_json::json!({ "message": "Not Found" });
+    assert_eq!(inspected(none(), (404, hidden)), None);
 }
 
 #[test]

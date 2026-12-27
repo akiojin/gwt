@@ -585,7 +585,7 @@ export function createSettingsSurface({
         return {
           update: ({ status, pmPaused }) => control.update(status ? {
             monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0, drain: status.drain,
-            start_notice: status.automatic_start_notice === true,
+            start_notice: status.automatic_start_notice === true, snapshot: status,
           } : null),
           unmount: () => control.unmount(),
         };

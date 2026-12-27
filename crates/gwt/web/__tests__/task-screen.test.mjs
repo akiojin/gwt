@@ -19,11 +19,11 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedAtOf: number => finished[number] }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedAtOf: number => finished[number], githubStop: model.read().githubStop }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`), onReport: context => calls.push(context),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`), onGithubRetry: () => calls.push("github again"), onReport: context => calls.push(context),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -51,6 +51,24 @@ test("a text begun in the terminal of an ended agent goes on in the conversation
   at.screen.open(7, { windowId: "w1" });
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(value(), "Please a\ndd");
+  at.close();
+});
+
+// github-identity-separation FR-053.
+test("a task says that gwt cannot write to GitHub, and GitHub can be asked again from there", () => {
+  const at = page();
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelector("[data-github-stop]"), null);
+  const tell = githubStop => { at.model.update(state => ({ ...state, githubStop })); at.flush(); };
+  tell({ title: "gwt cannot write to GitHub", text: "The key was deleted.", action: { label: "Try again now" } });
+  assert.match(at.host.querySelector("[data-github-stop]").textContent, /gwt cannot write to GitHub.*The key was deleted\./);
+  at.click('[data-action="github-retry"]');
+  assert.ok(at.calls.includes("github again"));
+  tell({ title: "gwt cannot write to GitHub", text: "Asking GitHub…" });
+  assert.equal(at.host.querySelector('[data-action="github-retry"]'), null, "one question at a time");
+  tell(null);
+  assert.equal(at.host.querySelector("[data-github-stop]"), null);
   at.close();
 });
 

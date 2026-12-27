@@ -1,7 +1,9 @@
 // Starts the gwt of this checkout in a home of its own, with a stand-in GitHub
 // and a stand-in `claude`, and talks to it as the browser does.
 import { spawn, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,9 +13,10 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms));
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0 } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, projects = ["rehearsal"], config = "", updates = false } = {}) {
   const at = name => join(home, name), owned = [];
-  const project = at("work/rehearsal"), origin = at("origin.git");
+  // Each project is a clone of a repository of the stand-in GitHub.
+  const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
   // Nothing of the person who runs this comes along: no keys, no settings.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GWT_|CODEX_|CLAUDE|ANTHROPIC|OPENAI|GIT_|GH_|GITHUB_|SSH_|XDG_)|TOKEN|SECRET|API_KEY|_proxy$|_PROXY$/i.test(name)));
   Object.assign(env, {
@@ -22,11 +25,19 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
     GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_TEST_GH: at("bin/gh"), GWT_OWNER_GITHUB_TEST_MODE: "loopback-v1", GWT_OWNER_GITHUB_TOKEN: "fixture-only", GWT_BROWSER_URL_FILE: at("url"), NODE_NO_WARNINGS: "1",
   });
+  if (updates) {
+    // An update replaces the programs, so this home gets its own.
+    mkdirSync(at("app"));
+    for (const name of ["gwt", "gwtd"]) execFileSync("strip", ["-o", at(`app/${name}`), join(bin, name)]);
+    bin = at("app");
+    const releases = await releaseServer(at); owned.push(releases.row);
+    env.GWT_UPDATE_API_BASE_URL = releases.url; updates = releases;
+  }
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const start = (file, args, name) => {
     const child = spawn(file, args, { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", d => appendFileSync(at(`${name}.log`), d)); child.stderr.on("data", d => appendFileSync(at(`${name}.log`), d));
-    const row = { child, name, over: new Promise(done => child.once("close", code => { row.code = code ?? "signal"; done(code); })) };
+    const row = { child, name, over: new Promise(done => child.once("exit", code => { row.code = code ?? "signal"; done(code); })) };
     owned.push(row); return row;
   };
   const until = async (what, test, timeout = 60_000, every = 250) => {
@@ -40,22 +51,23 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   writeFileSync(at("bin/gwtd"), `#!/bin/sh\nexec '${join(bin, "gwtd")}' "$@"\n`, { mode: 0o755 });
   writeFileSync(at(".gitconfig"), `[user]\n  name = Rehearsal\n  email = rehearsal@example.invalid\n[init]\n  defaultBranch = ${base}\n`);
   // Another gwt of this machine may hold the usual port.
-  if (!existsSync(at(".gwt/config.toml"))) writeFileSync(at(".gwt/config.toml"), "[board]\noauth_redirect_port = 0\n");
-  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace }));
+  if (!existsSync(at(".gwt/config.toml"))) writeFileSync(at(".gwt/config.toml"), `[board]\noauth_redirect_port = 0\n${config}`);
+  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace, projects }));
   // Git keeps saying "github.com", and only what travels goes to the local copy.
   // A setting would also change the address gwt reads from the project.
   const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  writeFileSync(at("bin/git"), `#!/bin/sh\nfor word in "$@"; do case "$word" in fetch|push|pull|clone|ls-remote|update) exec '${real}' -c 'url.${origin}.insteadOf=https://github.com/fixture/rehearsal.git' -c 'url.${origin}.insteadOf=https://github.com/fixture/rehearsal' "$@";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(at("bin/git"), `#!/bin/sh\nfor word in "$@"; do case "$word" in fetch|push|pull|clone|ls-remote|update) exec '${real}' ${projects.map(name => `-c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}.git' -c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}'`).join(" ")} "$@";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const signIn = () => writeFileSync(at(".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
   signIn();
   writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" } }));
-  if (!existsSync(origin)) {
-    git(home, "init", "-q", "--bare", origin);
-    mkdirSync(at("seed")); git(at("seed"), "init", "-q");
-    const seed = { "README.md": "# Rehearsal\n\nA greeting program.\n", "greet.sh": "#!/bin/sh\necho hello\n", "test.sh": "#!/bin/sh\nset -e\n[ -n \"$(sh greet.sh)\" ]\necho ok\n", "package.json": `${JSON.stringify({ name: "rehearsal", private: true, scripts: { test: "sh test.sh" } }, null, 2)}\n`, ...files };
-    for (const [name, text] of Object.entries(seed)) { mkdirSync(dirname(at(`seed/${name}`)), { recursive: true }); writeFileSync(at(`seed/${name}`), text); }
-    git(at("seed"), "add", "-A"); git(at("seed"), "commit", "-qm", "chore: start"); git(at("seed"), "push", "-q", origin, base);
-    git(home, "clone", "-q", "https://github.com/fixture/rehearsal.git", project);
+  for (const name of projects.filter(name => !existsSync(origin(name)))) {
+    const from = `seed-${name}`;
+    git(home, "init", "-q", "--bare", origin(name));
+    mkdirSync(at(from)); git(at(from), "init", "-q");
+    const seed = { "README.md": "# Rehearsal\n\nA greeting program.\n", "greet.sh": "#!/bin/sh\necho hello\n", "test.sh": "#!/bin/sh\nset -e\n[ -n \"$(sh greet.sh)\" ]\necho ok\n", "package.json": `${JSON.stringify({ name, private: true, scripts: { test: "sh test.sh" } }, null, 2)}\n`, ...files };
+    for (const [file, text] of Object.entries(seed)) { mkdirSync(dirname(at(`${from}/${file}`)), { recursive: true }); writeFileSync(at(`${from}/${file}`), text); }
+    git(at(from), "add", "-A"); git(at(from), "commit", "-qm", "chore: start"); git(at(from), "push", "-q", origin(name), base);
+    git(home, "clone", "-q", `https://github.com/fixture/${name}.git`, folder(name));
   }
   // gwt's own event loop wants a screen to stand on, even with no window.
   if (process.platform === "linux" && !env.DISPLAY) {
@@ -69,13 +81,19 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   const github = await until("the stand-in GitHub", () => existsSync(at("github-url")) && readFileSync(at("github-url"), "utf8"));
   Object.assign(env, { GWT_OWNER_GITHUB_REST_BASE: github, GWT_OWNER_GITHUB_GRAPHQL_URL: `${github}/graphql` });
 
+  // The stand-in agents and the daemons of this home, and nothing else.
+  // A daemon names no home on its command line, only in its surroundings.
+  const own = pid => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`REHEARSAL_HOME=${home}`); } catch { return false; } };
+  const mine = () => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
+    .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || own(pid)));
+
   const rig = {
     home, project, env, at, until, lines: name => lines(at(name)),
-    github: change => fetch(`${github}/__state`, change ? { method: "POST", body: JSON.stringify(change) } : {}).then(r => r.json()),
+    github: (change, name = projects[0]) => fetch(`${github}/__state/${name}`, change ? { method: "POST", body: JSON.stringify(change) } : {}).then(r => r.json()),
     weather: now => writeFileSync(at("weather.json"), JSON.stringify(now)),
     // As `/login` does: the maker takes it again, and the sign-in is written anew.
     signIn: () => { rig.weather({}); signIn(); },
-    messages: [], socket: null, gwt: null,
+    messages: [], socket: null, gwt: null, pages: {},
     async operation(operation, params = {}, { cwd = project, raw = false } = {}) {
       const child = spawn(join(bin, "gwtd"), [], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
       let out = "", err = ""; child.stdout.on("data", d => { out += d; }); child.stderr.on("data", d => { err += d; });
@@ -87,10 +105,33 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     },
     async start() {
       rmSync(at("url"), { force: true });
-      rig.gwt = start(join(bin, "gwt"), ["--no-tray", "--no-open"], "gwt");
-      rig.url = await rig.until("gwt's address", () => { if (rig.gwt.code !== undefined) throw new Error("gwt ended at its start"); return existsSync(at("url")) && readFileSync(at("url"), "utf8").trim(); }, 120_000);
+      // A gwt without a tray ends with the program that started it, and after an
+      // update that is the updater. So the one that updates is an ordinary gwt.
+      rig.gwt = start(join(bin, "gwt"), updates ? ["--no-open"] : ["--no-tray", "--no-open"], "gwt");
+      await rig.arrives();
+    },
+    // gwt is up: started by this rig, or by the update that replaced it.
+    async arrives(isOver = () => rig.gwt.code !== undefined) {
+      rig.url = await rig.until("gwt's address", () => { if (isOver()) throw new Error("gwt ended at its start"); return existsSync(at("url")) && readFileSync(at("url"), "utf8").trim(); }, 120_000);
       await rig.connect();
     },
+    // Update to this very build under the next version number, as the person
+    // does it on the screen. Answers what gwt said a restart would interrupt.
+    async update() {
+      const version = updates.offer();
+      const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result", 60_000);
+      const state = found.result ?? (await rig.until("the update is found", () => rig.messages.findLast(row => row.kind === "update_check_result" && row.result))).result;
+      if (state.latest !== version) throw new Error(`no update to ${version}: ${JSON.stringify(state)}`);
+      await rig.ask({ kind: "apply_update_start" }, "update_ready", 120_000);
+      const impact = await rig.ask({ kind: "get_update_restart_impact", request_id: "impact" }, "update_restart_impact");
+      rmSync(at("url"), { force: true });
+      rig.send({ kind: "apply_update_restart_now" });
+      await Promise.race([rig.gwt.over, sleep(60_000).then(() => { throw new Error("gwt did not leave for the update"); })]);
+      await rig.arrives(() => false);
+      return impact;
+    },
+    // What runs in this home: the programs, and what each was started with.
+    processes: () => mine().map(({ pid, parent, row }) => ({ pid, parent, args: row })),
     // Without a key the page of all projects, with one the page of a project.
     async connect(key = null) {
       const socket = new WebSocket(`${rig.url.replace(/^http/, "ws").replace(/\/?(\?.*)?$/, "")}/ws${key ? `?repo_hash=${key}` : ""}`);
@@ -99,34 +140,33 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
         if (said.kind === "project_view_challenge") socket.send(JSON.stringify({ kind: "project_view_ready", generation: said.generation, nonce: said.nonce, view_id: "rehearsal" }));
       });
       await new Promise((done, fail) => { socket.addEventListener("open", done, { once: true }); socket.addEventListener("error", () => fail(new Error("no connection to gwt")), { once: true }); });
-      if (key) rig.page = socket; else rig.socket = socket;
+      if (key) rig.page = rig.pages[key] = socket; else rig.socket = socket;
       socket.send(JSON.stringify({ kind: "frontend_ready" }));
       if (key) socket.send(JSON.stringify({ kind: "startup_auto_resume_ready", navigation_ms: 100 }));
     },
-    // Add the project, and look at its page.
-    async openProject() {
-      const { project_key: key } = await rig.ask({ kind: "reopen_recent_project", path: rig.project }, "project_opened");
+    // Add a project, and look at its page.
+    async openProject(name = projects[0]) {
+      const { project_key: key } = await rig.ask({ kind: "reopen_recent_project", path: folder(name) }, "project_opened");
       rig.key = key; await rig.connect(key); return key;
     },
     send: event => rig.socket.send(JSON.stringify(event)),
     sendPage: event => rig.page.send(JSON.stringify(event)),
-    latest: kind => rig.messages.findLast(row => row.kind === kind),
+    // The last of its kind, on any page or on the one of this project.
+    latest: (kind, key) => rig.messages.findLast(row => row.kind === kind && (key === undefined || row.page === key)),
     // One question to gwt and the first answer of that kind after it.
     async ask(event, kind, timeout = 60_000, page = false) { const from = rig.messages.length; (page ? rig.sendPage : rig.send)(event); return rig.until(`${event.kind} → ${kind}`, () => rig.messages.slice(from).find(row => row.kind === kind), timeout); },
-    // What the person writes to the Project Manager on Home.
-    tell: text => rig.ask({ kind: "home_pm_send", project_key: rig.key, text: `${text}\r`, request_id: ++sent }, "pane_send_result"),
+    // What the person writes to the Project Manager on Home; without a project
+    // it is for the overall one.
+    tell: (text, key = rig.key) => rig.ask({ kind: "home_pm_send", project_key: key, text: `${text}\r`, request_id: ++sent }, "pane_send_result"),
+    // The person quits gwt.
+    quit() { for (const { pid } of rig.processes().filter(({ args }) => args.startsWith(`${join(bin, "gwt")} `))) process.kill(pid, "SIGTERM"); },
     // gwt disappears, as when the machine kills it. The agents' fate is gwt's.
-    async kill() { rig.socket?.close(); rig.page?.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; },
+    async kill() { rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; },
     async close() {
-      rig.socket?.close(); rig.page?.close();
+      rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close();
       for (const row of owned.toReversed()) if (row.code === undefined) row.child.kill("SIGTERM");
       await Promise.race([Promise.all(owned.map(row => row.over)), sleep(10_000)]);
       for (const row of owned) if (row.code === undefined) row.child.kill("SIGKILL");
-      // The stand-in agents and the daemons of this home, and nothing else.
-      // A daemon names no home on its command line, only in its surroundings.
-      const own = pid => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`REHEARSAL_HOME=${home}`); } catch { return false; } };
-      const mine = () => execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
-        .map(row => ({ pid: Number(row.split(/\s+/)[0]), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || own(pid)));
       for (let look = 0; look < 20; look++) {
         const left = mine(); if (!left.length) break;
         for (const { pid } of left) try { process.kill(pid, look < 10 ? "SIGTERM" : "SIGKILL"); } catch { /* it has ended */ }
@@ -135,4 +175,36 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     },
   };
   return rig;
+}
+
+// The page of gwt's releases: nothing until `offer`, then one newer version.
+async function releaseServer(at) {
+  let release = null, archive = null;
+  const server = createServer((request, response) => {
+    if (request.url.startsWith("/file/") && archive) return void response.writeHead(200, { "content-length": archive.length }).end(archive);
+    const answer = /\/releases\/(latest|tags\/)/.test(request.url) ? release : /\/releases(\?|$)/.test(request.url) ? [release].filter(Boolean) : null;
+    response.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(answer ?? { message: "Not Found" }));
+  });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  const url = `http://127.0.0.1:${server.address().port}`, row = { name: "releases", over: Promise.resolve(), code: 0 };
+  server.unref();
+  return { url, row, offer() {
+    const now = /^version = "(\d+\.\d+\.\d+)"/m.exec(readFileSync(resolve(here, "../../../../Cargo.toml"), "utf8"))[1];
+    // The same length, so that the number can be put into the program itself.
+    const [major, minor, patch] = now.split(".").map(Number), folder = at("release");
+    const next = [[major, minor, patch + 1], [major, minor + 1, patch], [major + 1, minor, patch]].map(parts => parts.join(".")).find(version => version.length === now.length);
+    if (!next) throw new Error(`no version of the same length after ${now}`);
+    mkdirSync(folder);
+    for (const name of ["gwt", "gwtd"]) {
+      const program = readFileSync(at(`app/${name}`));
+      for (let from = 0, found; (found = program.indexOf(now, from)) >= 0; from = found + now.length) program.write(next, found, "latin1");
+      writeFileSync(join(folder, name), program, { mode: 0o755 });
+    }
+    const name = `gwt-${process.platform === "darwin" ? "macos" : "linux"}-${process.arch === "arm64" ? (process.platform === "darwin" ? "arm64" : "aarch64") : "x86_64"}.tar.gz`;
+    execFileSync("tar", ["-czf", at(name), "-C", at("."), "release"], { env: { ...process.env, GZIP: "-1" } });
+    archive = readFileSync(at(name));
+    release = { tag_name: `v${next}`, name: `v${next}`, html_url: `https://github.com/akiojin/gwt/releases/tag/v${next}`, body: "- A newer version", draft: false, prerelease: false,
+      assets: [{ name, browser_download_url: `${url}/file/${name}`, digest: `sha256:${createHash("sha256").update(archive).digest("hex")}`, size: archive.length }] };
+    return next;
+  } };
 }

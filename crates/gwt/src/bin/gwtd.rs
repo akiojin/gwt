@@ -712,7 +712,11 @@ fn format_hook_help() -> String {
     [
         "gwtd hook — Managed hook transport exception (SPEC-1935).",
         "",
-        "Usage: gwtd hook event <Event>",
+        "Usage: gwtd hook <name> ...",
+        "",
+        "Hook names:",
+        "  event <Event>                      Claude Code and Codex",
+        "  provider-event <provider> <Event>  OpenCode, OpenClaw and Hermes",
         "",
         "Hook events:",
         "  PreToolUse, UserPromptSubmit, Stop, SessionStart, and provider-specific names",
@@ -1299,6 +1303,9 @@ fn is_allowed_argv_exception(argv: &[String]) -> bool {
 
 fn json_only_argv_message(argv: &[String]) -> String {
     let verb = argv.get(1).map(String::as_str).unwrap_or("");
+    if verb == "hook" && argv.len() == 2 {
+        return format_hook_help();
+    }
     let mut message = String::new();
     if verb.is_empty() {
         message.push_str("gwtd expects a stdin JSON envelope.\n");

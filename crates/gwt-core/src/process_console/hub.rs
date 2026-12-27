@@ -117,7 +117,7 @@ impl ProcessConsoleHub {
         self.inner.sender.subscribe()
     }
 
-    /// Ring buffer capacity per kind (test helper).
+    /// Ring buffer capacity per kind.
     pub fn capacity(&self) -> usize {
         self.inner.capacity
     }

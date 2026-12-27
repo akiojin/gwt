@@ -4088,6 +4088,12 @@ summary.profile-group-title:focus-visible {
 }
 
 .logs-root { display: flex; flex-direction: column; min-width: 0; container-type: inline-size; }
+/* On the page without a project the list is the page, not a window of one. */
+.logs-root--page { position: relative; inset: auto; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; }
+.logs-heading { flex: none; padding: var(--space-4) var(--space-4) var(--space-2); }
+.logs-heading :is(h1, p) { margin: 0; }
+.logs-heading h1 { font: var(--font-section-heading); }
+.logs-heading p { color: var(--color-text-muted); font-size: var(--type-sm); }
 .logs-filter-bar {
   flex: none;
   display: flex;
@@ -6854,6 +6860,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account__tools li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; padding: var(--space-2) 14px; }
 .gwt-account__tools li + li { border-top: 1px solid var(--color-border); }
 .gwt-account__tools li > span { display: flex; flex-direction: column; min-width: 0; }
+.gwt-account__tools li > .wizard-button { flex: none; }
 .gwt-account__tools li span span { color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-env__place { color: var(--color-text-faint); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: center; font-family: var(--font-mono); }
 .exec-env button.gwt-env__open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-0-5); min-width: 0; padding: var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; overflow-wrap: anywhere; font: 400 var(--type-base) / 1.5 var(--font-body); }
@@ -7522,6 +7529,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-home__line > div { flex: 1 1 14rem; min-width: 0; }
 .gwt-home__line p { margin: 0; }
 .gwt-home__line b { color: var(--color-text-strong); font-weight: 600; }
+.gwt-home__line small { color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-home__line time { margin-inline-start: var(--space-1); font-size: var(--type-xs); }
 .gwt-home__line.is-highlighted { border-color: var(--color-state-needs-input); }
 .gwt-home__line:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }

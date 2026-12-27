@@ -3,6 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useModalDialog } from "../hosts/useModalDialog.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
 import { LaunchAnswers, LaunchChecks, LaunchChoice, LaunchChoiceOrText, LaunchField, LaunchReasoning, LaunchSelect, LaunchText, LaunchToggle } from "../components/LaunchControls.jsx";
+import { reasoningName } from "../../../web/agent-avatar.js";
 
 // Starting an agent by hand. gwt owns the wizard: it says which step this is
 // and what can be chosen, and every choice goes back to it. What a person is
@@ -217,7 +218,7 @@ function Model({ wizard: w, send }) {
   );
   if (w.model_is_chosen) return (
     <LaunchField label="Model">
-      <Note>{[w.selected_model || "Tool default", w.selected_reasoning].filter(Boolean).join(" · ")}</Note>
+      <Note>{[w.selected_model || "Tool default", reasoningName(w.selected_reasoning)].filter(Boolean).join(" · ")}</Note>
       <Help>gwt picks the model and reasoning for new work.</Help>
     </LaunchField>
   );

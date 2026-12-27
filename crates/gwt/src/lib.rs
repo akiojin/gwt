@@ -328,7 +328,7 @@ pub use protocol::{
     WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
     WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
     WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
-    WorkspaceStateNoticeView, WorkspaceView,
+    WorkspaceStateNoticeView, WorkspaceView, MACHINE_LOGS_ID,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,

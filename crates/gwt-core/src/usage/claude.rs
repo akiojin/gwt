@@ -7,6 +7,7 @@
 //!   `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`. No network / no
 //!   credentials, so always available.
 
+use std::borrow::Borrow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -534,6 +535,19 @@ impl<T> RecentAnswers<T> {
 
 /// Parse per-session usage from Claude transcript JSONL text.
 pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
+    let records = jsonl
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    usage_of_records(session_id, records)
+}
+
+/// The same, from lines that were parsed already.
+pub(super) fn usage_of_records<R: Borrow<Value>>(
+    session_id: &str,
+    records: impl IntoIterator<Item = R>,
+) -> SessionUsage {
     let mut answers = RecentAnswers::default();
     let mut input = 0u64;
     let mut output = 0u64;
@@ -545,14 +559,8 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
     let mut context_used: Option<u64> = None;
     let mut saw_assistant = false;
 
-    for line in jsonl.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(obj) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+    for obj in records {
+        let obj = obj.borrow();
         if obj.get("type").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
@@ -589,7 +597,7 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
             .unwrap_or(0);
         // A later line of the same answer replaces its earlier counts.
         let counted = (inp, outp, cc, cr);
-        let previous = answers.replace(answer_key(&obj), counted);
+        let previous = answers.replace(answer_key(obj), counted);
         let (old_inp, old_outp, old_cc, old_cr) = previous.unwrap_or_default();
         input = input.saturating_sub(old_inp) + inp;
         output = output.saturating_sub(old_outp) + outp;

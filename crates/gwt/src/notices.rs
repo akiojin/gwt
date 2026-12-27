@@ -268,6 +268,26 @@ impl NoticeSignals {
 pub struct NoticeAgent<'a> {
     pub name: &'a str,
     pub issue_number: Option<u64>,
+    /// Whether it is the project's own Project Manager.
+    pub is_pm: bool,
+    pub session_id: Option<&'a str>,
+}
+
+impl NoticeAgent<'_> {
+    /// What names the agent, the surest first. A window gets another id when
+    /// gwt starts again, so it names only what has nothing else, or had
+    /// nothing else when its row was made.
+    fn subjects(&self, window_id: &str) -> Vec<String> {
+        if let Some(number) = self.issue_number {
+            return vec![issue_subject(number)];
+        }
+        self.is_pm
+            .then(|| "pm".to_owned())
+            .into_iter()
+            .chain(self.session_id.map(|id| format!("session:{id}")))
+            .chain([window_id.to_owned()])
+            .collect()
+    }
 }
 
 /// What a page has to change; see [`BackendEvent::NoticeList`].
@@ -513,9 +533,12 @@ fn row_id(project_key: Option<&str>, parts: &[&str]) -> String {
     format!("{}:{}", project_key.unwrap_or(MACHINE), &digest[..24])
 }
 
-fn agent_row_id(project_key: &str, window_id: &str, issue: Option<u64>, state: &str) -> String {
-    let subject = issue.map_or_else(|| window_id.to_owned(), |number| format!("#{number}"));
-    row_id(Some(project_key), &["agent", state, &subject])
+fn issue_subject(number: u64) -> String {
+    format!("#{number}")
+}
+
+fn agent_row_id(project_key: &str, subject: &str, state: &str) -> String {
+    row_id(Some(project_key), &["agent", state, subject])
 }
 
 impl NoticeList {
@@ -638,11 +661,11 @@ impl NoticeList {
         }
         let waits = transition == Some(MonitorNotificationTransition::NeedsHuman);
         // The agent's own row tells it, with what to do.
-        if let (true, Some(reason), Some(project_key), Some(_)) =
+        if let (true, Some(reason), Some(project_key), Some(number)) =
             (waits, sign_in_reason(text), &project_key, issue_number)
         {
             let mut row = Notice::new(
-                agent_row_id(project_key, "", issue_number, "waiting"),
+                agent_row_id(project_key, &issue_subject(number), "waiting"),
                 Some(project_key.clone()),
                 NotificationCategory::Decision,
                 "error",
@@ -883,6 +906,39 @@ impl NoticeList {
         self.standing.insert(project_key, standing);
     }
 
+    /// The id of the agent's row for `state`. A row it has already moves to
+    /// this id, and to its window where the one it names has not been heard of
+    /// since gwt started.
+    fn agent_row(
+        &mut self,
+        project_key: &str,
+        window_id: &str,
+        subjects: &[String],
+        state: &str,
+    ) -> String {
+        let ids: Vec<_> = subjects
+            .iter()
+            .map(|subject| agent_row_id(project_key, subject, state))
+            .collect();
+        let Some(kept) = self.rows.iter_mut().find(|row| ids.contains(&row.id)) else {
+            return ids[0].clone();
+        };
+        let moved = kept
+            .window_id
+            .as_deref()
+            .is_some_and(|id| id != window_id && !self.windows.contains_key(id));
+        if moved {
+            kept.window_id = Some(window_id.to_owned());
+        }
+        let renamed = kept.id != ids[0];
+        kept.id.clone_from(&ids[0]);
+        self.remove(|row| ids[1..].contains(&row.id));
+        if moved || renamed {
+            self.changed();
+        }
+        ids[0].clone()
+    }
+
     fn observe_window(
         &mut self,
         project_key: &str,
@@ -896,8 +952,9 @@ impl NoticeList {
         if failed && ended.is_none() {
             return;
         }
-        let waiting_id = agent_row_id(project_key, window_id, agent.issue_number, "waiting");
-        let failed_id = agent_row_id(project_key, window_id, agent.issue_number, "failed");
+        let subjects = agent.subjects(window_id);
+        let waiting_id = self.agent_row(project_key, window_id, &subjects, "waiting");
+        let failed_id = self.agent_row(project_key, window_id, &subjects, "failed");
         // The state alone comes with no reason, and takes none back.
         let waits_on = ended.is_none()
             && status == WindowProcessStatus::Waiting

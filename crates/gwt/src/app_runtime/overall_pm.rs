@@ -66,8 +66,12 @@ pub(crate) struct OverallPmRuntime {
     /// When a delivery was first seen waiting for a busy PM.
     waiting_since: HashMap<String, Instant>,
     sequence: u64,
+    /// When its place was last asked to open.
+    home_asked: Option<Instant>,
     /// When the overall PM was last asked to start.
     start_asked: Option<Instant>,
+    /// It was switched on, and nothing has asked it to start since.
+    first_start: bool,
     /// When it was last asked whether the overall PM has to move.
     limit_checked: Option<Instant>,
 }
@@ -157,22 +161,22 @@ impl AppRuntime {
     }
 
     fn keep_overall_pm_running(&mut self, switched_on: bool) -> Vec<OutboundEvent> {
-        let paused = self
-            .overall_pm
-            .start_asked
-            .is_some_and(|at| at.elapsed() < START_PAUSE);
-        if paused && !switched_on {
-            return Vec::new();
-        }
+        self.overall_pm.first_start |= switched_on;
+        let paused = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < START_PAUSE);
         let Some(tab) = self.overall_pm_tab() else {
             // The person's own navigation goes first; the next look tries
             // again.
-            if self.pending_project_navigation.is_some() {
+            if self.pending_project_navigation.is_some()
+                || (paused(self.overall_pm.home_asked) && !switched_on)
+            {
                 return Vec::new();
             }
-            self.overall_pm.start_asked = Some(Instant::now());
+            self.overall_pm.home_asked = Some(Instant::now());
             return self.request_overall_pm_home();
         };
+        if paused(self.overall_pm.start_asked) && !self.overall_pm.first_start {
+            return Vec::new();
+        }
         let (tab_id, root) = (tab.id.clone(), tab.project_root.clone());
         let running = self
             .pm_session_for_root(&root)
@@ -180,6 +184,7 @@ impl AppRuntime {
         let starting = self
             .project_state_for_root(&root)
             .is_some_and(|state| !state.pending_pm_launches.is_empty());
+        let first_start = std::mem::take(&mut self.overall_pm.first_start);
         if running || starting {
             return Vec::new();
         }
@@ -187,7 +192,7 @@ impl AppRuntime {
         self.ensure_pm_agent_for_tab(
             &tab_id,
             // Later starts respect the pause after a crash.
-            if switched_on {
+            if first_start {
                 PmEnsureTrigger::Explicit
             } else {
                 PmEnsureTrigger::Automatic

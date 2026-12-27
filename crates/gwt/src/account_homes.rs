@@ -913,16 +913,36 @@ fn account_session_home(
 /// Every place where Claude accounts keep conversations: the default home and
 /// the home of each added account.
 pub(crate) fn claude_history_homes(store: &crate::execution_environments::Store) -> Vec<PathBuf> {
+    history_homes(
+        store,
+        "claude",
+        "projects",
+        gwt_core::usage::claude::claude_home(),
+    )
+}
+
+/// The same for Grok accounts.
+pub(crate) fn grok_history_homes(store: &crate::execution_environments::Store) -> Vec<PathBuf> {
+    history_homes(
+        store,
+        "grok",
+        "sessions",
+        gwt_core::usage::grok::grok_home(),
+    )
+}
+
+fn history_homes(
+    store: &crate::execution_environments::Store,
+    tool: &str,
+    history: &str,
+    default: Option<PathBuf>,
+) -> Vec<PathBuf> {
     let added = store.accounts.iter().filter_map(|account| {
         let home = Path::new(account.credential_home.as_deref()?);
-        let own =
-            account.tool == "claude" && has_own_history("claude", &account.id, home, "projects");
+        let own = account.tool == tool && has_own_history(tool, &account.id, home, history);
         own.then(|| home.to_owned())
     });
-    gwt_core::usage::claude::claude_home()
-        .into_iter()
-        .chain(added)
-        .collect()
+    default.into_iter().chain(added).collect()
 }
 
 /// An older account's home links to the history of the default one.

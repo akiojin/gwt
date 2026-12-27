@@ -2,8 +2,8 @@
 id: github-issue-pr-browsing
 title: GitHub Issue/PR 閲覧 — 検索・詳細・PR ダッシュボード・Agent 起動
 area: git
-version: 6
-revision: 2
+version: 7
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -159,7 +159,7 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - **AC-007**: Issue 詳細が Markdown（見出し、リスト、コードブロック、リンク）としてレンダリングされる（原典 AC-2.1）。
 - **AC-008**: ラベルが詳細ヘッダに表示される（原典 AC-2.2）。
 - **AC-009**: Esc キー押下で Issue 一覧へ戻る（原典 AC-2.3）。
-- **AC-010**: Issue 詳細に `Linked branches` セクションが表示され、branch が無ければ `None`、存在すれば branch 名一覧が表示される（原典 AC-2.4）。
+- **AC-010**: Issue 詳細に `Linked branches` セクションが表示され、branch が無ければ `None`、存在すれば branch 名一覧が表示される（原典 AC-2.4）。（一部置き換え、2026-12-27：branch が無い時は `None` と書かず、節ごと出さない。タスクの詳細は、中身のある節だけを並べる。）
 - **AC-011**: 廃止済み（v2 で取り下げ、v5 で「欠番」の表記を改めた。裁定23）。v1 の文面：管理パネルのタブバーに PR ダッシュボードタブが現れる（原典 AC-3.1。差異注記参照）。
 - **AC-012**: 廃止済み（v2 で取り下げ、v5 で「欠番」の表記を改めた。裁定23）。v1 の文面：PR 一覧にタイトル、番号、状態、CI ステータスアイコン、マージ状態が表示される（原典 AC-3.2。差異注記参照）。
 - **AC-013**: 廃止済み（v2 で取り下げ、v5 で「欠番」の表記を改めた。裁定23）。v1 の文面：PR を選択すると CI チェックバッジ付きの詳細が表示される（原典 AC-3.3。差異注記参照）。
@@ -219,3 +219,4 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - v6 r1（2026-12-26、#8149）：意味変更。一覧の行に出すもの、旧い端末画面の操作、続きの始め方に、今の形を明記した。文面は変えていない。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1922（SPEC-4: GitHub 統合 — Issue・PR・Git ビュー・ブランチ連携）を本仕様と git-view-branch-linkage（#1937）へ束ねた。根拠は #1922 自身のドメイン分割コメント（constitution.md の「各 SPEC は厳密に 1 カテゴリに属する」原則による分割の事後通知）で、US 単位の配分が明示されている。照合結果: #1922 の US-1（Issue の閲覧と検索）・US-2（Markdown 付きの Issue 詳細表示）・US-5（PR ステータス、CI チェック、マージ状態の表示）・US-6（Issue 詳細からのエージェント起動）と、FR-001（Issue 一覧）・FR-002（Markdown 詳細）・FR-005（PR ダッシュボード）・FR-006（PR 詳細）・FR-007（PrStatus）・FR-008（GraphQL 主／REST フォールバック）・FR-009（Issue 詳細からの起動）は本仕様（GITHUB ドメイン）が引き継ぐ。US-3・US-4 と FR-003・FR-004 は git-view-branch-linkage が引き継ぐ。#1922 は実装完了のうえ分割先 2 件の確定をもって COMPLETED クローズされたもので、不採用ではない。
 - v6 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、置き換えの印を付けた（一部置き換え 2 件：AC-018、AC-029）。文面は変えていない。
+- v7 r1（2026-12-27、#8149）：意味変更。枝の無い課題では、詳細に「Linked branches」の節を出さないことにした（AC-010）。空の節はほかにも出していない。

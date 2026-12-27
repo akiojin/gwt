@@ -980,12 +980,12 @@ fn app_runtime_startup_recovery_classifies_preferences_and_caches_failed_candida
 }
 
 /// Issue #4377 (AC-1 / AC-3): startup reads only the Sessions it may restore.
-/// A stale Session file is neither locked nor parsed on the startup path; the
-/// blocking worker applies the same Interrupted judgement afterwards. A
+/// A stale Session file is neither locked nor parsed by the host; the owner of
+/// its project applies the same Interrupted judgement. A
 /// placeholder-referenced Session, or any Session of an update-resumed
 /// project, is still read regardless of age.
 #[test]
-fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_rest() {
+fn app_runtime_startup_recovery_reads_only_restore_candidates_and_leaves_the_rest_to_the_owner() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let worktree = temp.path().join("worktree");
@@ -1053,18 +1053,12 @@ fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_res
         gwt_agent::Session::load(&stale_path).expect("stale").status,
         gwt_agent::AgentStatus::Running
     );
-    let queued = std::mem::take(
-        &mut *tasks
+    assert!(
+        tasks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    for task in queued {
-        task();
-    }
-    assert_eq!(
-        gwt_agent::Session::load(&stale_path).expect("stale").status,
-        gwt_agent::AgentStatus::Running,
-        "deferred GUI reads cannot write Session lifecycle",
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "nobody uses what a later read of the others says (Issue #8631)",
     );
     gwt::project_runtime::startup::reconcile_durable_launches(&worktree, &runtime.sessions_dir);
     for session_id in ["session-fresh", "session-placeholder"] {
@@ -1123,10 +1117,9 @@ fn startup_restore_defers_1500_old_sessions_without_git_spawns() {
     runtime.queue_startup_auto_resume_sessions(&HashSet::new());
     assert_eq!(gwt_core::process::thread_git_spawn_count() - git_spawns, 0);
     assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
-    assert_eq!(
-        tasks.lock().unwrap().len(),
-        1,
-        "one deferred recovery sweep"
+    assert!(
+        tasks.lock().unwrap().is_empty(),
+        "historical Sessions are the owner's to judge"
     );
     assert!(
         fs::read_dir(&runtime.sessions_dir).unwrap().all(|entry| {
@@ -1136,7 +1129,7 @@ fn startup_restore_defers_1500_old_sessions_without_git_spawns() {
                 .extension()
                 .is_some_and(|ext| ext == "toml")
         }),
-        "historical Sessions must not be locked and parsed before the deferred sweep"
+        "historical Sessions must not be locked and parsed by the host"
     );
 }
 

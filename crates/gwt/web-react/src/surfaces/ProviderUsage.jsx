@@ -124,7 +124,7 @@ function UsageCredits({ extra }) {
     detail={extra.currency ? `${values} ${extra.currency}` : values} />;
 }
 
-function Consumption({ data }) {
+export function Consumption({ data }) {
   const days = Array.isArray(data.days) ? data.days : [];
   const totals = days.map(day => consumptionTotal(day.breakdown));
   const max = Math.max(1, ...totals);

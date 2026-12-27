@@ -18,12 +18,16 @@ async function walk(options, body) {
   const step = async (name, work) => { const from = Date.now(); const value = await work(); passed.push(`${((Date.now() - began) / 1000).toFixed(0)}s  ${name} (${((Date.now() - from) / 1000).toFixed(1)}s)`); return value; };
   try {
     await step("gwt starts and opens the project", async () => {
-      await rig.start(); await rig.openProject();
-      const found = await rig.until("the project is looked at", () => rig.latest("migration_detected"));
-      rig.sendPage({ kind: "start_migration", tab_id: found.tab_id });
-      await rig.until("the project is ready", () => rig.latest("migration_done"), 120_000);
-      await rig.until("the PM runs", () => rig.latest("pm_status")?.is_running, 120_000);
-      rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
+      await rig.start();
+      // The first one is opened last, so it is the page the person looks at.
+      for (const name of (options.projects ?? ["rehearsal"]).toReversed()) {
+        const key = await rig.openProject(name);
+        const found = await rig.until("the project is looked at", () => rig.latest("migration_detected", key));
+        rig.sendPage({ kind: "start_migration", tab_id: found.tab_id });
+        await rig.until("the project is ready", () => rig.latest("migration_done", key), 120_000);
+        await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000);
+        rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
+      }
     });
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
@@ -60,7 +64,14 @@ function watching(rig) {
     // How much the agent has done, in tools.
     done: () => { const own = new Set(agents().map(row => row.session)); return rig.lines("hooks.jsonl").filter(row => own.has(row.session) && row.event === "PostToolUse").length; },
     async goesOn(what, more = 3) { const from = rig.done(); await rig.until(what, () => rig.done() >= from + more, 90_000); },
-    homePage: async () => (await rig.ask({ kind: "load_home_conversation", request_id: 9 }, "home_conversation")).projects[0],
+    homeView: () => rig.ask({ kind: "load_home_conversation", request_id: 9 }, "home_conversation"),
+    homePage: async () => (await rig.homeView()).projects.find(project => project.project_key === rig.key),
+    // The chat with the overall PM: what the person sees in it, and each thing
+    // that PM or a project's PM was told in its terminal.
+    all: async () => (await rig.homeView()).all,
+    pms: () => rig.processes().filter(({ args }) => /\/parts\/claude\.cjs/.test(args) && args.includes("$gwt-pm")).map(({ pid }) => pid).sort(),
+    told: words => rig.lines("typed.jsonl").filter(row => row.text === words).map(row => row.cwd),
+    said: async (words, from = 0) => (await rig.all()).messages.slice(from).find(row => row.author === "pm" && !row.decision && words.test(row.text)),
     async asks() {
       await rig.tell(ASKED);
       await rig.until("the task is on GitHub", async () => (await rig.github()).issues.some(issue => issue.title === TITLE), 60_000, 1000);
@@ -121,12 +132,22 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.goesOn("the agent works after the limit");
       assert.ok(!rig.notices().some(row => row.title === "At its usage limit" && row.issue_number === NUMBER));
     });
-    await step("an ended sign-in is one notice that says what to do", async () => {
+    // Signed out, the agent and the PM both stop, and gwt starts again before
+    // anyone signs in: its windows then have other ids.
+    await step("an ended sign-in is one notice for each that it stops, and says what to do", async () => {
+      const told = () => rig.notices().filter(row => row.category === "decision" || /reauthentication/.test(row.details));
       rig.weather({ signedOut: true });
-      await rig.until("the notice on the sign-in", () => rig.notices().some(row => row.title === "Sign in again" && row.issue_number === NUMBER));
+      rig.tell("How is it going?");
+      await rig.until("the notices on the sign-in", () => told().length >= 2);
       await sleep(3000);
-      const about = rig.notices().filter(row => row.issue_number === NUMBER ? row.category === "decision" : /issue #2/i.test(row.details) && /reauthentication/.test(row.details));
-      assert.equal(about.length, 1, JSON.stringify(about));
+      assert.deepEqual(told().map(row => [row.title, row.issue_number]).sort(), [["Sign in again", null], ["Sign in again", NUMBER]].sort(), JSON.stringify(told()));
+    });
+    const starts = rig.lines("claude-starts.jsonl").length;
+    await step("gwt is killed, starts again, and the agent is still there", async () => {
+      await rig.kill(); await sleep(1000);
+      await rig.start(); await rig.openProject();
+      await rig.until("the list has the task", () => ["running", "waiting"].includes(rig.task()?.state), 90_000);
+      assert.equal(rig.notices().filter(row => row.title === "Sign in again").length, 2, JSON.stringify(rig.notices()));
     });
     await step("signed in again and put back, it goes on", async () => {
       rig.weather({});
@@ -140,17 +161,118 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await sleep(1000);
       rig.signIn();
       await rig.goesOn("the agent works without anyone putting its task back");
-      await rig.until("no notice on the sign-in is left", () => !rig.notices().some(row => row.title === "Sign in again"));
-    });
-    await step("gwt is killed, starts again, and the agent is still there", async () => {
-      const starts = rig.lines("claude-starts.jsonl").length;
-      await rig.kill(); await sleep(1000);
-      await rig.start(); await rig.openProject();
-      await rig.until("the list has the task", () => ["running", "waiting"].includes(rig.task()?.state), 90_000);
-      await rig.goesOn("the agent works after the restart");
       assert.equal(rig.lines("claude-starts.jsonl").length, starts, "nobody had to start again");
+      await rig.until("no notice asks to sign in", () => !rig.notices().some(row => row.title === "Sign in again"));
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");
+  }));
+
+  // The seat host is off until a person turns it on. With it, an agent outlives
+  // the gwtd that started it, gwt itself, and an update.
+  test("with the seat host: an ended gwtd, an ended gwt and an update on the way", { skip: process.platform === "win32" && "a seat host needs a Unix socket" }, () => walk({ pace: 40, updates: true, config: "[project_owner]\nseat_host = true\n" }, async (rig, step) => {
+    const seats = () => rig.processes().filter(({ args }) => args.includes("/parts/claude.cjs")).map(({ pid }) => pid).sort();
+    const hosts = () => rig.processes().filter(({ args }) => args.includes("__gwt-seat-host"));
+    const same = async (before, what) => {
+      await rig.goesOn(what);
+      assert.deepEqual(seats(), before, "the same agents go on, and there is no second one");
+    };
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    const before = seats();
+    await step("every agent has a host", () => { assert.equal(before.length, 2); assert.equal(hosts().length, 2); });
+    await step("it goes on after the answer", async () => { rig.answer(question); await rig.goesOn("the agent works"); });
+    await step("the project's gwtd is killed, and the agent goes on", async () => {
+      // The one that gwt started, and not an operation an agent runs just now.
+      const owners = rig.processes().filter(({ args, parent }) => parent === rig.gwt.child.pid && args.endsWith("/gwtd"));
+      assert.equal(owners.length, 1);
+      for (const { pid } of owners) process.kill(pid, "SIGKILL");
+      await same(before, "the agent works after its gwtd ended");
+    });
+    await step("gwt is killed, starts again, and the agent is still there", async () => {
+      await rig.kill(); await sleep(1000);
+      await rig.start(); await rig.openProject();
+      await rig.until("the list has the task", () => ["running", "waiting"].includes(rig.task()?.state), 90_000);
+      await same(before, "the agent works after the restart");
+    });
+    await step("an update restarts gwt, and the agent goes on", async () => {
+      const impact = await rig.update();
+      // Every agent at work goes on. The PM that rests between two requests is
+      // not at work, so the dialog counts it on neither side.
+      const working = impact.blocking.filter(({ kind }) => kind === "active_pane").length;
+      assert.ok(working > 0, JSON.stringify(impact));
+      assert.equal(impact.continuing_agents, working, JSON.stringify(impact));
+      await rig.openProject();
+      await same(before, "the agent works after the update");
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    await step("quitting gwt ends everything", async () => {
+      rig.quit();
+      await rig.until("nothing is left", () => !rig.processes().some(({ args }) => /gwtd?( |$)|claude\.cjs/.test(args)), 60_000);
+    });
+  }));
+
+  // The overall PM is off until a person turns it on. With it the person needs
+  // one chat for every project, and each project keeps a PM of its own.
+  test("with the overall PM: two projects from one chat", () => walk({ projects: ["greeter", "clock"], pace: 12 }, async (rig, step) => {
+    const HOW = "How is every project doing? Change nothing.", greeter = rig.key;
+    const clock = Object.keys(rig.pages).find(key => key !== greeter);
+    const before = rig.pms(), kept = () => { const now = rig.pms(); assert.deepEqual(before.filter(pid => !now.includes(pid)), [], "the projects' PMs are the same ones"); return now; };
+    assert.equal(before.length, 2);
+    assert.equal(await rig.all(), undefined, "there is no such chat while it is off");
+    let overall;
+    await step("turned on, one overall PM starts beside them", async () => {
+      await rig.operation("pm.overall.set", { enabled: true });
+      await rig.until("the overall PM runs", async () => (await rig.all())?.pm_state === "running", 120_000, 1000);
+      const now = kept(); assert.equal(now.length, 3);
+      overall = now.find(pid => !before.includes(pid));
+      assert.deepEqual((await rig.homeView()).projects.map(project => project.project_key).sort(), [greeter, clock].sort(), "its own place is no project");
+    });
+    await step("a question about every project comes back as one answer", async () => {
+      await rig.tell(HOW, "");
+      await rig.until("both projects are in the chat", async () => { const { messages } = await rig.all(); return ["greeter", "clock"].every(name => messages.some(row => row.author === "pm" && row.text.includes(`From ${name}: ${name}: `))); }, 300_000, 2000);
+      assert.equal(new Set(rig.told(HOW)).size, 3, "the overall PM and both others got the person's exact words");
+      assert.equal(rig.told(HOW).length, 3, "and each got them once");
+    });
+    await step("a question in one project's channel stays there", async () => {
+      const asked = "How is this project doing?";
+      await rig.tell(asked, clock);
+      await rig.until("its PM answers", () => rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && row.ok && row.params.question === asked), 120_000, 1000);
+      assert.equal(rig.told(asked).length, 1);
+    });
+    await step("a request with no project in it waits for the person to choose", async () => {
+      await rig.tell(ASKED, "");
+      const message = await rig.until("the chat offers the projects", async () => (await rig.all()).messages.find(row => row.text === ASKED && row.candidates.length), 120_000, 1000);
+      assert.deepEqual(message.candidates.map(row => row.project_key).sort(), [greeter, clock].sort());
+      assert.equal(rig.told(ASKED).length, 1, "no project has it yet");
+      const moved = await rig.ask({ kind: "home_message_move", message_id: message.id, project_keys: [greeter], request_id: 31 }, "home_message_result");
+      assert.ok(moved.ok, moved.error);
+      await rig.until("the task is on GitHub", async () => (await rig.github()).issues.some(issue => issue.title === TITLE), 180_000, 1000);
+      assert.deepEqual((await rig.github(undefined, "clock")).issues, [], "the other project has none of it");
+    });
+    await step("the agent's question is in the same chat, and the answer reaches it", async () => {
+      const row = await rig.until("the question", async () => (await rig.all()).messages.find(row => row.decision && !row.decision.decision.answer), 180_000, 1500);
+      assert.equal(row.decision.project_key, greeter);
+      rig.answer(row.decision.decision);
+      await rig.goesOn("the agent works");
+    });
+    await step("gwt is killed and starts again, with the same three PMs", async () => {
+      await rig.kill(); await sleep(1000);
+      await rig.start(); await rig.openProject("clock"); await rig.openProject("greeter");
+      await rig.until("the overall PM is back", async () => (await rig.all())?.pm_state === "running", 120_000, 1000);
+      assert.ok(kept().includes(overall)); assert.equal(rig.pms().length, 3);
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    await step("the result is in the chat, once", async () => {
+      await rig.until("the overall PM tells it", () => rig.said(/From greeter: It is done/), 180_000, 1500);
+      await sleep(5000);
+      assert.equal((await rig.all()).messages.filter(row => /It is done/.test(row.text)).length, 1);
+    });
+    await step("turned off, only the overall PM ends", async () => {
+      await rig.operation("pm.overall.set", { enabled: false });
+      await rig.until("it ends", () => !rig.pms().includes(overall), 60_000);
+      assert.deepEqual(kept(), before);
+      assert.equal(await rig.all(), undefined);
+    });
   }));
 });

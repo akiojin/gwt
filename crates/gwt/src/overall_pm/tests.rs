@@ -420,6 +420,15 @@ fn home_shows_the_question_the_overall_pm_asked_itself() {
     assert_eq!(card.project_key, home());
     assert_eq!(card.decision.options, ["a", "b"]);
 
+    // Taken back, it waits no more and stays in the chat with why.
+    let id = card.decision.id.clone();
+    let (gone, by) = (queue::GonePremise::Expired, queue::AnsweredBy::Pm);
+    queue::withdraw(&home_root(), &id, gone, "Dec 24", "Too late.", by).unwrap();
+    let shown = view();
+    assert_eq!((shown.waiting_total, shown.messages.len()), (0, 1));
+    let ended = &shown.messages[0].decision.as_ref().unwrap().decision;
+    assert_eq!(ended.withdrawal.as_ref().unwrap().reason, "Too late.");
+
     conversation::note_decision(&home(), "Which project first?", "a").unwrap();
     assert!(record::conversation().unwrap().outcomes.is_empty());
     conversation::note_decision(&fixture.key("a"), "Ship today?", "Yes").unwrap();

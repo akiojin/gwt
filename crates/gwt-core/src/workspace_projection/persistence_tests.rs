@@ -14810,6 +14810,40 @@ fn backfill_skips_worktree_already_covered_by_session_record() {
     );
 }
 
+/// Issue #8631: a worktree that changed its branch stays covered by its path,
+/// however the record spells that path, and only the uncovered one is left.
+#[test]
+fn backfill_skips_a_worktree_that_a_record_names_by_path() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let now = "2026-06-10T12:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let (known, unknown) = (temp.path().join("known"), temp.path().join("unknown"));
+    fs::create_dir_all(&known).expect("worktree dir");
+    fs::create_dir_all(&unknown).expect("worktree dir");
+    let mut item = seeded_work_item(
+        "work-session-abc",
+        Some("work/before"),
+        WorkspaceStatusCategory::Active,
+        false,
+        now,
+    );
+    item.execution_containers[0].worktree_path = Some(unknown.join("../known"));
+    let projection = WorkItemsProjection {
+        updated_at: now,
+        work_items: vec![item],
+    };
+    let pending = worktree_sources_needing_backfill(
+        &projection,
+        &temp.path().join("repo"),
+        &[
+            backfill_source(Some("work/after"), &known),
+            backfill_source(Some("work/new"), &unknown),
+            backfill_source(Some("origin/work/new"), &known.join("again")),
+        ],
+    );
+    let left = pending.iter().map(|(_, source)| &source.worktree_path);
+    assert_eq!(left.collect::<Vec<_>>(), [&unknown]);
+}
+
 /// SPEC-2359 Phase W-15 (FR-381): a detached worktree (no branch) is never
 /// backfilled.
 #[test]

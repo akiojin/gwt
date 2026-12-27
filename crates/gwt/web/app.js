@@ -70,7 +70,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createConfirmSheet } from "/confirm-sheet.js";
       import { createStartByHand } from "/start-by-hand.js";
       import { createConnectionOverlay, NOT_SENT, whileDisconnected } from "/connection-overlay.js";
-      import { createChatNotices, noticeMark } from "/chat-notices.js";
+      import { createChatNotices, githubStopOf, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
       import { formatObservedTime, formatClockTime } from "/time-format.js";
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
@@ -1591,6 +1591,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
           hubConnectionLost();
+          updateCtaController.connectionLost();
             projectChat?.connectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
@@ -1925,6 +1926,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         hubCatalog = hub;
         appChrome.setDevice(hub.device_name);
         renderAppState({ ...appState, app_version: hub.app_version });
+        updateCtaController.gwtAnswered(hub.app_version);
       }
 
       function renderAppState(nextState, incomingRuntimeStatus = false) {
@@ -3775,6 +3777,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openHome: () => window.location.assign(HUB_URL_PATH),
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
+        githubStop: () => githubStopOf(chatNotices.store.read()),
         openAccounts: () => openExecutionEnvironments(),
         openGithubSignIn: () => window.location.assign(firstRunSetupUrlPath("tools")),
         askProjectManager: issue => projectChat?.ask(issue),
@@ -4047,7 +4050,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           autonomy: statusObserved ? {
             monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
             active_agents: status.active_count ?? 0, drain: status.drain,
-            start_notice: status.automatic_start_notice === true,
+            start_notice: status.automatic_start_notice === true, snapshot: status,
           } : null,
         };
       }
@@ -5509,6 +5512,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
       };
       projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
+      chatNotices.store.subscribeFrame(githubStopOf, renderAllKnowledgeBridgeWindows);
       pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, renderAllKnowledgeBridgeWindows);
       // A PM that starts or stops says so in its chat at once, not at the next read.
       pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, () => projectChat?.pmChanged());
@@ -5760,13 +5764,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
         finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
-        toolName: knownToolName,
+        toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });
       readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
         document, send, project: routeProjectKey,
         read: readTaskSources,
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store],
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store, chatNotices.store],
+        onGithubRetry: () => githubApps.recheck(answer => chatNotices.setAppCheck(answer)),
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,

@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,14 +22,7 @@ const appSource = [
 const indexSource = readFileSync(resolve(here, "../index.html"), "utf8");
 
 
-async function importLogsSurface() {
-  const source = logsSurfaceSource.replace('from "/ui-state-store.js"',
-    `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
-    `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
-  return import(
-    `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
-  );
-}
+const importLogsSurface = () => import("../logs-surface.js");
 
 function createFixture(createLogsSurface) {
   let activeProjectScope = "scope-alpha";

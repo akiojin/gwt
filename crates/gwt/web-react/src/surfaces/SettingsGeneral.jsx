@@ -6,7 +6,7 @@ import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { pythonText } from "../../../web/setup-python.js";
 import { formatClockTime } from "../../../web/time-format.js";
-import { lastUpdateText, setupCheckText, shellChoices, updateBlocker } from "./settings-texts.js";
+import { githubUse, lastUpdateText, setupCheckText, shellChoices, updateBlocker } from "./settings-texts.js";
 
 const selectState = state => state;
 const FRAME = { frame: true };
@@ -123,8 +123,23 @@ function GitIdentity({ git, found, pending, error, onSave }) {
   </SettingsRow>;
 }
 
+// GitHub limits what one computer asks in an hour. Only an open project tells
+// how much that is.
+function GithubUse({ issues, root }) {
+  const budget = useStoreSelector(issues, state => state[root]?.status?.github_budget);
+  const use = githubUse(budget);
+  if (!use) return null;
+  return <SettingsRow title="Asked GitHub in the last hour" data-github-use=""
+    help="GitHub allows a number of points each hour, one number for REST and one for GraphQL. When either runs out, gwt waits for the next hour." details={<>
+      <Help data-setup-part="github-use">{use.text}</Help>
+      {use.held ? <Help className="settings-help settings-row-attention">{use.held}</Help> : null}
+      {use.uses.length ? <details className="settings-help"><summary>What asked the most</summary>
+        <ul className="settings-use-list">{use.uses.map(({ name, cost }) => <li key={name}><span>{name}</span><span>{cost}</span></li>)}</ul></details> : null}
+    </>} />;
+}
+
 // FR-032: the state of what gwt uses.
-function SetupChecks({ store, actions }) {
+function SetupChecks({ store, issues, root, actions }) {
   const { checks, pending, error } = useStoreSelector(store, selectState);
   const read = check => pending && !checks ? { text: "Checking…" } : setupCheckText(check);
   const find = id => checks?.find(check => check.id === id);
@@ -140,6 +155,7 @@ function SetupChecks({ store, actions }) {
       <SettingsButton data-setup-part="check" aria-label={`${pending ? "Checking…" : "Check again"} What gwt uses`} disabled={pending} onClick={() => actions.checkSetup()}>
         {pending ? "Checking…" : "Check again"}</SettingsButton>
     </SettingsRow>
+    <GithubUse issues={issues} root={root} />
     <GitIdentity git={find("git")} found={read(find("git"))} pending={pending} error={error} onSave={actions.checkSetup} />
     <SettingsRow title="Agent tools" details={<Help data-setup-part="tools">
       {tools.length ? tools.map(check => setupCheckText(check).text).join(" · ") : read(null).text}</Help>}>
@@ -193,7 +209,7 @@ export function SettingsGeneral({ id, active, project, theme, setupUrl, stores, 
       </SettingsRow>
     </div>
     <h3 className="settings-card-title">What gwt uses</h3>
-    <SetupChecks store={stores.setup} actions={actions} />
+    <SetupChecks store={stores.setup} issues={stores.issues} root={project.root} actions={actions} />
     <MountPoint mount={mounts.githubApps} active={active} keep />
   </>;
 }

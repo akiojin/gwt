@@ -4,7 +4,7 @@ import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { useMenu } from "../hosts/useMenu.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
-import { KeepRunning, ProjectAutonomy } from "./ProjectAutonomy.jsx";
+import { KeepRunning, ProjectAutonomy, useProjectRun } from "./ProjectAutonomy.jsx";
 
 // The Tasks tab of a project (issue-window-sole-work-surface FR-059 to FR-064):
 // the switch that runs the project, the search, and every open task under its
@@ -48,15 +48,18 @@ const Chevron = ({ open }) => (
 );
 
 function RunBar({ run, autonomy, actions }) {
+  const project = useProjectRun(autonomy);
   return (
     <section className="task-run" data-tasks-run>
-      <ProjectAutonomy {...autonomy} switchLabel={COPY.run} />
+      <ProjectAutonomy {...autonomy} run={project} switchLabel={COPY.run} />
       <div className="task-run__text">
         <b>{COPY.run}</b>
         <div className="task-run__note">
           <span role="status" data-role="run-note" data-held={run.held || undefined}>{run.note}</span>
-          <KeepRunning {...autonomy} />
+          <KeepRunning run={project} />
         </div>
+        {run.githubStop ? <div className="task-run__note"><span className="task-run__waits" role="status" data-role="github-stop" data-stopped="">{run.githubStop}.</span>
+          <button type="button" className="task-link" data-action="github-stop" onClick={actions.openChat}>See why in the PM's chat</button></div> : null}
         {run.waits ? <span className="task-run__waits" role="status" data-role="decision-waits" data-stopped={run.waits.stopped || undefined}>{run.waits.text}</span> : null}
       </div>
       <div className="task-run__counts">

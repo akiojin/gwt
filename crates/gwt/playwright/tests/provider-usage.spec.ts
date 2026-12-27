@@ -149,7 +149,9 @@ test.describe("Accounts", () => {
       { provider: "grok_build", pool_account_id: "grok", windows: [], limit_reached: false,
         state: { kind: "unknown", reason: "no official usage source" },
         last_limit: { detected_at: "2026-11-24T02:00:00Z", resets_at: "2099-11-24T06:00:00Z" } },
-    ]);
+    ], [], [{ provider: "grok_build", today: { input: 182_000, output: 41_300, cached: 2_950_000 },
+      this_week: { input: 1_240_000, output: 268_000, cached: 19_600_000 },
+      days: [310, 0, 420, 980, 150, 760, 317].map((tokens, index) => ({ date: `2026-11-${18 + index}`, breakdown: { input: tokens * 1_000, output: 0, cached: 0 } })) }]);
     const rows = surface(page).locator("[data-account]");
     await expect.poll(() => rows.evaluateAll(items => items.map(item => (item as HTMLElement).dataset.account)))
       .toEqual(["claude", "codex", "claude-2", "grok"]);
@@ -193,9 +195,33 @@ test.describe("Accounts", () => {
     await surface(page).getByRole("button", { name: "Details for Grok Build 1" }).click();
     await expect(surface(page).locator('[data-last-limit] time').first()).toHaveAttribute("datetime", "2026-11-24T02:00:00Z");
     await expect(surface(page).locator(".op-usage-card")).toHaveCount(0);
-    await expect(surface(page)).toContainText("Usage unknown (no official usage source)");
+    await expect(surface(page)).toContainText("Grok Build does not say how much is left. gwt notices a limit only when a session reaches it.");
     await expect(surface(page)).toContainText("Last limit hit");
+    // multi-account-pool-proxy AC-008: what Grok used, from its own logs.
+    const used = surface(page).locator("[data-tokens-used]");
+    await expect(used.locator(".op-usage-cgrid__num")).toHaveText(["182k", "41k", "3.0M", "1.2M", "268k", "19.6M"]);
+    for (const [width, height] of [[1440, 900], [390, 844], [320, 700]]) {
+      await page.setViewportSize({ width, height });
+      await used.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`account-tokens-used-${width}.png`) });
+    }
     expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  // runtime-environment-model FR-033.
+  test("deleting an API key says that the key leaves this computer", async ({ page }, info) => {
+    await open(page, false, true);
+    await page.evaluate(() => (window as any).__setAccountKey("claude-2", "4f2a"));
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await surface(page).getByRole("button", { name: /^Details for .*4f2a$/ }).click();
+    await surface(page).getByRole("button", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /^Delete .*4f2a/ });
+    await expect(dialog).toContainText("gwt deletes this key from this computer once no task uses it. It stays valid at Anthropic until you delete it there.");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.screenshot({ path: info.outputPath(`account-delete-key-${width}.png`) });
+    }
   });
 
   test("Claude usage collection lives in the account detail and follows snapshots", async ({ page }) => {
@@ -501,10 +527,10 @@ function captureUsageErrors(page: any): string[] {
   return errors;
 }
 
-async function emitProviderUsage(page: any, accounts: unknown[], sessions: unknown[] = []): Promise<void> {
-  await page.evaluate(({ accounts, sessions }) => {
-    (window as any).__emitProviderUsage(accounts, sessions);
-  }, { accounts, sessions });
+async function emitProviderUsage(page: any, accounts: unknown[], sessions: unknown[] = [], consumption: unknown[] = []): Promise<void> {
+  await page.evaluate(({ accounts, sessions, consumption }) => {
+    (window as any).__emitProviderUsage(accounts, sessions, consumption);
+  }, { accounts, sessions, consumption });
 }
 
 async function installProviderUsageBackend(page: any, withSettings = false, withAgents = false, withPools = false): Promise<void> {
@@ -826,13 +852,13 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       }
     }
 
-    (window as any).__emitProviderUsage = (accounts: unknown[], sessions: unknown[] = []) => {
+    (window as any).__emitProviderUsage = (accounts: unknown[], sessions: unknown[] = [], consumption: unknown[] = []) => {
       socketRef?.emit({
         kind: "provider_usage",
         providers,
         accounts,
         sessions,
-        consumption: [],
+        consumption,
       });
     };
     (window as any).__setProjectEnvironments = (ids: string[]) => {
@@ -842,6 +868,10 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     };
     (window as any).__chooseProjectAccounts = (ids: string[] | null) => {
       environmentState.chosen = ids;
+      socketRef?.emit(environmentsView());
+    };
+    (window as any).__setAccountKey = (id: string, key_end: string) => {
+      Object.assign(environmentState.accounts.find(account => account.id === id)!, { key_end });
       socketRef?.emit(environmentsView());
     };
     (window as any).__setEnvironmentRuntime = (id: string, runtime: unknown) => {

@@ -262,7 +262,7 @@ test.describe("Project Hub and routes", () => {
     // The same failure must render again each time.
     for (const message of [literal, literal, ""]) {
       await page.evaluate(message => (window as any).__gwtHubReply({ kind: "project_open_error", message }), message);
-      await expect(error).toHaveText("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+      await expect(error).toHaveText("Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.");
       await expect(error).toBeVisible();
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element === (window as any).__hubRootControl)).toBe(true);
@@ -410,11 +410,11 @@ test.describe("Project Hub and routes", () => {
     // project-list-screen FR-012: a row has the mark, the errors and the PM of
     // the navigation, and pressing it anywhere opens the project.
     await say({ kind: "hub_state", hub: { app_version: "9.9.9", orphan_daemons: [], recent_projects: [],
-      projects: [projectA, projectB].map(project => ({ ...project, autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 2 } })) } });
+      projects: [projectA, projectB].map(project => ({ ...project, autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 2, queued_tasks: project === projectA ? 4 : 0 } })) } });
     const task = (id: string, state: string) => ({ id, project_key: projectA.project_key, issue_number: null, title: id, state, started_at_ms: null, window_id: null });
     await say({ ...side, full: false, tasks: [task("a", "error"), task("b", "running"), task("c", "waiting")] });
     const rowOf = (project: typeof projectA) => view.locator(`[data-project-row="${project.project_key}"]`);
-    await expect(rowOf(projectA).locator("[data-fact]")).toHaveText(["1 error", "2 working"]);
+    await expect(rowOf(projectA).locator("[data-fact]")).toHaveText(["1 error", "2 working", "4 queued"]);
     await expect(rowOf(projectB).locator('[data-fact="trouble"]')).toHaveText("The PM stopped with an error");
     await expect(page.locator("[data-foot-tasks] .op-status-strip__value")).toHaveText(["1", "1", "1"]);
     const icon = (await rowOf(projectA).locator(".side-row__icon").boundingBox())!;
@@ -608,7 +608,7 @@ test.describe("Project Hub and routes", () => {
     const asked = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "inspect_project").at(-1));
     expect(asked.path).toBe("E:\\repos\\alpha");
     await page.evaluate(request_id => (window as any).__gwtHubReply({ kind: "project_inspected", request_id, environments_chosen: true, inspection: {
-      repository: "example/alpha", can_write: true, base_branch: "main", required_checks: 1, instructions: [],
+      repository: "example/alpha", can_write: true, base_branch: "main", required_checks: 1, force_push_refused: true, instructions: [],
       issues: { open: 0, more: false, outside: 0, unconfirmed: 0 }, folder: { shape: "worktree" },
     } }), asked.request_id);
     await expect(open.getByRole("heading", { name: "alpha is ready to start" })).toBeVisible();

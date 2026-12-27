@@ -6436,11 +6436,17 @@ impl OwnerState {
                 ]
                 .contains(&Some(issue))
         });
+        // A launch the GUI could not prepare is only written down, for the exact
+        // delivery that nobody claimed. A pane of another Issue that opens or
+        // closes meanwhile says nothing about it, and the record is not asked
+        // for again.
+        let only_recorded = rejection.refusal.is_some() && rejection.expected_delivery.is_some();
         if self.stopping
-            || !self.closing.is_empty()
-            || !self.pending.is_empty()
-            || self.retiring != 0
-            || !self.retirements.is_empty()
+            || !only_recorded
+                && (!self.closing.is_empty()
+                    || !self.pending.is_empty()
+                    || self.retiring != 0
+                    || !self.retirements.is_empty())
             || preparing
             || self.runtimes.values().any(|runtime| {
                 runtime
@@ -8743,6 +8749,7 @@ impl OwnerState {
                 .as_ref()
                 .is_some_and(|restore| restore.account_switch.is_some())
         {
+            self.carry_scheduled_launch(&id);
             self.runtime_monitor_heartbeat(&id, Some("ExecutionAccountSwitch"), None);
             let _ = self.events.send(OwnerEvent::Notice {
                 level: "info".into(),
@@ -11629,7 +11636,11 @@ impl OwnerState {
         runtime.policy.released_quota_notice = None;
         runtime.hook_status = Some(hook_status);
         if crate::window_state::is_live_agent_hook_state(hook_status) {
-            runtime.detail = None;
+            let agent_id = runtime
+                .agent
+                .as_ref()
+                .map(|agent| agent.active.agent_id.as_str());
+            runtime.detail = super::runtime_events::api_error_detail(&runtime.policy, agent_id);
         } else if event
             .message
             .as_deref()
@@ -15332,6 +15343,65 @@ mod worker_tests {
         }
     }
 
+    /// A pane of another Issue that is opening does not lose the reason.
+    #[test]
+    fn a_refused_preparation_is_recorded_while_another_pane_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let path = crate::scheduler_prefs_path_for_repo_path(temp.path());
+        let delivery: crate::scheduler::PendingSchedulerLaunchDelivery =
+            serde_json::from_value(json!({
+                "delivery_id": "delivery-42", "issue_number": 42,
+                "branch_name": "work/issue-42", "linked_issue_kind": "issue",
+                "claim_id": "claim-42", "created_at": "2026-11-27T00:00:00Z"
+            }))
+            .unwrap();
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
+                pending_launch_deliveries: vec![delivery.clone()],
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42], "test", "2026-11-27T00:00:00Z");
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+        let (mut owner, receiver, _handle) = owner_fixture(temp.path());
+        owner.pending.insert("project::another".into(), 1);
+        let mut reject = |refusal: Option<&str>| {
+            let (reply, mut answer) = oneshot::channel();
+            owner.reject_monitor_launch(
+                OwnerCommand::RejectMonitorLaunch {
+                    rejection: Box::new(super::super::events::OwnerMonitorLaunchRejection {
+                        operation_id: uuid::Uuid::new_v4().to_string(),
+                        preparation_exhausted: refusal.is_none(),
+                        refusal: refusal.map(str::to_owned),
+                        expected_delivery: Some(Box::new(delivery.clone())),
+                        expected_profile: None,
+                        expected_profile_readset: None,
+                        expected_handoff: None,
+                        expected_session: None,
+                    }),
+                },
+                reply,
+            );
+            answer.try_recv().ok()
+        };
+
+        // Every other rejection takes the pane's place, so it still waits.
+        assert!(matches!(reject(None), Some(Err(_))));
+        let broken = "Cannot tell which branch the work starts from";
+        assert!(reject(Some(broken)).is_none(), "it is being recorded");
+        let OwnerMessage::MonitorRejectionFinished { result, .. } =
+            gwt_core::test_support::recv_event(&receiver, "the refusal is recorded")
+        else {
+            panic!("another message came first");
+        };
+        assert_eq!(result.unwrap()["settled"], true);
+        let after = crate::load_scheduler_prefs(&path).unwrap();
+        assert!(after.pending_launch_deliveries.is_empty());
+        assert_eq!(after.failed_issues[0].message, broken);
+    }
+
     /// Issue #7274 AC-1: a non-transient admission failure before any claim
     /// settles the exact unclaimed delivery durably and releases its slot; a
     /// claimed, stale-owner or transient case keeps its existing authority.
@@ -16615,6 +16685,88 @@ mod tests {
             &gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", record.session_id))
         )
         .is_err());
+        handle.shutdown().await;
+        actor.join().unwrap();
+    }
+
+    /// The error of the turn before is still on the screen when the next one
+    /// stops at the same error, so nothing new would tell why the agent waits,
+    /// and signing in again would not start it.
+    #[tokio::test]
+    async fn an_agent_that_stops_twice_at_the_same_error_still_says_why() {
+        use crate::WindowState::{Idle, Waiting};
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        let id = "pane".to_string();
+        state
+            .install_pane(id.clone(), 1, pane, Arc::new(AtomicBool::new(true)))
+            .unwrap();
+        let mut active = active_fixture(root.path(), &snapshot);
+        active.agent_id = "claude".into();
+        let current = state.runtimes[&id].current.clone();
+        state.runtimes.get_mut(&id).unwrap().agent = Some(AgentRuntimeRecord {
+            feedback: None,
+            monitor_owner: None,
+            monitor_terminal_failure: None,
+            monitor_answer_inflight: false,
+            binding_repair_inflight: false,
+            monitor_source: None,
+            monitor_ack_replies: Vec::new(),
+            monitor_adopt_claim: false,
+            monitor_commit_inflight: false,
+            monitor_ready: false,
+            monitor_retry_at: None,
+            monitor_startup_reported: false,
+            monitor_startup_at: None,
+            current,
+            active,
+            snapshot: snapshot.clone(),
+            capability_token: None,
+            issuer: state.issuer.clone(),
+            pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
+            pending_continue: None,
+            purpose_title: None,
+            readiness_deadline: None,
+        });
+        let look = |state: &mut OwnerState, screen: &str| {
+            state.observe_owner_screen_policy(
+                &id,
+                gwt_core::timestamp::UtcTimestamp::now(),
+                std::time::Instant::now(),
+                Some(screen.into()),
+            );
+            let runtime = &state.runtimes[&id];
+            (OwnerState::runtime_status(runtime), runtime.detail.clone())
+        };
+        let hook = |state: &mut OwnerState, source: &str, status: &str| {
+            state.handle_transport_event(TransportEvent::RuntimeHook(crate::RuntimeHookEvent {
+                kind: crate::RuntimeHookEventKind::RuntimeState,
+                source_event: Some(source.into()),
+                gwt_session_id: Some(snapshot.id.clone()),
+                continuation_readiness_nonce: None,
+                native_prompt_id: None,
+                agent_session_id: None,
+                project_root: Some(root.path().display().to_string()),
+                branch: None,
+                status: Some(status.into()),
+                tool_name: None,
+                message: None,
+                occurred_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            }));
+        };
+        let signed_out = "● Please run /login · API Error: 401 OAuth token has expired.\n";
+        let why = Some(crate::scheduler::provider_reauthentication_required_message("claude"));
+        hook(&mut state, "UserPromptSubmit", "Running");
+        assert_eq!(look(&mut state, signed_out), (Waiting, why.clone()));
+        hook(&mut state, "UserPromptSubmit", "Running");
+        assert_eq!(look(&mut state, signed_out), (Waiting, why));
+        hook(&mut state, "Stop", "Idle");
+        assert_eq!(look(&mut state, "● Done.\n"), (Idle, None));
+
+        let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
         handle.shutdown().await;
         actor.join().unwrap();
     }

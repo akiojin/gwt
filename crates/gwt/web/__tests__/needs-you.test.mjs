@@ -235,6 +235,32 @@ test("an answer is taken back, and what the PM took back is decided after all", 
   assert.equal(last("home_reopen_decision").decision_id, "gone");
 });
 
+// SPEC pm-conversation-home FR-067 (AC-068).
+test("a question the PM took back stays in the conversation, with why, and can be decided there", async () => {
+  const { chat, document, deliver, host, press, last, find } = await page({ decisions: [question("a"), question("b")] });
+  chat.setHost("needs", null);
+  chat.setHost("chat", host("chat"));
+  await settle();
+  assert.ok(document.querySelector("[data-home-topic$=':a']"));
+  const gone = (id, why, minutes) => question(id, { withdrawal: { gone: why, subject: "PR #9", reason: "It went in as it was.", withdrawn_at: at(minutes) } });
+  await deliver({ decisions: [question("b")], withdrawn: [gone("a", "pr_merged", 0), gone("old", "replaced", 90)] });
+  const line = id => document.querySelector(`[data-home-withdrawn$=":${id}"]`);
+  assert.equal(document.querySelector("[data-home-topic$=':a']"), null);
+  assert.match(line("a").textContent, /Question a\?.*Taken back: It went in as it was\./);
+  assert.equal(line("a").querySelector(".task-mark").dataset.state, "stopped", "it is told apart from an answer");
+  assert.equal(line("old").querySelector("[data-home-decide]"), null, "a newer question asks it");
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting");
+  await press(line("a").querySelector("[data-home-decide]"));
+  const asked = last("home_reopen_decision");
+  assert.equal(asked.decision_id, "a");
+  assert.match(line("a").textContent, /Putting the question back/);
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "reopen", ok: true, error: null, request_id: asked.request_id,
+    decisions: { waiting_count: 2, items: [question("a"), question("b")], withdrawn: [gone("old", "replaced", 90)] } });
+  await settle();
+  assert.equal(line("a"), null);
+  assert.ok(document.querySelector("[data-home-topic$=':a']"));
+});
+
 test("a question answered here waits here again once its answer was taken back", async () => {
   const { card, press, chat, last, deliver, host } = await page({ decisions: [question("a")] });
   await press(card("a").querySelector('[data-home-option="0"]'));

@@ -255,15 +255,52 @@ fn changed_paths(worktree: &Path) -> Result<Vec<String>, TrivialReason> {
     {
         return Err(TrivialReason::IntegrationBranch);
     }
-    // Without a base what is not committed is known all the same, and an empty
-    // matrix would call it verified.
-    let base = integration_merge_base(worktree);
+    if let Some(base) = integration_merge_base(worktree) {
+        return changed_source_paths_since(worktree, &base)
+            .map_err(|_| TrivialReason::MergeBaseUnavailable);
+    }
+    // Without that branch, what is not committed is known all the same, and
+    // so is what no other branch holds. An empty matrix would call both
+    // verified.
+    let base = other_branches_merge_base(worktree, &head_branch);
     let paths = changed_source_paths_since(worktree, base.as_deref().unwrap_or("HEAD"))
         .map_err(|_| TrivialReason::MergeBaseUnavailable)?;
-    if base.is_none() && paths.is_empty() {
+    if paths.is_empty() {
         return Err(TrivialReason::MergeBaseUnavailable);
     }
     Ok(paths)
+}
+
+/// Where `head_branch` left the other branches of the repository, for a
+/// repository whose integration branch gwt cannot name. The branch itself, on
+/// `origin` too, and gwt's own work branches say nothing about that.
+fn other_branches_merge_base(worktree: &Path, head_branch: &str) -> Option<String> {
+    let others = git_lines(
+        worktree,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes/origin",
+        ],
+    )
+    .into_iter()
+    .filter(|name| {
+        let branch = name
+            .strip_prefix("refs/heads/")
+            .or_else(|| name.strip_prefix("refs/remotes/origin/"));
+        branch.is_some_and(|branch| {
+            branch != head_branch && branch != "HEAD" && !branch.starts_with("work/")
+        })
+    })
+    .collect::<Vec<_>>();
+    if others.is_empty() {
+        return None;
+    }
+    // Given several, git answers with the nearest point any of them shares.
+    let mut args = vec!["merge-base", "HEAD"];
+    args.extend(others.iter().map(String::as_str));
+    git_lines(worktree, &args).into_iter().next()
 }
 
 /// The source paths `worktree` holds that `base` does not: the committed span,
@@ -1789,6 +1826,50 @@ mod tests {
         let plan = derive(dir.path()).unwrap();
         assert!(plan.commands.is_empty());
         assert_eq!(plan.trivial_reason, Some(TrivialReason::IntegrationBranch));
+    }
+
+    /// Its own branch does not hide committed work when the integration branch
+    /// cannot be named, neither here nor after it was pushed.
+    #[test]
+    fn committed_work_is_verified_although_the_integration_branch_is_unknown() {
+        for on_origin in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+            git(dir.path(), &["checkout", "-q", "-B", "trunk"]);
+            for name in ["main", "master"] {
+                let _ = gwt_core::process::hidden_command("git")
+                    .args(["branch", "-qD", name])
+                    .current_dir(dir.path())
+                    .output();
+            }
+            if on_origin {
+                git(
+                    dir.path(),
+                    &["update-ref", "refs/remotes/origin/trunk", "HEAD"],
+                );
+            }
+            git(dir.path(), &["checkout", "-q", "-b", "work/fixture"]);
+            if on_origin {
+                git(dir.path(), &["branch", "-qD", "trunk"]);
+            }
+            assert_eq!(integration_merge_base(dir.path()), None);
+            assert_eq!(
+                derive(dir.path()).unwrap().trivial_reason,
+                Some(TrivialReason::MergeBaseUnavailable),
+                "nothing was changed"
+            );
+
+            write(dir.path(), "docs/mine.md", "# mine");
+            git(dir.path(), &["add", "docs/mine.md"]);
+            git(dir.path(), &["commit", "-qm", "docs: mine"]);
+            git(
+                dir.path(),
+                &["update-ref", "refs/remotes/origin/work/fixture", "HEAD"],
+            );
+            git(dir.path(), &["branch", "-q", "work/another", "HEAD"]);
+            assert_eq!(changed_paths(dir.path()).unwrap(), ["docs/mine.md"]);
+            assert!(!derive(dir.path()).unwrap().commands.is_empty());
+        }
     }
 
     #[test]

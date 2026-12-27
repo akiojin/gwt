@@ -8956,33 +8956,43 @@ impl AppRuntime {
         operation: &'static str,
         apply_fallback: impl FnOnce(&mut gwt::SchedulerState) -> Result<(), String>,
     ) -> Vec<OutboundEvent> {
-        let project_root = Some(context.project_root.clone());
-        match publication {
-            Ok(()) => Vec::new(),
+        let error = match publication {
+            Ok(()) => return Vec::new(),
             Err(error) if error.allows_local_fallback() => {
                 match self.commit_local_scheduler_authorizing_control(context, apply_fallback) {
-                    Ok((monitor, ())) => self.scheduler_snapshot_events_for(
-                        Some(client_id),
-                        project_root.as_deref(),
-                        monitor,
-                    ),
-                    Err(local_error) => self.scheduler_control_error_events(
-                        Some(&context.project_root),
-                        Some(client_id),
-                        local_error,
-                        operation,
-                        None,
-                    ),
+                    Ok((monitor, ())) => {
+                        return self.scheduler_snapshot_events_for(
+                            Some(client_id),
+                            Some(&context.project_root),
+                            monitor,
+                        )
+                    }
+                    Err(local_error) => local_error,
                 }
             }
-            Err(error) => self.scheduler_control_error_events(
-                Some(&context.project_root),
-                Some(client_id),
-                error,
-                operation,
-                None,
-            ),
-        }
+            Err(error) => error,
+        };
+        let mut events = self.scheduler_control_error_events(
+            Some(&context.project_root),
+            Some(client_id),
+            error,
+            operation,
+            None,
+        );
+        // The press waits for a status (issue-monitor-autonomous-mode FR-066).
+        // The last one gwt read still describes the project.
+        let last = self
+            .project_state(context)
+            .and_then(|state| state.scheduler_status_cache.borrow().clone());
+        events.extend(last.map(|status| {
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerStatus {
+                    status: Box::new(status),
+                },
+            )
+        }));
+        events
     }
 
     fn commit_local_scheduler_control<T>(
@@ -10527,6 +10537,7 @@ impl AppRuntime {
             if let Some(last) = state.last_hub_autonomy.borrow().as_ref() {
                 return last.monitor_enabled != status.enabled
                     || last.drain != status.drain
+                    || last.queued_tasks.unwrap_or(0) as usize != status.queue_len
                     || (!status.enabled && last.active_agents as usize != status.active_count);
             }
             let cached = state.scheduler_status_cache.borrow();
@@ -12962,6 +12973,13 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
+            // This page has no window: whatever the id, it reads gwt's own log.
+            FrontendEvent::LoadLogs { scope, .. } => {
+                self.load_logs_scoped_events(&client_id, gwt::MACHINE_LOGS_ID, scope, None)
+            }
+            FrontendEvent::ExportLogs {
+                request_id, scope, ..
+            } => self.export_logs_events(&client_id, gwt::MACHINE_LOGS_ID, request_id, scope, None),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
             FrontendEvent::LookAtProjectsFolder { folder } => {
                 self.projects_folder_look_events(client_id, folder)
@@ -15341,7 +15359,10 @@ impl AppRuntime {
             // Nothing starts by halves: without an account the project stays
             // stopped, and the PM with it.
             if let Some(message) = self.scheduler_start_refusal(context) {
-                return self.scheduler_start_refused_events(context, &client_id, message);
+                events = self.scheduler_start_refused_events(context, &client_id, message);
+                // The list on Home waits for this answer too.
+                events.push(self.hub_state_broadcast());
+                return events;
             }
         }
         events.extend(self.set_pm_paused_events(context, !running));
@@ -15586,11 +15607,12 @@ impl AppRuntime {
                 (
                     status.enabled,
                     status.active_count,
+                    Some(status.queue_len),
                     status.automatic_start_notice,
                     status.drain.clone(),
                 )
             });
-        let (monitor_enabled, active_agents, start_notice, drain) = match cached {
+        let (monitor_enabled, active_agents, queued, start_notice, drain) = match cached {
             Some(observed) => observed,
             None => {
                 let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
@@ -15603,6 +15625,7 @@ impl AppRuntime {
                 (
                     enabled,
                     monitor.active_issue_numbers().len(),
+                    None,
                     monitor.start_turns_automatic_on(),
                     monitor.project_drain(),
                 )
@@ -15618,6 +15641,7 @@ impl AppRuntime {
             monitor_enabled,
             pm_paused,
             active_agents: u32::try_from(active_agents).unwrap_or(u32::MAX),
+            queued_tasks: queued.map(|queued| u32::try_from(queued).unwrap_or(u32::MAX)),
             start_notice,
             drain,
         })

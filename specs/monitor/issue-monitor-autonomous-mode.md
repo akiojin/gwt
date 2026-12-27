@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 30
+version: 31
 revision: 1
 status: current
 depends_on: []
@@ -268,7 +268,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 - FR-062: Current-state semantics: Autonomous control は現在状態であることが文言から明確な英語ラベルを表示し、toggle button の `aria-pressed` を canonical status の真偽値に一致させる。Start / Stop control も `aria-pressed` で現在の enabled state を公開する。
 - FR-063: Server-authoritative rendering: Issue Monitor status snapshot を唯一の確定状態とする。click handler は確定状態を反転せず、要求対象を pending としてのみ保持する。
-- FR-064: Pending and duplicate suppression: control frame が transport へ書き込まれた後は、次の canonical status snapshot が届くまで対象 control を pending / disabled として表示し、同一状態に対する重複操作を抑止する。pending 表示は現在の確定状態を上書きしない。
+- FR-064: Pending and duplicate suppression: control frame が transport へ書き込まれた後は、次の canonical status snapshot が届くまで対象 control を pending / disabled として表示し、同一状態に対する重複操作を抑止する。pending 表示は現在の確定状態を上書きしない。pending の間も、押した所のキーボードの位置は失わない（`aria-disabled` とする）。10 秒たっても snapshot が届かない時は、もう一度押せるようにする。表示は確定状態のままとする。（2026-12-27）
 - FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。同じ扱いにするのは、作業を始める・止める・並べる・外す操作と、作業が自分で始まるようにする切り替えの全部（プロジェクトの開始と停止、「Work without asking」、待ち列の出し入れと順番、続きの開始、担当や窓の停止、PM の開始と見回りの設定、片付け）で、正本は `crates/gwt/web/connection-overlay.js` の一覧（2026-12-27、#8153）。
 - FR-066: Canonical settlement: backend が成功後の新状態または拒否後の旧状態を status snapshot として返した時点で pending を解消し、その snapshot をそのまま描画する。後続の外部 status 更新も常にローカル要求より優先する。
 
@@ -713,7 +713,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 ## 変更履歴
 
-- v30 r1（2026-12-27、#7007）意味変更。サインイン切れのタスクを gwt が戻した時も担当に続きを促すことと、端末に残った前の文でもう一度止めないこと（FR-180、AC-191）を足した。
+- v31 r1（2026-12-27、#7007）意味変更。サインイン切れのタスクを gwt が戻した時も担当に続きを促すことと、端末に残った前の文でもう一度止めないこと（FR-180、AC-191）を足した。
 - v25 r1（2026-12-26、#7007、全体のモックとの比べ直し）意味変更。プロジェクトを止める時に、動いているタスクを今すぐ全部止める方を選べるようにした（FR-178、AC-186）。初めに選ばれているのは、今まで通りの止め方。
 - 2026-12-04: Issue #3200 から転記（version 1, revision 1）
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B10 として、項目56・141・142・144・145・146・147・148・160・163 と項目140の分解単位 (h) を統合し、FR-080〜FR-097・AC-094〜AC-103 と用語（自律駆動・待ち行列・取り込み・取り込み条件・資格ラベル・除外ラベル・自動補充・再起動後の継続・起動候補）を追記した。対応表は specs/MIGRATION.md を参照。
@@ -752,3 +752,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v28 r1（2026-12-27、#8153）意味変更。切れている時に押した操作を、つながり直した後に送らない範囲を、作業を始める・止める・並べる・外す操作の全部に広げた（FR-065、AC-080）。
 - v29 r1（2026-12-27、#3200）意味変更。人のいない取り込みの記録を、どこに残し、どう読むかを定め、実装した（FR-031、AC-046）。
 - v29 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 32 件に、置き換えの印を付けた（AC-006、AC-007、AC-008、AC-009、AC-010、AC-015、AC-018、AC-020、AC-022、AC-026、AC-030、AC-031、AC-032、AC-033、AC-034、AC-035、AC-037、AC-039、AC-040、AC-048、AC-078、AC-091、AC-095、AC-096、AC-097、AC-098、AC-100、AC-101、AC-137、AC-155、AC-159、AC-168）。元の文面は変えていない。
+- v30 r1（2026-12-27、#3561）意味変更。答えを待つ間の表示を実装し、答えが届かない時は 10 秒でもう一度押せるようにした（FR-064、AC-079、AC-081、AC-121、AC-123）。始められない時は、Home の一覧にも今の状態を返す（FR-066）。

@@ -107,10 +107,10 @@ function Exported({ exported: { busy, error, fileName, text, records }, onClose 
   </div>;
 }
 
-function Empty({ filtered, onClearFilters }) {
+function Empty({ filtered, machineOnly, onClearFilters }) {
   return <div className="logs-empty">
     <h3>{filtered ? "No matching records" : "No records yet"}</h3>
-    <p>{filtered ? "No record fits the chosen level, process and text." : "What gwt and the agents do appears here."}</p>
+    <p>{filtered ? "No record fits the chosen level, process and text." : machineOnly ? "What gwt does appears here." : "What gwt and the agents do appears here."}</p>
     {filtered && <button type="button" className="wizard-button" onClick={onClearFilters}>Clear filters</button>}
   </div>;
 }
@@ -120,16 +120,20 @@ const unreadText = ({ errors, warnings }) => `Next unread: ${[counted(errors, "e
 
 export function LogsWindow({
   entries, total, loading, error, unread, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
-  onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
+  onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError, machineOnly = false,
 }) {
   const [more, setMore] = useState(false);
   // On a phone the rest of the controls is folded away, but never a filter that hides records.
   const filtering = Boolean(processKind || query || otherProject);
   const moreOpen = more || filtering;
   return (
-    <div className="logs-root" onMouseDown={onFocusWindow}>
+    <div className={machineOnly ? "logs-root logs-root--page" : "logs-root"} onMouseDown={onFocusWindow}>
+      {machineOnly ? <header className="logs-heading">
+        <h1 tabIndex={-1}>gwt logs</h1>
+        <p>What gwt itself did, with its updates. The log of a project is on the project's page.</p>
+      </header> : null}
       <div className="logs-filter-bar" data-more={moreOpen}>
-        <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />
+        {machineOnly ? null : <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />}
         {scope === "project" && projects.length > 1 ? (
           <select className="logs-project-select logs-extra settings-select" aria-label="Project" value={otherProject}
             onChange={event => onProject(event.target.value)}>
@@ -161,7 +165,7 @@ export function LogsWindow({
       {error && <div className="logs-status error" role="alert">{error}</div>}
       {messagesError && <div className="logs-status error" role="alert">{`The messages between agents could not be read: ${messagesError}`}</div>}
       <section className="logs-timeline" aria-label="Log records">
-        {!loading && !error && entries.length === 0 && <Empty filtered={total > 0} onClearFilters={onClearFilters} />}
+        {!loading && !error && entries.length === 0 && <Empty machineOnly={machineOnly} filtered={total > 0} onClearFilters={onClearFilters} />}
         {entries.map(entry => (
           <LogRow key={entry.id} entry={entry} open={selectedEntryId === entry.id}
             severity={normalizeSeverity(entry.severity)}
@@ -172,7 +176,7 @@ export function LogsWindow({
         {!error && <span className={loading ? "logs-status info" : "logs-status"} role="status">
           {loading ? "Loading logs..." : `${entries.length} visible / ${total} total`}
         </span>}
-        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.{otherProject ? " Press ↻ to read newer records of this project." : ""}</span>
+        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.{otherProject ? " Press ↻ to read newer records of this project." : machineOnly ? " Press ↻ to read newer records." : ""}</span>
       </footer>
     </div>
   );
