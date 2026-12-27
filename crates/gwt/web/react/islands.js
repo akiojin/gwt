@@ -12065,7 +12065,7 @@ function GithubProblem({ link, now, actions }) {
       until && ` gwt asks again at ${moment(until, now)}.`,
       " New connections wait until this is solved; phones already connected keep working."
     ] }),
-    !until && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.lookAgain, "aria-disabled": link.looking_again || void 0, children: link.looking_again ? "Trying…" : "Try again now" })
+    !until && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-row-control", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.lookAgain, "aria-disabled": link.looking_again || void 0, children: link.looking_again ? "Trying…" : "Try again now" }) })
   ] });
 }
 function Connections({ view, qr, now, actions }) {
@@ -20119,11 +20119,11 @@ function Notice({ notice, send }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt could not read its record of this project" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
       notice.restore_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
         "Going back to the copy did not work: ",
         notice.restore_problem
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What went wrong" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: notice.message }),

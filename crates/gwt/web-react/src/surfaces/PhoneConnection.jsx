@@ -153,7 +153,7 @@ function GithubProblem({ link, now, actions }) {
   const until = link.github_wait_until > now ? link.github_wait_until : null;
   return <div className="phone-problem phone-again" role="status">
     <p>{link.github_problem}.{until && ` gwt asks again at ${moment(until, now)}.`} New connections wait until this is solved; phones already connected keep working.</p>
-    {!until && <Press onClick={actions.lookAgain} aria-disabled={link.looking_again || undefined}>{link.looking_again ? "Trying…" : "Try again now"}</Press>}
+    {!until && <span className="settings-row-control"><Press onClick={actions.lookAgain} aria-disabled={link.looking_again || undefined}>{link.looking_again ? "Trying…" : "Try again now"}</Press></span>}
   </div>;
 }
 
