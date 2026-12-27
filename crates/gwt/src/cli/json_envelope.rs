@@ -15,7 +15,7 @@ use super::{
     memory::MemoryAddCommand, perf::PerfCommand, ActionsCommand, CliCommand, CliEnv, CliParseError,
     DaemonCommand, DesignCommand, DiagnosticsCommand, HandoverCommand, HookCommand, IndexCommand,
     IndexScope, IssueCommand, IssueLabelAction, MemoryCommand, PaneCommand, PrCommand,
-    SearchCommand, SkillStateAction, WorkspaceCommand,
+    SearchCommand, SkillStateAction, SpecCommand, WorkspaceCommand,
 };
 use super::{verification_lease::VerificationLeaseCommand, BoardCommand, BoardPostCommand};
 
@@ -2082,6 +2082,45 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             CliCommand::Design(DesignCommand::Check {
                 number: required_u64(params, "number")?,
             })
+        }
+        "spec.links" => {
+            reject_unknown_params(params, &["path", "spec", "criterion"], "spec.links")?;
+            let path = optional_string(params, "path")?;
+            let spec = optional_string(params, "spec")?;
+            CliCommand::Spec(match (path, spec) {
+                (Some(path), None) => SpecCommand::OfFile { path },
+                (None, Some(spec)) => SpecCommand::OfSpec {
+                    spec,
+                    criterion: optional_string(params, "criterion")?,
+                },
+                _ => return Err(CliParseError::MissingFlag("path|spec")),
+            })
+        }
+        "spec.similar" => {
+            reject_unknown_params(params, &["path", "title", "body"], "spec.similar")?;
+            let path = optional_string(params, "path")?;
+            let text = match &path {
+                Some(_) => String::new(),
+                None => format!(
+                    "{}\n{}",
+                    required_string(params, "title")?,
+                    optional_string(params, "body")?.unwrap_or_default()
+                ),
+            };
+            CliCommand::Spec(SpecCommand::Similar { text, path })
+        }
+        "spec.decision" => {
+            reject_unknown_params(params, &[], "spec.decision")?;
+            CliCommand::Spec(SpecCommand::Decision)
+        }
+        "spec.decide" => {
+            reject_unknown_params(params, &["specs", "unchanged"], "spec.decide")?;
+            let specs = optional_string_vec(params, "specs")?;
+            let unchanged = optional_string(params, "unchanged")?;
+            if specs.is_empty() && unchanged.is_none() {
+                return Err(CliParseError::MissingFlag("specs|unchanged"));
+            }
+            CliCommand::Spec(SpecCommand::Decide { specs, unchanged })
         }
         "handover.read" => {
             reject_unknown_params(params, &["session", "before"], "handover.read")?;
