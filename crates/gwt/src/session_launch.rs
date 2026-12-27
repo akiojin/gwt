@@ -185,6 +185,7 @@ pub fn launch_config_to_go_on(
     }
 
     let mut config = builder.build();
+    config.place_once = session.place_once;
     stay_on_model_server(&mut config, session);
     // Retained records keep their original bytes. A proven migration alias
     // also identifies Sessions that predate the member-ID field.
@@ -782,6 +783,7 @@ pub fn initialize_launch_session(
     session.fast_mode = config.fast_mode;
     session.codex_fast_mode = config.codex_fast_mode;
     session.runtime_target = config.runtime_target;
+    session.place_once = config.place_once;
     session.docker_service = config.docker_service.clone();
     session.docker_lifecycle_intent = config.docker_lifecycle_intent.without_one_time_action();
     session.linked_issue_number = config.linked_issue_number;

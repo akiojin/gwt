@@ -2703,6 +2703,31 @@ fn dispatch_launch_materialization_request(
     runtime.handle_launch_wizard_launch_materialization_requested(wizard_id, client_id, *config)
 }
 
+/// Hand over the place a one-press start resolved; it goes on by itself.
+fn resolve_one_go_launch(
+    runtime: &mut AppRuntime,
+    recorded_events: &Arc<Mutex<Vec<UserEvent>>>,
+) -> Vec<OutboundEvent> {
+    let resolved = |event: &UserEvent| {
+        matches!(
+            recorded_project_payload(event),
+            UserEvent::LaunchWizardRuntimeResolved { .. }
+        )
+    };
+    wait_for_recorded_event("one-press start", recorded_events, |events| {
+        events.iter().any(resolved)
+    });
+    let event = {
+        let mut events = recorded_events.lock().expect("event log");
+        let index = events.iter().position(resolved).expect("resolved");
+        events.remove(index)
+    };
+    let UserEvent::LaunchWizardRuntimeResolved { wizard_id, result } = event else {
+        unreachable!("matched above")
+    };
+    runtime.handle_launch_wizard_runtime_resolved(wizard_id, *result)
+}
+
 fn resolve_launch_wizard_runtime_confirmation(
     runtime: &mut AppRuntime,
     recorded_events: &Arc<Mutex<Vec<UserEvent>>>,
@@ -2790,7 +2815,7 @@ fn sample_launch_wizard_session(tab_id: &str, project_root: &Path) -> LaunchWiza
         ),
         workspace_resume_context: None,
         agent_kanban_target: None,
-        auto_submit_after_runtime_resolution: false,
+        auto_submit_after_runtime_resolution: None,
         scheduler_profile_save: None,
         scheduler_launch_issue_number: None,
         origin: super::LaunchWizardOrigin::ManualLaunchAgent,
@@ -3075,7 +3100,7 @@ fn sample_no_agent_launch_wizard_session(tab_id: &str, project_root: &Path) -> L
         ),
         workspace_resume_context: None,
         agent_kanban_target: None,
-        auto_submit_after_runtime_resolution: false,
+        auto_submit_after_runtime_resolution: None,
         scheduler_profile_save: None,
         scheduler_launch_issue_number: None,
         origin: super::LaunchWizardOrigin::ManualLaunchAgent,
@@ -3150,7 +3175,7 @@ fn sample_start_work_confirm_session(tab_id: &str, project_root: &Path) -> Launc
         wizard,
         workspace_resume_context: None,
         agent_kanban_target: None,
-        auto_submit_after_runtime_resolution: false,
+        auto_submit_after_runtime_resolution: None,
         scheduler_profile_save: None,
         scheduler_launch_issue_number: None,
         origin: super::LaunchWizardOrigin::StartWork,
@@ -3202,7 +3227,7 @@ fn sample_ready_agent_launch_wizard_session(
         ),
         workspace_resume_context: None,
         agent_kanban_target: None,
-        auto_submit_after_runtime_resolution: false,
+        auto_submit_after_runtime_resolution: None,
         scheduler_profile_save: None,
         scheduler_launch_issue_number: None,
         origin: super::LaunchWizardOrigin::ManualLaunchAgent,

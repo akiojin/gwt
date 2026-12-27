@@ -33,7 +33,8 @@ pub fn previous_launch_profile_from_sessions(
     for session in sessions {
         // Comparing times is cheap, and comparing paths asks the filesystem. A
         // machine keeps tens of thousands of Sessions (Issue #8121).
-        if latest.is_none_or(|latest| launch_profile_session_cmp(session, latest).is_ge())
+        if !session.place_once
+            && latest.is_none_or(|latest| launch_profile_session_cmp(session, latest).is_ge())
             && repo_scope.matches(session)
         {
             latest = Some(session);
@@ -48,7 +49,8 @@ pub fn previous_launch_profiles_from_sessions(
     let mut latest_by_agent: HashMap<&str, &gwt_agent::Session> = HashMap::new();
     let mut latest_session = None::<&gwt_agent::Session>;
 
-    for session in sessions {
+    // A start by hand says nothing of where and how the next one runs.
+    for session in sessions.iter().filter(|session| !session.place_once) {
         let agent_id = session.agent_id.command();
         if latest_by_agent
             .get(agent_id)
@@ -634,6 +636,41 @@ mod tests {
             "a Continue launch uses Skip Permissions"
         );
         assert_eq!(config.working_dir.as_deref(), Some(current_repo.as_path()));
+    }
+
+    /// launch-wizard FR-193: where one start ran because a person said so for
+    /// that start is not where the project runs.
+    #[test]
+    fn a_place_chosen_for_one_start_is_not_where_the_project_last_ran() {
+        let repo = Path::new("/tmp/once-repo");
+        let at = |hour| {
+            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 12, 27, hour, 0, 0).unwrap()
+        };
+        let session = |branch: &str, hour, target| {
+            let mut session =
+                sample_session_record(branch, repo, gwt_agent::AgentId::Codex, at(hour), None);
+            session.runtime_target = target;
+            session
+        };
+        let usual = session("work/issue-1", 1, gwt_agent::LaunchRuntimeTarget::Docker);
+        let mut once = session("work/issue-2", 2, gwt_agent::LaunchRuntimeTarget::Host);
+        let last = |sessions: &[gwt_agent::Session]| {
+            previous_launch_profile_from_sessions(repo, sessions)
+                .unwrap()
+                .runtime_target
+        };
+        assert_eq!(
+            last(&[usual.clone(), once.clone()]),
+            gwt_agent::LaunchRuntimeTarget::Host
+        );
+        once.place_once = true;
+        assert_eq!(
+            previous_launch_profiles_from_sessions(&[usual.clone(), once.clone()])
+                .preferred_profile()
+                .map(|profile| profile.runtime_target),
+            Some(gwt_agent::LaunchRuntimeTarget::Docker)
+        );
+        assert_eq!(last(&[usual, once]), gwt_agent::LaunchRuntimeTarget::Docker);
     }
 
     #[test]
