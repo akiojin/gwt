@@ -89,6 +89,7 @@ fn policy_owner_hook(
 }
 
 /// The report Claude Code sends when an error ended a turn.
+#[cfg(unix)]
 fn policy_owner_turn_failure(
     owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
     pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
