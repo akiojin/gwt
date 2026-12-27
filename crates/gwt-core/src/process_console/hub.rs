@@ -19,7 +19,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::broadcast;
 
@@ -53,8 +52,8 @@ pub struct ProcessConsoleHub {
 struct HubInner {
     capacity: usize,
     rings: [Mutex<Ring>; ProcessKind::ALL.len()],
-    /// Where the numbers of this run start: when it started, in microseconds.
-    /// So a number of an earlier run is never one of this run.
+    /// Where the numbers of this run start: anywhere, so a number of an
+    /// earlier run is not one of this run. A page can count this far exactly.
     first_seq: u64,
     last_seq: AtomicU64,
     sender: broadcast::Sender<ProcessLine>,
@@ -91,9 +90,7 @@ impl ProcessConsoleHub {
     pub fn with_capacity(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
         let rings = std::array::from_fn(|_| Mutex::new(Ring::default()));
-        let first_seq = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(1, |since| since.as_micros() as u64);
+        let first_seq = (uuid::Uuid::new_v4().as_u128() >> 76) as u64 + 1;
         Self {
             inner: Arc::new(HubInner {
                 capacity,
@@ -332,7 +329,6 @@ mod tests {
         let earlier = ProcessConsoleHub::new();
         earlier.push(line(ProcessKind::Gh, "gone"));
         let known = earlier.news_after(0).last_seq;
-        std::thread::sleep(std::time::Duration::from_millis(1));
 
         let hub = ProcessConsoleHub::new();
         for number in 0..5 {

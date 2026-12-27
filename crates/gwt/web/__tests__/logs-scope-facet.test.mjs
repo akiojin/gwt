@@ -1049,6 +1049,7 @@ test("Command output keeps a bounded part of one long command, and of all", asyn
   const [long] = output.records();
   assert.equal(long.detail.split("\n").length, 5000);
   assert.equal(long.partial, true);
+  assert.equal(long.running, true, "it did not end");
   // Others push it out while it runs. What it prints later is a row again,
   // and nothing is counted for a row that is gone.
   for (const command of [2, 3, 4, 5]) news(line("start", command, "$ git show"), ...printed(command, 5000), line("end", command, "", { exit_code: 0, duration_ms: 5 }));

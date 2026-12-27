@@ -15,9 +15,14 @@ pub fn news(hub: &ProcessConsoleHub, id: String, after: u64) -> BackendEvent {
     let news = hub.news_after(after);
     let mut cut = news.cut;
     let (mut lines, mut bytes) = (Vec::new(), 0);
-    for line in news.lines.iter().rev() {
+    for line in news
+        .lines
+        .iter()
+        .rev()
+        .filter(|line| !repeats_a_record(line))
+    {
         if bytes < MAX_BYTES {
-            let Some(line) = shown(line) else { continue };
+            let line = shown(line);
             bytes += serde_json::to_vec(&line).map_or(MAX_BYTES, |sent| sent.len() + 1);
             if bytes <= MAX_BYTES {
                 lines.push(line);
@@ -38,7 +43,12 @@ pub fn news(hub: &ProcessConsoleHub, id: String, after: u64) -> BackendEvent {
     }
 }
 
-fn shown(line: &ProcessLine) -> Option<CommandOutputLine> {
+/// Without a number, a note repeats a record that Logs already lists.
+fn repeats_a_record(line: &ProcessLine) -> bool {
+    line.part == ProcessLinePart::Note && line.spawn_id == 0
+}
+
+fn shown(line: &ProcessLine) -> CommandOutputLine {
     let part = match line.part {
         ProcessLinePart::Command => CommandOutputPart::Start,
         ProcessLinePart::Output => CommandOutputPart::Output,
@@ -49,8 +59,6 @@ fn shown(line: &ProcessLine) -> Option<CommandOutputLine> {
             exit_code,
             duration_ms,
         },
-        // Without a number it repeats a record that Logs already lists.
-        ProcessLinePart::Note if line.spawn_id == 0 => return None,
         ProcessLinePart::Note => CommandOutputPart::Note,
     };
     let mut text = crate::log_export::shared_text(&line.message);
@@ -59,13 +67,13 @@ fn shown(line: &ProcessLine) -> Option<CommandOutputLine> {
         text.truncate(end);
         text.push_str(&format!("… ({left_out} more characters left out)"));
     }
-    Some(CommandOutputLine {
+    CommandOutputLine {
         kind: line.kind,
         command: line.spawn_id,
         at: line.timestamp,
         text,
         part,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +144,9 @@ mod tests {
         let hub = ProcessConsoleHub::new();
         let gh = ProcessLine::new(ProcessKind::Gh, 1, ProcessStream::Stdout, "oldest");
         hub.push(gh);
+        // Not shown, so nothing of its kind is missing.
+        let note = ProcessLine::new(ProcessKind::Docker, 0, ProcessStream::Stdout, "a note");
+        hub.push(note.with_part(ProcessLinePart::Note));
         // Little text, but quotes double and every line has its own fields.
         for _ in 0..5000 {
             push(&hub, 7, &"\"".repeat(100), ProcessLinePart::Output);

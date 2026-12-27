@@ -16,7 +16,7 @@ export function createCommandOutput() {
   let last = 0;
 
   function begin(line, message, partial) {
-    const command = { id: `command-${++made}`, key: keyOf(line), kind: line.kind, at: line.at, message, partial, place: "", lines: [], end: null, shown: null, note: false };
+    const command = { id: `command-${++made}`, key: keyOf(line), kind: line.kind, at: line.at, message, partial, trimmed: false, place: "", lines: [], end: null, shown: null, note: false };
     commands.push(command);
     return command;
   }
@@ -54,7 +54,7 @@ export function createCommandOutput() {
       const over = command.lines.length - MAX_LINES_OF_ONE;
       if (over <= 0) continue;
       command.lines.splice(0, over);
-      command.partial = true;
+      command.trimmed = true;
       lines -= over;
     }
     let gone = 0;
@@ -88,7 +88,7 @@ export function createCommandOutput() {
     command.shown ??= {
       id: command.id, severity: end?.code ? "warn" : "info", source: KINDS[command.kind] ?? command.kind,
       timestamp: command.at, message: command.message, detail: command.lines.join("\n"),
-      place: command.place, partial: command.partial, running: !end && !command.partial, command: true, note: command.note,
+      place: command.place, partial: command.partial || command.trimmed, running: !end && !command.partial, command: true, note: command.note,
       fields: { kind: command.kind, ...(end?.ms != null && { duration_ms: end.ms }), ...(end?.code != null && { exit_code: end.code }) },
     };
     return command.shown;
