@@ -1942,6 +1942,58 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
     assert!(error.contains("failed to trust gwt-managed Codex worktree"));
 }
 
+/// agent-management FR-252: of the starts by hand, only the folder that gwt
+/// made at its own place for the branch is trusted.
+#[test]
+fn a_start_by_hand_trusts_only_the_folder_that_gwt_made_for_it() {
+    use super::super::hand_started_codex_worktree as proof;
+    let temp = tempdir().expect("tempdir");
+    let main = temp.path().join("project");
+    let branch = "work/20261227-1127";
+    let made = temp.path().join(branch);
+    let elsewhere = temp.path().join("elsewhere");
+    for folder in [&main, &made, &elsewhere] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let known = |path: &Path| {
+        vec![gwt_git::WorktreeInfo {
+            path: path.to_path_buf(),
+            branch: Some(branch.to_string()),
+            locked: false,
+            prunable: false,
+        }]
+    };
+    let config = |folder: &Path| {
+        gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+            .working_dir(folder)
+            .branch(branch)
+            .build()
+    };
+    assert!(proof(&main, &config(&made), &known(&made)).is_some());
+    for (what, folder, git_knows) in [
+        ("another folder than Git knows", &elsewhere, &made),
+        (
+            "a folder somebody else put the branch in",
+            &elsewhere,
+            &elsewhere,
+        ),
+        ("the project itself", &main, &main),
+        ("the folder above", &temp.path().to_path_buf(), &made),
+    ] {
+        assert!(
+            proof(&main, &config(folder), &known(git_knows)).is_none(),
+            "{what}"
+        );
+    }
+    assert!(
+        proof(&main, &config(&made), &[]).is_none(),
+        "Git knows none"
+    );
+    let mut docker = config(&made);
+    docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+    assert!(proof(&main, &docker, &known(&made)).is_none());
+}
+
 #[test]
 fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     let temp = tempdir().expect("tempdir");

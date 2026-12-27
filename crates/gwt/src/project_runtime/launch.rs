@@ -311,8 +311,12 @@ pub fn prepare_agent_launch(
         emit(AgentLaunchEvent::Stage(LaunchStage::Worktree));
         let worktree_hold =
             resolve_and_hold_launch_worktree(Path::new(&project_root), &mut config)?;
-        let managed_codex_worktree = if scheduler_trust_candidate.is_some()
-            && config.agent_id == gwt_agent::AgentId::Codex
+        let started_by_hand = scheduler_trust_candidate.is_none()
+            && config.branch.as_deref().is_some_and(|branch| {
+                gwt::start_work::is_start_work_branch_of_gwt(Path::new(&project_root), branch)
+            });
+        let managed_codex_worktree = if config.agent_id == gwt_agent::AgentId::Codex
+            && (scheduler_trust_candidate.is_some() || started_by_hand)
         {
             let main_worktree_root =
                 gwt_git::worktree::main_worktree_root(Path::new(&project_root))
@@ -320,12 +324,16 @@ pub fn prepare_agent_launch(
             let worktrees = gwt_git::WorktreeManager::new(&main_worktree_root)
                 .list()
                 .map_err(|error| error.to_string())?;
-            validate_scheduler_managed_codex_worktree(
-                scheduler_trust_candidate.as_ref(),
-                Path::new(&project_root),
-                &config,
-                &worktrees,
-            )?
+            if started_by_hand {
+                hand_started_codex_worktree(&main_worktree_root, &config, &worktrees)
+            } else {
+                validate_scheduler_managed_codex_worktree(
+                    scheduler_trust_candidate.as_ref(),
+                    Path::new(&project_root),
+                    &config,
+                    &worktrees,
+                )?
+            }
         } else {
             None
         };
@@ -426,7 +434,16 @@ pub fn prepare_agent_launch(
                 managed_worktree,
                 &config,
                 docker_launch_binding.as_ref(),
-            )?;
+            )
+            .or_else(|error| {
+                // A person is there to answer Codex, also when they marked the
+                // folder as untrusted themselves.
+                if started_by_hand {
+                    tracing::warn!(%error, "a folder started by hand was not trusted");
+                    return Ok(None);
+                }
+                Err(error)
+            })?;
             if report.is_some() {
                 emit(AgentLaunchEvent::Progress {
                     message: "Trusted the gwt-managed Codex worktree.".to_string(),
@@ -1993,6 +2010,26 @@ pub fn validate_scheduler_managed_codex_worktree(
     }
 
     Ok(Some(ManagedCodexWorktree(authoritative_worktree)))
+}
+
+/// agent-management FR-252: the folder that gwt itself made for a start by
+/// hand: its branch name is one gwt reserved, and Git knows the branch at the
+/// place where gwt puts it. The caller has checked the reservation.
+pub fn hand_started_codex_worktree(
+    main_worktree_root: &Path,
+    config: &gwt_agent::LaunchConfig,
+    worktrees: &[gwt_git::WorktreeInfo],
+) -> Option<ManagedCodexWorktree> {
+    if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host || config.is_ephemeral {
+        return None;
+    }
+    let branch = config.branch.as_deref()?;
+    let known = crate::launch_runtime::usable_worktree_path_for_branch(worktrees, branch)?;
+    let canonical = |path: &Path| canonical_launch_path(path, "started by hand").ok();
+    let folder = canonical(config.working_dir.as_deref()?)?;
+    let made = gwt_git::worktree::sibling_worktree_path(main_worktree_root, branch);
+    (canonical(&known)? == folder && canonical(&made)? == folder)
+        .then_some(ManagedCodexWorktree(folder))
 }
 
 pub fn register_codex_managed_project_trust_for_resolved_launch(
