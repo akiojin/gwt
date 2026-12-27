@@ -117,7 +117,7 @@ test("a missing Python is named with how to get it, and gwt starts without it", 
   assert.equal(find("[data-setup-reason]"), null);
   assert.ok(find("[data-setup-check-again]"));
   socket.deliver({ ...all, checks: [...all.checks, { ...python, install_command: undefined, found: [] }] });
-  assert.match(setup().textContent, /Install one of them with your system's package manager/);
+  assert.match(setup().textContent, /Install one of them from python\.org or with your system's package manager/);
   assert.equal(find('[data-setup-check="python"] code'), null);
   socket.deliver(all);
   assert.equal(find('[data-setup-check="python"]'), null, "nothing stands there once it is found");
@@ -375,6 +375,31 @@ test("a person with only an API key adds it here, and one line says it costs mon
   assert.match(find(row).textContent, /Anthropic …ture/);
   assert.equal(find(`${row} [data-setup-key]`), null);
   assert.equal(find("[data-setup-start]").disabled, false);
+});
+
+// AC-024: a key found on the computer costs money for each use, so the person
+// says yes to it before Start.
+test("AC-024: a sign-in that is billed by use starts gwt only after the person's yes", () => {
+  const billed = { ...ready("codex"), tool: { name: "Codex", runs_work: true, accounts: [], api_key: { service: "OpenAI" }, billed_by: "OpenAI" } };
+  const none = { id: "claude", state: "missing", reason: "not_installed" };
+  const row = '[data-setup-check="codex"]';
+  const { find, press, socket, sent } = fixture({ found: checks({ codex: billed, claude: none }) });
+  assert.match(find(row).textContent, /OpenAI bills you for what gwt uses with this sign-in/);
+  assert.equal(find("[data-setup-reason]").textContent, "1 left: your OK to pay for Codex.");
+  assert.equal(find("[data-setup-start]").disabled, true);
+  press(`${row} [data-setup-action="payByUse"]`);
+  assert.equal(find("[data-setup-start]").disabled, false);
+  assert.equal(find(`${row} [data-setup-action="payByUse"]`), null);
+  assert.match(find(row).textContent, /OpenAI bills you/, "it still says what it costs");
+  socket.deliver(checks({ codex: billed, claude: none }));
+  assert.equal(find("[data-setup-start]").disabled, false, "checking again does not ask again");
+  press("[data-setup-start]");
+  assert.equal(sent("start_first_run_setup").length, 1);
+
+  const beside = fixture({ found: checks({ codex: billed }) });
+  assert.equal(beside.find("[data-setup-start]").disabled, false, "a plan is there too");
+  assert.equal(beside.find(`${row} [data-setup-action="payByUse"]`), null);
+  assert.match(beside.find(row).textContent, /OpenAI bills you/);
 });
 
 test("a computer that cannot keep a key says so instead of asking for one", () => {

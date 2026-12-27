@@ -250,6 +250,7 @@ function Failure({ failure, actions }) {
           <li key={item.number} value={item.number}><span className="task-talk__quiet">{[item.at, item.name].filter(Boolean).join(" · ")}</span><p>{item.reason}</p></li>))}</ol></> : null}
       <div className="task-talk__failure-acts">{failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} onClick={actions.retry}>
         {failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
+        {failure.inDocker && actions.startOnHost ? <button type="button" className="wizard-button" data-action="start-on-host" title="Only this start. The project's setting stays as it is" disabled={failure.retrying} onClick={actions.startOnHost}>Start without Docker</button> : null}
         {actions.reportFailure && (failure.canRetry || !failure.held) ? <button type="button" className="text-button" data-action="report-bug" title="For a problem of gwt itself, not of this project" onClick={() => actions.reportFailure(failure)}>Report a gwt bug</button> : null}</div>
       {failure.error ? <p className="task-talk__error">{failure.error}</p> : null}
     </section>

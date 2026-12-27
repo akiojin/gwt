@@ -28,6 +28,7 @@ const COPY = {
   addAccount: "Add account",
   accounts: n => `${n} account${n === 1 ? "" : "s"}`,
   signedIn: "Signed in",
+  billed: { note: who => `${who} bills you for what gwt uses with this sign-in.`, use: "Use it", left: name => `your OK to pay for ${name}` },
   ways: {
     question: name => `How do you use ${name}?`,
     signIn: { label: "Sign in", note: "Uses the plan you have with its maker." },
@@ -57,6 +58,11 @@ export function planText(plan) {
     plan.may_edit_shell_startup ? "It may add a line to your shell's startup file, so that the tool runs by name in new terminals." : "",
   ].filter(Boolean).join(" ");
 }
+
+// A tool whose one sign-in is billed by use counts once the person has said
+// so. Adding an API key in gwt was that word already.
+const waitsForOk = (state, { id, tool }) => Boolean(tool?.billed_by) && !(tool.accounts?.length > 1) && !state.agreed[id];
+const runsWork = check => isTool(check.id) && check.state === "ready" && check.tool?.runs_work !== false;
 
 // What one check says, and what the person can do about it.
 function rowOf(state, check) {
@@ -109,6 +115,10 @@ function rowOf(state, check) {
     const names = tool?.accounts?.length ? tool.accounts : [check.account || COPY.signedIn];
     row.accounts = { label: COPY.accounts(names.length), open: state.open === id, names };
     if (tool?.runs_work === false) row.detail = "gwt does not start work with it by itself.";
+    else if (tool?.billed_by) {
+      row.detail = COPY.billed.note(tool.billed_by);
+      if (state.ways !== id && waitsForOk(state, check) && !hasUsableTool(state)) act("payByUse", COPY.billed.use);
+    }
     offerAccount(false);
     return row;
   }
@@ -182,13 +192,17 @@ function sentence(items) {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-function missingOf({ checks, appReady }) {
+const hasUsableTool = state => Boolean(state.checks?.some(check => runsWork(check) && !waitsForOk(state, check)));
+
+function missingOf(state) {
+  const { checks, appReady } = state;
+  const billed = checks?.find(runsWork);
   const ready = id => checks?.find(check => check.id === id)?.state === "ready";
   return [
     ready("git") ? "" : "Git",
     ready("github") ? "" : "GitHub",
     appReady ? "" : COPY.app,
-    checks?.some(check => isTool(check.id) && check.state === "ready" && check.tool?.runs_work !== false) ? "" : "a tool with an account",
+    hasUsableTool(state) ? "" : billed ? COPY.billed.left(billed.tool.name || toolName(billed.id)) : "a tool with an account",
   ].filter(Boolean);
 }
 
@@ -196,7 +210,7 @@ function setupView(state) {
   const checks = state.checks || [];
   const by = id => checks.find(check => check.id === id);
   const missing = missingOf(state);
-  const can = state.canContinue && state.appReady;
+  const can = state.canContinue && state.appReady && hasUsableTool(state);
   // Signing in to GitHub sets up Git too, so it comes after it.
   const required = ["git", "github"].filter(by).map((id, index) => ({
     ...rowOf(state, by(id)), order: index + 1, waits: id === "github" && by("git")?.state === "missing",
@@ -235,7 +249,7 @@ function setupView(state) {
 
 const EMPTY = Object.freeze({
   connected: false, active: false, checks: null, canContinue: false, appReady: false, appPossible: true, checking: false,
-  installing: {}, plan: null, errors: {}, open: null, ways: null, signingIn: null, adding: false, key: null, login: null, gitName: "", gitEmail: "", savingIdentity: false,
+  installing: {}, agreed: {}, plan: null, errors: {}, open: null, ways: null, signingIn: null, adding: false, key: null, login: null, gitName: "", gitEmail: "", savingIdentity: false,
   crew: null, created: false, starting: false, error: "",
 });
 
@@ -294,6 +308,8 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         set(current => ({ ways: id, key: null, errors: { ...current.errors, [id]: "" } }));
       } else if (kind === "cancelWays") {
         set({ ways: null });
+      } else if (kind === "payByUse") {
+        set(current => ({ agreed: { ...current.agreed, [id]: true } }));
       } else if (kind === "accounts") {
         set(current => ({ open: current.open === id ? null : id }));
       } else if (kind === "cancelKey") {

@@ -94,6 +94,9 @@ test("a task that could not start, or stopped part-way, says why and can be put 
   assert.equal(failed("queued"), null);
   const refused = taskOf(7, sources({ windows: [window("a", { status: "error" })], launches: [{ window_id: "a", stage: "docker_image", failure: "No such image." }] }));
   assert.deepEqual([refused.failure.reason, refused.failure.canRetry], ["No such image.", false], "a start outside the queue has nothing to put back");
+  assert.equal(refused.failure.inDocker, true, "it failed in its container");
+  const later = taskOf(7, sources({ windows: [window("a", { status: "error" })], launches: [{ window_id: "a", stage: "worktree", failure: "The disk is full." }] }));
+  assert.equal(later.failure.inDocker, undefined);
 });
 
 test("a task that stopped part-way says what is left of it and which tasks wait for it", () => {

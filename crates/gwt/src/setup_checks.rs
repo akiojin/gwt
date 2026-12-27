@@ -132,6 +132,11 @@ pub struct SetupTool {
     /// `None` for a tool that takes no API key, or is not installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<ApiKeyWay>,
+    /// Who bills each use of the sign-in the tool has of its own, when no plan
+    /// covers it. The person has not chosen that in gwt, so the setup asks
+    /// before it counts the tool (first-run-setup FR-038).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billed_by: Option<String>,
     /// What installing it from gwt does, while it is not installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install: Option<InstallPlan>,
@@ -155,6 +160,7 @@ impl SetupTool {
             accounts: Vec::new(),
             add_account: None,
             api_key: ApiKeyWay::of(tool).filter(|_| installed),
+            billed_by: None,
             install_page: install_page(tool).filter(|_| !installed).map(str::to_owned),
             install,
         })
@@ -229,6 +235,29 @@ impl SetupCheck {
     fn is_ready(&self) -> bool {
         self.state == CheckState::Ready
     }
+
+    fn billed_by(mut self, who: Option<String>) -> Self {
+        if let Some(tool) = self.tool.as_mut() {
+            tool.billed_by = who;
+        }
+        self
+    }
+}
+
+/// Who bills the sign-in that `claude auth status --json` describes, unless a
+/// plan covers it.
+fn claude_billed_by(answer: &serde_json::Value) -> Option<String> {
+    if answer["authMethod"] == "third_party" {
+        return Some("Your cloud provider".into());
+    }
+    answer["apiKeySource"]
+        .as_str()
+        .and_then(|_| key_service("claude"))
+}
+
+/// The company that bills the API keys of `tool`.
+fn key_service(tool: &str) -> Option<String> {
+    api_key_accounts::service_for(tool).map(|service| service.name().to_owned())
 }
 
 /// How a person installs `id` in a terminal. Linux distributions differ, so
@@ -275,7 +304,8 @@ pub fn settle_github_sign_in(checks: &[SetupCheck]) {
 
 /// Whether the setup can go on to the Project Manager and the agents: GitHub,
 /// Git and at least one tool that can do the work are ready, and nothing is left
-/// to do for gwt's GitHub App (`github_app`).
+/// to do for gwt's GitHub App (`github_app`). A tool that is only billed by use
+/// counts here; the setup screen asks the person about it first.
 pub fn can_continue(checks: &[SetupCheck], github_app: bool) -> bool {
     let ready = |id: &str| {
         checks
@@ -410,7 +440,8 @@ pub fn run(tools: &[&str], probe: Arc<Probe>, known: Arc<dyn Known>) -> Vec<Setu
                 .spawn(move || check(&id, probe.as_ref(), known.as_ref()))
         })
         .collect();
-    ids.iter()
+    let mut checks: Vec<_> = ids
+        .iter()
         .zip(running)
         .map(|(id, handle)| {
             handle
@@ -419,7 +450,29 @@ pub fn run(tools: &[&str], probe: Arc<Probe>, known: Arc<dyn Known>) -> Vec<Setu
                 .unwrap_or_else(|| SetupCheck::unknown(id, CheckReason::CheckFailed))
         })
         .filter(|check| check.id != "python" || check.state == CheckState::Missing)
-        .collect()
+        .collect();
+    leave_out_commands_that_cannot_run(&mut checks, probe.as_ref());
+    checks
+}
+
+/// A new Mac has no Homebrew, and a command that fails helps nobody: without
+/// it the screen names the maker's own page instead
+/// (setup-prerequisites-discoverability FR-002).
+fn leave_out_commands_that_cannot_run(checks: &mut [SetupCheck], probe: &Probe) {
+    for manager in ["brew", "winget"] {
+        let mut using = checks
+            .iter_mut()
+            .filter(|check| {
+                let command = check.install_command.as_deref();
+                command.and_then(|command| command.split(' ').next()) == Some(manager)
+            })
+            .peekable();
+        if using.peek().is_some()
+            && matches!(probe(manager, &["--version"]), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        {
+            using.for_each(|check| check.install_command = None);
+        }
+    }
 }
 
 fn check(id: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
@@ -537,9 +590,12 @@ fn check_tool(tool: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
                 let answer = serde_json::from_str::<serde_json::Value>(output.stdout.trim()).ok();
                 match answer.as_ref().and_then(|body| body["loggedIn"].as_bool()) {
                     Some(true) => SetupCheck {
-                        account: answer.and_then(|body| body["email"].as_str().map(str::to_owned)),
+                        account: answer
+                            .as_ref()
+                            .and_then(|body| body["email"].as_str().map(str::to_owned)),
                         ..SetupCheck::ready(tool)
-                    },
+                    }
+                    .billed_by(answer.as_ref().and_then(claude_billed_by)),
                     Some(false) => SetupCheck::missing(tool, CheckReason::NotSignedIn),
                     None => SetupCheck::unknown(tool, CheckReason::CheckFailed),
                 }
@@ -547,10 +603,12 @@ fn check_tool(tool: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
         },
         "codex" => match probe(tool, &["login", "status"]) {
             Err(error) => not_run(tool, &error),
-            Ok(output) if output.success() => SetupCheck::ready(tool),
             Ok(output) => {
                 let said = format!("{}\n{}", output.stdout, output.stderr).to_lowercase();
-                if said.contains("not logged in") {
+                if output.success() {
+                    let by_key = said.contains("using an api key");
+                    SetupCheck::ready(tool).billed_by(key_service(tool).filter(|_| by_key))
+                } else if said.contains("not logged in") {
                     SetupCheck::missing(tool, CheckReason::NotSignedIn)
                 } else {
                     SetupCheck::unknown(tool, CheckReason::CheckFailed)
@@ -711,8 +769,21 @@ impl GithubAnswer {
 
 fn check_git(probe: &Probe) -> SetupCheck {
     let id = "git";
-    if let Err(error) = probe("git", &["--version"]) {
-        return not_run(id, &error);
+    match probe("git", &["--version"]) {
+        Err(error) => return not_run(id, &error),
+        Ok(output) if !output.success() => {
+            // A new Mac has a stand-in of that name, which only offers to
+            // install the developer tools.
+            let said = format!("{}\n{}", output.stdout, output.stderr).to_lowercase();
+            return if said.contains("no developer tools were found")
+                || said.contains("invalid active developer path")
+            {
+                SetupCheck::missing(id, CheckReason::NotInstalled)
+            } else {
+                SetupCheck::unknown(id, CheckReason::CheckFailed)
+            };
+        }
+        Ok(_) => {}
     }
     let read = |key: &str| -> io::Result<Option<String>> {
         let output = probe("git", &["config", "--global", "--get", key])?;

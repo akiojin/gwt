@@ -313,6 +313,8 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     reason: text(item?.error_message) || text(refused?.launch.failure) || "gwt recorded no reason.",
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed, ...triesOf(automatic, history), ...aroundOf(number, sessions, works, inbox, status),
+    // It never got past its container, so this computer itself may still do.
+    ...(number && item?.state !== "agent_failed" && refused?.launch.stage?.startsWith("docker_") ? { inDocker: true } : {}),
   } : null;
   // gwt gave it up, and only a person or the Project Manager starts it again.
   // A task that was started again after a stop says no more of it.

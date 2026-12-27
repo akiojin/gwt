@@ -605,7 +605,7 @@ fn load_known_projects(roots: Vec<(PathBuf, String)>) -> Vec<KnownProject> {
         .collect()
 }
 
-fn installed_tools(cache: &LaunchWizardMemoryCache) -> Vec<String> {
+pub(super) fn installed_tools(cache: &LaunchWizardMemoryCache) -> Vec<String> {
     cache
         .agent_options()
         .into_iter()
