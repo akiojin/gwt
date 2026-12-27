@@ -185,6 +185,8 @@ fn a_call_of_gwt_is_named_by_what_it_asks() {
         ("gwtd <<'JSON'\nnot json\nJSON", "gwtd <<'JSON'"),
         ("cat <<'EOF' > gwtd.md\n{\"operation\": \"x\"}\nEOF", "cat <<'EOF' > gwtd.md"),
         ("cargo test\n--all", "cargo test"),
+        ("cargo test; gwtd <<'JSON'\n{\"operation\": \"x\"}\nJSON", "cargo test; gwtd <<'JSON'"),
+        ("cd /x/gwtd-work && gwtd <<'JSON'\n{\"operation\": \"issue.view\"}\nJSON", "gwt: issue view"),
     ] {
         assert_eq!(command_title(command, None), title);
     }

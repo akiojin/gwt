@@ -1721,8 +1721,9 @@ exit 1\n",
         };
         let managed = format!("{record}\n\nManaged by gwt Issues.");
         assert_eq!(comments(&[record.to_string(), managed.clone()]), 0);
-        let answered = format!("{managed}\n\nPlease wait.");
-        assert_eq!(comments(&[answered, format!("See:\n{record}")]), 2);
+        let answered = format!("{managed} Please wait.");
+        let between = format!("{record}\nPlease wait.\n{record}");
+        assert_eq!(comments(&[answered, between, format!("See:\n{record}")]), 3);
     }
 
     #[test]

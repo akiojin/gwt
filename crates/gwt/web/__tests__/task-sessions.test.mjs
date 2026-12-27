@@ -188,7 +188,9 @@ test("a session says what it used and what keeps its work open", () => {
   filled.works[0].progress_summary = "- ... 2 earlier updates omitted\n- Claude Code started work on Issue #7 Import (work/issue-7)\n- The parser reads one form.\n- The parser reads both forms.\n- Claude Code is ready for the next instruction on Issue #7 Import (work/issue-7)";
   assert.deepEqual(taskOf(7, filled).sessions[0].progress, [["Now", "The parser reads both forms."]]);
   const held = taskOf(7, { ...given, catalog: { ...given.catalog, runtimeStates: { a: "waiting" }, waitingDetails: { a: "claude usage limit reached" } } }).sessions[0];
-  assert.deepEqual([held.progress, held.limited], [[], true], "at its limit it does nothing now");
+  assert.deepEqual([held.progress, held.limitTold], [[], false], "at its limit it does nothing now, and gwt does not know until when");
+  const until = taskOf(7, { ...given, catalog: { ...given.catalog, runtimeStates: { a: "waiting" }, waitingDetails: { a: "claude usage limit reached \u2014 resumes after 2026-12-27T08:17:00Z" } } }).sessions[0];
+  assert.equal(until.limitTold, true);
   given.works[0].works[0].execution_diagnosis.blocked_reason = null;
   assert.equal(taskOf(7, given).sessions[0].open.some(([label]) => label === "What fixes it"), false, "nothing is broken, so nothing is to be fixed");
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);

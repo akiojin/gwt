@@ -840,6 +840,16 @@ test("measuring again tells nobody while a limit stays, until it is asked for", 
   assert.deepEqual(resolved, [], "it stays open while it holds");
   surface.applySchedulerStatus(fits);
   assert.deepEqual(resolved, ["issue-monitor:capacity"]);
+  surface.applySchedulerStatus(measuring);
+  body.querySelector(".knowledge-monitor-capacity-badge").click();
+  surface.applySchedulerStatus(fits);
+  assert.equal(resolved.length, 2, "one that was opened just before it ended does not stay open");
+  const high = { ...fits, max_active_agents: 9, max_active_agents_override: 9 };
+  notices.length = 0;
+  for (const status of [high, { ...high, agent_capacity: measuring.agent_capacity }, high]) surface.applySchedulerStatus(status);
+  assert.deepEqual([notices.length, resolved.length], [1, 2], "measuring again does not tell twice that the limit is too high");
+  surface.applySchedulerStatus(fits);
+  assert.equal(resolved.length, 3);
   const unknown = { ...measuring, max_active_agents: 0 };
   surface.applySchedulerStatus(unknown);
   assert.equal(notices.at(-1).level, "warn", "without a limit nothing starts, so it is told");

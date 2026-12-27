@@ -421,6 +421,9 @@ test("what came of a queue change is said on the task where it was pressed, with
   assert.equal(said(), "Task #1: added to the queue.");
   inbox("launching");
   assert.equal(said(), "", "it started, so the queue is no news");
+  page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1, 3] });
+  inbox("launched");
+  assert.match(said(), /#1, Task #3: added/, "the other one still waits");
   pane = page.openDetail(entries[1]);
   assert.equal(said(), "", "another task does not say it");
 });

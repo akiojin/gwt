@@ -474,10 +474,18 @@ pub(super) fn command_title(command: &str, said: Option<&str>) -> String {
 }
 
 /// The operation of `gwtd <<'JSON'`, in words: `issue.view` is "issue view".
+/// A command that does more than change its folder first is not only a call.
 fn gwt_request(command: &str) -> Option<String> {
-    let (_, request) = command.split_once("gwtd").filter(|(before, after)| {
-        !before.ends_with(|end: char| end.is_alphanumeric() || end == '-')
-            && after.trim_start_matches(['"', '\'', ' ']).starts_with("<<")
+    let only_moves = |before: &str| {
+        let mut steps = before.rsplit("&&").map(str::trim);
+        let last = steps.next().unwrap_or_default();
+        !last.contains([';', '|', '\n', ' '])
+            && (last.is_empty() || last.ends_with('/') || last.contains('='))
+            && steps.all(|step| step.starts_with("cd ") && !step.contains([';', '|', '\n']))
+    };
+    let request = command.match_indices("gwtd").find_map(|(at, name)| {
+        let after = command[at + name.len()..].trim_start_matches(['"', '\'', ' ']);
+        (after.starts_with("<<") && only_moves(&command[..at])).then_some(after)
     })?;
     let request = &request[request.find('{')?..];
     let request = serde_json::Deserializer::from_str(request)

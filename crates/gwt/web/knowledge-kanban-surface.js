@@ -1171,7 +1171,7 @@ export function createKnowledgeKanbanSurface({
         return {
           key: SCHEDULER_CAPACITY_KEY, title: "Agents at once",
           level: manual || (incomplete && autoRetained) || !attention ? "info" : "warn", message,
-          details: lines.filter(Boolean).join("\n"), attention, stays: incomplete && (manual || autoRetained),
+          details: lines.filter(Boolean).join("\n"), attention, stays: incomplete && (manual || autoRetained), tooMany: !incomplete && excess > 0,
           badge: incomplete ? "Measuring the limit · Details"
             : excess > 0 ? "Over recommended · Details" : `Up to ${capacity.recommended_worker_limit} at once · Details`,
         };
@@ -1180,6 +1180,8 @@ export function createKnowledgeKanbanSurface({
       function syncSchedulerCapacityReport() {
         const notice = schedulerCapacityNotice();
         if (!notice?.attention) capacityOpened = false;
+        // Measuring again takes nothing back that was told about the limit.
+        if (notice?.stays && !capacityOpened && reportedSchedulerCapacity && JSON.parse(reportedSchedulerCapacity).tooMany) return;
         // gwt measures again and again, and a limit that stays meanwhile needs
         // nobody: that is told only to who asked for it.
         const told = notice?.attention && (!notice.stays || capacityOpened);
@@ -1335,7 +1337,7 @@ export function createKnowledgeKanbanSurface({
           humanAttention: { ...model.humanAttention, byIssue } }));
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           // "Added to the queue" is no news once the task starts.
-          if (!state.queueAdded?.numbers.some(number => STARTED.has(inboxByIssue[number]?.state))) continue;
+          if (!state.queueAdded?.numbers.every(number => STARTED.has(inboxByIssue[number]?.state))) continue;
           if (state.queueAdded.feedback === state.queueFeedback) state.queueFeedback = "";
           state.queueAdded = null;
           issueWindowViewModel.update(() => ({windowId}));
@@ -3729,7 +3731,10 @@ export function createKnowledgeKanbanSurface({
           openCapacity: () => {
             const notice = schedulerCapacityNotice();
             if (!notice) return;
-            capacityOpened = true;
+            if (notice.attention) {
+              capacityOpened = true;
+              reportedSchedulerCapacity = JSON.stringify(notice);
+            }
             reportSurfaceNotice(notice);
             openSurfaceNotice(notice.key);
           },

@@ -307,7 +307,8 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       reason: (!running && notResumed(left.get(sessionId))) || (status === "waiting" ? inWords(catalog.waitingDetails?.[window.id])
         // One that ended does not go on when its limit resets.
         : waitInWords(catalog.haltDetails?.[window.id]) ? "" : text(catalog.haltDetails?.[window.id])),
-      limited,
+      // gwt says until when, so the tool's own words for it add nothing.
+      limitTold: limited && /usage limit reached \u2014 resumes after /.test(catalog.waitingDetails[window.id]),
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
       standsIn: running && !launch ? standInOf(telemetry?.by_window?.[window.id]) : null,
       unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
