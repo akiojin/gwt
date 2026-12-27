@@ -617,6 +617,22 @@ fn not_published_branches(repo_path: &Path) -> Result<HashSet<String>> {
         .collect())
 }
 
+/// Whether gwt started `branch` here and has not seen it on GitHub since.
+pub fn is_unpublished(repo_path: &Path, branch: &str) -> bool {
+    gwt_core::process::run_git_logged(
+        &["config", "--local", "--get", &not_published_key(branch)],
+        Some(repo_path),
+    )
+    .is_ok_and(|output| output.status.success())
+}
+
+/// Note that `branch` was just seen on GitHub.
+pub fn seen_on_github(repo_path: &Path, branch: &str) {
+    if is_unpublished(repo_path, branch) {
+        remember_published(repo_path, &[branch.to_string()]);
+    }
+}
+
 /// Forget that `branches` never got to GitHub, once they have. A branch that
 /// GitHub deletes later is then gone, not unpublished.
 pub(crate) fn remember_published(repo_path: &Path, branches: &[String]) {

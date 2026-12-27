@@ -2273,9 +2273,13 @@ fn evaluate_work_event_settlement_for_path(
     };
     if !states.is_empty() {
         let environment = match configured_upstream(worktree) {
-            Ok((remote, merge_ref, _)) => fetch_upstream_tip(worktree, &remote, &merge_ref)
-                .err()
-                .map(|()| WorkEventSettlementEnvironment::RemoteReadbackError),
+            Ok((remote, merge_ref, _)) => match read_upstream_tip(worktree, &remote, &merge_ref) {
+                // The push that makes the branch is as possible as any other.
+                Ok(_) | Err(UpstreamTipFailure::NeverPushed) => None,
+                Err(UpstreamTipFailure::Unreadable) => {
+                    Some(WorkEventSettlementEnvironment::RemoteReadbackError)
+                }
+            },
             Err(UpstreamFailure::Missing) => Some(WorkEventSettlementEnvironment::MissingUpstream),
             Err(UpstreamFailure::Git) => Some(WorkEventSettlementEnvironment::GitStatusError),
         };
@@ -2347,18 +2351,41 @@ fn evaluate_work_event_settlement_for_path(
             return WorkEventSettlementStatus::Blocked(WorkEventSettlementBlocker::GitStatusError);
         }
     };
-    let remote_tip = match fetch_upstream_tip(worktree, &remote, &merge_ref) {
+    let remote_tip = match read_upstream_tip(worktree, &remote, &merge_ref) {
         Ok(remote_tip) => remote_tip,
-        Err(()) => {
-            return terminal_work_integration_delivery(
-                worktree,
-                &remote,
+        Err(failure) => {
+            if let Some(delivered) =
+                terminal_work_integration_delivery(worktree, &remote, &event_commit, comparison)
+            {
+                return delivered;
+            }
+            // Of a branch that was never pushed, GitHub has what it started
+            // from: an event in there needs nothing, a later one a push.
+            let started_from = (failure == UpstreamTipFailure::NeverPushed)
+                .then(|| gwt_git::integration_base_ref(worktree))
+                .and_then(|base| git_stdout(worktree, &["merge-base", "HEAD", &base]).ok());
+            let Some(started_from) = started_from else {
+                return WorkEventSettlementStatus::Blocked(
+                    WorkEventSettlementBlocker::RemoteReadbackError,
+                );
+            };
+            *comparison = Some(work_event_settlement_comparison(
                 &event_commit,
-                comparison,
-            )
-            .unwrap_or(WorkEventSettlementStatus::Blocked(
-                WorkEventSettlementBlocker::RemoteReadbackError,
+                &upstream_ref,
+                &started_from,
             ));
+            return match git_is_ancestor(worktree, &event_commit, &started_from) {
+                Ok(true) => WorkEventSettlementStatus::Settled {
+                    event_commit,
+                    upstream_ref,
+                },
+                Ok(false) => {
+                    WorkEventSettlementStatus::Blocked(WorkEventSettlementBlocker::CommitNotPushed)
+                }
+                Err(()) => WorkEventSettlementStatus::Blocked(
+                    WorkEventSettlementBlocker::RemoteReadbackError,
+                ),
+            };
         }
     };
     *comparison = Some(work_event_settlement_comparison(
@@ -3393,23 +3420,74 @@ fn git_config_value(worktree: &Path, key: &str) -> Result<String, UpstreamFailur
 /// Stop hook and the PR operations wait for the answer.
 const UPSTREAM_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpstreamTipFailure {
+    /// The remote answered that it does not have the branch gwt started here.
+    NeverPushed,
+    Unreadable,
+}
+
+/// [`fetch_upstream_tip`] of the branch itself. GitHub gets a branch started
+/// by hand with its first push (launch-wizard FR-195), so its absence until
+/// then says nothing about the connection.
+fn read_upstream_tip(
+    worktree: &Path,
+    remote: &str,
+    merge_ref: &str,
+) -> Result<String, UpstreamTipFailure> {
+    let branch = merge_ref.trim_start_matches("refs/heads/");
+    if let Ok(tip) = fetch_upstream_tip(worktree, remote, merge_ref) {
+        gwt_git::seen_on_github(worktree, branch);
+        return Ok(tip);
+    }
+    if gwt_git::is_unpublished(worktree, branch)
+        && remote_lacks_ref(worktree, remote, merge_ref).unwrap_or(false)
+    {
+        return Err(UpstreamTipFailure::NeverPushed);
+    }
+    Err(UpstreamTipFailure::Unreadable)
+}
+
+fn remote_lacks_ref(worktree: &Path, remote: &str, merge_ref: &str) -> Result<bool, ()> {
+    let output = run_upstream_git(
+        worktree,
+        &["ls-remote", "--exit-code", "--refs", remote, merge_ref],
+    )?;
+    // `--exit-code` answers 2 only when the remote was read and has no match.
+    Ok(output.exit_code == Some(2))
+}
+
 fn fetch_upstream_tip(worktree: &Path, remote: &str, merge_ref: &str) -> Result<String, ()> {
-    let limit = std::time::Instant::now() + UPSTREAM_FETCH_TIMEOUT;
-    let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
-        &gwt_core::process_console::global(),
-        gwt_core::process_console::ProcessKind::Git,
-        "git",
+    let output = run_upstream_git(
+        worktree,
         &["fetch", "--quiet", "--no-tags", remote, merge_ref],
-        gwt_core::process_console::SpawnOptions::new("git fetch (Work event delivery)")
-            .current_dir(worktree)
-            .env("GIT_TERMINAL_PROMPT", "0"),
-        gwt_core::operation_deadline::current().map_or(limit, |deadline| deadline.min(limit)),
-    )
-    .map_err(|_| ())?;
+    )?;
     if !output.success() {
         return Err(());
     }
     git_stdout(worktree, &["rev-parse", "FETCH_HEAD"])
+}
+
+/// Git against the upstream's remote, for as long as a Stop hook may wait.
+fn run_upstream_git(
+    worktree: &Path,
+    args: &[&str],
+) -> Result<gwt_core::process_console::SpawnOutput, ()> {
+    let limit = std::time::Instant::now() + UPSTREAM_FETCH_TIMEOUT;
+    gwt_core::process_console::spawn_logged_blocking_with_deadline(
+        &gwt_core::process_console::global(),
+        gwt_core::process_console::ProcessKind::Git,
+        "git",
+        args,
+        gwt_core::process_console::SpawnOptions::new(format!(
+            "git {} (Work event delivery)",
+            args[0]
+        ))
+        .current_dir(worktree)
+        .env("GIT_TERMINAL_PROMPT", "0"),
+        gwt_core::operation_deadline::current().map_or(limit, |deadline| deadline.min(limit)),
+    )
+    .map_err(|_| ())
 }
 
 fn git_stdout(worktree: &Path, args: &[&str]) -> Result<String, ()> {
@@ -16490,6 +16568,56 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         assert_eq!(fixture.git_stdout(&["rev-parse", "HEAD"]), head);
         assert_eq!(fs::read(fixture.event_path()).unwrap(), work_bytes);
+    }
+
+    /// launch-wizard AC-131: GitHub does not have a branch started by hand
+    /// until its first push. The reminder to commit and push what the work
+    /// recorded stays what it is for a branch GitHub has.
+    #[test]
+    fn a_branch_that_was_never_pushed_is_reminded_of_its_first_push() {
+        let fixture = WorkEventGitFixture::tracked();
+        fixture.git_ok(&["remote", "set-head", "origin", "main"]);
+        let started = fixture._root.path().join("by-hand");
+        gwt_git::WorktreeManager::new(&fixture.repo)
+            .create_from_base_tracking_unpublished_remote("origin/main", "work/by-hand", &started)
+            .unwrap();
+        let git = |args: &[&str]| {
+            let output = gwt_core::test_support::fixture_git_command(&started)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        let blocked = |blocker| {
+            let status = evaluate_work_event_settlement(&started);
+            assert_eq!(status, WorkEventSettlementStatus::Blocked(blocker));
+            status
+        };
+
+        // Nothing of its own yet, so there is nothing to deliver.
+        assert!(evaluate_work_event_settlement(&started).is_settled());
+
+        let log = started.join(WORK_EVENTS_PATH);
+        let mut events = fs::read_to_string(&log).unwrap();
+        events.push_str("{\"id\":\"by-hand\"}\n");
+        fs::write(&log, events).unwrap();
+        let states = vec![WorkEventPathState::Unstaged];
+        let dirty = blocked(WorkEventSettlementBlocker::PathDirty { states });
+        assert_eq!(dirty.severity(), WorkEventSettlementSeverity::Blocked);
+
+        git(&["commit", "-qam", "chore(work): by hand"]);
+        blocked(WorkEventSettlementBlocker::CommitNotPushed);
+
+        // Without an answer from GitHub nothing is known, as ever.
+        let origin = fixture.remote.to_str().unwrap();
+        let nowhere = fixture._root.path().join("missing-upstream.git");
+        git(&["remote", "set-url", "origin", nowhere.to_str().unwrap()]);
+        blocked(WorkEventSettlementBlocker::RemoteReadbackError);
+        git(&["remote", "set-url", "origin", origin]);
+
+        git(&["push", "-q"]);
+        assert!(evaluate_work_event_settlement(&started).is_settled());
+        assert!(!gwt_git::is_unpublished(&fixture.repo, "work/by-hand"));
     }
 
     #[test]
