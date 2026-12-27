@@ -524,32 +524,13 @@ pub fn resolve_main_worktree_root(repo_path: &Path) -> PathBuf {
 /// the ancestry for a `.git` entry (directory or linked-worktree file). When
 /// none of those hold, every `git rev-parse` is a guaranteed exit-128 spawn
 /// (Issue #3629 AC-1): callers should resolve the workspace-home layout by
-/// filesystem inspection instead. The same holds when the first `.git` file is
-/// something else: Git ends there and does not look further up.
+/// filesystem inspection instead.
 pub fn git_repository_discovery_possible(path: &Path) -> bool {
     std::env::var_os("GIT_DIR").is_some()
         || (path.join("HEAD").exists()
             && path.join("objects").exists()
             && path.join("refs").exists())
-        || path
-            .ancestors()
-            .map(|dir| dir.join(".git"))
-            .find(|dot_git| dot_git.exists())
-            .is_some_and(|dot_git| !is_foreign_git_file(&dot_git))
-}
-
-/// Whether a `.git` file certainly is no gitfile. One that cannot be read is
-/// left to Git.
-fn is_foreign_git_file(dot_git: &Path) -> bool {
-    use std::io::Read;
-
-    if !dot_git.is_file() {
-        return false;
-    }
-    let mut start = Vec::new();
-    std::fs::File::open(dot_git)
-        .and_then(|file| file.take(8).read_to_end(&mut start))
-        .is_ok_and(|_| start != b"gitdir: ")
+        || path.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 /// Return the first child bare repository directory under `repo_path`, if any.
@@ -1104,24 +1085,6 @@ mod tests {
             before,
             "nested-bare layout resolution must not spawn git (Issue #3629)"
         );
-    }
-
-    /// Git ends with an error at the first `.git` that is a file of something
-    /// else, whatever lies above it.
-    #[test]
-    fn a_foreign_git_file_makes_discovery_impossible() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let outer = tmp.path().join("outer");
-        let project = outer.join("inner/project");
-        std::fs::create_dir_all(&project).expect("project");
-        std::fs::create_dir(tmp.path().join(".git")).expect("repository above");
-        assert!(git_repository_discovery_possible(&project));
-
-        std::fs::write(outer.join(".git"), b"\x00\x00alias\xff").expect("foreign file");
-        assert!(!git_repository_discovery_possible(&project));
-
-        std::fs::write(outer.join(".git"), "gitdir: ../elsewhere\n").expect("gitfile");
-        assert!(git_repository_discovery_possible(&project));
     }
 
     /// Issue #3629 AC-1/AC-2: same contract for the current-worktree resolver —
