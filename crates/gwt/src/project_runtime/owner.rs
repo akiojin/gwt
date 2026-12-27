@@ -12196,6 +12196,9 @@ impl OwnerState {
         let Some(runtime) = self.runtimes.get_mut(id) else {
             return;
         };
+        let queued = runtime.agent.as_ref().is_some_and(|agent| {
+            monitor_launch_for_agent(id, runtime.incarnation, agent).is_some()
+        });
         let before = Self::runtime_status(runtime);
         let preset = Self::policy_preset(runtime);
         let agent_id = runtime
@@ -12263,6 +12266,7 @@ impl OwnerState {
         let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
+                queued,
                 window_id: id,
                 preset,
                 agent_id: agent_id.as_deref(),

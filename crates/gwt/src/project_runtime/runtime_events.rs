@@ -835,6 +835,9 @@ impl CliTells {
 }
 
 pub struct ScreenPolicyInput<'a> {
+    /// The queue started it, and hands its task over when Codex asks to trust
+    /// the folder.
+    pub queued: bool,
     pub window_id: &'a str,
     pub preset: crate::WindowPreset,
     pub agent_id: Option<&'a str>,
@@ -1096,10 +1099,12 @@ pub fn observe_screen_policy(
     // person answers.
     if let Some(screen) = input.screen {
         let asks = input.hook_state == Some(crate::WindowProcessStatus::Starting)
-            && (trust_question
-                || crate::window_state::choice_is_open(provider, screen)
-                    && crate::window_state::approval_prompt_fingerprint(provider, screen)
-                        .is_none());
+            && if trust_question {
+                !input.queued
+            } else {
+                crate::window_state::choice_is_open(provider, screen)
+                    && crate::window_state::approval_prompt_fingerprint(provider, screen).is_none()
+            };
         let told = state.approval.is_some_and(|prompt| prompt.at_start);
         if !asks {
             if told {
@@ -1400,6 +1405,7 @@ mod tests {
             observe_screen_policy(
                 state,
                 ScreenPolicyInput {
+                    queued: false,
                     window_id: "owner::agent",
                     preset: WindowPreset::Agent,
                     agent_id: Some(agent),
@@ -1444,6 +1450,7 @@ mod tests {
             observe_screen_policy(
                 &mut state,
                 ScreenPolicyInput {
+                    queued: false,
                     window_id: "owner::agent",
                     preset: WindowPreset::Agent,
                     agent_id: Some("claude"),
@@ -1487,6 +1494,7 @@ mod tests {
             let outcome = observe_screen_policy(
                 &mut state,
                 ScreenPolicyInput {
+                    queued: false,
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some(agent),
@@ -1581,6 +1589,7 @@ mod tests {
             let outcome = observe_screen_policy(
                 state,
                 ScreenPolicyInput {
+                    queued: false,
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("codex"),
@@ -1632,6 +1641,26 @@ mod tests {
             Some(crate::SchedulerFailure::CodexDirectoryTrustPrompt)
         ));
 
+        // A task of the queue is handed over instead (FR-232).
+        let mut state = RuntimePolicyState::default();
+        let outcome = observe_screen_policy(
+            &mut state,
+            ScreenPolicyInput {
+                queued: true,
+                window_id: "owner::agent",
+                preset: crate::WindowPreset::Agent,
+                agent_id: Some("codex"),
+                hook_state: Some(Starting),
+                cli: Default::default(),
+                screen: Some(folder),
+                accounts: &[],
+                now: gwt_core::timestamp::UtcTimestamp::now(),
+                monotonic_now: start,
+            },
+        );
+        assert!(outcome.failure.is_some() && outcome.detail.is_none());
+        assert!(state.approval.is_none());
+
         // One that is answered in time is not told, and the time starts again.
         let mut state = RuntimePolicyState::default();
         look(&mut state, 0, Starting, update);
@@ -1666,6 +1695,7 @@ mod tests {
             let outcome = observe_screen_policy(
                 state,
                 ScreenPolicyInput {
+                    queued: false,
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
@@ -1726,6 +1756,7 @@ mod tests {
             observe_screen_policy(
                 state,
                 ScreenPolicyInput {
+                    queued: false,
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
@@ -1787,6 +1818,7 @@ mod tests {
                     observe_screen_policy(
                         &mut state,
                         ScreenPolicyInput {
+                            queued: false,
                             window_id: "owner::agent",
                             preset: crate::WindowPreset::Agent,
                             agent_id: Some(agent),
@@ -1938,6 +1970,7 @@ mod tests {
             let failure = observe_screen_policy(
                 state,
                 ScreenPolicyInput {
+                    queued: false,
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
