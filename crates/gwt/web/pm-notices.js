@@ -9,7 +9,7 @@ import { formatClockTime } from "./time-format.js";
 const COPY = {
   limit: {
     title: until => `The PM is at its usage limit. It answers ${until}`,
-    text: "What you send is kept, and it reads it then, in the order you wrote it. The running tasks go on.",
+    text: "What you send is kept, and it reads it then, in the order you wrote it. Tasks at the same limit wait too; the others go on.",
     hint: until => `You can send now. The PM reads it ${until}.`,
     held: until => `Kept. The PM reads it ${until}.`,
   },

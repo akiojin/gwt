@@ -231,7 +231,7 @@ mod tests {
         let _key = ScopedEnvOverride::set("OPENAI_API_KEY", "");
         execution_environments::mutate(|store| {
             store.register_account("codex").unwrap();
-            store.register_account("claude").unwrap();
+            store.was_signed_in("claude");
             Ok(())
         })
         .unwrap();

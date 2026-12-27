@@ -74,6 +74,7 @@ mod reliability;
 pub(crate) mod search;
 mod skill_state_runtime;
 pub(crate) mod spec_artifact_lint;
+mod spec_code;
 #[cfg(test)]
 mod test_support;
 mod title_summary_guard;
@@ -133,6 +134,7 @@ pub use pr::types::{
     PrReviewThread, PrReviewThreadComment, PrUpdateBranchOutcome, PrUpdateBranchResult,
 };
 pub use search::SearchCommand;
+pub use spec_code::SpecCommand;
 pub(crate) use title_summary_guard::validate_title_summary_work_name;
 pub use workspace::WorkspaceCommand;
 
@@ -164,6 +166,8 @@ pub enum CliCommand {
     Diagnostics(DiagnosticsCommand),
     /// The design rules of the project (`design.*`).
     Design(DesignCommand),
+    /// Specification files and the code that names them (`spec.*`).
+    Spec(SpecCommand),
     Handover(HandoverCommand),
     Memory(MemoryCommand),
     /// Issue #7742: the gwtd decision queue (`decision.*`).
@@ -636,6 +640,7 @@ pub(crate) fn run_collect<E: CliEnv>(
         CliCommand::Index(inner) => index::run(env, inner, &mut out)?,
         CliCommand::Intake(inner) => intake_outcome::run(env, inner, &mut out)?,
         CliCommand::Design(inner) => design::run(env, inner, &mut out)?,
+        CliCommand::Spec(inner) => spec_code::run(env, inner, &mut out)?,
         CliCommand::Memory(inner) => memory::run(env, inner, &mut out)?,
         CliCommand::Decision(inner) => decision::run(env, inner, &mut out)?,
         CliCommand::Concern(inner) => concern::run(env, *inner, &mut out)?,

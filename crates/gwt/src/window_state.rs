@@ -540,7 +540,7 @@ pub fn uses_agent_hook_state(preset: WindowPreset) -> bool {
 
 pub fn window_state_for_hook_event(event: &str) -> Option<WindowState> {
     match event {
-        "SessionStart" | "Stop" => Some(WindowState::Idle),
+        "SessionStart" | "Stop" | "Interrupt" => Some(WindowState::Idle),
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => Some(WindowState::Running),
         _ => None,
     }
@@ -583,6 +583,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-1".to_string()),
             project_root: Some("E:/gwt/test".to_string()),
             branch: Some("feature/runtime".to_string()),

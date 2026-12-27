@@ -36,7 +36,8 @@ and the change is made when the same operation is repeated after they agree.
 `"status": "kept"` means that the person said no. Tasks that no person has moved
 are ordered as before.
 
-Safely stop processing or lower/raise the positive concurrency limit:
+Safely stop processing or lower the number of tasks at once (only the resident PM
+lowers it; a person raises it on the screen or approves the PM's request):
 
 ```bash
 "$GWT_BIN" <<'JSON'

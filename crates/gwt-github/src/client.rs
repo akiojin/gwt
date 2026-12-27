@@ -451,6 +451,10 @@ pub trait IssueClient: Send + Sync {
         Err(ApiError::Unexpected("list themes unsupported".into()))
     }
 
+    /// Have the theme reads of this client go `times` further than one listing
+    /// usually does, because the person asked for the rest.
+    fn read_themes_further(&self, _times: usize) {}
+
     /// Read where one Issue sits between a theme and the issues under it.
     fn fetch_issue_placement(&self, _number: IssueNumber) -> Result<IssuePlacement, ApiError> {
         Err(ApiError::Unexpected(
@@ -515,6 +519,7 @@ pub struct ThemeSubIssue {
     pub state: IssueState,
     /// Closed as not planned or as a duplicate, so nothing was completed.
     pub cancelled: bool,
+    pub closed_at: Option<gwt_core::timestamp::UtcTimestamp>,
     pub url: String,
     /// Whether the sub-issue lives in the theme's own repository. A sub-issue
     /// of another repository shares no number space with this one.

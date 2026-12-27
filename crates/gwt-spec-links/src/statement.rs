@@ -25,12 +25,12 @@ impl Statement {
     /// Reads the text of a pull request, a commit or an Issue.
     pub fn parse(text: &str) -> Self {
         let mut statement = Self::default();
-        for line in text.lines() {
+        for line in crate::spec::prose(text) {
             let line = line
                 .trim()
                 .trim_start_matches(['-', '*', '>', ' '])
                 .replace(['`', '*'], "");
-            let Some((key, value)) = line.split_once(':') else {
+            let Some((key, value)) = line.split_once([':', '：']) else {
                 continue;
             };
             let value = value.trim();
@@ -41,7 +41,8 @@ impl Statement {
                         .filter_map(id_of_path)
                         .map(str::to_string),
                 ),
-                "spec unchanged" | "specs unchanged" if is_reason(value) => {
+                "spec unchanged" | "specs unchanged" | "仕様の変更なし" if is_reason(value) =>
+                {
                     statement.unchanged = Some(value.to_string());
                 }
                 _ => {}
@@ -72,7 +73,8 @@ impl Statement {
     }
 }
 
-/// A reason is a sentence, not a filled-in blank such as `n/a` or `none`.
+/// A reason is a sentence, not a filled-in blank such as `n/a`, nor
+/// the `{reason}` of a template.
 pub fn is_reason(text: &str) -> bool {
-    text.chars().filter(|c| c.is_alphanumeric()).count() >= 8
+    !text.starts_with('{') && text.chars().filter(|c| c.is_alphanumeric()).count() >= 8
 }

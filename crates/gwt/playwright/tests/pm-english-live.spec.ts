@@ -66,7 +66,7 @@ test.describe('English application UI', () => {
       await openSettingsTab(settings, "general");
       const system = settings.locator('[data-settings-panel="general"]');
       await expect(system).toBeVisible();
-      await expect(system.getByLabel('Output Language', { exact: true })).toBeVisible();
+      await expect(system.getByLabel('Language agents write in', { exact: true })).toBeVisible();
       await expect(system.locator('option[value="ja"]')).toHaveText('日本語');
       expect((await system.innerText()).replace('日本語', '')).not.toMatch(CJK);
       expect((await settings.locator('[data-settings-tab]').allTextContents()).join('\n')).not.toMatch(CJK);

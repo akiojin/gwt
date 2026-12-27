@@ -44,6 +44,7 @@ fn hook_keeps_what_the_background_scans_found() {
                 gwt_session_id: None,
                 continuation_readiness_nonce: None,
                 native_prompt_id: None,
+                turn_failure: None,
                 agent_session_id: None,
                 project_root: Some(root.display().to_string()),
                 branch: None,

@@ -1422,8 +1422,8 @@ test("Issue #4862 a live inbox stop replaces stale cached activity outside the t
   surface.applyKnowledgeReceiveEvent(cached);
   const held = body.querySelector('[data-group="stopped"][data-issue-number="42"]');
   assert.ok(held, "a stop outside the terminal queue still overrides stale Work activity");
-  assert.equal(stateOf(held), "Stuck");
-  assert.equal(held.querySelector('[data-key="reason"]').textContent, "PM chose to pause");
+  assert.equal(stateOf(held), "Stopped", "stopped on purpose is no trouble to look at");
+  assert.equal(held.querySelector('[data-key="reason"]').textContent, "This task was stopped. “PM chose to pause”");
   assert.equal(held.querySelector('[data-key="recovery"]'), null);
   assert.equal(body.querySelector('[data-group="active"][data-issue-number="42"]'), null);
 });

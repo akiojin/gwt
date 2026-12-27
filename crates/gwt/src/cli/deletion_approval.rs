@@ -65,7 +65,20 @@ pub(super) enum Approval {
 
 /// Whether an agent calls. A person at their own terminal needs no card.
 pub(super) fn needed() -> bool {
-    super::pm::ambient_session_id().is_some()
+    super::pm::ambient_session_id().is_some() || started_by_a_session()
+}
+
+/// An agent may start gwtd without its own environment. The processes above
+/// this one still show the session.
+#[cfg(not(test))]
+fn started_by_a_session() -> bool {
+    crate::process::runs_with_variable_above(std::process::id(), gwt_agent::GWT_SESSION_ID_ENV)
+}
+
+/// Whoever runs the tests may be such an agent.
+#[cfg(test)]
+fn started_by_a_session() -> bool {
+    false
 }
 
 /// Whether the caller may delete the list now. Raises the card when it may not.

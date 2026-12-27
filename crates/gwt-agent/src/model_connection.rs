@@ -340,20 +340,19 @@ fn pin_claude_settings(config: &mut LaunchConfig) -> Result<(), String> {
     .map_err(|_| NOT_PINNED.into())
 }
 
-/// Have this launch of Claude Code tell gwt when the usage limit ends a turn.
+/// Have this launch of Claude Code tell gwt when a turn ends without `Stop`.
 /// `hooks` go beside the hooks of its settings files; Claude Code runs both.
-/// A version that does not know the event is not told of it, nor is one gwt
-/// could not ask: a container keeps its own Claude Code.
-pub fn report_claude_usage_limit(
+/// A version is told only of the events it knows, and one gwt could not ask of
+/// none: a container keeps its own Claude Code.
+pub fn report_claude_stops(
     config: &mut LaunchConfig,
-    hooks: serde_json::Map<String, serde_json::Value>,
+    mut hooks: serde_json::Map<String, serde_json::Value>,
 ) -> std::io::Result<()> {
+    let version = config.tool_version.as_deref().unwrap_or_default();
+    hooks.retain(|event, _| crate::claude_capabilities::reports_stop(version, event));
     if config.agent_id != AgentId::ClaudeCode
         || config.runtime_target != LaunchRuntimeTarget::Host
-        || !config
-            .tool_version
-            .as_deref()
-            .is_some_and(crate::claude_capabilities::reports_usage_limit)
+        || hooks.is_empty()
     {
         return Ok(());
     }
@@ -571,11 +570,14 @@ mod tests {
     }
 
     /// Claude Code before 2.1.101 ignores settings with an event it does not
-    /// know, so only a version that has this one is given it.
+    /// know, so a version is given only the ones it has.
     #[test]
-    fn only_a_claude_that_knows_the_event_is_asked_to_report_the_usage_limit() {
+    fn a_claude_is_asked_to_report_only_the_stops_it_knows() {
         let hooks = || {
-            let value = serde_json::json!({"StopFailure": [{"matcher": "rate_limit"}]});
+            let value = serde_json::json!({
+                "StopFailure": [{"matcher": "*"}],
+                "Interrupt": [{"matcher": "*"}],
+            });
             value.as_object().unwrap().clone()
         };
         let launch = |version: Option<&str>, target, fast| {
@@ -594,15 +596,21 @@ mod tests {
         ] {
             let mut config = launch(version, target, false);
             let before = config.args.clone();
-            report_claude_usage_limit(&mut config, hooks()).unwrap();
+            report_claude_stops(&mut config, hooks()).unwrap();
             assert_eq!(config.args, before, "{version:?}");
         }
-        for version in ["2.1.78", "2.1.100", "2.1.358"] {
+        for (version, interrupts) in [
+            ("2.1.78", false),
+            ("2.1.334", false),
+            ("2.1.335", true),
+            ("2.1.358", true),
+        ] {
             for fast in [false, true] {
                 let mut config = launch(Some(version), LaunchRuntimeTarget::Host, fast);
-                report_claude_usage_limit(&mut config, hooks()).unwrap();
+                report_claude_stops(&mut config, hooks()).unwrap();
                 let settings = pinned(&config);
-                assert_eq!(settings["hooks"]["StopFailure"][0]["matcher"], "rate_limit");
+                assert_eq!(settings["hooks"]["StopFailure"][0]["matcher"], "*");
+                assert_eq!(settings["hooks"]["Interrupt"].is_array(), interrupts);
                 assert_eq!(settings.get("fastMode").is_some(), fast);
             }
         }
@@ -610,7 +618,7 @@ mod tests {
         let mut config = launch(Some("2.1.358"), LaunchRuntimeTarget::Host, false);
         let messages = server(&[ApiForm::Messages]);
         connect(&mut config, &messages, Some(KEY), "qwen3-coder").unwrap();
-        report_claude_usage_limit(&mut config, hooks()).unwrap();
+        report_claude_stops(&mut config, hooks()).unwrap();
         let settings = pinned(&config);
         assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], LOCAL);
         assert!(settings["hooks"]["StopFailure"].is_array());
