@@ -3669,11 +3669,16 @@ mod tests {
     #[test]
     fn a_cancelled_pm_message_is_dropped_and_an_unanswered_one_blocks_nothing() {
         use crate::pm_registry::{self, messages};
+        use gwt_core::operation_deadline::ScopedOperationClock;
         use serde_json::json;
 
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A prompt has 200ms for its context. The clock stands still, so a busy
+        // runner cannot use them up before the context is read.
+        let started = Instant::now();
+        let _clock = ScopedOperationClock::set(started);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
@@ -3787,6 +3792,11 @@ mod tests {
             output.serialize_to(&mut bytes).unwrap();
             String::from_utf8(bytes).unwrap()
         };
+        {
+            // A turn whose time is up says nothing, and leaves it for the next.
+            let _late = ScopedOperationClock::set(started + Duration::from_secs(3600));
+            assert!(!pm_turn("the-pm").contains(KEPT));
+        }
         assert!(pm_turn("the-pm").contains(KEPT));
         register_pm(&pm, "the-next-pm");
         assert!(!pm_turn("the-next-pm").contains(KEPT));
