@@ -288,6 +288,44 @@ class SpecFileTests(unittest.TestCase):
         self.write("gui/board.md", "id: board\ntitle: Board", "## Purpose\n\nShows posts with pagination.")
         self.assertEqual([item["spec_id"] for item in self.search("pagination")[0]], ["board"])
 
+    def write_unowned_specs(self):
+        for name, title, body in (
+            ("seat-host", "席ホスト — エージェントの端末を別のプロセスで持つ", "端末のプロセスは、gwtd が入れ替わっても残る。"),
+            ("worktree-cleanup", "完了したタスクの worktree の片付け", "取り込みが終わった作業フォルダーを自動で消す条件。"),
+            ("qwen", "Qwen Code alignment", "Installs, starts and resumes Qwen Code."),
+        ):
+            self.write(f"core/{name}.md", f"id: {name}\ntitle: \"{title}\"\nsupersedes_issues: []",
+                       f"## 目的\n\n{body}\n\n## 背景\n\nなし。")
+
+    def test_a_spec_without_an_issue_answers_a_semantic_search_by_its_words(self):
+        self.write_unowned_specs()
+        near = [self.issue(2011, 0.1), self.issue(555, 0.4)]
+        for query, wanted in (
+            ("端末を持つプロセス", "seat-host"),
+            ("終わった作業のフォルダーを自動で消す", "worktree-cleanup"),
+            ("how to resume qwen", "qwen"),
+        ):
+            results, _ = self.search(query, near, match_mode="semantic")
+            self.assertEqual([item["spec_id"] for item in results], ["logs-window", "555", wanted], query)
+            self.assertIsNone(results[-1]["distance"], "it was not measured, so no nearness is claimed")
+            self.assertEqual(results[-1]["issue_numbers"], [], "no Issue holds it")
+        results, _ = self.search("semantic", near, match_mode="semantic")
+        self.assertEqual([item["spec_id"] for item in results], ["logs-window", "555"], "no shared word, nothing added")
+
+    def test_a_spec_with_an_issue_is_left_to_its_issue(self):
+        self.write_unowned_specs()
+        results, _ = self.search("logs window filters", match_mode="semantic")
+        self.assertNotIn("logs-window", [item["spec_id"] for item in results])
+
+    def test_specs_found_by_words_keep_a_third_of_the_page(self):
+        near = [self.issue(number, number / 100) for number in range(1, 11)]
+        words = [{**self.issue(900 + number, None), "distance": None} for number in range(5)]
+        shown = runner._format_scope_results("specs", near + words, 9)
+        self.assertEqual([item["distance"] is None for item in shown], [False] * 6 + [True] * 3)
+        shown = runner._format_scope_results("specs", near[:2] + words, 5)
+        self.assertEqual([item["spec_id"] for item in shown], ["1", "2", "900", "901", "902"])
+        self.assertEqual(len(runner._format_scope_results("specs", near, 9)), 9)
+
     def test_a_repository_without_spec_files_keeps_its_issues(self):
         items = [self.issue(1, 0.1)]
         self.assertIs(runner._spec_file_items(str(self.root / "missing"), items, "old", "all_terms"), items)
