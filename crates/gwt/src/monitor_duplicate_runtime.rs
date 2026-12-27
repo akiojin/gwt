@@ -432,7 +432,9 @@ pub fn spawn(
                             entry,
                         );
                     }
-                    reconcile_retained_projects(&projects, &mut retained)
+                    gwt_core::repo_hash::with_repo_identity_memo(|_| {
+                        reconcile_retained_projects(&projects, &mut retained)
+                    })
                 } else {
                     Err(io::Error::other("Monitor runtime registry is unavailable"))
                 };

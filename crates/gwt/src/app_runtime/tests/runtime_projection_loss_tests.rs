@@ -410,3 +410,92 @@ fn claim_failure_asks_to_sign_in_only_when_github_refused_the_sign_in() {
     let status = monitor.status_view_at(now);
     assert_eq!(status.state, "error", "{:?}", status.last_error);
 }
+
+/// Issue #8631: an agent sends two hooks for every tool it uses. Only the ones
+/// that say something new make the project list and the tray look again at once.
+#[test]
+fn a_tool_of_a_running_agent_is_told_from_a_change() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let identity = runtime.runtimes[&id].owner_identity.clone();
+    let mut session = sample_active_agent_session("tab-1", &id);
+    session.session_id = "agent".into();
+    runtime.active_agent_sessions.insert(id.clone(), session);
+    let hook = |source: &str, status: &str, session: &str| UserEvent::ProjectCompletion {
+        context: context.clone(),
+        event: Box::new(UserEvent::ProjectOwnerEvent {
+            context: context.clone(),
+            connection_id: 1,
+            identity: identity.clone(),
+            event: gwt::project_runtime::events::OwnerEvent::Hook {
+                event: gwt::RuntimeHookEvent {
+                    kind: gwt::RuntimeHookEventKind::RuntimeState,
+                    source_event: Some(source.to_string()),
+                    gwt_session_id: Some(session.to_string()),
+                    continuation_readiness_nonce: None,
+                    native_prompt_id: None,
+                    turn_failure: None,
+                    agent_session_id: None,
+                    project_root: None,
+                    branch: None,
+                    status: Some(status.to_string()),
+                    tool_name: None,
+                    message: None,
+                    occurred_at: "2026-12-28T00:00:00Z".to_string(),
+                },
+            },
+        }),
+    };
+    // The owner passes on what it does not turn into a status itself.
+    let forwarded = |source: &str| {
+        let UserEvent::ProjectCompletion { mut event, .. } = hook(source, "Running", "agent")
+        else {
+            unreachable!()
+        };
+        if let UserEvent::ProjectOwnerEvent {
+            event: gwt::project_runtime::events::OwnerEvent::Hook { event },
+            ..
+        } = event.as_mut()
+        {
+            event.kind = gwt::RuntimeHookEventKind::Forward;
+        }
+        *event
+    };
+    let tool = hook("PreToolUse", "Running", "agent");
+    let mut show = |hooks: Option<WindowProcessStatus>, pane: WindowProcessStatus| {
+        match hooks {
+            Some(state) => runtime.window_hook_states.insert(id.clone(), state),
+            None => runtime.window_hook_states.remove(&id),
+        };
+        runtime.runtimes.get_mut(&id).unwrap().status = pane;
+        runtime.already_shown_as_running(&tool)
+    };
+    let running = WindowProcessStatus::Running;
+    assert!(!show(None, running), "the first hook");
+    assert!(
+        !show(Some(WindowProcessStatus::Idle), running),
+        "a new turn"
+    );
+    assert!(
+        !show(Some(running), WindowProcessStatus::Waiting),
+        "an answered question"
+    );
+    assert!(show(Some(running), running));
+    for (event, quiet) in [
+        (hook("PostToolUse", "Running", "agent"), true),
+        (hook("PostToolUse", "Waiting", "agent"), false),
+        (hook("UserPromptSubmit", "Running", "agent"), false),
+        (hook("Stop", "Idle", "agent"), false),
+        (hook("PreToolUse", "Running", "another"), false),
+        (UserEvent::StartupReady, false),
+        (forwarded("PostToolUse"), true),
+        (forwarded("Stop"), false),
+    ] {
+        assert_eq!(runtime.already_shown_as_running(&event), quiet, "{event:?}");
+    }
+}

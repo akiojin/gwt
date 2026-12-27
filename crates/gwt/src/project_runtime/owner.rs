@@ -13180,6 +13180,7 @@ impl OwnerState {
                 seq,
                 screen,
                 screen_ansi,
+                screen_seq,
             } if self.exact(&id, incarnation).is_ok() => {
                 let previous_seq = {
                     let runtime = self.runtimes.get_mut(&id).expect("exact output pane");
@@ -13196,10 +13197,10 @@ impl OwnerState {
                     },
                     Some(seq),
                 );
-                // The reader captured these together while parsing this seq.
+                // The reader captured these together with their position.
                 // Re-locking its hot Pane here can starve the owner mailbox.
                 let (screen, screen_ansi, screen_seq) = match (screen, screen_ansi) {
-                    (Some(screen), Some(screen_ansi)) => (screen, screen_ansi, seq),
+                    (Some(screen), Some(screen_ansi)) => (screen, screen_ansi, screen_seq),
                     _ => {
                         let pane = self.runtimes[&id]
                             .pane

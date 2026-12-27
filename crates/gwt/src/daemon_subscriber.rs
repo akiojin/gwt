@@ -1240,7 +1240,11 @@ type OwnerHealthCallback = dyn Fn(u64, Option<ProjectOwnerIdentity>, crate::prot
 type OwnerEventCallback =
     dyn Fn(u64, ProjectOwnerIdentity, crate::project_runtime::events::OwnerEvent) + Send + Sync;
 static NEXT_OWNER_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-const OWNER_HEALTH_INTERVAL: Duration = Duration::from_secs(2);
+/// How often an owner that says nothing is asked whether it still answers. A
+/// lost one ends the event connection at once; this finds one that hangs. Every
+/// open project is asked, so on a computer at rest the question itself was a
+/// good part of the load.
+const OWNER_HEALTH_INTERVAL: Duration = Duration::from_secs(6);
 pub(crate) const OWNER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const GUI_QUIT_DELIVERY_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new("GUI_QUIT_DELIVERY", Duration::from_secs(1));
@@ -1416,15 +1420,28 @@ impl DaemonSubscriber {
                         publish(connection_id, Some(identity.clone()), State::Healthy, None);
                         let mut interval = tokio::time::interval(OWNER_HEALTH_INTERVAL);
                         interval.tick().await;
+                        // The loop that answers also sends the events, so an
+                        // event since the last look is an answer.
+                        let mut heard = false;
                         loop {
                             use futures_util::StreamExt;
                             tokio::select! {
                                 event = stream.as_mut().expect("connected owner socket").next() => match event {
-                                    Some(Ok(event)) => on_event(connection_id, identity.clone(), event),
+                                    Some(Ok(event)) => {
+                                        heard |= matches!(
+                                            event,
+                                            crate::project_runtime::events::OwnerEvent::Output { .. }
+                                                | crate::project_runtime::events::OwnerEvent::Hook { .. }
+                                        );
+                                        on_event(connection_id, identity.clone(), event);
+                                    }
                                     Some(Err(error)) => return Err(error),
                                     None => return Err("Project event connection ended".into()),
                                 },
                                 _ = interval.tick() => {
+                                    if std::mem::take(&mut heard) {
+                                        continue;
+                                    }
                                     let current = inspect_project_owner(&client, &endpoint).await?;
                                     wedge.observe(None, false);
                                     if current != identity { return Err("Project execution owner identity changed".into()); }

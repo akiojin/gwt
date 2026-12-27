@@ -95,7 +95,22 @@ pub(super) fn normalized_snapshot_project_root(project_root: &Path) -> PathBuf {
 
 impl KnowledgeRelatedSnapshotCache {
     pub(crate) fn evict(&mut self, project_root: &Path) {
-        let project_root = normalized_snapshot_project_root(project_root);
+        // Every hook of a working seat comes here, mostly with nothing kept or
+        // with the root as it is kept.
+        if self.entries.is_empty() {
+            return;
+        }
+        let resolved;
+        let project_root = if self
+            .entries
+            .iter()
+            .any(|entry| entry.project_root == project_root)
+        {
+            project_root
+        } else {
+            resolved = normalized_snapshot_project_root(project_root);
+            &resolved
+        };
         self.entries
             .retain(|entry| entry.project_root != project_root);
     }
@@ -184,7 +199,22 @@ impl KnowledgeRelatedSnapshotCache {
 
 impl KnowledgeMonitorSnapshotCache {
     pub(crate) fn evict(&mut self, project_root: &Path) {
-        let project_root = normalized_snapshot_project_root(project_root);
+        // Every hook of a working seat comes here, mostly with nothing kept or
+        // with the root as it is kept.
+        if self.entries.is_empty() {
+            return;
+        }
+        let resolved;
+        let project_root = if self
+            .entries
+            .iter()
+            .any(|entry| entry.project_root == project_root)
+        {
+            project_root
+        } else {
+            resolved = normalized_snapshot_project_root(project_root);
+            &resolved
+        };
         self.entries
             .retain(|entry| entry.project_root != project_root);
     }

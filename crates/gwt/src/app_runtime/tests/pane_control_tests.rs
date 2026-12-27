@@ -5844,6 +5844,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
                         seq,
                         screen,
                         screen_ansi,
+                        screen_seq,
                         ..
                     } => gwt::pane_runtime::PaneRuntimeEvent::Output {
                         id: id.clone(),
@@ -5852,6 +5853,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
                         seq: *seq,
                         screen: Some(screen.clone()),
                         screen_ansi: Some(screen_ansi.clone()),
+                        screen_seq: *screen_seq,
                     },
                     OwnerEvent::Status {
                         id,

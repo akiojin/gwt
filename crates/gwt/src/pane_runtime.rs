@@ -30,6 +30,8 @@ pub enum PaneRuntimeEvent {
         seq: u64,
         screen: Option<String>,
         screen_ansi: Option<Vec<u8>>,
+        /// The position `screen` was read at. It may be ahead of `seq`.
+        screen_seq: u64,
     },
     Status {
         id: String,
@@ -121,7 +123,113 @@ impl Drop for WaitingOutput {
     }
 }
 
-/// Parse PTY output and report each chunk with its snapshot stream position.
+/// The least time between two reports of one pane's output. An agent at work
+/// redraws its spinner up to 30 times a second, and each report reads the whole
+/// screen, sends it to the GUI and is looked through for prompts there.
+/// The page is told no more often than this either. Output after a pause is
+/// reported at once.
+const OUTPUT_REPORT_INTERVAL: Duration = Duration::from_millis(150);
+
+/// Held output is cut into parts of this size, small enough for a few of them
+/// to join again where the GUI is behind.
+const OUTPUT_PART_MAX_BYTES: usize = OUTPUT_BATCH_MAX_BYTES / 4;
+
+/// Someone who typed this recently sees the answer without that wait.
+const OUTPUT_ANSWERS_INPUT: Duration = Duration::from_secs(1);
+
+/// Between the thread that parses one pane's output and the one that reports it.
+#[derive(Default)]
+struct OutputHandoff {
+    state: Mutex<HandoffState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct HandoffState {
+    /// The pane holds output that was not reported.
+    held: bool,
+    /// Report without waiting for the interval.
+    urgent: bool,
+    /// The parser needs the held output to be taken before it reads on.
+    full: bool,
+    ended: bool,
+}
+
+impl OutputHandoff {
+    fn state(&self) -> std::sync::MutexGuard<'_, HandoffState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Note held output, and wait for the report when no more may be held.
+    fn note(&self, urgent: bool, full: bool) {
+        let mut state = self.state();
+        // While it waits for the interval, more output needs no wakeup.
+        let wake = !state.held || (urgent && !state.urgent) || full;
+        state.held = true;
+        state.urgent |= urgent;
+        state.full |= full;
+        if wake {
+            self.changed.notify_all();
+        }
+        while state.full {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Wait until held output is due. `false` once nothing follows.
+    fn wait_until_due(&self, reported: Option<Instant>) -> bool {
+        let mut state = self.state();
+        while !state.held && !state.ended {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        while state.held && !state.urgent && !state.full && !state.ended {
+            let Some(left) = reported
+                .map(|reported| OUTPUT_REPORT_INTERVAL.saturating_sub(reported.elapsed()))
+                .filter(|left| !left.is_zero())
+            else {
+                break;
+            };
+            (state, _) = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        // Output that is parsed from here on sets `held` again.
+        let held = std::mem::take(&mut state.held);
+        state.urgent = false;
+        held
+    }
+
+    fn taken(&self) {
+        let mut state = self.state();
+        if std::mem::take(&mut state.full) {
+            self.changed.notify_all();
+        }
+    }
+}
+
+/// Tells the reporting thread that nothing follows, also after a panic.
+struct EndOfOutput(Arc<OutputHandoff>);
+
+impl Drop for EndOfOutput {
+    fn drop(&mut self) {
+        self.0.state().ended = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// Parse PTY output and report it with its snapshot stream position.
+///
+/// Every read is parsed, and a terminal query answered, as soon as it arrives.
+/// The reports are bounded to one each [`OUTPUT_REPORT_INTERVAL`].
 pub fn spawn_output_thread(
     id: String,
     incarnation: u64,
@@ -138,136 +246,65 @@ pub fn spawn_output_thread(
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     thread::spawn(move || {
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
+        let failed = |id: String, error: String| PaneRuntimeEvent::Status {
+            id,
+            incarnation,
+            status: WindowProcessStatus::Error,
+            detail: Some(error),
+            exit_confirmed: false,
+        };
         let reader = match reader {
             Ok(reader) => reader,
             Err(error) => {
-                sink(PaneRuntimeEvent::Status {
-                    id,
-                    incarnation,
-                    status: WindowProcessStatus::Error,
-                    detail: Some(error),
-                    exit_confirmed: false,
-                });
+                sink(failed(id, error));
                 return;
             }
         };
 
-        let mut reader = reader;
-        // A read can release a withheld query prefix. Leave room for it in
-        // the public chunk.
-        let mut buffer = [0u8; OUTPUT_BATCH_MAX_BYTES - OWNER_QUERY_PREFIX_MAX_BYTES];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => {
-                    let tail = pane.lock().ok().and_then(|mut pane| {
-                        let data = pane.finish_owner_output();
-                        (!data.is_empty()).then(|| {
-                            (
-                                data,
-                                pane.output_seq(),
-                                pane.screen().contents(),
-                                pane.screen().contents_formatted(),
-                            )
-                        })
-                    });
-                    if let Some((data, seq, screen, screen_ansi)) = tail {
-                        sink(PaneRuntimeEvent::Output {
-                            id: id.clone(),
-                            incarnation,
-                            data,
-                            seq,
-                            screen: Some(screen),
-                            screen_ansi: Some(screen_ansi),
-                        });
-                    }
-                    break;
-                }
-                Ok(read) => {
-                    let mut chunk = buffer[..read].to_vec();
-                    let lock_started = Instant::now();
-                    let mut seq = 0;
-                    let mut screen = None;
-                    let mut screen_ansi = None;
-                    let mut responses = None;
-                    if let Ok(mut pane) = pane.lock() {
-                        let lock_wait_us = lock_started.elapsed().as_micros() as u64;
-                        let parse_started = Instant::now();
-                        let output = pane.process_owner_output(&chunk);
-                        chunk = output.data;
-                        responses = Some((pane.shared_pty(), output.replies));
-                        seq = pane.output_seq();
-                        screen = Some(pane.screen().contents());
-                        screen_ansi = Some(pane.screen().contents_formatted());
-                        let parse_us = parse_started.elapsed().as_micros() as u64;
-                        // Log only when the contention window is large enough
-                        // to plausibly starve a concurrent `write_input`. The
-                        // threshold keeps the log volume bounded during
-                        // normal output bursts while still surfacing the
-                        // lock-hold windows that matter for drop triage.
-                        if lock_wait_us > 500 || parse_us > 500 {
-                            tracing::debug!(
-                                target: "gwt_input_trace",
-                                stage = "reader_pane_lock",
-                                window_id = %id,
-                                lock_wait_us,
-                                parse_us,
-                                "reader thread held pane mutex (output parsing)"
-                            );
-                        }
-                    }
-                    // Keep replies in stream order and never hold the pane
-                    // lock while waiting for its writer.
-                    if let Some((pty, replies)) = responses {
-                        let report_count = replies
-                            .iter()
-                            .filter(|reply| matches!(reply, TerminalReply::CursorPosition(_)))
-                            .count();
-                        if report_count != 0 {
-                            tracing::debug!(
-                                target: "gwt_terminal_protocol",
-                                stage = "owner_cursor_response",
-                                window_id = id.as_str(),
-                                incarnation,
-                                seq,
-                                report_count,
-                                "answering terminal cursor query"
-                            );
-                        }
-                        for reply in replies {
-                            if let Err(error) = pty.write_terminal_reply(reply, &current) {
-                                if current.load(Ordering::Acquire) {
-                                    sink(PaneRuntimeEvent::Status {
-                                        id,
-                                        incarnation,
-                                        status: WindowProcessStatus::Error,
-                                        detail: Some(error.to_string()),
-                                        exit_confirmed: false,
-                                    });
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    sink(PaneRuntimeEvent::Output {
-                        id: id.clone(),
-                        incarnation,
-                        data: chunk,
-                        seq,
-                        screen,
-                        screen_ansi,
-                    });
-                }
-                Err(error) => {
-                    sink(PaneRuntimeEvent::Status {
-                        id: id.clone(),
-                        incarnation,
-                        status: WindowProcessStatus::Error,
-                        detail: Some(error.to_string()),
-                        exit_confirmed: false,
-                    });
-                    return;
-                }
+        let handoff = Arc::new(OutputHandoff::default());
+        let parser = {
+            let (id, pane, handoff) = (id.clone(), pane.clone(), handoff.clone());
+            let dispatch = dispatch.clone();
+            thread::spawn(move || {
+                let _dispatch = tracing::dispatcher::set_default(&dispatch);
+                let _end = EndOfOutput(handoff.clone());
+                parse_output(&id, incarnation, reader, &pane, &current, &handoff)
+            })
+        };
+        let mut reported = None;
+        while handoff.wait_until_due(reported) {
+            // Every part carries the screen after the last one: nobody reads
+            // the busy pane again, and the parts can still join on their way.
+            let held = pane.lock().ok().map(|mut pane| {
+                let parts = pane.take_held_output();
+                let screen = pane.screen();
+                (parts, screen.contents(), screen.contents_formatted())
+            });
+            reported = Some(Instant::now());
+            handoff.taken();
+            let Some((parts, screen, screen_ansi)) = held else {
+                continue;
+            };
+            let screen_seq = parts.last().map_or(0, |(seq, _)| *seq);
+            for (seq, data) in parts {
+                sink(PaneRuntimeEvent::Output {
+                    id: id.clone(),
+                    incarnation,
+                    data,
+                    seq,
+                    screen: Some(screen.clone()),
+                    screen_ansi: Some(screen_ansi.clone()),
+                    screen_seq,
+                });
             }
+        }
+        match parser.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                sink(failed(id, error));
+                return;
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
         }
 
         let status = pane
@@ -306,6 +343,95 @@ pub fn spawn_output_thread(
             }
         }
     })
+}
+
+/// Read one pane's PTY to its end. The error is what the read or an answer to
+/// the terminal failed with.
+fn parse_output(
+    id: &str,
+    incarnation: u64,
+    mut reader: impl Read,
+    pane: &Mutex<Pane>,
+    current: &AtomicBool,
+    handoff: &OutputHandoff,
+) -> Result<(), String> {
+    // A read can release a withheld query prefix. Leave room for it in
+    // the public chunk.
+    let mut buffer = [0u8; OUTPUT_BATCH_MAX_BYTES - OWNER_QUERY_PREFIX_MAX_BYTES];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| error.to_string())?;
+        let lock_started = Instant::now();
+        let Ok(mut locked) = pane.lock() else {
+            if read == 0 {
+                return Ok(());
+            }
+            continue;
+        };
+        if read == 0 {
+            let data = locked.finish_owner_output();
+            if !data.is_empty() {
+                locked.hold_output(data, OUTPUT_PART_MAX_BYTES);
+                drop(locked);
+                handoff.note(false, false);
+            }
+            return Ok(());
+        }
+        let lock_wait_us = lock_started.elapsed().as_micros() as u64;
+        let parse_started = Instant::now();
+        let output = locked.process_owner_output(&buffer[..read]);
+        let held = locked.hold_output(output.data, OUTPUT_PART_MAX_BYTES);
+        let pty = locked.shared_pty();
+        let parse_us = parse_started.elapsed().as_micros() as u64;
+        // Log only when the contention window is large enough
+        // to plausibly starve a concurrent `write_input`. The
+        // threshold keeps the log volume bounded during
+        // normal output bursts while still surfacing the
+        // lock-hold windows that matter for drop triage.
+        if lock_wait_us > 500 || parse_us > 500 {
+            tracing::debug!(
+                target: "gwt_input_trace",
+                stage = "reader_pane_lock",
+                window_id = %id,
+                lock_wait_us,
+                parse_us,
+                "reader thread held pane mutex (output parsing)"
+            );
+        }
+        // Keep replies in stream order and never hold the pane
+        // lock while waiting for its writer.
+        let seq = locked.parsed_position();
+        drop(locked);
+        let report_count = output
+            .replies
+            .iter()
+            .filter(|reply| matches!(reply, TerminalReply::CursorPosition(_)))
+            .count();
+        if report_count != 0 {
+            tracing::debug!(
+                target: "gwt_terminal_protocol",
+                stage = "owner_cursor_response",
+                window_id = id,
+                incarnation,
+                seq,
+                report_count,
+                "answering terminal cursor query"
+            );
+        }
+        for reply in output.replies {
+            if let Err(error) = pty.write_terminal_reply(reply, current) {
+                if current.load(Ordering::Acquire) {
+                    return Err(error.to_string());
+                }
+            }
+        }
+        let answers_input = pty
+            .ordinary_input_observation()
+            .and_then(|(_, _, since)| since)
+            .is_some_and(|since| since < OUTPUT_ANSWERS_INPUT);
+        handoff.note(answers_input, held >= OUTPUT_BATCH_MAX_BYTES);
+    }
 }
 
 /// Observe process exit independently from the output reader reaching EOF.
@@ -382,12 +508,15 @@ mod tests {
     use std::{
         collections::HashMap,
         sync::{atomic::AtomicBool, mpsc, Arc, Mutex},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use gwt_terminal::Pane;
 
-    use super::{spawn_output_thread, spawn_status_thread, OutputWaiting, PaneRuntimeEvent};
+    use super::{
+        spawn_output_thread, spawn_status_thread, OutputHandoff, OutputWaiting, PaneRuntimeEvent,
+        OUTPUT_REPORT_INTERVAL,
+    };
 
     #[test]
     fn status_worker_has_no_idle_polling_timer() {
@@ -445,8 +574,96 @@ mod tests {
             seq: 1,
             screen: Some("ab".into()),
             screen_ansi: Some(vec![0; 4]),
+            screen_seq: 1,
         };
         assert_eq!(event.payload_bytes(), 9);
+    }
+
+    /// The first output is due at once, later output when the interval has
+    /// passed, and what a person waits for or what fills the hold right away.
+    #[test]
+    fn output_is_due_at_once_or_after_the_interval() {
+        let handoff = OutputHandoff::default();
+        let long_ago = || Instant::now().checked_sub(OUTPUT_REPORT_INTERVAL);
+        handoff.note(false, false);
+        assert!(handoff.wait_until_due(None));
+        handoff.note(false, false);
+        assert!(handoff.wait_until_due(long_ago()));
+        // Neither of these waits: a report that is due an hour from now would.
+        let in_an_hour = Instant::now() + Duration::from_secs(3600);
+        handoff.note(true, false);
+        assert!(handoff.wait_until_due(Some(in_an_hour)));
+        std::thread::scope(|scope| {
+            let parser = scope.spawn(|| handoff.note(false, true));
+            assert!(handoff.wait_until_due(Some(in_an_hour)));
+            assert!(!parser.is_finished());
+            handoff.taken();
+            parser.join().unwrap();
+        });
+        // What is still held at the end is reported before the end is.
+        handoff.note(false, false);
+        handoff.state().ended = true;
+        assert!(handoff.wait_until_due(Some(in_an_hour)));
+        assert!(!handoff.wait_until_due(None));
+    }
+
+    /// A spinner that redraws far more often than the interval is reported in
+    /// few pieces, with every byte in its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_busy_pane_is_reported_in_few_pieces_without_losing_a_byte() {
+        let script =
+            "i=0; while [ $i -lt 60 ]; do printf \"<%s>\" $i; sleep 0.01; i=$((i+1)); done";
+        let pane = Arc::new(Mutex::new(
+            Pane::new(
+                "busy".into(),
+                "/bin/sh".into(),
+                vec!["-c".into(), script.into()],
+                80,
+                24,
+                HashMap::new(),
+                None,
+            )
+            .unwrap(),
+        ));
+        let (sender, receiver) = mpsc::channel();
+        let output = spawn_output_thread(
+            "busy".into(),
+            1,
+            pane,
+            Arc::new(AtomicBool::new(true)),
+            move |event| {
+                let _ = sender.send((Instant::now(), event));
+            },
+        );
+        let mut bytes = Vec::new();
+        let mut at = Vec::new();
+        while let Ok((when, event)) = receiver.recv() {
+            if let PaneRuntimeEvent::Output {
+                data,
+                seq,
+                screen,
+                screen_ansi,
+                screen_seq,
+                ..
+            } = event
+            {
+                assert!(screen.is_some() && screen_ansi.is_some() && screen_seq >= seq);
+                bytes.extend(data);
+                // The parts of one report belong together.
+                if screen_seq == seq {
+                    at.push(when);
+                }
+            }
+        }
+        output.join().unwrap();
+        let written: String = (0..60).map(|i| format!("<{i}>")).collect();
+        assert_eq!(String::from_utf8_lossy(&bytes), written);
+        // However slowly this ran, there is no more than one report for each
+        // interval, beside the first and what the end leaves.
+        let took = at.last().unwrap().duration_since(at[0]);
+        let allowed = took.as_millis() / OUTPUT_REPORT_INTERVAL.as_millis() + 2;
+        assert!(at.len() as u128 <= allowed, "{} > {allowed}", at.len());
     }
 
     #[test]
@@ -518,7 +735,9 @@ mod tests {
                     seq,
                     screen,
                     screen_ansi,
+                    screen_seq,
                 } => {
+                    assert!(screen_seq >= seq);
                     assert!(data.len() <= super::OUTPUT_BATCH_MAX_BYTES);
                     assert!(screen.is_some(), "the parser worker supplies the screen");
                     assert!(

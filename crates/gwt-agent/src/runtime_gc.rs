@@ -43,6 +43,32 @@ impl RuntimeGcReport {
     }
 }
 
+/// [`collect_stale_runtime_namespaces`], unless another process on this
+/// computer did it less than `interval` ago: `None` then. The GUI and the
+/// daemon of every open project keep the same folder tidy, and one look a
+/// minute is enough for all of them.
+pub fn collect_stale_runtime_namespaces_in_turn(
+    sessions_dir: &Path,
+    now: SystemTime,
+    min_age: Duration,
+    interval: Duration,
+    process_alive: impl Fn(u32) -> Option<bool>,
+) -> io::Result<Option<RuntimeGcReport>> {
+    let looked = sessions_dir.join(".runtime-gc.done");
+    let recent = fs::metadata(&looked)
+        .and_then(|metadata| metadata.modified())
+        // A time ahead of the clock says nothing about the past minute.
+        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < interval));
+    if recent {
+        return Ok(None);
+    }
+    let report = collect_stale_runtime_namespaces(sessions_dir, now, min_age, process_alive)?;
+    if sessions_dir.is_dir() {
+        fs::write(&looked, "looked\n")?;
+    }
+    Ok(Some(report))
+}
+
 /// Collect only flat, readable, old namespaces with a decisively absent Host.
 /// Durable Session metadata and recovery receipts are never removed. A
 /// sidecar's bridge receipt and lock describe that sidecar's launch only, and
