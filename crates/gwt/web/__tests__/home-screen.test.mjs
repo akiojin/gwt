@@ -151,6 +151,19 @@ test("AC-022: All sends to the overall PM and answers any project's decision in 
   await settle();
   assert.match(home.messages()[0].querySelector('[role="alert"]').textContent, /already sent/);
 
+  // The PM took it back: it stays, with why, and can be decided from here (AC-068).
+  const { answer: _answer, ...open } = answered;
+  const gone = { ...open, status: "withdrawn", withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It went in as it was.", withdrawn_at: at(0) } };
+  const takenBack = extra => overall([fromPm("1", 10, "", { decision: { project_key: BETA, name: "Beta", decision: { ...gone, ...extra } } })]);
+  home.read({ projects: [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], all: takenBack() });
+  await settle();
+  assert.match(home.messages()[0].textContent, /Publish on Friday\?.*The PM took this question back: It went in as it was\./);
+  await click(home.messages()[0].querySelector("[data-home-decide]"));
+  assert.equal(home.sent("home_reopen_decision").at(-1).decision_id, "d-1");
+  home.socket.deliver({ kind: "decision_result", request_id: home.sent("home_reopen_decision").at(-1).request_id, decision_id: "d-1", ok: true, decisions: { waiting_count: 1, items: [{ ...waiting, earlier: [{ withdrawal: gone.withdrawal, reopened_at: at(0) }] }] } });
+  await settle();
+  assert.ok(home.messages()[0].querySelector("[data-home-option]"), "it waits here again");
+
   await home.type("Stop releases until January");
   await home.submit();
   const [message] = home.sent("home_pm_send");

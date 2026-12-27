@@ -210,15 +210,18 @@ pub fn read(
             continue;
         };
         view.waiting_total += queue.waiting_count;
-        let answered = gwt_core::decision_queue::list(&project.root, None, true)
+        // One the PM took back does not leave the conversation without a word.
+        let ended = gwt_core::decision_queue::list(&project.root, None, true)
             .unwrap_or_default()
             .into_iter()
-            .filter(|item| item.answer.is_some() && item.kind.reaches_user());
-        for item in queue.items.into_iter().chain(answered) {
+            .filter(|item| {
+                (item.answer.is_some() || item.withdrawal.is_some()) && item.kind.reaches_user()
+            });
+        for item in queue.items.into_iter().chain(ended) {
             let at = item.created_at.to_rfc3339_millis();
             // A decision stands where it was raised, on that page only. One that
             // waits is on the first page however old it is.
-            let waits_here = item.answer.is_none() && before.is_none();
+            let waits_here = item.answer.is_none() && item.withdrawal.is_none() && before.is_none();
             if !waits_here
                 && (from.as_ref().is_some_and(|from| at < *from)
                     || until.as_ref().is_some_and(|until| at >= *until))
