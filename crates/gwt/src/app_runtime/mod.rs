@@ -13211,7 +13211,10 @@ impl AppRuntime {
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. } => Vec::new(),
             FrontendEvent::LoadDecisionCounts { request_id } => {
-                self.decision_counts_events(client_id, request_id)
+                let events = self.decision_counts_events(client_id, request_id);
+                // The tasks in the navigation follow the same count.
+                self.follow_waiting_decisions();
+                events
             }
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)

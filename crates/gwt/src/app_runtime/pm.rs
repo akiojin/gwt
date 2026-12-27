@@ -3846,6 +3846,13 @@ impl AppRuntime {
         ) {
             Ok(config) => config,
             Err(error) => {
+                if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                    Self::record_pm_start_block(
+                        project_root,
+                        pm_registry::PmStartBlockKind::LaunchFailed,
+                        error.clone(),
+                    );
+                }
                 return self.pm_worktree_preparation_failed_events(project_root, &error);
             }
         };
@@ -3937,6 +3944,12 @@ impl AppRuntime {
         let place =
             pm_registry::project_manager_place(project_root, &profile.agent_id, running.as_ref());
         let tool = place.tool;
+        if let (None, Some(reason)) = (
+            &place.account,
+            pm_registry::project_manager_waits_for_a_yes(project_root, &profile.agent_id),
+        ) {
+            return Err(reason);
+        }
         let profile =
             profile.for_project_manager(&tool, member.as_ref().map(|member| &member.traits));
         let source = restart
@@ -4057,10 +4070,14 @@ impl AppRuntime {
                 notification_transition: None,
                 notification_transition_id: None,
                 level: "error".to_string(),
-                message: format!(
-                    "PM worktree preparation failed for {}: {error}",
-                    project_root.display()
-                ),
+                message: if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                    format!("The Project Manager waits. {error}")
+                } else {
+                    format!(
+                        "PM worktree preparation failed for {}: {error}",
+                        project_root.display()
+                    )
+                },
                 issue_number: None,
             },
         )

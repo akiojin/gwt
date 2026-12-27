@@ -3759,13 +3759,14 @@ pub(super) use gwt::project_runtime::installation::agent_launch_purpose_title;
 /// The Project Manager talks and decides; what it does is no work of its own
 /// (issue-window-sole-work-surface FR-082). Listed as "Work without a task" it
 /// could be continued, finished or discarded like one.
+fn is_pm_work(work: &gwt::ActiveWorkItemView) -> bool {
+    work.worktree_path
+        .as_deref()
+        .is_some_and(|path| gwt::pm_registry::is_canonical_pm_worktree(Path::new(path)))
+}
+
 fn drop_pm_works(view: &mut gwt::ActiveWorkProjectionView) {
-    view.active_works.retain(|work| {
-        !work
-            .worktree_path
-            .as_deref()
-            .is_some_and(|path| gwt::pm_registry::is_canonical_pm_worktree(Path::new(path)))
-    });
+    view.active_works.retain(|work| !is_pm_work(work));
     view.active_work_count = view.active_works.len();
 }
 
@@ -4235,6 +4236,17 @@ fn bounded_active_work_projection_snapshot(
     cached: &gwt::ActiveWorkProjectionView,
     board_refs: Vec<String>,
 ) -> gwt::ActiveWorkProjectionView {
+    // A session that just started adds its work to what is cached.
+    let active_works: Vec<_> = cached
+        .active_works
+        .iter()
+        // This runs on the event loop: the shape of the path has to do.
+        .filter(|work| {
+            let path = work.worktree_path.as_deref();
+            !path.is_some_and(|path| gwt::pm_registry::is_pm_worktree(Path::new(path)))
+        })
+        .map(bounded_active_work_item_snapshot)
+        .collect();
     gwt::ActiveWorkProjectionView {
         board_predecessors: cached.board_predecessors.clone(),
         id: cached.id.clone(),
@@ -4259,12 +4271,8 @@ fn bounded_active_work_projection_snapshot(
         cleanup_candidate: cached.cleanup_candidate.clone(),
         managed_hook_health: cached.managed_hook_health.clone(),
         local_agent_activity: cached.local_agent_activity.clone(),
-        active_work_count: cached.active_work_count,
-        active_works: cached
-            .active_works
-            .iter()
-            .map(bounded_active_work_item_snapshot)
-            .collect(),
+        active_work_count: active_works.len(),
+        active_works,
         agents: cached
             .agents
             .iter()
@@ -4764,10 +4772,10 @@ fn past_key<'a>(session: &'a gwt_agent::Session, member_id: Option<&'a str>) -> 
 }
 
 fn roster_project_name(root: Option<&Path>) -> String {
-    root.and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or("Unknown project")
-        .to_string()
+    root.map_or_else(
+        || "Unknown project".to_owned(),
+        gwt::project_title_from_worktree,
+    )
 }
 
 fn agent_roster_assignment_view(
@@ -9653,6 +9661,21 @@ mod bounded_cache_merge_tests {
             .all(|agent| agent.sessions == retained_history));
         assert_eq!(cached.works[0].id, "history-sentinel");
         assert_eq!(cached.journal_entries[0].id, "journal-sentinel");
+
+        // issue-window-sole-work-surface FR-082: a PM that just started.
+        let gwt_home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(gwt_home.path());
+        let pm = gwt_core::paths::gwt_projects_dir().join("0a1b/pm/worktree");
+        std::fs::create_dir_all(&pm).unwrap();
+        let listed = cached.active_works.len();
+        let mut work = cached.active_works[0].clone();
+        work.worktree_path = Some(pm.display().to_string());
+        cached.active_works.push(work);
+        let outbound = bounded_active_work_projection_snapshot(&cached, Vec::new());
+        assert_eq!(
+            (outbound.active_work_count, outbound.active_works.len()),
+            (listed, listed)
+        );
     }
 
     #[test]

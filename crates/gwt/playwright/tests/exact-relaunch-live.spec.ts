@@ -818,7 +818,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings.getByLabel("Monitor output lines")).toHaveCount(0);
       await openSettingsTab(settings, "general");
-      await settings.getByLabel("Output Language", { exact: true }).selectOption("en");
+      await settings.getByLabel("Language agents write in", { exact: true }).selectOption("en");
       await expect.poll(() => readFile(config, "utf8")).toMatch(/^language\s*=\s*"en"$/m);
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await page.screenshot({ path: info.outputPath("settings-native-agent-output.png") });

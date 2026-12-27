@@ -433,6 +433,14 @@ test("the last account that can start work by itself stays on", () => {
     "a local model is used only when it is chosen, so it does not count");
 });
 
+// tools-and-accounts FR-008
+test("a sign-in that is billed for each use says so, and is off until it is turned on", () => {
+  const detail = extra => inOrder({ accounts_paid_by_use: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
+  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Billed for each use, so gwt uses it only after you turn it on"]);
+  assert.deepEqual(detail(), [true, "Billed for each use"]);
+  assert.deepEqual(inOrder({ accounts_paid_by_use: ["codex"], accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
+});
+
 test("a move sends the whole order", () => {
   const { column } = inOrder();
   assert.deepEqual(moveRequest(column, "claude-2", 0), { kind: "set_account_order", account_ids: ["claude-2", "claude", "codex", "claude-3", "model-server-1"] });

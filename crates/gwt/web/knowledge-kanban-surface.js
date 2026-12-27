@@ -9,7 +9,8 @@ import { givenUp, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, st
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { createIssueTalk } from "./issue-talk.js";
-import { howItRuns } from "./task-sessions.js";
+import { howItRuns, stopOf } from "./task-sessions.js";
+import { waitInWords } from "./time-format.js";
 import { TASK_GROUPS, isLooseAgent, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -264,20 +265,35 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
   return null;
 }
 
+// What the scheduler leaves out of its status while there is none of it. The
+// last one received must not stand in for it: a task that is back in the queue
+// is not stopped any more.
+const SENT_ONLY_WHEN_SET = Object.freeze({
+  task_stops: undefined, person_stops: undefined, incident: undefined, decision_waits: undefined, delivery_limits: undefined,
+  queued_under_other_names: undefined, queued_elsewhere: undefined, automatic_start_notice: undefined, max_active_last_change: undefined,
+  update_drain: undefined, update_drain_release: undefined, provider_quota_holds: undefined,
+});
+
 const ISSUE_STOPPED_MONITOR_STATES = new Set([
   "awaiting_measurement", "awaiting_verification", "blocked_by_claim", "blocked_by_dependency",
 ]);
 
 // `agentStatuses` are the reported states of the windows of the live agents.
-function issueListGroup(entry, work = null, localLive = false, agentStatuses = []) {
+// `asked` is the task's state in the navigation (side-list.js), which knows
+// whom a waiting agent waits for: the person, or nobody ("paused").
+function issueListGroup(entry, work = null, localLive = false, agentStatuses = [], asked = null) {
   const column = issueQueueColumn(entry, work, localLive);
+  // A decision about it waits, whatever its agent does meanwhile.
+  if (asked === "waiting" && column !== "done") return "needs";
   // The window of an agent stays open after the merge, and holds no work.
   if (["merged", "released"].includes(entry?.monitor_state) && !(entry.own_checks > 0) && !entry.human_attention
     && agentStatuses.length > 0 && agentStatuses.every(status => status === "idle")) return "done";
   if (column === "active") {
     if (issueEntryStateKey(entry) === "closed") return "active";
-    if (entry?.human_attention || agentStatuses.includes("waiting")) return "needs";
-    return agentStatuses.length > 0 && agentStatuses.every(status => status === "error") ? "error" : "active";
+    if (entry?.human_attention) return "needs";
+    if (agentStatuses.includes("waiting") && [null, "paused"].includes(asked)) return asked ? "stopped" : "needs";
+    const works = agentStatuses.some(status => ["running", "starting"].includes(status));
+    return agentStatuses.length > 0 && (agentStatuses.every(status => status === "error") || (asked === "error" && !works)) ? "error" : "active";
   }
   if (column !== "backlog") return column;
   if (issueStopReason(entry) !== null) return "stopped";
@@ -797,6 +813,8 @@ export function createKnowledgeKanbanSurface({
   getWorkspaceWindows,
   windowCatalogModel,
   agentActivityModel,
+  // The state of a task in the navigation, and its changes.
+  taskAsked = { of: () => null, subscribe: null },
   scheduleFrame,
   pendingIndexOpenTargetsByPreset,
   knowledgeKindForPreset,
@@ -1267,6 +1285,7 @@ export function createKnowledgeKanbanSurface({
           const needsHumanCount = nextStatus?.needs_human_count;
           const status = {
             ...model.status,
+            ...(nextStatus && SENT_ONLY_WHEN_SET),
             ...(nextStatus || {}),
             max_active_agents_override: nextStatus?.max_active_agents_override ?? null,
             agent_roster_capacity: nextStatus?.agent_roster_capacity ?? null,
@@ -1284,7 +1303,6 @@ export function createKnowledgeKanbanSurface({
             agent_blackout: nextStatus?.agent_blackout ?? null,
             // A completed project drain is omitted on the wire.
             drain: nextStatus?.drain ?? null,
-            update_drain: nextStatus?.update_drain ?? null,
             autonomous_issues: Array.isArray(nextStatus?.autonomous_issues) ? nextStatus.autonomous_issues : [],
           };
           return withMonitorAttention({ ...model, status, statusObserved: true, counts: schedulerCounts(status, model.inboxByIssue) });
@@ -2584,7 +2602,10 @@ export function createKnowledgeKanbanSurface({
           waits_for_answer: waitsForAnswer(schedulerModel.read().status, entry.number),
           state: live.issue.state ?? entry.state, monitor_state: live.state,
           exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null, own_checks: live.own_checks ?? 0 };
-        const diagnosis = live?.error_message;
+        // The list of a page that just opened arrives before the queue's rows,
+        // and a task that was stopped must not ask for anybody meanwhile.
+        const stopped = !live && schedulerModel.read().status.task_stops?.find(stop => stop.issue_number === entry.number && stop.state === "stopped");
+        const diagnosis = stopped ? `stopped: ${stopped.reason || "no reason given"}` : live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&
           unheardView(diagnosis) ? "It has not told gwt yet that it started. Open the task to see why." : null };
@@ -2614,7 +2635,7 @@ export function createKnowledgeKanbanSurface({
         const localLive = issueHasLocalAgent(entry);
         return issueListGroup(entry, issueWorkRowForEntry(getActiveWorkProjection?.(), entry), localLive,
           localLive ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry)
-            .map(target => issuePreviewStatusView(target).status) : []);
+            .map(target => issuePreviewStatusView(target).status) : [], taskAsked.of(entry.number));
       }
 
       // Only an issue whose place in the launch queue a person decides can be moved.
@@ -3553,26 +3574,33 @@ export function createKnowledgeKanbanSurface({
         const work = issueWorkRowForEntry(getActiveWorkProjection?.(), entry);
         const agents = local ? issueCurrentAgentWindows(windows, entry) : [];
         const statuses = agents.map(target => issuePreviewStatusView(target).status);
-        const group = issueListGroup(entry, work, local, statuses);
+        const asked = taskAsked.of(entry.number), group = issueListGroup(entry, work, local, statuses, asked);
         const context = { entry, work, attention: work ? workAttentionFor?.(work) || null : null, localLive: local,
           inlineWindow: null, surfaceWindow: agents[0] || null };
         const primary = issueRowPrimaryView(context);
         const facts = issueRowFacts({ ...context, primary });
         const fact = key => facts.find(item => item.key === key)?.label;
         const wait = group === "queued" ? queuedIssueWaitReason(entry) : null;
-        const stuck = stuckOn(group, entry, work);
+        // The person or the PM stopped it, or its agent goes on by itself.
+        const halted = group === "stopped" && issueStopReason(entry) !== null;
+        const paused = local && group === "stopped" && asked === "paused";
+        const stuck = halted || paused ? null : stuckOn(group, entry, work);
+        const why = halted ? stopOf(schedulerModel.read().status, entry.number)?.line || `This task was stopped. “${issueStopReason(entry)}”`
+          : paused ? waitInWords(agents.map(target => windowCatalogModel?.read().catalog.waitingDetails?.[target.id]).find(Boolean)) || "It waits to go on."
+            : group === "needs" && asked === "waiting" && !entry.human_attention && !(entry.own_checks > 0) && entry.monitor_state !== "needs_human" && !statuses.includes("waiting")
+              ? "A question about it waits for your answer." : "";
         const unwatched = group === "active" && work?.managed_hook_health?.status === "degraded";
         // The state the list has no word for says what holds the task.
         const cause = ["needs", "error", "stopped", "queued"].includes(group) && !["Queued", TASK_GROUPS[group].label].includes(primary.label) ? primary.label : "";
         return {
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
-          idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting"].includes(status)),
+          halted, idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status)),
           // How it goes back into the queue, when a person can put it there.
           putBack: ["requeue-issue", "queue-push"].find(action => issueRowActionAvailable(action, { entry, work })) ?? null,
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
           who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
-          reason: fact("reason") || (wait?.scope === "issue" ? wait.text : "") || stuck?.reason || cause,
+          reason: why || fact("reason") || (wait?.scope === "issue" ? wait.text : "") || stuck?.reason || cause,
           notes: [{ key: "unwatched", text: unwatched ? "gwt cannot follow this agent: its hooks do not work" : "" }, { key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
             // Who holds the task is already the reason it is stuck.
             .filter(key => key !== "elsewhere" || stuck?.kind !== "conflict")
@@ -3632,8 +3660,8 @@ export function createKnowledgeKanbanSurface({
         const asked = split || state.viewMode === "results" ? null : askedView({ ...requests(), filter: state.issueListFilter, query: state.query, folded: state.taskFolds.asked, shown: state.tasksShown.asked });
         return { ...list, loose, asked, notResumed: left, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
-          // A task keeps its place in line while its agent works; it no longer waits.
-          run: issueRunView(queue.filter(number => !tasks.some(task => task.number === number && task.group === "active")).length, tasks.filter(task => task.group === "active" && !task.idle).length),
+          // A task keeps its place in line while its agent works, asks or waits for its limit; it no longer waits to start.
+          run: issueRunView(queue.filter(number => !tasks.some(task => task.number === number && task.group !== "queued")).length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
           held: heldOffer(state),
           otherNames: statusObserved ? otherNameNotes(status.queued_under_other_names) : [],
@@ -3762,6 +3790,11 @@ export function createKnowledgeKanbanSurface({
             ];
             if (agentActivityModel) {
               state.monitorSubscriptions.push(agentActivityModel.subscribeFrame(model => model, () => {
+                if (mounted) renderKnowledgeBridge(windowData.id);
+              }));
+            }
+            if (taskAsked.subscribe) {
+              state.monitorSubscriptions.push(taskAsked.subscribe(() => {
                 if (mounted) renderKnowledgeBridge(windowData.id);
               }));
             }

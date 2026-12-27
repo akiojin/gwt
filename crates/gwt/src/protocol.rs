@@ -2607,6 +2607,8 @@ pub enum SideTaskState {
     Waiting,
     Error,
     Running,
+    /// gwt goes on with it by itself: a usage limit, or another account.
+    Paused,
     Stopped,
     Idle,
 }
@@ -4066,6 +4068,9 @@ pub struct ExecutionEnvironmentsView {
     pub account_order: Vec<String>,
     /// The ones among them that are turned off on this computer.
     pub accounts_off: std::collections::BTreeSet<String>,
+    /// The sign-ins whose every use is billed (tools-and-accounts FR-008).
+    /// One that waits for the user's yes to that is also among `accounts_off`.
+    pub accounts_paid_by_use: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     /// The companies whose keys can be added beside the makers of the tools.
@@ -4182,6 +4187,10 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         automatic: Option<String>,
         branches: Vec<String>,
+        /// While tasks run the branch stays: agents deliver to it. Unset while
+        /// gwt cannot tell.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tasks_running: Option<bool>,
         /// Why a change was refused; the rest is what holds.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,

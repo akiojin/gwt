@@ -224,6 +224,80 @@ fn a_finished_task_is_not_shown_as_stopped_for_an_earlier_agent() {
     }
 }
 
+/// decision-queue FR-019: what gwt goes on with by itself needs nobody, and a
+/// decision needs the person whatever the agent does meanwhile.
+#[test]
+fn only_what_waits_for_the_person_needs_them() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let root = runtime.tabs[0].project_root.clone();
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = [
+        ("limit", WindowProcessStatus::Waiting, 41),
+        ("asks", WindowProcessStatus::Waiting, 42),
+        ("runs", WindowProcessStatus::Running, 43),
+    ]
+    .map(|(id, status, number)| {
+        let mut window = sample_window(id, WindowPreset::Agent, status);
+        window.linked_issue_number = Some(number);
+        window
+    })
+    .into();
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    runtime.window_details.insert(
+        "a::limit".into(),
+        "claude usage limit reached \u{2014} resumes after 2026-12-27T08:17:00Z".into(),
+    );
+    let mut inbox = [
+        (44, gwt::MonitorInboxState::NeedsHuman),
+        (45, gwt::MonitorInboxState::Queued),
+    ]
+    .map(|(number, state)| pm_wake_inbox_item(number, state));
+    inbox[0].error_message = Some("stopped: wrong direction".into());
+    runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
+    let key = runtime.project_key_for_tab("a").unwrap().to_string();
+    let states = |list: &serde_json::Value| -> Vec<(u64, String)> {
+        let tasks = list["tasks"].as_array().unwrap().iter();
+        let own = tasks.filter(|task| task["project_key"] == key.as_str());
+        let mut states: Vec<_> = own
+            .map(|task| {
+                let state = task["state"].as_str().unwrap().to_owned();
+                (task["issue_number"].as_u64().unwrap(), state)
+            })
+            .collect();
+        states.sort();
+        states
+    };
+    let told = |states: &[(u64, &str)]| -> Vec<(u64, String)> {
+        let states = states.iter();
+        states.map(|(n, state)| (*n, (*state).into())).collect()
+    };
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(
+        states(&list),
+        told(&[
+            (41, "paused"),
+            (42, "waiting"),
+            (43, "running"),
+            (44, "stopped")
+        ])
+    );
+
+    let count = |runtime: &mut AppRuntime, scan, tasks: &[u64]| {
+        let tasks = [(root.clone(), tasks.iter().copied().collect())].into();
+        let events = runtime.waiting_decisions_counted(scan, Default::default(), tasks);
+        let list = events.first()?;
+        Some(serde_json::to_value(&list.event).unwrap())
+    };
+    let list = count(&mut runtime, 1, &[43, 45]).expect("the pages hear at once");
+    assert_eq!(states(&list), told(&[(43, "waiting"), (45, "waiting")]));
+    assert_eq!(count(&mut runtime, 2, &[43, 45]), None);
+    let list = count(&mut runtime, 3, &[]).expect("answered");
+    assert_eq!(states(&list), told(&[(43, "running")]));
+    assert_eq!(list["removed"], serde_json::json!([format!("{key}:45")]));
+}
+
 #[test]
 fn a_page_that_connects_later_starts_from_the_list_the_others_have() {
     let temp = tempdir().unwrap();

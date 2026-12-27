@@ -6712,7 +6712,7 @@ impl AppRuntime {
         }
         events.extend(non_head_selection_toast);
         let message = if review_prompt.is_some() {
-            "Issues independent review launched".to_string()
+            gwt::notices::REVIEW_LAUNCHED.to_string()
         } else {
             "Issues launch requested".to_string()
         };
@@ -8586,12 +8586,16 @@ pub(super) fn issue_plan_tools(
     };
     let full = (free.is_none() && !from_queue).then(|| gwt::agent_names::NO_FREE_PLACE.to_string());
     let profile = |only: Option<&str>| {
-        prefs
-            .member_launch_candidate_with_tool_filter(
-                &place.agent_member_id,
+        let member = &place.agent_member_id;
+        let candidate = match only {
+            Some(tool) => prefs.member_launch_candidate_by_hand(member, Some(issue_number), tool),
+            None => prefs.member_launch_candidate_with_tool_filter(
+                member,
                 Some(issue_number),
-                |tool| is_installed(tool) && only.is_none_or(|only| only == tool),
-            )
+                is_installed,
+            ),
+        };
+        candidate
             .filter(|candidate| {
                 is_installed(&candidate.agent_id)
                     && only.is_none_or(|only| only == candidate.agent_id)

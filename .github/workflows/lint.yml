@@ -286,6 +286,24 @@ jobs:
           else
             node scripts/spec-bindings.mjs impact --rev HEAD --base HEAD^1 --annotate
           fi
+      # FR-043..FR-047: a product change that says nothing about the
+      # specifications, a new specification near an old one, and comments whose
+      # criterion is gone. Warnings only. The tool has no dependency and builds
+      # in seconds, so a specs-only change, which brings no toolchain, pays for
+      # it only when it adds a specification.
+      - name: Report code and specifications that drift apart
+        env:
+          SPEC_LINKS_PR_TEXT: |-
+            ${{ github.event.pull_request.title }}
+            ${{ github.event.pull_request.body }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo "gwt-spec-links: no pull request to read; skipped"
+          elif [ "${{ steps.specs.outputs.specs_only }}" = "true" ] && [ -z "$(git diff --name-only --no-renames --diff-filter=A HEAD^1 HEAD)" ]; then
+            echo "gwt-spec-links: no product change and no new specification"
+          else
+            cargo run --quiet --release -p gwt-spec-links -- check --rev HEAD --base HEAD^1 --text-env SPEC_LINKS_PR_TEXT --annotate
+          fi
 
   lint-windows:
     name: Clippy (Windows)

@@ -310,6 +310,8 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         set({ ways: null });
       } else if (kind === "payByUse") {
         set(current => ({ agreed: { ...current.agreed, [id]: current.checks?.find(check => check.id === id)?.tool?.billed_by } }));
+        // Kept on this computer: work starts with it by itself only after this.
+        send({ kind: "set_account_used", account_id: id, on: true });
       } else if (kind === "accounts") {
         set(current => ({ open: current.open === id ? null : id }));
       } else if (kind === "cancelKey") {
