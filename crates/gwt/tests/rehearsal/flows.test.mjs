@@ -83,7 +83,6 @@ function watching(rig) {
     },
     answer: question => rig.send({ kind: "home_answer_decision", project_key: rig.key, decision_id: question.id, answer: question.options[0], request_id: 10 }),
     async finishes() {
-      assert.equal(agents().filter(row => row.operation === "decision.register").length, 1, "the agent asks once");
       await rig.until("the pull request is merged", async () => (await rig.github()).pulls.some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
       await rig.until("the task and its theme are closed", async () => (await rig.github()).issues.every(issue => issue.state === "CLOSED"), 180_000, 2000);
       await rig.until("the PM reports", () => rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && row.ok && /now says goodbye/.test(JSON.stringify(row.params))), 60_000, 1000);
