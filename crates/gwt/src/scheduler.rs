@@ -1819,6 +1819,8 @@ pub(crate) struct SharedPrefs {
     /// The launch candidates of each Issue.
     launch_profiles: std::cell::RefCell<BTreeMap<u64, std::rc::Rc<Vec<SchedulerLaunchProfile>>>>,
     environments: EnvironmentLookups,
+    /// The usage limits that keep a tool from starting work.
+    admission_holds: std::cell::OnceCell<BTreeMap<String, String>>,
     /// Whether the slots leave no room for another claim.
     no_room_for_claims: std::cell::OnceCell<bool>,
 }
@@ -2312,6 +2314,7 @@ pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
         || message.starts_with(MONITOR_SPAWN_HOLD_PREFIX)
         || crate::machine_agent_admission::is_auto_capacity_hold(message)
         || crate::machine_agent_admission::is_manual_capacity_hold(message)
+        || crate::agent_registry::is_roster_read_timeout(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
         || START_WAIT_REFUSALS
             .iter()
@@ -4757,7 +4760,13 @@ impl SchedulerPrefs {
     /// Every provider hold gates launch admission. Legacy re-verification
     /// schedules and usage readings cannot bypass it (Issue #4908).
     pub fn launch_admission_provider_quota_holds(&self) -> BTreeMap<String, String> {
-        self.provider_quota_holds.clone()
+        if self.provider_quota_holds.is_empty() {
+            return BTreeMap::new();
+        }
+        crate::execution_environments::load().map_or_else(
+            |_| self.provider_quota_holds.clone(),
+            |store| self.holds_by_account(&store),
+        )
     }
 }
 
@@ -10767,6 +10776,17 @@ impl SchedulerState {
         profiles
     }
 
+    /// [`SchedulerPrefs::launch_admission_provider_quota_holds`], read once.
+    fn shared_admission_holds<'shared>(
+        &self,
+        shared: &'shared SharedPrefs,
+    ) -> &'shared BTreeMap<String, String> {
+        shared.admission_holds.get_or_init(|| {
+            self.environment_prefs()
+                .launch_admission_provider_quota_holds()
+        })
+    }
+
     /// Finalize a numerical cap change inside its existing prefs transaction.
     pub fn synchronize_agent_roster_capacity(&mut self, prefs_path: &Path) -> io::Result<()> {
         let mut prefs = self.prefs();
@@ -12057,6 +12077,7 @@ impl SchedulerState {
     /// capacity refusal, which clears by itself, always waits the base.
     pub fn record_transient_launch_retry(&mut self, issue_number: u64, message: String, now: &str) {
         let streak = if gwt_agent::is_transient_launch_failure(&message)
+            || crate::agent_registry::is_roster_read_timeout(&message)
             || START_WAIT_REFUSALS
                 .iter()
                 .any(|refusal| message.starts_with(refusal))
@@ -12222,7 +12243,8 @@ impl SchedulerState {
         }
         if !self.launch_profiles.is_empty() {
             let pool = self.shared_launch_profiles(prefs, issue_number);
-            if select_launch_profile(&pool, &self.provider_quota_holds, None, now)
+            let holds = self.shared_admission_holds(prefs);
+            if select_launch_profile(&pool, holds, None, now)
                 .selected
                 .is_none()
             {
@@ -12238,10 +12260,7 @@ impl SchedulerState {
         // truth and the row's deadline only mirrors it. Once the provider's
         // hold is released (or has expired) the row is admissible, whichever
         // process recorded the mirror.
-        let holds = parse_rfc3339_utc(now).map_or_else(
-            || self.provider_quota_holds.clone(),
-            |now| self.admission_provider_quota_holds(now),
-        );
+        let holds = self.shared_admission_holds(prefs);
         if let Some(held) = held_provider.as_deref() {
             let provider_hold_active = holds
                 .get(held)
@@ -12259,11 +12278,11 @@ impl SchedulerState {
             let Some(now) = parse_rfc3339_utc(now) else {
                 return false;
             };
-            hold_reset_after(&holds, &held, now).is_some()
+            hold_reset_after(holds, &held, now).is_some()
                 && self
                     .saved_launch_providers()
                     .iter()
-                    .any(|saved| *saved != held && hold_reset_after(&holds, saved, now).is_none())
+                    .any(|saved| *saved != held && hold_reset_after(holds, saved, now).is_none())
         });
         if switched_to_healthy_provider {
             // A healthy provider is available for the relaunch. The
@@ -15143,11 +15162,12 @@ impl SchedulerState {
     }
 
     /// Issue #4908 B/C: only a reset or explicit release restores admission.
-    fn admission_provider_quota_holds(
-        &self,
-        _now: gwt_core::timestamp::UtcTimestamp,
-    ) -> BTreeMap<String, String> {
-        self.provider_quota_holds.clone()
+    fn admission_provider_quota_holds(&self) -> BTreeMap<String, String> {
+        if self.provider_quota_holds.is_empty() {
+            return BTreeMap::new();
+        }
+        self.environment_prefs()
+            .launch_admission_provider_quota_holds()
     }
 
     /// Issue #4366 AC-6b / AC-6c: the candidate a launch would use at `now`,
@@ -15155,7 +15175,7 @@ impl SchedulerState {
     fn effective_launch_profile_at(&self, now: &str) -> Option<SchedulerEffectiveLaunchProfile> {
         let now_instant = parse_rfc3339_utc(now)?;
         let head_provider = normalize_scheduler_provider(&self.launch_profiles.first()?.agent_id)?;
-        let holds = self.admission_provider_quota_holds(now_instant);
+        let holds = self.admission_provider_quota_holds();
         let reset_at = hold_reset_after(&holds, &head_provider, now_instant)?;
         let evidence = self.provider_quota_hold_evidence.get(&head_provider);
         // Issue #4908 AC-2: the refusal that switched launches away — the last
@@ -15221,8 +15241,7 @@ impl SchedulerState {
         issue_number: u64,
         now: &str,
     ) -> Option<crate::cli::permission_readiness::PermissionReadinessRecord> {
-        let now_instant = parse_rfc3339_utc(now)?;
-        let holds = self.admission_provider_quota_holds(now_instant);
+        let holds = self.admission_provider_quota_holds();
         let registered = self
             .prefs()
             .registered_launch_profiles_for_issue(issue_number);
@@ -15367,11 +15386,14 @@ impl SchedulerState {
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> {
         let mut first: Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> = None;
+        let holds = self.admission_provider_quota_holds();
         for provider in self.saved_launch_providers() {
-            if hold_reset_after(&self.provider_quota_holds, &provider, now)?
-                != PROVIDER_QUOTA_UNKNOWN_RESET_AT
-            {
+            if hold_reset_after(&holds, &provider, now)? != PROVIDER_QUOTA_UNKNOWN_RESET_AT {
                 return None;
+            }
+            // It waits with the tool that was refused, and is back with it.
+            if !self.provider_quota_holds.contains_key(&provider) {
+                continue;
             }
             let evidence = self.provider_quota_hold_evidence.get(&provider);
             let refused_at = evidence
@@ -17891,13 +17913,12 @@ impl SchedulerState {
     /// Registered agents start with any of the project's tools (Issue #9052),
     /// so one provider's hold does not hold the queue while another is free
     /// (#7171). Where none is named, each keeps the tool of its saved profile.
+    /// A tool that is turned off, or that the project leaves out, starts
+    /// nothing, so it is not one that could still be free.
     fn saved_launch_providers(&self) -> Vec<String> {
-        let store = crate::execution_environments::load().ok();
         self.agent_roster
             .as_ref()
-            .and_then(|_| {
-                environments::agent_environment_tools(&self.execution_environments, store.as_ref())
-            })
+            .and_then(|_| self.environment_prefs().environment_tools())
             .unwrap_or_else(|| launch_pool_providers(&self.launch_profiles))
     }
 
@@ -17925,7 +17946,7 @@ impl SchedulerState {
         if providers.is_empty() {
             return None;
         }
-        let holds = self.admission_provider_quota_holds(now);
+        let holds = self.admission_provider_quota_holds();
         let mut earliest: Option<(String, gwt_core::timestamp::UtcTimestamp)> = None;
         for provider in providers {
             let deadline = holds
@@ -52288,6 +52309,14 @@ mod tests {
             format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),
             format!("{ADMISSION_READ_REFUSAL}busy"),
             format!("{CAPACITY_READ_REFUSAL}busy"),
+            // The list of agents could not be read in time.
+            format!(
+                "Agent roster unavailable: {}",
+                crate::agent_registry::READ_OUT_OF_TIME
+            ),
+            crate::agent_registry::CHANGED_DURING_READ.to_string(),
+            "deadline has elapsed; operation=shared Agent registry core; observed holder pid=1"
+                .to_string(),
         ] {
             let mut monitor = test_monitor_with_prefs(
                 SchedulerConfig::default(),

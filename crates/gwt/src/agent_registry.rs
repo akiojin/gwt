@@ -5351,6 +5351,23 @@ impl ProvenReads {
     }
 }
 
+pub(crate) const CHANGED_DURING_READ: &str =
+    "Agent registry changed during read; retry the same operation";
+pub(crate) const READ_OUT_OF_TIME: &str =
+    "Reading the Agent registry ran out of time; retry the same operation";
+
+/// Whether an operation only failed because the list of agents could not be
+/// read in time. Nothing is wrong with the work it was for.
+pub(crate) fn is_roster_read_timeout(message: &str) -> bool {
+    [
+        CHANGED_DURING_READ,
+        READ_OUT_OF_TIME,
+        "operation=shared Agent registry",
+    ]
+    .iter()
+    .any(|known| message.contains(known))
+}
+
 fn read_project_with_cache(
     path: &Path,
     cache: &Mutex<ProvenReads>,
@@ -5381,10 +5398,10 @@ fn read_project_generation(
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 if torn {
-                    "Agent registry changed during read; retry the same operation"
+                    CHANGED_DURING_READ
                 } else {
                     // Nothing was written meanwhile: the time was used up before.
-                    "Reading the Agent registry ran out of time; retry the same operation"
+                    READ_OUT_OF_TIME
                 },
             ));
         }

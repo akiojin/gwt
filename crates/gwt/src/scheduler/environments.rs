@@ -260,6 +260,52 @@ impl SchedulerPrefs {
         self.environment_tools_in(execution_environments::load().ok().as_ref())
     }
 
+    /// The usage limits in force, for each tool that they stop. One account is
+    /// one allowance however many tools use it (tools-and-accounts FR-007), so
+    /// a tool waits with the one that was refused while it has no other account.
+    pub(crate) fn holds_by_account(&self, store: &Store) -> BTreeMap<String, String> {
+        let mut holds = self.provider_quota_holds.clone();
+        if holds.is_empty() {
+            return holds;
+        }
+        let store = store.used_by(self);
+        let accounts = |tool: &str| -> Vec<&str> {
+            let places = store
+                .environments
+                .iter()
+                .filter(|environment| environment.via_tool == tool);
+            let places: Vec<_> = places.collect();
+            store
+                .accounts
+                .iter()
+                .filter(|account| places.iter().any(|place| store.runs_in(account, place)))
+                .map(|account| account.id.as_str())
+                .collect()
+        };
+        let mut limited = BTreeMap::<&str, &String>::new();
+        for (tool, reset_at) in &self.provider_quota_holds {
+            for account in accounts(tool) {
+                let first = limited.entry(account).or_insert(reset_at);
+                *first = (*first).min(reset_at);
+            }
+        }
+        for environment in &store.environments {
+            let tool = &environment.via_tool;
+            if holds.contains_key(tool) {
+                continue;
+            }
+            // The first account that is back is enough to go on.
+            let resets: Option<Vec<_>> = accounts(tool)
+                .into_iter()
+                .map(|account| limited.get(account).copied())
+                .collect();
+            if let Some(reset_at) = resets.and_then(|resets| resets.into_iter().min()) {
+                holds.insert(tool.clone(), reset_at.clone());
+            }
+        }
+        holds
+    }
+
     pub(super) fn environment_tools_in(&self, store: Option<&Store>) -> Option<Vec<String>> {
         let mut tools = self.listed_environment_tools(store)?;
         // With every tool turned off the work waits.
@@ -506,6 +552,7 @@ impl SchedulerPrefs {
         mut usable: impl FnMut(&str) -> bool,
     ) -> Vec<Place> {
         let now = gwt_core::timestamp::UtcTimestamp::now();
+        let holds = self.holds_by_account(store);
         let store = &store.used_by(self);
         let limits = crate::usage_reading::accounts();
         let model_at = |tool: &str, level| match model_for(tool, level) {
@@ -516,14 +563,13 @@ impl SchedulerPrefs {
             crate::usage_reading::account_with_room(&limits, store, tool, model, least, now).1
         };
         // Where the Project Manager would start; nothing here knows its Session.
-        let its_places =
-            crate::pm_registry::project_manager_places(store, "", &self.provider_quota_holds);
+        let its_places = crate::pm_registry::project_manager_places(store, "", &holds);
         let project_manager = environment_choice::choose_for_project_manager(&its_places, None);
         let known = tools.iter().any(|tool| has_levels(tool));
         tools
             .into_iter()
             .filter(|tool| {
-                hold_reset_after(&self.provider_quota_holds, tool, now).is_none()
+                hold_reset_after(&holds, tool, now).is_none()
                     && level_unavailable(tool, level).is_none()
                     && has_levels(tool) == known
                     && usable(tool)
@@ -568,8 +614,9 @@ impl SchedulerPrefs {
             return Some(place.tool.clone());
         }
         let now = gwt_core::timestamp::UtcTimestamp::now();
+        let holds = self.holds_by_account(store);
         tools.into_iter().find(|tool| {
-            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
+            hold_reset_after(&holds, tool, now).is_some()
                 && level_unavailable(tool, work.level).is_none()
                 && has_levels(tool) == known
                 && usable(tool)
@@ -587,8 +634,9 @@ impl SchedulerPrefs {
         let work = self.work_to_start(Some(store), issue_number, None);
         let now = gwt_core::timestamp::UtcTimestamp::now();
         let tools = self.environment_tools_in(Some(store))?;
+        let holds = self.holds_by_account(store);
         let limited = |tool: &&String| {
-            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
+            hold_reset_after(&holds, tool, now).is_some()
                 && level_unavailable(tool, work.level).is_none()
         };
         let preferred = tools
@@ -638,6 +686,7 @@ impl SchedulerPrefs {
         }
         let places = self.places(&store, tools.clone(), work.level, false, |_| true);
         let known = tools.iter().any(|tool| has_levels(tool));
+        let holds = self.holds_by_account(&store);
         let reason = |tool: &String| {
             let name = gwt_agent::resolve_agent_id(tool)
                 .map_or(tool.clone(), |agent| agent.display_name().to_string());
@@ -647,7 +696,7 @@ impl SchedulerPrefs {
                         .then(|| format!("{name} chooses its own model, so its level is unknown"))
                 })
                 .or_else(|| {
-                    let reset = hold_reset_after(&self.provider_quota_holds, tool, now)?;
+                    let reset = hold_reset_after(&holds, tool, now)?;
                     Some(format!("{name} is at its usage limit until {reset}"))
                 })
                 .or_else(|| {
@@ -1027,6 +1076,19 @@ impl SchedulerState {
         }
         self.execution_environments = list;
         true
+    }
+
+    /// What says which tools and accounts of this computer the project uses,
+    /// and which of them wait for a limit.
+    pub(super) fn environment_prefs(&self) -> SchedulerPrefs {
+        SchedulerPrefs {
+            execution_environments: self.execution_environments.clone(),
+            environments_off: self.environments_off.clone(),
+            sign_ins_off: self.sign_ins_off.clone(),
+            environments_known: self.environments_known.clone(),
+            provider_quota_holds: self.provider_quota_holds.clone(),
+            ..SchedulerPrefs::default()
+        }
     }
 
     /// Choose where the tasks that start from now on run.
@@ -1771,6 +1833,8 @@ mod tests {
             .unavailable_tools_reason(42)
             .contains("Hermes Agent chooses its own model"));
         prefs.execution_environments = listed(&[("claude:hermes", "hermes")]);
+        assert_eq!(pick(&prefs, 42), None, "one account, one allowance");
+        prefs.provider_quota_holds.clear();
         assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
 
         execution_environments::mutate(|store| Ok(store.delete_environment("claude:hermes")?))
@@ -1916,6 +1980,170 @@ mod tests {
         choose(&mut monitor, None);
         assert!(monitor.prefs().uses_same_accounts());
         assert_eq!(tools(&monitor), ["codex", "claude", "grok"]);
+    }
+
+    /// Scheduler FR-044, AC-034: a tool that starts nothing, because it is
+    /// turned off or the project leaves it out, is not one that is still free.
+    /// The refused one is tried again all the same.
+    #[test]
+    fn an_unused_tool_does_not_stop_the_next_try_after_a_limit_without_a_reset() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let turn_claude = |on: bool| {
+            execution_environments::mutate(|store| Ok(store.set_account_used("claude", on, &[])?))
+                .unwrap()
+        };
+        let refused = |off: Option<&str>| {
+            let mut monitor =
+                SchedulerState::with_prefs(SchedulerConfig::default(), roster_prefs());
+            monitor.set_enabled(true);
+            if let Some(tool) = off {
+                monitor.set_environment_choice(ProjectEnvironmentChoice {
+                    off: Some(BTreeSet::from([tool.to_string()])),
+                    ..Default::default()
+                });
+            }
+            monitor.record_provider_quota_failure(
+                "codex",
+                42,
+                PROVIDER_QUOTA_UNKNOWN_RESET_AT,
+                None,
+                "2026-12-27T00:00:00Z",
+            );
+            monitor
+        };
+        let tried_again = |mut monitor: SchedulerState| {
+            monitor.retry_unknown_quota_hold("2026-12-27T00:29:00Z");
+            assert!(monitor.provider_quota_holds.contains_key("codex"));
+            monitor.retry_unknown_quota_hold("2026-12-27T00:31:00Z");
+            !monitor.provider_quota_holds.contains_key("codex")
+        };
+        assert!(!tried_again(refused(None)), "claude is free");
+        assert!(tried_again(refused(Some("claude"))), "left out here");
+        turn_claude(false);
+        assert!(tried_again(refused(None)), "turned off on this computer");
+        let waits = refused(None).agent_status_at("2026-12-27T00:01:00Z");
+        assert!(
+            waits.needs_human_fleet.is_some(),
+            "and until then the wait is shown"
+        );
+        turn_claude(true);
+        assert!(!tried_again(refused(None)));
+    }
+
+    /// tools-and-accounts FR-007 (AC-041): one contract is one allowance, also
+    /// where two tools use it. The second does not start only to be refused.
+    #[test]
+    fn a_limit_stops_every_tool_that_has_no_other_account() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        execution_environments::mutate(|store| {
+            store.register_account("claude").unwrap();
+            store.register_via("claude", "hermes", None)?;
+            store.register_account("codex").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("claude:hermes", "hermes")]);
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
+        prefs
+            .provider_quota_holds
+            .insert("codex".into(), LATER.into());
+        assert_eq!(
+            pick(&prefs, 42).as_deref(),
+            Some("hermes"),
+            "another contract"
+        );
+        prefs
+            .provider_quota_holds
+            .insert("claude".into(), LATER.into());
+        assert_eq!(pick(&prefs, 42), None, "the same contract");
+        assert!(prefs
+            .unavailable_tools_reason(42)
+            .contains("Hermes Agent is at its usage limit until"));
+        assert_eq!(
+            prefs
+                .launch_admission_provider_quota_holds()
+                .get("hermes")
+                .map(String::as_str),
+            Some(LATER)
+        );
+
+        // It has a second account, as an older gwt could save it, that nobody
+        // was refused on.
+        execution_environments::mutate(|store| {
+            let mut second = store.environment("claude:hermes").unwrap().clone();
+            second.id = "codex:hermes".into();
+            second.account_id = "codex".into();
+            store.environments.push(second);
+            Ok(())
+        })
+        .unwrap();
+        prefs.provider_quota_holds.remove("codex");
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
+
+        // The wait ends with the first of its accounts that is back.
+        let sooner = "2998-01-01T00:00:00Z";
+        prefs
+            .provider_quota_holds
+            .insert("codex".into(), sooner.into());
+        assert_eq!(
+            prefs
+                .launch_admission_provider_quota_holds()
+                .get("hermes")
+                .map(String::as_str),
+            Some(sooner)
+        );
+        prefs.provider_quota_holds.clear();
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
+    }
+
+    /// Scheduler FR-044: a tool that waits with another one does not keep the
+    /// refused one from being tried again.
+    #[test]
+    fn two_tools_on_one_contract_are_tried_again_together() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        execution_environments::mutate(|store| {
+            store.register_account("claude").unwrap();
+            store.register_via("claude", "hermes", None)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut monitor = SchedulerState::with_prefs(SchedulerConfig::default(), roster_prefs());
+        monitor.set_enabled(true);
+        monitor.record_provider_quota_failure(
+            "claude",
+            42,
+            PROVIDER_QUOTA_UNKNOWN_RESET_AT,
+            None,
+            "2026-12-27T00:00:00Z",
+        );
+        let held = |monitor: &SchedulerState| {
+            monitor
+                .admission_provider_quota_holds()
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(held(&monitor), ["claude", "hermes"]);
+        monitor.retry_unknown_quota_hold("2026-12-27T00:31:00Z");
+        assert_eq!(held(&monitor), [""; 0]);
     }
 
     #[test]
