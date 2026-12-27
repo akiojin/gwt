@@ -132,26 +132,29 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.goesOn("the agent works after the limit");
       assert.ok(!rig.notices().some(row => row.title === "At its usage limit" && row.issue_number === NUMBER));
     });
-    await step("an ended sign-in is one notice that says what to do", async () => {
+    // Signed out, the agent and the PM both stop, and gwt starts again before
+    // anyone signs in: its windows then have other ids.
+    await step("an ended sign-in is one notice for each that it stops, and says what to do", async () => {
+      const told = () => rig.notices().filter(row => row.category === "decision" || /reauthentication/.test(row.details));
       rig.weather({ signedOut: true });
-      await rig.until("the notice on the sign-in", () => rig.notices().some(row => row.title === "Sign in again" && row.issue_number === NUMBER));
+      rig.tell("How is it going?");
+      await rig.until("the notices on the sign-in", () => told().length >= 2);
       await sleep(3000);
-      const about = rig.notices().filter(row => row.issue_number === NUMBER ? row.category === "decision" : /issue #2/i.test(row.details) && /reauthentication/.test(row.details));
-      assert.equal(about.length, 1, JSON.stringify(about));
+      assert.deepEqual(told().map(row => [row.title, row.issue_number]).sort(), [["Sign in again", null], ["Sign in again", NUMBER]].sort(), JSON.stringify(told()));
+    });
+    const starts = rig.lines("claude-starts.jsonl").length;
+    await step("gwt is killed, starts again, and the agent is still there", async () => {
+      await rig.kill(); await sleep(1000);
+      await rig.start(); await rig.openProject();
+      await rig.until("the list has the task", () => ["running", "waiting"].includes(rig.task()?.state), 90_000);
+      assert.equal(rig.notices().filter(row => row.title === "Sign in again").length, 2, JSON.stringify(rig.notices()));
     });
     await step("signed in again and put back, it goes on", async () => {
       rig.weather({});
       rig.sendPage({ kind: "issue_monitor_requeue", issue_number: NUMBER });
       await rig.goesOn("the agent works after the sign-in");
-      assert.ok(!rig.notices().some(row => row.title === "Sign in again" && row.issue_number === NUMBER));
-    });
-    await step("gwt is killed, starts again, and the agent is still there", async () => {
-      const starts = rig.lines("claude-starts.jsonl").length;
-      await rig.kill(); await sleep(1000);
-      await rig.start(); await rig.openProject();
-      await rig.until("the list has the task", () => ["running", "waiting"].includes(rig.task()?.state), 90_000);
-      await rig.goesOn("the agent works after the restart");
       assert.equal(rig.lines("claude-starts.jsonl").length, starts, "nobody had to start again");
+      await rig.until("no notice asks to sign in", () => !rig.notices().some(row => row.title === "Sign in again"));
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");

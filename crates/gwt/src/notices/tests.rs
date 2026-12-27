@@ -1,4 +1,5 @@
 use super::*;
+use crate::WindowState;
 
 const PROJECT: &str = "0123456789abcdef";
 const OTHER: &str = "fedcba9876543210";
@@ -34,8 +35,14 @@ fn observe(list: &mut NoticeList, signal: NoticeSignal, seconds: i64) {
         (id != "shell").then_some(NoticeAgent {
             name: "Fix the login",
             issue_number: Some(42),
+            is_pm: false,
+            session_id: None,
         })
     });
+}
+
+fn observe_as(list: &mut NoticeList, signal: NoticeSignal, seconds: i64, agent: NoticeAgent<'_>) {
+    list.observe(signal, at(seconds), |_| Some(agent));
 }
 
 fn open() -> Vec<String> {
@@ -383,6 +390,71 @@ fn the_rows_come_back_after_a_restart_and_the_same_wait_is_not_new() {
     std::fs::write(&path, "not a list").unwrap();
     assert!(NoticeList::open(path.clone()).rows().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
+}
+
+/// notification-toast-center FR-036: after a restart of gwt an agent goes on in
+/// a window with another id. An agent with a task is known by the task, the
+/// Project Manager by its place and any other by its session.
+#[test]
+fn what_an_agent_waited_for_ends_in_its_new_window_too() {
+    use WindowState::{Error, Idle, Running, Stopped, Waiting};
+    const SIGNED_OUT: &str = "Claude Code reauthentication required; sign in again.";
+    let pm = |session_id| NoticeAgent {
+        name: "Claude Code",
+        issue_number: None,
+        is_pm: true,
+        session_id,
+    };
+    let own = |session_id| NoticeAgent {
+        is_pm: false,
+        ..pm(session_id)
+    };
+    let restarted = |list: &NoticeList| NoticeList {
+        rows: list.rows.clone(),
+        ..NoticeList::default()
+    };
+    for (before, after) in [
+        (pm(Some("one")), pm(Some("one"))),
+        (pm(Some("one")), pm(Some("two"))),
+        (own(Some("one")), own(Some("one"))),
+        // Its registration was not read yet.
+        (own(Some("one")), pm(Some("one"))),
+    ] {
+        for detail in [None, Some(SIGNED_OUT)] {
+            let mut list = NoticeList::default();
+            observe_as(&mut list, window("old", Waiting, detail), 1, before);
+
+            for goes_on in [Running, Idle, Stopped] {
+                let mut list = restarted(&list);
+                observe_as(&mut list, window("new", goes_on, None), 2, after);
+                let row = &list.rows()[0];
+                assert!(row.resolved && !row.unread, "{goes_on:?}: {row:?}");
+            }
+
+            let mut list = restarted(&list);
+            observe_as(&mut list, window("new", Waiting, detail), 2, after);
+            let [row] = list.rows() else {
+                panic!("one row: {:?}", list.rows());
+            };
+            assert_eq!((row.count, row.resolved), (1, false), "the same wait");
+            assert_eq!(row.window_id.as_deref(), Some("new"), "where it is now");
+        }
+        let mut list = NoticeList::default();
+        observe_as(&mut list, window("old", Error, Some("it ended")), 1, before);
+        let mut list = restarted(&list);
+        observe_as(&mut list, window("new", Running, None), 2, after);
+        assert!(list.rows().is_empty(), "it runs again");
+    }
+
+    let mut list = NoticeList::default();
+    observe_as(&mut list, window("old", Waiting, None), 1, own(Some("one")));
+    let mut list = restarted(&list);
+    observe_as(&mut list, window("new", Running, None), 2, own(Some("two")));
+    observe_as(&mut list, window("pm", Running, None), 3, pm(Some("three")));
+    assert!(
+        !list.rows()[0].resolved,
+        "another agent says nothing about it"
+    );
 }
 
 /// Opening and saving the agent settings is seen on the screen itself.
