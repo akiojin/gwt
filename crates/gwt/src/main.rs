@@ -2756,6 +2756,10 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::ApplyUpdateRestartNow
             | FrontendEvent::CancelUpdateAutoApply
             | FrontendEvent::OpenUpdateLog { .. }
+            // gwt's own log, where an update that failed is recorded. The log of
+            // a project is read on its page only.
+            | FrontendEvent::LoadLogs { scope: gwt::LogScopeSelection::Global, .. }
+            | FrontendEvent::ExportLogs { scope: gwt::LogScopeSelection::Global, .. }
             | FrontendEvent::ApplyUpdateToVersion { .. }
             | FrontendEvent::OpenServerUrl { .. }
     )
@@ -4030,6 +4034,29 @@ mod tests {
             id: "pane".to_string(),
             data: "input".to_string(),
         }));
+        // logs-window FR-028: gwt's own log, and never the log of a project.
+        for (request, allowed) in [
+            (
+                r#"{"kind":"load_logs","id":"machine-logs","scope":"global"}"#,
+                true,
+            ),
+            (
+                r#"{"kind":"export_logs","id":"machine-logs","request_id":1,"scope":"global"}"#,
+                true,
+            ),
+            (r#"{"kind":"load_logs","id":"machine-logs"}"#, false),
+            (
+                r#"{"kind":"load_logs","id":"machine-logs","scope":"project","project_key":"k"}"#,
+                false,
+            ),
+            (
+                r#"{"kind":"export_logs","id":"machine-logs","request_id":1,"scope":"project"}"#,
+                false,
+            ),
+        ] {
+            let event: FrontendEvent = serde_json::from_str(request).unwrap();
+            assert_eq!(hub_frontend_event_allowed(&event), allowed, "{request}");
+        }
     }
 
     #[test]

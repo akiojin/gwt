@@ -211,6 +211,16 @@ impl AppRuntime {
         selection: gwt::LogScopeSelection,
         project_key: Option<&str>,
     ) -> Result<LogList<'_>, String> {
+        let global = matches!(selection, gwt::LogScopeSelection::Global);
+        // The page without a project has no window. It reads gwt's own log only.
+        if global && id == gwt::MACHINE_LOGS_ID {
+            return Ok(LogList {
+                scope: None,
+                log_dir: &self.log_dir,
+                project_root: PathBuf::new(),
+                other_project: None,
+            });
+        }
         let address = self.window_lookup.get(id).ok_or("Window not found")?;
         let own = self.tab(&address.tab_id).ok_or("Project tab not found")?;
         let window = own
@@ -220,7 +230,6 @@ impl AppRuntime {
         if window.preset != WindowPreset::Logs {
             return Err("Window is not a Logs surface".to_string());
         }
-        let global = matches!(selection, gwt::LogScopeSelection::Global);
         let tab = match project_key.filter(|_| !global) {
             None => own,
             Some(key) => self
@@ -281,6 +290,13 @@ impl AppRuntime {
         }
         match read {
             Ok(mut outcome) => {
+                // What projects wrote before they had a log of their own stays
+                // with their pages.
+                if id == gwt::MACHINE_LOGS_ID {
+                    outcome
+                        .entries
+                        .retain(|entry| entry.project_scope.is_none());
+                }
                 if let Some(scope) = scope {
                     for entry in &mut outcome.entries {
                         entry

@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
@@ -22,15 +22,7 @@ const appCssSource = readFileSync(
   "utf8",
 );
 
-async function importLogsSurface() {
-  const source = logsSurfaceSource.replace('from "/command-output.js"',
-    `from "${pathToFileURL(resolve(here, "../command-output.js")).href}"`).replace('from "/ui-state-store.js"',
-    `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
-    `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
-  return import(
-    `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
-  );
-}
+const importLogsSurface = () => import("../logs-surface.js");
 
 function createNode(document, tag, className, text) {
   const node = document.createElement(tag);
@@ -971,7 +963,7 @@ test("an export that the lost connection took says so and can be asked again", a
   assert.equal(asked(), 3, "one that waited for the connection is on its way now");
 });
 
-// logs-window FR-028, AC-005: what gwt's own commands printed.
+// logs-window FR-029, AC-005: what gwt's own commands printed.
 const line = (part, command, text, extra = {}) => ({ kind: "git", command, part, text, at: "2026-12-27T01:00:00Z", ...extra });
 const answer = (after, last, lines, cut = []) => ({ kind: "command_output", id: "logs-1", after, last, lines, cut });
 

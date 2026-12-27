@@ -21,7 +21,7 @@ const isMessage = entry => entry.fields?.kind === "messages";
 const hasFields = entry => !isMessage(entry) && !entry.command && Object.keys(entry.fields || {}).length > 0;
 const exitCode = entry => Number(entry.fields?.exit_code) || null;
 
-// FR-028.
+// FR-029.
 const PARTIAL = "Only part of this output is left: gwt keeps at most the last 5,000 lines of each process, such as Git or Docker.";
 
 // FR-018: only what this screen already shows.
@@ -115,10 +115,10 @@ function Exported({ exported: { busy, error, fileName, text, records }, onClose 
   </div>;
 }
 
-function Empty({ filtered, commands, onClearFilters }) {
+function Empty({ filtered, commands, machineOnly, onClearFilters }) {
   return <div className="logs-empty">
     <h3>{filtered ? "No matching records" : commands ? "No commands yet" : "No records yet"}</h3>
-    <p>{filtered ? "No record fits the chosen level, process and text." : commands ? "Each command that gwt runs appears here with what it printed." : "What gwt and the agents do appears here."}</p>
+    <p>{filtered ? "No record fits the chosen level, process and text." : commands ? "Each command that gwt runs appears here with what it printed." : machineOnly ? "What gwt does appears here." : "What gwt and the agents do appears here."}</p>
     {filtered && <button type="button" className="wizard-button" onClick={onClearFilters}>Clear filters</button>}
   </div>;
 }
@@ -128,7 +128,7 @@ const unreadText = ({ errors, warnings }) => `Next unread: ${[counted(errors, "e
 
 export function LogsWindow({
   entries, total, loading, error, unread, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
-  onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
+  onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError, machineOnly = false,
 }) {
   const [more, setMore] = useState(false);
   // On a phone the rest of the controls is folded away, but never a filter that hides records.
@@ -136,9 +136,13 @@ export function LogsWindow({
   const commands = scope === "commands";
   const moreOpen = more || filtering;
   return (
-    <div className="logs-root" onMouseDown={onFocusWindow}>
+    <div className={machineOnly ? "logs-root logs-root--page" : "logs-root"} onMouseDown={onFocusWindow}>
+      {machineOnly ? <header className="logs-heading">
+        <h1 tabIndex={-1}>gwt logs</h1>
+        <p>What gwt itself did, with its updates. The log of a project is on the project's page.</p>
+      </header> : null}
       <div className="logs-filter-bar" data-more={moreOpen}>
-        <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />
+        {machineOnly ? null : <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />}
         {scope === "project" && projects.length > 1 ? (
           <select className="logs-project-select logs-extra settings-select" aria-label="Project" value={otherProject}
             onChange={event => onProject(event.target.value)}>
@@ -170,7 +174,7 @@ export function LogsWindow({
       {error && <div className="logs-status error" role="alert">{error}</div>}
       {messagesError && <div className="logs-status error" role="alert">{`The messages between agents could not be read: ${messagesError}`}</div>}
       <section className="logs-timeline" aria-label="Log records">
-        {!loading && !error && entries.length === 0 && <Empty filtered={total > 0} commands={commands} onClearFilters={onClearFilters} />}
+        {!loading && !error && entries.length === 0 && <Empty machineOnly={machineOnly} filtered={total > 0} commands={commands} onClearFilters={onClearFilters} />}
         {entries.map(entry => (
           <LogRow key={entry.id} entry={entry} open={selectedEntryId === entry.id}
             severity={normalizeSeverity(entry.severity)}
@@ -183,7 +187,7 @@ export function LogsWindow({
         </span>}
         <span>{commands
           ? "The newest 1,000 commands that gwt itself ran since it started, for all projects. Commands that agents ran are in their terminals."
-          : `Newest 1,000 of today (UTC). Records are deleted after 30 days.${otherProject ? " Press ↻ to read newer records of this project." : ""}`}</span>
+          : `Newest 1,000 of today (UTC). Records are deleted after 30 days.${otherProject ? " Press ↻ to read newer records of this project." : machineOnly ? " Press ↻ to read newer records." : ""}`}</span>
       </footer>
     </div>
   );

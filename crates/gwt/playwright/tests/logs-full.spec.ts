@@ -167,7 +167,7 @@ test("the log of another open project, and the diagnostics as a file", async ({ 
   await expect(logs(page).locator(".logs-export")).toHaveCount(0);
 });
 
-// FR-028: what gwt's own commands printed, one row for each command.
+// FR-029: what gwt's own commands printed, one row for each command.
 test("the output of gwt's own commands, and what is gone from it", async ({ page }, info) => {
   await logs(page).locator('[data-log-scope="commands"]').click();
   const rows = logs(page).locator(".logs-entry");

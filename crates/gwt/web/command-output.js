@@ -1,5 +1,5 @@
 // What gwt's own commands printed, as records of the Logs list: one for each
-// command, with its output as the detail (logs-window FR-028).
+// command, with its output as the detail (logs-window FR-029).
 
 const KINDS = { gh: "GitHub", git: "Git", docker: "Docker", agent: "Tasks and PM", runner: "Search index" };
 const MAX_COMMANDS = 1000;
