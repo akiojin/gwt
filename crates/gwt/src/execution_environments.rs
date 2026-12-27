@@ -706,9 +706,13 @@ impl Store {
     pub(crate) fn how_work_is_paid(&self) -> Option<WorkIsPaid> {
         let (mut plan, mut asked, mut unasked) = (false, false, false);
         for account in &self.accounts {
-            // An account that no tool in use here runs on pays for nothing.
+            // An account pays for nothing where no tool in use here starts
+            // work on it.
             let mut places = self.environments.iter();
-            if !takes_work(&account.tool) || !places.any(|place| self.runs_in(account, place)) {
+            let works = |place: &ExecutionEnvironment| {
+                takes_work(&place.via_tool) && self.runs_in(account, place)
+            };
+            if !takes_work(&account.tool) || !places.any(works) {
                 continue;
             }
             crate::account_homes::learn_how_it_is_billed(account);

@@ -74,6 +74,9 @@ impl SchedulerState {
         switched(&mut self.person_stops.automatic, autonomous_mode, now);
         if enabled.is_some() {
             self.start_gate.person_switched();
+        } else if autonomous_mode == Some(false) {
+            // Also after it is turned on again.
+            self.start_gate.leave_the_start_to_a_person();
         }
     }
 }

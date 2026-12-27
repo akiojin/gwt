@@ -1726,13 +1726,8 @@ pub(super) fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEven
                 }) => events.extend(runtime.deliver_decision_answers(&project_root, deliveries)),
                 Some(UserEvent::FirstOrderAgreed {
                     project_root,
-                    client_id,
                     not_started,
-                }) => events.extend(runtime.start_with_the_first_order(
-                    &project_root,
-                    client_id,
-                    not_started,
-                )),
+                }) => events.extend(runtime.start_with_the_first_order(&project_root, not_started)),
                 Some(UserEvent::Dispatch(dispatched)) => events.extend(dispatched),
                 Some(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
                     events.extend(runtime.handle_remote_runtime_command_complete(*completion))
@@ -1815,8 +1810,8 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
         let told: Vec<String> = told
             .iter()
             .filter_map(|event| match (&event.target, &event.event) {
-                (DispatchTarget::Client(_), BackendEvent::ProjectStartRefused { message, .. }) => {
-                    Some(format!("client: {message}"))
+                (DispatchTarget::Hub, BackendEvent::ProjectStartRefused { message, .. }) => {
+                    Some(format!("home: {message}"))
                 }
                 (DispatchTarget::Project(_), BackendEvent::ProjectStartRefused { message, .. }) => {
                     Some(format!("project: {message}"))
@@ -1849,8 +1844,8 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
     });
     assert!(!enabled());
     assert!(
-        told.contains("client: Repo: You agreed") && told.contains("project: You agreed"),
-        "Home, or the page that asked, and the project: {told}"
+        told.contains("home: Repo: You agreed") && told.contains("project: You agreed"),
+        "{told}"
     );
 
     again();
@@ -1890,16 +1885,15 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
     runtime.scan_decision_answers();
     let told = drain_decision_queue(&mut runtime);
     assert!(!enabled());
-    let refused = told.iter().find(|event| {
-        matches!(&event.event, BackendEvent::ProjectStartRefused { message, .. }
-            if message.contains("Change the layout"))
-    });
-    let refused = refused.expect("the reason is told");
-    assert!(
-        matches!(&refused.target, DispatchTarget::Project(key) if key.as_str() == project),
-        "{:?}",
-        refused.target
-    );
+    let hears = |target: &DispatchTarget| {
+        told.iter().any(|event| {
+            event.target == *target
+                && matches!(&event.event, BackendEvent::ProjectStartRefused { message, .. }
+                    if message.contains("Change the layout"))
+        })
+    };
+    let key = runtime.test_context().project_key;
+    assert!(hears(&DispatchTarget::Hub) && hears(&DispatchTarget::Project(key)));
 }
 
 /// first-run-setup FR-051: a Stop pressed while the agents' settings are being
@@ -1943,7 +1937,7 @@ fn a_stop_during_a_save_of_the_agents_wins_over_the_yes_to_the_first_order() {
             super::scheduler_handoff_tests::scheduler_profile_reasoning_edit(1, "high"),
         );
         assert_eq!(queued.lock().unwrap().len(), 1, "the save runs");
-        runtime.start_with_the_first_order(&repo, "client-1".into(), None);
+        runtime.start_with_the_first_order(&repo, None);
         if stopped {
             runtime.handle_frontend_event(
                 "client-1".into(),

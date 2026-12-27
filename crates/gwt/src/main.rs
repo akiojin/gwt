@@ -3350,7 +3350,6 @@ enum UserEvent {
     /// said that the work starts with the answer (first-run-setup FR-051).
     FirstOrderAgreed {
         project_root: PathBuf,
-        client_id: ClientId,
         /// Why the project does not start after all.
         not_started: Option<String>,
     },
@@ -13713,12 +13712,10 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::FirstOrderAgreed {
                 project_root,
-                client_id,
                 not_started,
             }) => {
                 clients.dispatch(app.start_with_the_first_order(
                     &project_root,
-                    client_id,
                     not_started,
                 ));
             }
