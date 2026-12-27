@@ -1370,6 +1370,68 @@ fi
         std::fs::set_permissions(path, permissions).expect("chmod runtime wrapper");
     }
 
+    /// docker-devcontainer-ui AC-006: a stopped service is started first, and
+    /// nothing runs in it before it runs. A start that fails leaves it at that.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_service_is_started_before_anything_runs_in_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let docker = temp.path().join("docker");
+        std::fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\n\
+                 [ \"$1\" = --version ] && {{ echo 'Docker version 28.3.0, build test'; exit 0; }}\n\
+                 cd '{}'\n\
+                 for word; do case \"$word\" in ps|up|exec) break;; esac; done\n\
+                 echo \"$word\" >> calls\n\
+                 case \"$word\" in\n\
+                 ps) state=exited; [ -e running ] && state=running\n\
+                 printf 'agent-service\\t%s\\n' \"$state\";;\n\
+                 up) [ -e broken ] && {{ echo 'pull access denied' >&2; exit 1; }}; : > running;;\n\
+                 exec) [ -e running ];;\n\
+                 esac\n",
+                temp.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _docker = gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &docker);
+        // test-hygiene: allow-production-probe-deadline The answer of a shell script is read once.
+        let runtime =
+            gwt_docker::detect::ResolvedContainerRuntime::resolve(docker.to_str().unwrap())
+                .unwrap();
+        let (plan, _) = phase85_launch_plan(temp.path(), "/workspace");
+        let start = |plan: &DockerLaunchPlan| {
+            ensure_docker_launch_service_ready(
+                plan,
+                gwt_agent::DockerLifecycleIntent::Connect,
+                &mut |_| {},
+            )
+        };
+        let calls = || {
+            let calls = std::fs::read_to_string(temp.path().join("calls")).unwrap();
+            std::fs::remove_file(temp.path().join("calls")).unwrap();
+            calls.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+
+        std::fs::write(temp.path().join("broken"), "").unwrap();
+        let refused = start(&plan).unwrap_err();
+        assert!(refused.contains("pull access denied"), "{refused}");
+        assert_eq!(calls(), ["ps", "up"]);
+
+        std::fs::remove_file(temp.path().join("broken")).unwrap();
+        start(&plan).unwrap();
+        let binding = DockerLaunchBinding::capture(runtime, plan.clone());
+        ensure_docker_launch_command_ready(&binding, "claude").unwrap();
+        assert_eq!(calls(), ["ps", "up", "exec"]);
+
+        // It runs now, so the next launch only connects.
+        start(&plan).unwrap();
+        assert_eq!(calls(), ["ps"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn docker_trust_executor_uses_the_runtime_pinned_by_the_binding() {

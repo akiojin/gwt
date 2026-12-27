@@ -254,7 +254,7 @@ curl / HTTP2 framing / registry update / runner provisioning など）は失敗�
 
 runtime 別の arm 方法（`gwt-discussion` SKILL の goal-start 契約と同じ）:
 
-- **Codex**（goals 有効。gwt は `--enable goals` で Codex を起動）: `create_goal` を呼び、
+- **Codex**（gwt は goals 用の指定を付けない。`--enable goals` は、付けると始まらない版があるので付けない）: `create_goal` を呼び、
   上記条件を objective として渡す。goals tool 契約によりモデル自身が Goal を開始できる。
 - **Claude Code**（v2.1.139 以降）: 組込 `/goal` はエージェントが自己 invoke できない。
   代わりに自分の pane へ queue する。`GWT_BIN` をステップ 10 の `resolve_gwt_bin` で解決し、
