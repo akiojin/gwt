@@ -6164,6 +6164,20 @@ impl AppRuntime {
                 return self.defer_scheduler_review_dispatch_events(&context, &dispatch, None);
             }
         }
+        // The person can turn work off while this request is on its way here.
+        let paused =
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+                .ok()
+                .and_then(|prefs| {
+                    gwt::scheduler::review_pause(
+                        prefs.enabled,
+                        prefs.autonomous_mode,
+                        dispatch.merged_evidence.is_some(),
+                    )
+                });
+        if let Some(reason) = paused {
+            return self.defer_scheduler_review_dispatch_events(&context, &dispatch, Some(reason));
+        }
         let dispatch = std::sync::Arc::new(dispatch);
         tracing::info!(
             issue = dispatch.issue_number,

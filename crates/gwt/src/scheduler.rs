@@ -2321,6 +2321,19 @@ pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
         || is_start_wait_refusal(message)
 }
 
+/// FR-105: why a review that is asked for must not start now, although it keeps
+/// its turn. The one that the PM asked for on merged work needs only a running
+/// project.
+pub fn review_pause(enabled: bool, unattended: bool, merged_work: bool) -> Option<&'static str> {
+    if !enabled {
+        Some("the project is stopped")
+    } else if !unattended && !merged_work {
+        Some("automatic work is turned off")
+    } else {
+        None
+    }
+}
+
 /// Every tool a start may use is at its limit.
 pub const EVERY_TOOL_HELD_REFUSAL: &str =
     "No eligible Issues launch candidate: every provider is held";
@@ -25047,12 +25060,43 @@ impl SchedulerState {
         if self.update_drain().is_some() {
             return Vec::new();
         }
+        // The person can stop the project, or turn automatic work off, while a
+        // review waits. It starts after they turn it on again.
+        let pause = |dispatch: &AutonomousReviewDispatch| {
+            review_pause(
+                self.config.enabled,
+                self.autonomous_mode,
+                dispatch.merged_evidence.is_some(),
+            )
+        };
+        let paused: BTreeMap<u64, String> = self
+            .pending_review_dispatches
+            .iter()
+            .filter_map(|dispatch| {
+                let reason = pause(dispatch)?;
+                Some((
+                    dispatch.issue_number,
+                    format!(
+                        "independent review for PR #{} waits to start: {reason}",
+                        dispatch.pr_number
+                    ),
+                ))
+            })
+            .collect();
         // A refused start that is not due yet stands aside, and keeps its turn.
         let (waiting, due) = std::mem::take(&mut self.pending_review_dispatches)
             .into_iter()
             .partition::<VecDeque<_>, _>(|dispatch| {
-                self.review_start_waits(dispatch.issue_number, now)
+                paused.contains_key(&dispatch.issue_number)
+                    || self.review_start_waits(dispatch.issue_number, now)
             });
+        for (issue_number, reason) in paused {
+            let since = self
+                .autonomous_record(issue_number)
+                .and_then(|record| record.review_dispatch_hold.as_ref())
+                .map_or_else(|| now.to_string(), |hold| hold.since.clone());
+            self.hold_review_dispatch(issue_number, AutonomousReviewDispatchHold { reason, since });
+        }
         self.pending_review_dispatches = due;
         let available = self.remaining_materialization_slots();
         let count = available.min(self.pending_review_dispatches.len());
@@ -25067,13 +25111,8 @@ impl SchedulerState {
             self.pending_review_dispatches.push_front(dispatch);
         }
         for dispatch in &dispatches {
-            if self
-                .review_start_retries
-                .remove(&dispatch.issue_number)
-                .is_some()
-            {
-                self.clear_review_dispatch_hold(dispatch.issue_number);
-            }
+            self.review_start_retries.remove(&dispatch.issue_number);
+            self.clear_review_dispatch_hold(dispatch.issue_number);
             if let Some(window) =
                 self.review_windows
                     .get_mut(&dispatch.issue_number)
@@ -68365,6 +68404,55 @@ mod tests {
             [dispatch]
         );
         assert_eq!(review_hold_of(&monitor, 41), None);
+    }
+
+    /// FR-105, AC-073: a review that waits does not start after the person
+    /// stopped the project or turned automatic work off, however long it waits.
+    #[test]
+    fn a_waiting_review_does_not_start_while_the_person_has_turned_work_off() {
+        let start = "2026-09-07T04:00:00Z";
+        let at = |secs: u64| rfc3339_plus_secs(start, secs).unwrap();
+        for (stopped, reason) in [
+            (true, "the project is stopped"),
+            (false, "automatic work is turned off"),
+        ] {
+            for refused in [false, true] {
+                let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+                monitor.set_max_active_agents(3);
+                let dispatch = review_dispatch_for(41, 410);
+                monitor.dispatch_review(dispatch.clone(), start).unwrap();
+                if refused {
+                    monitor.take_pending_review_dispatches_at(start);
+                    assert!(monitor.requeue_refused_review_dispatch(&dispatch, "no room", start));
+                }
+                let mut turn = |on: bool| {
+                    if stopped {
+                        monitor.config.enabled = on;
+                    } else {
+                        monitor.set_autonomous_mode(on);
+                    }
+                    let started: Vec<_> = [1, 61, 7_200]
+                        .into_iter()
+                        .flat_map(|secs| monitor.take_pending_review_dispatches_at(&at(secs)))
+                        .collect();
+                    if !on {
+                        // The wait is no window that failed to appear.
+                        monitor.expire_unbound_review_reservations(&at(7_200));
+                    }
+                    (started, review_hold_of(&monitor, 41))
+                };
+                let (started, hold) = turn(false);
+                assert_eq!(started, [], "{reason}, refused before: {refused}");
+                assert!(hold.is_some_and(|hold| hold.contains(reason)));
+                let (started, hold) = turn(true);
+                assert_eq!(started, [dispatch], "{reason}, refused before: {refused}");
+                assert_eq!(hold, None);
+                assert_eq!(review_attempts_of(&monitor, 41), None);
+            }
+        }
+        // What the PM asked for on merged work needs no unattended work.
+        assert_eq!(review_pause(true, false, true), None);
+        assert!(review_pause(false, true, true).is_some());
     }
 
     /// FR-105, AC-072: while every tool is at its limit no review window
