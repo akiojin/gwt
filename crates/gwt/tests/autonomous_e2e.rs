@@ -510,6 +510,7 @@ mod idle_windows {
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
                         person_pause: Default::default(),
+                        interrupted: false,
                     },
                 )
             })

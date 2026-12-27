@@ -921,6 +921,11 @@ impl Session {
             && self.last_exit_code == Some(0)
     }
 
+    /// Whether the last sign of the agent is that somebody cut its turn off.
+    pub fn interrupted_in_its_terminal(&self) -> bool {
+        self.last_hook_event.as_deref() == Some("Interrupt")
+    }
+
     /// Whether the end of the process left a turn unfinished: the last sign is
     /// from inside a turn, and nobody closed the agent.
     pub fn cut_off_at_work(&self) -> bool {
