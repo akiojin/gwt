@@ -923,14 +923,12 @@ impl Session {
             && self.last_exit_code == Some(0)
     }
 
-    /// Whether the end of gwt cut the agent off while it worked: its last sign
-    /// is from inside a turn, and it neither finished that turn nor ended by
-    /// itself.
+    /// Whether the end of the process left a turn unfinished: the last sign is
+    /// from inside a turn, and nobody closed the agent.
     pub fn cut_off_at_work(&self) -> bool {
         let in_turn = self.last_hook_event.as_deref().and_then(hook_event_status)
             == Some(AgentStatus::Running);
         self.restore_window_on_startup
-            && self.status != AgentStatus::Interrupted
             && in_turn
             && self.last_hook_event_at > self.last_completed_stop_at
     }

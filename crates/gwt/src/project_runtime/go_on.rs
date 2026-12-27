@@ -5,11 +5,33 @@
 use std::path::Path;
 
 use gwt_agent::{LaunchConfig, LaunchRoute, SessionLaunchOrigin, SessionMode};
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{
+    project_execution_policy::{self as policy, Choice},
+    timestamp::UtcTimestamp,
+};
 
+use super::agent_dispatch::OwnerWindowRegistry;
 use super::installation::OwnerSavedSessionRestore;
+use crate::cli::action_obligation;
 
 const GO_ON: &str = "[gwt] gwt ended while you worked, and has opened this conversation again. Go on where it stopped, and do not repeat what is done.";
+
+/// Reads who worked when gwt ended, before the first change of a window writes
+/// the rows of this start over it. A project that a person stopped had nobody
+/// at work.
+pub(super) fn remember_who_worked(root: &Path, registry: &OwnerWindowRegistry) {
+    let stopped = policy::load(root).map_or(true, |policy| policy.choice == Some(Choice::Stop));
+    let path = crate::persistence::workspace_state_path(root);
+    let (false, Ok(saved), Ok(mut registry)) =
+        (stopped, crate::load_workspace_state(&path), registry.lock())
+    else {
+        return;
+    };
+    let worked = saved.windows.into_iter().filter(|row| {
+        row.preset.is_agent_terminal() && row.status == crate::WindowProcessStatus::Running
+    });
+    registry.set_worked_at_end(worked.filter_map(|row| row.session_id).collect());
+}
 
 /// The words are a part of the start itself, so one start says them once, and
 /// nobody else can have spoken to the new process before.
@@ -27,11 +49,13 @@ pub(super) fn words_after_the_end_of_gwt(
         && config.session_mode == SessionMode::Resume;
     // A window that waited for an answer, for a limit or for a sign-in says so,
     // also when the last hook was from inside a turn.
-    let at_work = source.cut_off_at_work()
-        && restore.placeholders.iter().any(|row| {
-            row.session_id.as_deref() == Some(source.id.as_str())
-                && row.status == crate::WindowProcessStatus::Running
-        });
+    let worked = restore
+        .registry
+        .lock()
+        .is_ok_and(|mut registry| registry.take_worked_at_end(&source.id));
+    let at_work = worked
+        && source.cut_off_at_work()
+        && action_obligation::paused_since(&source.worktree_path, &source.id).is_none();
     if !task_opened_again || !at_work {
         return None;
     }
@@ -53,13 +77,17 @@ pub(super) fn words_after_the_end_of_gwt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WindowProcessStatus;
+    use crate::{
+        project_runtime::agent_dispatch::{load_owner_registry, publish_owned_process_window},
+        WindowProcessStatus,
+    };
     use gwt_agent::AgentStatus;
 
     const ISSUE: u64 = 7;
 
     struct Seat {
         root: tempfile::TempDir,
+        window: WindowProcessStatus,
         restore: OwnerSavedSessionRestore,
         config: LaunchConfig,
         prefs: crate::SchedulerPrefs,
@@ -82,12 +110,6 @@ mod tests {
             source.record_hook_event("UserPromptSubmit");
             source.record_hook_event("PreToolUse");
             source.update_status(AgentStatus::Stopped);
-            let row = serde_json::from_value(serde_json::json!({
-                "id": "agent-1", "title": "Claude Code", "preset": "agent",
-                "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
-                "z_index": 1, "status": "running", "agent_id": "claude", "session_id": source.id,
-            }))
-            .unwrap();
             let mut config = gwt_agent::AgentLaunchBuilder::new(source.agent_id.clone())
                 .linked_issue_number(ISSUE)
                 .session_mode(SessionMode::Resume)
@@ -100,10 +122,8 @@ mod tests {
                     source,
                     origin: SessionLaunchOrigin::AutomaticRestore,
                     account_switch: None,
-                    registry: std::sync::Arc::new(std::sync::Mutex::new(
-                        crate::WindowRegistry::from_persisted(crate::empty_workspace_state()),
-                    )),
-                    placeholders: vec![row],
+                    registry: load_owner_registry(root.path()).unwrap(),
+                    placeholders: Vec::new(),
                     worktree_reserved: false,
                     registry_after: None,
                     launch_started: false,
@@ -117,11 +137,48 @@ mod tests {
                     autonomous_mode: true,
                     ..Default::default()
                 },
+                window: WindowProcessStatus::Running,
                 root,
             }
         }
 
-        fn words(&self) -> Option<String> {
+        /// Starts gwt again on what it left on disk.
+        fn starts(&mut self) {
+            let root = self.root.path();
+            let saved: crate::PersistedWindowRegistry = serde_json::from_value(serde_json::json!({
+                "windows": [{
+                    "id": "agent-1", "title": "Claude Code", "preset": "agent",
+                    "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
+                    "z_index": 1, "status": self.window, "agent_id": "claude",
+                    "session_id": self.restore.source.id,
+                }],
+                "next_z_index": 2,
+            }))
+            .unwrap();
+            let path = crate::persistence::workspace_state_path(root);
+            crate::persistence::save_workspace_state(&path, &saved).unwrap();
+            let registry = load_owner_registry(root).unwrap();
+            remember_who_worked(root, &registry);
+            // The Project Manager always opens first.
+            let mut manager = saved.windows[0].clone();
+            manager.id = "agent-2".into();
+            manager.session_id = Some("manager".into());
+            let project = gwt_core::paths::resolve_project_scope(root).hash;
+            let id = format!("{}::agent-2", project.as_str());
+            let open = std::sync::atomic::AtomicBool::new(true);
+            assert!(
+                publish_owned_process_window(&registry, root, &id, None, manager, &open).is_ok()
+            );
+            self.restore.registry = registry;
+        }
+
+        /// What the agent hears when the start opens its conversation.
+        fn words(&mut self) -> Option<String> {
+            self.starts();
+            self.opens()
+        }
+
+        fn opens(&self) -> Option<String> {
             let path = crate::scheduler_prefs_path_for_repo_path(self.root.path());
             crate::save_scheduler_prefs(&path, &self.prefs).unwrap();
             words_after_the_end_of_gwt(self.root.path(), &self.restore, &self.config)
@@ -142,7 +199,7 @@ mod tests {
         let mut seat = Seat::cut_off();
         let words = seat.words().unwrap();
         assert!(
-            crate::cli::action_obligation::user_directive::user_directive(&words).is_none(),
+            action_obligation::user_directive::user_directive(&words).is_none(),
             "the words of gwt are no request of the person"
         );
         crate::project_runtime::launch::append_first_message(&mut seat.config, words, false);
@@ -150,6 +207,11 @@ mod tests {
             seat.config.args.iter().filter(|arg| *arg == GO_ON).count(),
             1
         );
+
+        assert_eq!(seat.opens(), None, "one start says it once");
+        // A crash leaves the mark that startup puts on an unfinished turn.
+        seat.restore.source.record_interruption();
+        assert!(seat.words().is_some());
 
         // The opened conversation has not worked yet when gwt ends again.
         seat.restore.source.record_hook_event("SessionStart");
@@ -174,11 +236,24 @@ mod tests {
             WindowProcessStatus::Error,
         ] {
             silent("its window says that it did not work", |seat| {
-                seat.restore.placeholders[0].status = status;
+                seat.window = status;
             });
         }
-        silent("it ended by itself", |seat| {
-            seat.restore.source.update_status(AgentStatus::Interrupted);
+        silent("the person paused it", |seat| {
+            let source = &seat.restore.source;
+            action_obligation::pause(&source.worktree_path, &source.id).unwrap();
+        });
+        silent("the person stopped the project", |seat| {
+            let request = policy::ChoiceRequest {
+                operation_id: "5f0c1f5e-7c3b-4a56-9a59-0d9f5b0b7a11".into(),
+                expected_revision: 0,
+                generation: 1,
+                choice: Choice::Stop,
+                consent_source_id: "page".into(),
+                actor: "person".into(),
+                authorized_work_lineage: Vec::new(),
+            };
+            policy::choose(seat.root.path(), &request).unwrap();
         });
         silent("the person closed it", |seat| {
             seat.restore.source.restore_window_on_startup = false;

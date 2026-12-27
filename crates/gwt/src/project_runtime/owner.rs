@@ -1586,6 +1586,9 @@ impl OwnerState {
         };
         let monitor_runtime_scan = handle.monitor_runtime_scan.clone();
         let agent_registry = super::agent_dispatch::load_owner_registry(&root);
+        if let Ok(registry) = &agent_registry {
+            super::go_on::remember_who_worked(&root, registry);
+        }
         let registry_projection = agent_registry
             .as_ref()
             .ok()
