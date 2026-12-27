@@ -9904,7 +9904,12 @@ impl OwnerState {
                     let runtime = self.runtimes.get_mut(&id).unwrap();
                     runtime.agent.as_mut().unwrap().readiness_deadline =
                         Some(ReadinessDeadline { watch, at });
-                    if let Some(detail) = detail {
+                    // A question in its terminal says already what it waits for.
+                    let asks = runtime
+                        .policy
+                        .approval
+                        .is_some_and(|prompt| prompt.at_start);
+                    if let Some(detail) = detail.filter(|_| !asks) {
                         let agent = runtime.agent.as_ref().unwrap();
                         let owner_root = agent
                             .pending_fresh
@@ -11667,6 +11672,7 @@ impl OwnerState {
         runtime.policy.approval_settle_at = None;
         runtime.policy.start_question_due = None;
         runtime.policy.start_rest_due = None;
+        runtime.policy.rests_unheard = false;
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
@@ -12282,21 +12288,19 @@ impl OwnerState {
                 monotonic_now,
             },
         );
-        // A launch that has to prove its start keeps waiting for the proof.
-        let owes_proof = runtime.agent.as_ref().is_none_or(|agent| {
-            agent.readiness_deadline.is_some() || agent.monitor_startup_at.is_some()
-        });
-        if !owes_proof
-            && super::runtime_events::started_without_a_turn(
-                &mut runtime.policy,
-                agent_id.as_deref(),
-                runtime.hook_status,
-                screen.as_deref(),
-                monotonic_now,
-            )
-        {
-            runtime.hook_status = Some(crate::WindowProcessStatus::Idle);
-        }
+        // A launch that has to prove its start keeps waiting for the proof, and
+        // the queue watches its own.
+        let owes_proof = queued
+            || runtime.agent.as_ref().is_none_or(|agent| {
+                agent.readiness_deadline.is_some() || agent.monitor_startup_at.is_some()
+            });
+        super::runtime_events::note_rest_before_the_first_hook(
+            &mut runtime.policy,
+            agent_id.as_deref(),
+            runtime.hook_status.filter(|_| !owes_proof),
+            screen.as_deref(),
+            monotonic_now,
+        );
         if approval_settle_due {
             // Partial prompt evidence keeps Waiting until new output or input.
             // Consuming this deadline must not schedule another idle tick.

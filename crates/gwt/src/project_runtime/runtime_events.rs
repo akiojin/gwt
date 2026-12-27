@@ -463,6 +463,8 @@ pub struct RuntimePolicyState {
     /// When a tool that rests at its input line has started, though its hooks
     /// have not said so.
     pub start_rest_due: Option<std::time::Instant>,
+    /// It rests at its input line, and no hook has said that it started.
+    pub rests_unheard: bool,
     pub quota_candidate_since: Option<gwt_core::timestamp::UtcTimestamp>,
     /// When the candidate is judged without further output.
     pub quota_candidate_due: Option<gwt_core::timestamp::UtcTimestamp>,
@@ -560,29 +562,31 @@ const START_REST_SETTLE: std::time::Duration = std::time::Duration::from_secs(20
 
 /// agent-management FR-251: Codex runs its first hook with its first turn. One
 /// that was opened with nothing to do, such as the conversation of a paused
-/// Project Manager, waits for input and is not still starting.
-pub(crate) fn started_without_a_turn(
+/// Project Manager, waits for input and is not still starting. What its hooks
+/// said stays as it is: only the shown state follows the screen.
+pub(crate) fn note_rest_before_the_first_hook(
     state: &mut RuntimePolicyState,
     agent_id: Option<&str>,
     hook_state: Option<crate::WindowProcessStatus>,
     screen: Option<&str>,
     now: std::time::Instant,
-) -> bool {
+) {
     let due = state.start_rest_due.take();
-    if hook_state != Some(crate::WindowProcessStatus::Starting)
-        || state.approval.is_some()
-        || !screen.is_some_and(|screen| {
+    let rests = hook_state == Some(crate::WindowProcessStatus::Starting)
+        && state.approval.is_none()
+        && screen.is_some_and(|screen| {
             crate::window_state::codex_rests_at_its_input(approval_provider(agent_id), screen)
-        })
-    {
-        return false;
+        });
+    state.rests_unheard &= rests;
+    if !rests || state.rests_unheard {
+        return;
     }
     let due = due.unwrap_or(now + START_REST_SETTLE);
     if now >= due {
-        return true;
+        state.rests_unheard = true;
+    } else {
+        state.start_rest_due = Some(due);
     }
-    state.start_rest_due = Some(due);
-    false
 }
 
 pub(crate) fn start_question_detail(agent_id: Option<&str>) -> String {
@@ -591,7 +595,7 @@ pub(crate) fn start_question_detail(agent_id: Option<&str>) -> String {
         .map_or("The agent".to_string(), |agent| {
             agent.display_name().to_string()
         });
-    format!("{tool} asks something in its terminal before it can start. Answer it there; gwt does not answer it.")
+    format!("{tool} asks something in its terminal. Answer it there; gwt does not answer it.")
 }
 
 pub struct ExitPolicyInput<'a> {
@@ -647,6 +651,12 @@ pub fn composed_policy_status(
     hook_state: Option<crate::WindowProcessStatus>,
     has_agent_session: bool,
 ) -> crate::WindowProcessStatus {
+    let hook_state = match hook_state {
+        Some(crate::WindowProcessStatus::Starting) if state.rests_unheard => {
+            Some(crate::WindowProcessStatus::Idle)
+        }
+        said => said,
+    };
     let composed = crate::window_state::compose_window_state_with_approval_wait(
         raw_status,
         preset,
@@ -1098,12 +1108,19 @@ pub fn observe_screen_policy(
     // start, an update, the folder, its hooks, nothing else goes on until the
     // person answers.
     if let Some(screen) = input.screen {
+        // A limit and a lost sign-in have rules of their own, which also draw a
+        // menu.
+        let has_its_own_rule = || {
+            gwt_core::usage::detect_provider_limit_notice(screen, input.now).is_some()
+                || gwt_core::usage::limit_notice::detect_provider_auth_notice(screen).is_some()
+        };
         let asks = input.hook_state == Some(crate::WindowProcessStatus::Starting)
             && if trust_question {
                 !input.queued
             } else {
                 crate::window_state::choice_is_open(provider, screen)
                     && crate::window_state::approval_prompt_fingerprint(provider, screen).is_none()
+                    && !has_its_own_rule()
             };
         let told = state.approval.is_some_and(|prompt| prompt.at_start);
         if !asks {
@@ -1118,6 +1135,10 @@ pub fn observe_screen_policy(
             let due = start_question_due.unwrap_or(input.monotonic_now + START_QUESTION_SETTLE);
             if trust_question || input.monotonic_now >= due {
                 state.approval_settle_at = None;
+                // Nothing below looks at these while the question stands.
+                state.quota_candidate_since = None;
+                state.quota_candidate_due = None;
+                state.sign_in_notice = None;
                 state.approval = Some(ApprovalPromptState {
                     at_start: true,
                     ..Default::default()
@@ -1532,42 +1553,58 @@ mod tests {
     /// do has started once it has rested at its input line for a while.
     #[test]
     fn a_codex_that_was_opened_with_nothing_to_do_is_not_still_starting() {
-        use super::{started_without_a_turn, ApprovalPromptState, RuntimePolicyState};
-        use crate::WindowState::{Running, Starting};
+        use super::{
+            composed_policy_status, note_rest_before_the_first_hook, ApprovalPromptState,
+            RuntimePolicyState,
+        };
+        use crate::WindowState::{Idle, Running, Starting, Waiting};
         let rests = "• All done.\n\n› Ask Codex to do anything\n\n  2 warnings";
         let works = "• Working (3s • esc to interrupt)\n\n› Ask Codex to do anything";
         let start = std::time::Instant::now();
         let at = |seconds| start + std::time::Duration::from_secs(seconds);
-        let mut state = RuntimePolicyState::default();
         let look = |state: &mut RuntimePolicyState, seconds, agent, hook, screen| {
-            started_without_a_turn(state, Some(agent), Some(hook), Some(screen), at(seconds))
+            note_rest_before_the_first_hook(
+                state,
+                Some(agent),
+                Some(hook),
+                Some(screen),
+                at(seconds),
+            );
+            composed_policy_status(state, Running, crate::WindowPreset::Agent, Some(hook), true)
         };
-        assert!(!look(&mut state, 0, "codex", Starting, rests));
-        assert!(!look(&mut state, 19, "codex", Starting, rests));
+        let mut state = RuntimePolicyState::default();
+        assert_eq!(look(&mut state, 0, "codex", Starting, rests), Starting);
+        assert_eq!(look(&mut state, 19, "codex", Starting, rests), Starting);
         assert_eq!(
             state.start_rest_due,
             Some(at(20)),
             "it is looked at again by itself"
         );
-        assert!(look(&mut state, 20, "codex", Starting, rests));
-        assert!(state.start_rest_due.is_none());
+        assert_eq!(look(&mut state, 20, "codex", Starting, rests), Idle);
+        assert_eq!(look(&mut state, 500, "codex", Starting, rests), Idle);
+        assert!(
+            state.start_rest_due.is_none(),
+            "nothing is left to wake for"
+        );
 
-        // Its first turn began, so its hook says how it goes on.
-        assert!(!look(&mut state, 0, "codex", Starting, rests));
-        assert!(!look(&mut state, 5, "codex", Starting, works));
-        assert!(
-            !look(&mut state, 21, "codex", Starting, rests),
-            "the time starts again"
-        );
-        assert!(!look(&mut state, 60, "codex", Running, rests));
-        assert!(!look(&mut state, 90, "claude", Starting, rests));
-        assert!(state.start_rest_due.is_none());
+        // It works, and its hooks stay silent: it does not read as at rest.
+        assert_eq!(look(&mut state, 501, "codex", Starting, works), Starting);
+        assert_eq!(look(&mut state, 510, "codex", Starting, rests), Starting);
+        assert_eq!(look(&mut state, 530, "codex", Starting, rests), Idle);
+        // Its hook says how it goes on.
+        assert_eq!(look(&mut state, 531, "codex", Running, rests), Running);
+        assert!(!state.rests_unheard);
+        for seconds in [600, 700] {
+            assert_eq!(
+                look(&mut state, seconds, "claude", Starting, rests),
+                Starting
+            );
+        }
         state.approval = Some(ApprovalPromptState::default());
-        look(&mut state, 100, "codex", Starting, rests);
-        assert!(
-            !look(&mut state, 200, "codex", Starting, rests),
-            "it asks something"
-        );
+        for seconds in [800, 900] {
+            assert_eq!(look(&mut state, seconds, "codex", Starting, rests), Waiting);
+        }
+        assert!(!state.rests_unheard, "it asks something");
     }
 
     /// agent-management FR-249: what the tool asks before it reports its start
@@ -1660,6 +1697,30 @@ mod tests {
         );
         assert!(outcome.failure.is_some() && outcome.detail.is_none());
         assert!(state.approval.is_none());
+
+        // The menu of a limit keeps the rules of the limit, and its timer.
+        let limit = "You've hit your weekly limit · resets 3am (Asia/Tokyo)\n/usage-credits \n\nWhat do you want to do?\n\n❯ 1. Wait for limit to reset\n  2. Add usage credits\n\nEnter to confirm · Esc to cancel";
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        assert!(gwt_core::usage::detect_provider_limit_notice(limit, now).is_some());
+        let mut state = RuntimePolicyState::default();
+        for at in [0, 30] {
+            observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    queued: false,
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    hook_state: Some(Starting),
+                    cli: Default::default(),
+                    screen: Some(limit),
+                    accounts: &[],
+                    now,
+                    monotonic_now: start + seconds(at),
+                },
+            );
+            assert!(state.approval.is_none() && state.quota_candidate_due.is_some());
+        }
 
         // One that is answered in time is not told, and the time starts again.
         let mut state = RuntimePolicyState::default();
