@@ -9,8 +9,11 @@ const quote = text => `'${text.replace(/'/g, `'\\''`)}'`;
 
 const isReviewer = api => /[/\\]\.intake(-\d+)?$/.test(api.cwd);
 
-exports.answer = (api, text) => (isPm(api) ? pm : isReviewer(api) ? review : agent)(api, text);
-exports.stopping = (api, reason, round) => (isPm(api) ? pmStopping : isReviewer(api) ? async () => false : agentStopping)(api, reason, round);
+// Which PM it is, the contract in its own folder says.
+const isOverall = api => isPm(api) && /^# gwt overall PM$/m.test(fs.readFileSync(path.join(api.cwd, ".claude/skills/gwt-pm/SKILL.md"), "utf8"));
+
+exports.answer = (api, text) => (isOverall(api) ? overall : isPm(api) ? pm : isReviewer(api) ? review : agent)(api, text);
+exports.stopping = (api, reason, round) => (isOverall(api) ? async () => api.say("[gwt] Reports only") : isPm(api) ? pmStopping : isReviewer(api) ? async () => false : agentStopping)(api, reason, round);
 
 // ---------------------------------------------------------------------- the PM
 // What the person asks for, in the words of the request.
@@ -19,6 +22,11 @@ const TASK = {
   body: ["The program only greets. Asked for in the conversation: it should also say goodbye.", "", "## Acceptance Criteria", "- [ ] AC-1: `sh greet.sh --bye` prints `goodbye`", "- [ ] AC-2: `sh greet.sh` still prints `hello`", "", "## Constraints", "- Keep it one shell script, with no new dependency.", "", "## Verification", "- `npm test`"].join("\n"),
 };
 async function pm(api, text) {
+  // What gwt tells it beside the words. The rules of the overall PM come once.
+  const told = api.context.splice(0).join("\n");
+  api.reports ||= /^# The overall PM$/m.test(told);
+  const passedOn = [...told.matchAll(/^Owner message (\S+) was written on Home/gm)].map(([, id]) => id);
+  if (passedOn.length) api.passedOn = passedOn;
   await part(api, text);
   // What was typed while it was busy is its next piece of work.
   for (const more of api.heard()) await pm(api, more);
@@ -29,7 +37,17 @@ async function part(api, text) {
     await acknowledge(api, "waiting", "Your next request", "A message from you");
     return;
   }
-  api.asked = text;
+  if (/^How is /.test(text)) {
+    api.asked = text;
+    const now = await api.gwtd("scheduler.status");
+    const words = `${path.basename(await origin(api), ".git")}: ${now.queue?.length ? "work waits" : "nothing waits"}, and I changed nothing.`;
+    if (api.reports) await api.gwtd("pm.summary.set", { text: words });
+    await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
+    api.question = true;
+    api.say(words);
+    return;
+  }
+  api.asked = text; api.question = false;
   if (/^Please make it say goodbye/.test(text)) {
     const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "A program that greets and says goodbye", summary: "The greeting program also says goodbye.", done_when: ["`--bye` prints goodbye"] });
     await api.gwtd("issue.spec.list");
@@ -67,20 +85,53 @@ async function round(api, text) {
     if (theme.state || !theme.issues_total || theme.issues_completed < theme.issues_total) continue;
     await api.gwtd("pm.theme.finish", { number: theme.number, met: theme.done_when.map(condition => ({ condition, evidence: "Merged, checked and reviewed." })) });
     await api.gwtd("pm.report.post", { submission: { schema_version: 1, request_id: `theme-${theme.number}-done`, events: [{ episode_id: `theme-${theme.number}`, event_id: "done", expected_revision: 0, kind: "progress", state: { status: "completed", severity: "routine", impact: "project" }, summary: { result: "The program now says goodbye as well as hello" }, details: "The change is merged. Its check and an independent review passed.", refs: theme.issues.map(number => `Issue #${number}`) }] } });
-    api.say("It is done: the program now says goodbye when you start it with --bye, and it still greets.");
+    const done = "It is done: the program now says goodbye when you start it with --bye, and it still greets.";
+    if (api.reports) {
+      await api.gwtd("pm.summary.set", { theme: theme.number, text: done });
+      await api.gwtd("pm.outcome.report", { text: done, messages: api.passedOn ?? [] });
+    }
+    api.say(done);
     return;
   }
   api.log("pm-themes.jsonl", { at: new Date().toISOString(), themes });
   api.say(news ? "I checked the finished work against its criteria." : "no material change");
 }
+const origin = async api => (await api.bash("git -C ../worktree remote get-url origin")).stdout.trim();
 async function acknowledge(api, kind, text, next) {
   await api.gwtd("pm.status.set", { items: [{ kind, text, started_at: new Date().toISOString() }], next_trigger: next, user_action: null });
 }
 async function pmStopping(api, reason) {
   if (/no successful Q&A report/.test(reason)) {
     const said = api.past.findLast(row => row.type === "assistant" && row.message.content[0]?.type === "text").message.content[0].text;
-    await api.gwtd("pm.report.post", { kind: "qa", question: api.asked, body: said, instruction: { original: api.asked, kind: "one_off", actions: [said], issue_numbers: [2] } });
+    await api.gwtd("pm.report.post", { kind: "qa", question: api.asked, body: said, instruction: { original: api.asked, kind: api.question ? "question" : "one_off", actions: [said], issue_numbers: api.question ? [] : [2] } });
   } else api.say("Noted.");
+}
+
+// -------------------------------------------------------------- the overall PM
+// It works on nothing itself: it gets the owner's words to the right project,
+// and sums up what comes back.
+async function overall(api, text) {
+  await turnOf(api, text, api.context.splice(0).join("\n"));
+  for (const more of api.heard()) await overall(api, more);
+}
+async function turnOf(api, text, told) {
+  if (text.trim() === "$gwt-pm") { await api.gwtd("pm.projects"); api.say("[gwt] Reports only"); return; }
+  const { projects } = await api.gwtd("pm.projects");
+  if (/^This turn answers owner message/m.test(told) && !/^\[gwt/.test(text)) {
+    const named = projects.filter(project => new RegExp(`\\b${project.name}\\b`).test(text)), every = /\bevery project\b/.test(text);
+    if (!named.length && !every) {
+      await api.gwtd("pm.forward.offer", { projects: projects.map(project => project.key) });
+      api.say("Which project is this about?");
+      return;
+    }
+    const to = every ? projects : named;
+    await api.gwtd("pm.forward", { projects: to.length > 1 ? to.map(({ key }) => ({ project: key, part: "How this project is doing" })) : [to[0].key] });
+    api.say(`I passed it on to ${to.map(project => project.name).join(" and ")}.`);
+    return;
+  }
+  const answers = told.split(/^(?=### )/m).map(piece => /^### (.+?): PM answered \[.*\]\n([\s\S]*)/.exec(piece)).filter(Boolean)
+    .map(([, name, words]) => `From ${name}: ${words.split("\n").find(line => line && !/^(For owner message|Typed to that PM directly)/.test(line))}`);
+  api.say(answers.length ? answers.join("\n") : "[gwt] Reports only");
 }
 
 // ---------------------------------------------------------- the second opinion

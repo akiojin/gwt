@@ -407,6 +407,24 @@ test("how many tasks run at once is one number and one switch", async () => {
   assert.equal(note.textContent, "", "the number holds, busy or not");
 });
 
+// github-api-budget FR-007.
+test("General says what this computer asked GitHub, once a project told", () => {
+  const { surface, show, body, flush } = createSettings();
+  show(body);
+  const row = () => body.querySelector("[data-github-use]");
+  assert.equal(row(), null);
+  const api = (points, sources, extra) => ({ points_last_hour: points, cost_last_hour_by_source: sources, ...extra });
+  const tell = github_budget => { surface.applyIssueSettingsStatus({ github_budget }, "/projects/A"); flush?.(); };
+  tell({ core: api(3, { "gwt gh pr view": 2, "gwtd http pr view [queue]": 1 }), graphql: api(1200, { "agent gh issue list": 1200 }) });
+  assert.equal(row().querySelector('[data-setup-part="github-use"]').textContent, "REST: 3 points · GraphQL: 1,200 points");
+  assert.deepEqual([...row().querySelectorAll("li")].map(item => [...item.children].map(part => part.textContent)),
+    [["Agents: issue list", "1,200 points"], ["gwt: pr view", "3 points"]]);
+  assert.equal(row().querySelector(".settings-row-attention"), null);
+  tell({ core: api(0, {}, { throttled: true }) });
+  assert.match(row().textContent, /REST: 0 points.*gwt waits before it asks for more\./);
+  assert.equal(row().querySelector("details"), null);
+});
+
 test("General says what gwt lacks and how to fix it, and checks only when shown or asked", async () => {
   const signIns = [];
   const { surface, show, body, window, sent } = createSettings({ signInToGithub: permission => signIns.push(permission) });

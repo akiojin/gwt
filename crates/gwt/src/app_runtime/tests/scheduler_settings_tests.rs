@@ -1734,6 +1734,27 @@ fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
             Some(reviewer),
             "the reviewer of #{issue_number}"
         );
+        // A review model names a model of the tool that did the work.
+        let implementer = if reviewer == "claude" {
+            "codex"
+        } else {
+            "claude"
+        };
+        for (tool, model) in [
+            (reviewer, None),
+            (implementer, Some("its-model".to_string())),
+        ] {
+            assert_eq!(
+                super::super::wizard::review_model_for_tool(
+                    &repo,
+                    issue_number,
+                    tool,
+                    Some("its-model".into())
+                ),
+                model,
+                "#{issue_number} reviewed by {tool}"
+            );
+        }
     }
 }
 
@@ -3471,6 +3492,55 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     assert!(!paused(&roots[1]), "project start resumes the PM patrol");
 }
 
+/// issue-monitor-autonomous-mode FR-066: a control the daemon rejects is still
+/// answered with a status, the last one gwt read, so the pressed switch ends its
+/// wait. Nothing is answered by it before gwt read one.
+#[test]
+fn a_rejected_control_answers_with_the_last_status() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let reject = |runtime: &mut AppRuntime| {
+        runtime.scheduler_authorizing_control_result_events(
+            &context,
+            "client-1",
+            Err(gwt::runtime_daemon_events::SchedulerControlPublishError::RecoveryBlocked),
+            "autonomous-mode",
+            |_| panic!("a rejected control has no local fallback"),
+        )
+    };
+    let statuses = |events: &[OutboundEvent]| {
+        events
+            .iter()
+            .filter_map(|event| match &event.event {
+                BackendEvent::SchedulerStatus { status } => {
+                    Some((status.enabled, status.active_count))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(statuses(&reject(&mut runtime)).is_empty());
+
+    let mut status = gwt::SchedulerState::new(gwt::SchedulerConfig::default()).status_view();
+    status.enabled = true;
+    status.active_count = 2;
+    runtime.scheduler_daemon_status_events(&repo, Box::new(status));
+    let events = reject(&mut runtime);
+    assert!(events
+        .iter()
+        .any(|event| matches!(&event.event, BackendEvent::SchedulerToast { level, .. } if level == "error")));
+    assert_eq!(statuses(&events), [(true, 2)]);
+}
+
 /// Issue #7728 and first-run-setup FR-041: a start that cannot assign work yet
 /// (no account) says so and keeps the PM patrol stopped (fail closed).
 #[test]
@@ -3507,6 +3577,10 @@ fn app_runtime_project_autonomy_start_without_an_account_keeps_pm_stopped() {
         BackendEvent::ProjectStartRefused { message, needs_account: true }
             if message.starts_with("No account on this computer")
     )));
+    // The list on Home waits for an answer to the press too.
+    assert!(events
+        .iter()
+        .any(|event| matches!(&event.event, BackendEvent::HubState { .. })));
     assert!(
         gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(&repo))
             .unwrap()
@@ -3741,11 +3815,19 @@ fn issue8890_idle_project_stop_reaches_hub_when_daemon_confirms_it() {
         assert!(!stopped.monitor_enabled && stopped.pm_paused);
         assert_eq!(stopped.active_agents, 0);
         assert!(stopped.drain.is_none());
-        let repeat = runtime.scheduler_daemon_status_events(&repo, Box::new(status));
+        let repeat = runtime.scheduler_daemon_status_events(&repo, Box::new(status.clone()));
         assert!(
             hub_autonomy(&repeat).is_none(),
             "unchanged ticks must stay quiet"
         );
+        // project-list-screen FR-011: the row counts what waits for its turn.
+        assert_eq!(stopped.queued_tasks, Some(0));
+        let longer = gwt::SchedulerStatusView {
+            queue_len: 3,
+            ..status
+        };
+        let events = runtime.scheduler_daemon_status_events(&repo, Box::new(longer));
+        assert_eq!(hub_autonomy(&events).unwrap().queued_tasks, Some(3));
     }
 }
 

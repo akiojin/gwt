@@ -505,6 +505,62 @@ test.describe("Machine settings", () => {
     await expect(rounds).toHaveValue("2");
   });
 
+  // github-api-budget FR-007.
+  test("what this computer asked GitHub in the last hour is told in General", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "general");
+    await page.evaluate(() => (window as any).__settingsEmit({ kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: true, active_count: 0, max_active_agents: 3,
+      github_budget: {
+        core: { throttled: false, points_last_hour: 184, cost_last_hour_by_source: { "gwtd http api repos [queue]": 96, "gwt gh pr view": 52, "agent gh pr checks": 36 } },
+        graphql: { throttled: true, backoff_until: "2030-01-02T05:30:00Z", points_last_hour: 4_620, cost_last_hour_by_source: { "agent gh issue list": 3_100, "gwtd gh api graphql": 1_400, "agent gh pr list": 90, "gwt gh repo view": 30 } },
+      } } }));
+    const row = page.locator("[data-github-use]");
+    await expect(row).toContainText("REST: 184 points · GraphQL: 4,620 points");
+    await expect(row).toContainText("gwt waits before it asks for more, until ");
+    await row.getByText("What asked the most").click();
+    await expect(row.getByRole("listitem")).toHaveText([/^Agents: issue list\s*3,100 points$/, /^gwt: api graphql\s*1,400 points$/,
+      /^gwt: api repos\s*96 points$/, /^Agents: pr list\s*90 points$/, /^gwt: pr view\s*52 points$/, /^Everything else\s*66 points$/]);
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await row.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-github-use-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-github-use-${width}`, { path: shot, contentType: "image/png" });
+    }
+  });
+
+  // issue-monitor-autonomous-mode AC-079 to AC-081, AC-123.
+  test("a pressed switch keeps the confirmed state and waits for gwt", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const status = (change = {}) => page.evaluate(change => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: false, autonomous_mode: false, active_count: 0, max_active_agents: 3, ...change } }), change);
+    await status();
+    const asking = page.getByRole("switch", { name: "Work without asking", exact: true });
+    const row = page.locator('[data-settings-launch-action="monitor-autonomous"]');
+    await asking.click();
+    expect(await sent(page, "set_issue_monitor_autonomous_mode")).toHaveLength(1);
+    await expect(asking).not.toBeChecked();
+    await expect(asking).toBeDisabled();
+    await expect(row.locator(".switch-wait")).toHaveText("Changing…");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await asking.scrollIntoViewIfNeeded();
+      await expect(row.locator(".switch-wait")).toBeVisible();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-switch-waits-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-switch-waits-${width}`, { path: shot, contentType: "image/png" });
+    }
+    // A refusal is the same state said again.
+    await status();
+    await expect(asking).toBeEnabled();
+    await expect(asking).not.toBeChecked();
+    await asking.click();
+    await status({ autonomous_mode: true });
+    await expect(asking).toBeChecked();
+    await expect(row.locator(".switch-wait")).toHaveText("");
+  });
+
   // settings-and-profiles FR-039, FR-040.
   test("the PM tab lists every Project Manager and what they always follow", async ({ page }, info) => {
     await openSettingsTab(page, "pm");

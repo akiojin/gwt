@@ -3,10 +3,19 @@ use std::io;
 
 use gwt_github::{ApiError, SpecOpsError};
 
-/// An `io::Error` from code that may have been talking to GitHub. A kind only
-/// this machine produces stays local; the rest is a network failure. Code that
-/// never leaves the machine uses [`SpecOpsError::LocalIo`] directly.
+/// An `io::Error` from code that may have been talking to GitHub. What only
+/// this machine produces stays local, so that a full disk is not told as a
+/// connection to mend; the rest is a network failure. Code that never leaves
+/// the machine uses [`SpecOpsError::LocalIo`] directly.
 pub(super) fn io_as_api_error(err: io::Error) -> SpecOpsError {
+    if is_local(&err) {
+        SpecOpsError::LocalIo(err)
+    } else {
+        SpecOpsError::from(ApiError::Network(err.to_string()))
+    }
+}
+
+fn is_local(err: &io::Error) -> bool {
     use io::ErrorKind;
     match err.kind() {
         ErrorKind::NotFound
@@ -14,8 +23,31 @@ pub(super) fn io_as_api_error(err: io::Error) -> SpecOpsError {
         | ErrorKind::PermissionDenied
         | ErrorKind::InvalidInput
         | ErrorKind::InvalidData
-        | ErrorKind::WouldBlock => SpecOpsError::LocalIo(err),
-        _ => SpecOpsError::from(ApiError::Network(err.to_string())),
+        | ErrorKind::WouldBlock
+        | ErrorKind::NotADirectory
+        | ErrorKind::IsADirectory
+        | ErrorKind::DirectoryNotEmpty
+        | ErrorKind::ReadOnlyFilesystem
+        | ErrorKind::StorageFull
+        | ErrorKind::QuotaExceeded
+        | ErrorKind::FileTooLarge
+        | ErrorKind::CrossesDevices
+        | ErrorKind::InvalidFilename
+        | ErrorKind::ArgumentListTooLong
+        | ErrorKind::OutOfMemory => true,
+        ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::NotConnected
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::NetworkDown
+        | ErrorKind::TimedOut
+        | ErrorKind::BrokenPipe
+        | ErrorKind::UnexpectedEof => false,
+        // The system named it and it is none of the above: too many open
+        // files, a failing disk. GitHub's failures come as text.
+        _ => err.raw_os_error().is_some(),
     }
 }
 
@@ -46,8 +78,33 @@ mod tests {
         let local = io_as_api_error(io::Error::new(io::ErrorKind::NotFound, "no such file"));
         assert!(matches!(local, SpecOpsError::LocalIo(_)));
         assert_eq!(local.to_string(), "no such file");
-        let remote = io_as_api_error(io::Error::other("gh failed"));
-        assert!(matches!(remote, SpecOpsError::Api(ApiError::Network(_))));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let not_a_folder = std::fs::read_dir(file.path()).unwrap_err();
+        let full = io::Error::new(io::ErrorKind::StorageFull, "No space left on device");
+        // Too many open files.
+        #[cfg(unix)]
+        let refused_by_the_system = io::Error::from_raw_os_error(24);
+        #[cfg(not(unix))]
+        let refused_by_the_system = io::Error::from_raw_os_error(4);
+        for error in [not_a_folder, full, refused_by_the_system] {
+            let told = error.to_string();
+            let answer = io_as_api_error(error);
+            assert!(matches!(answer, SpecOpsError::LocalIo(_)), "{told}");
+            assert_eq!(answer.to_string(), told);
+        }
+
+        for error in [
+            io::Error::other("gh failed"),
+            io::Error::new(io::ErrorKind::TimedOut, "gh timed out"),
+            io::Error::from(io::ErrorKind::ConnectionReset),
+        ] {
+            let told = error.to_string();
+            let answer = io_as_api_error(error);
+            assert!(
+                matches!(answer, SpecOpsError::Api(ApiError::Network(_))),
+                "{told}"
+            );
+        }
     }
 
     /// session-start AC-003: the refusal names what is missing and a step

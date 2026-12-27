@@ -2,7 +2,7 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on: []
@@ -60,7 +60,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（`client/http.rs` の reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。（2026-12-25 補足：単一ゲートの台帳は、FR-010 により gwtd が 1 つ持つ）
 - **FR-005**: N+1 の除去: completion probe を Issue ごとの timeline query から 1 回の bulk query（GraphQL alias 束ね、または merged PR 側 `closingIssuesReferences` の再利用）へ置き換え、候補数に対してクエリ数が線形に増えない契約をテストで固定する。
 - **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。backoff 中は、積まれた課題の始まらない理由（specs/core/scheduler.md FR-072）にも、上限に達したことと再開予定時刻を出す。画面の「今すぐ始める」にも、上限で始まらないことがあると返す。復帰時に `last_error` をクリアする（#3737）。
-- **FR-007**: 予算の可観測性と可変性: 拒否の間は、この端末の全部のページに、上限に達したことと再開予定時刻を 1 度だけ送り、終わったら終わったことを送る（`hub_state` の `github_limit`）。知らせのための定期の問い合わせは足さない。settings の値を読めないときは既定の値で動き、読めなかったことを `github.budget` と記録に出す。cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
+- **FR-007**: 予算の可観測性と可変性: 拒否の間は、この端末の全部のページに、上限に達したことと再開予定時刻を 1 度だけ送り、終わったら終わったことを送る（`hub_state` の `github_limit`）。知らせのための定期の問い合わせは足さない。settings の値を読めないときは既定の値で動き、読めなかったことを `github.budget` と記録に出す。cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。GUI では、gwt の設定の「What gwt uses」に、この端末が直近の1時間に使ったポイントを REST と GraphQL に分けて出し、多く使った順に5つの使い道と残りの合計を開いて見られる。待っている間は、いつまで待つかも出す。値を届けるのは開いているプロジェクトなので、Home だけの時は出さない。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
 - **FR-008**: 非本質読みの抑止: `pr.list` / `issue.view` の `refresh:true` にも reserve / backoff を効かせる（明示 override は理由付きで 1 段階のみ、open window 中は不可）。変化ゼロの PM 周回は park する（#3879）。`verify.run` が `GWT_ALLOW_REAL_GH` を child test に継承しない（#3850）。
 - **FR-009**: GitHub の予算は、「認証の主体 × API の種類」ごとに数える。認証の主体は、GitHub App の installation と、オーナーの認証とを別に数える。残りの量の正は、GitHub の応答の値とする。gwt の計算と食い違ったら、応答の値に合わせる。（設計者議論の結論の採用、2026-12-13、裁定30）
 - **FR-010**: 予算の台帳は、gwtd が 1 つだけ持つ。画面、担当のセッション、フックは、それぞれの台帳を持たず、gwtd の台帳を読み書きする。（同上）
@@ -116,6 +116,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **AC-022**: 上限に達している間は、積まれた課題の始まらない理由に上限と再開予定時刻が出て、時刻を過ぎると消える（検証方法：自動テスト。FR-006）。
 - **AC-023**: 上限に達すると、全部のページに知らせと再開予定時刻が 1 度だけ届き、終わると 1 度だけ消える知らせが届く。上限の間の「今すぐ始める」には、始まらないことがあると返る（検証方法：自動テスト。FR-006・FR-007）。
 - **AC-024**: 利用者のサインインでの呼び出しが拒まれると、全部のページに 1 度だけ届き、呼び出しが 1 つ通ると、終わったことが 1 度だけ届く。App のトークンでの拒否と、404、つながらない、上限、足りない権限の名前が gwt の要るものでない拒否では、何も届かない。足りない権限は、確かめでそろうまで残る（検証方法：自動テスト。FR-012）。
+- **AC-026**: 設定の「What gwt uses」に、直近の1時間のポイントが API ごとに出て、使い道は多い順に5つと残りの合計になる。gwt がまだ何も知らせていない時は、行が無い（検証方法：自動テスト。FR-007）。
 - **AC-025**: 一覧の写しが新しくても、gwt の操作で PR を作った後の最初の見回りは GitHub に聞き直し、その PR を見つける。（検証方法：自動テスト、本物の gwt を通す試験 `crates/gwt/tests/rehearsal`。FR-013）
 
 ## 非機能要件
@@ -154,3 +155,4 @@ Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain boun
 - v9 r1（2026-12-25）：意味変更。上限の知らせを画面へ送る形（FR-006・FR-007・AC-023）を足した。
 - v10 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。利用者のサインインが切れたことを、送った呼び出しの応答から知って画面へ送る形（FR-012・AC-024）を足した。
 - v11 r1（2026-12-26、#7007）：意味変更。gwt が PR を作った時に、開いている PR の一覧の写しを捨てること（FR-013、AC-025）を足した。レビューが始まるまで最大10分待っていたため。
+- v12 r1（2026-12-27、#8149）：意味変更。使ったポイントと使い道を出す画面の場所と形（FR-007、AC-026）を足した。

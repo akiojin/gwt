@@ -5,6 +5,7 @@ import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { revealBlock } from "../hosts/focus.js";
 import { TaskMark } from "../components/TaskMark.jsx";
+import { interruption, runningNow } from "../components/update-impact.js";
 
 // The "gwt updates" screen (SPEC release-notes-window FR-026..FR-034): the
 // running version and its update on top, every release below. The host passes
@@ -52,6 +53,12 @@ const COPY = {
   noAssetWhy: "This release has no download for this machine.",
   releasePage: "Open the release page",
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
+  nothingStops: "Nothing is running now, so updating stops no work.",
+  running: list => `Running now: ${list}.`,
+  allContinue: "The agents keep working while gwt restarts.",
+  stops: "If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.",
+  someStop: (stopping, agents) => `If you update now, ${stopping} of ${agents} agents stop and the others keep working. Before gwt restarts, it asks you and can wait until all of them finish.`,
+  onlyOthersStop: "If you update now, the agents keep working. Tasks about to start and checks are interrupted, and begin again.",
   failedAt: (stage, reason) => (stage ? `${stage}: ${reason}` : reason),
   stillRuns: version => `${version ? `gwt ${version}` : "The version in use"} is still running, and no agent was stopped.`,
   openLog: "Open log",
@@ -178,6 +185,19 @@ function WaitingFor({ rows, open }) {
   );
 }
 
+// What an update would stop, before it is asked for (FR-040). Until gwt has
+// answered, the general words stand here.
+function restartNotice(impact) {
+  if (!impact) return COPY.restart;
+  const running = runningNow(impact);
+  if (!running.length) return COPY.nothingStops;
+  const { agents, continuing, stopsWork } = interruption(impact);
+  const effect = !stopsWork ? COPY.allContinue
+    : !continuing ? COPY.stops
+      : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
+  return `${COPY.running(running.join(", "))} ${effect}`;
+}
+
 function Notices({ overview, currentVersion, actions }) {
   const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
   if (awaitingOsRestart) return <Notice icon="refresh"><span data-updates-os-restart>{COPY.osRestart(awaitingOsRestart)}</span></Notice>;
@@ -220,7 +240,9 @@ function Notices({ overview, currentVersion, actions }) {
           <a href={failure.installUrl} target="_blank" rel="noreferrer noopener">{COPY.install}</a>
         </Notice>
       ) : null}
-      {!error && ["available", "ready", "draining"].includes(phase) ? <Notice icon="refresh"><span>{COPY.restart}</span></Notice> : null}
+      {!error && ["available", "ready", "draining"].includes(phase) ? (
+        <Notice icon="refresh"><span data-updates-impact>{restartNotice(phase === "draining" ? null : overview.impact)}</span></Notice>
+      ) : null}
     </>
   );
 }

@@ -617,8 +617,12 @@ test("a stop of the queue is taken back while agents finish", async ({ page }, i
     await info.attach(`queue-stopping-${width}-${info.project.name}`, { path, contentType: "image/png" });
   }
   await keep.click();
+  expect(await sent()).toEqual([{ kind: "set_project_autonomy", running: true }]);
+  // Both are one operation, so both wait for the answer (issue-monitor-autonomous-mode FR-064).
+  await expect(toggle).toBeDisabled();
+  await page.evaluate(() => (window as any).__queueStatus({ enabled: false, state: "idle", active_count: 2 }));
   await toggle.click();
-  expect(await sent()).toEqual(Array(2).fill({ kind: "set_project_autonomy", running: true }));
+  expect(await sent()).toHaveLength(2);
   await reportPm(page, false);
   await page.evaluate(() => (window as any).__queueStatus({ enabled: true, active_count: 2 }));
   await expect(toggle).toHaveAttribute("aria-checked", "true");

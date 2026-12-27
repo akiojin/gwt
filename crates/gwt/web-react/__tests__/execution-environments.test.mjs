@@ -90,7 +90,7 @@ const definitionsOf = (...environments) => ({
 const DEFAULT_DEFINITIONS = definitionsOf(definition("claude"), definition("codex"));
 
 async function mount(reported, {
-  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {},
+  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null,
 } = {}) {
   const snapshot = { providers: PROVIDERS, ...reported };
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
@@ -114,7 +114,7 @@ async function mount(reported, {
     store: model,
     getAccountUsage: (provider, poolAccountId) => {
       calls.rendered.push(`${provider}:${poolAccountId}`);
-      return { account: { provider }, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
+      return { account: { provider }, consumption, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
     onNavigate: navigate,
     onTool: (kind, id) => calls.tools.push([kind, id]),
@@ -586,6 +586,33 @@ test("deleting names what is lost first, and a tool's own sign-in says why it st
   await pooled.click(last());
   await pooled.click(last());
   assert.deepEqual(pooled.calls.pool, [["delete", "claude-2"]]);
+});
+
+// runtime-environment-model FR-033, tools-and-accounts FR-023.
+test("deleting an account says that its key or sign-in leaves this computer", async () => {
+  const goes = async second => {
+    const definitions = withSecond(definition("claude"));
+    definitions.accounts = definitions.accounts.map(account => account.id === "claude-2" ? { ...account, ...second } : account);
+    const { document, click } = await mount({ accounts: [claude()] }, { definitions, view: detail("claude-2") });
+    await click([...document.querySelectorAll("button")].filter(item => item.textContent === "Delete").at(-1));
+    return document.querySelector("[data-what-goes]").textContent;
+  };
+  assert.equal(await goes({}), "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it.");
+  assert.equal(await goes({ key_end: "4f2a" }), "gwt deletes this key from this computer once no task uses it. It stays valid at Anthropic until you delete it there.");
+});
+
+// multi-account-pool-proxy AC-008: nobody tells what is left, but the tool's own logs say what was used.
+test("an account whose limits are unknown still shows what it used", async () => {
+  const unknown = { ...claude(), state: { kind: "unknown", reason: "no official usage source" }, windows: [] };
+  const breakdown = { input: 60, output: 7, cached: 40 };
+  const asked = { definitions: definitionsOf(definition("claude")), view: detail("claude") };
+  const { document } = await mount({ accounts: [unknown] }, { ...asked, consumption: { provider: "claude_code", today: breakdown, this_week: breakdown, days: [], partial: true } });
+  const section = document.querySelector('[aria-label="Usage and limits"]');
+  assert.match(section.textContent, /^Usage and limitsClaude Code does not say how much is left\. gwt notices a limit only when a session reaches it\./);
+  assert.deepEqual([...section.querySelectorAll("[data-tokens-used] .op-usage-cgrid__num")].map(item => item.textContent), ["60+", "7+", "40+", "60+", "7+", "40+"]);
+  const silent = await mount({ accounts: [unknown] }, asked);
+  assert.equal(silent.document.querySelector("[data-tokens-used]"), null);
+  assert.match(silent.document.body.textContent, /Usage unknown \(no official usage source\)\. gwt notices/);
 });
 
 test("a refused request is shown where it was made", async () => {

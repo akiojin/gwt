@@ -43,7 +43,7 @@ import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates"]);
+const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates", "logs"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 // What was asked for with no project open: a project's page shows it.
@@ -190,7 +190,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
     onNoticeAction: id => {
-      if (id === "pm-accounts") openSettings();
+      if (id === "pm-accounts") showView("environments");
       else if (id === "open-projects") showView("projects");
       else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
     },
@@ -279,6 +279,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     openHome: () => openHome(),
     showSettings: () => showView("settings"),
     showUpdates: () => showView("updates"),
+    showLogs: () => showView("logs"),
     onVersion: latest => setUpdate(latest),
     sideChanges: listener => sideListEvents.subscribe(event => event, listener),
   });
@@ -380,7 +381,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   machine.mountNotificationOffer(noticesView);
   const VIEWS = Object.entries({ home: homeView, projects: projectsView, setup: setupView,
     environments: environmentsView, open: openView, notifications: allNotices.element,
-    settings: machine.settings, updates: machine.updates });
+    settings: machine.settings, updates: machine.updates, logs: machine.logs });
 
   function showTools() {
     showView("environments");
@@ -431,13 +432,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // What a row says under the name: the last thing said with its PM, who waits
   // and how much runs. Home's own read brings it, so the list asks for nothing.
   function factsOf(project) {
-    const note = projectNotes.get(project.project_key), working = project.autonomy?.active_agents;
+    const note = projectNotes.get(project.project_key), working = project.autonomy?.active_agents, queued = project.autonomy?.queued_tasks;
     return [
       note?.said ? ["said", note.said] : null,
       note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
       note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
         : note.waiting > 0 ? ["waiting", `${note.waiting} waiting for you`] : null : null,
       Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
+      queued > 0 ? ["queued", `${queued} queued`] : null,
     ].filter(Boolean);
   }
 
@@ -536,7 +538,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     } else if (/not a git repository/i.test(result.message)) {
       showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
     } else {
-      showError("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+      showError("Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.");
     }
   });
 
@@ -642,6 +644,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       projectsFolder.connectionLost();
       openProject.connectionLost();
       now.connectionLost();
+      machine.connectionLost();
       environments.connectionLost();
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>

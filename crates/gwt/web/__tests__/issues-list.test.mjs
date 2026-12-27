@@ -201,6 +201,26 @@ test("the Tasks screen says how many tasks wait for the PM's decision and since 
   assert.equal(note().getAttribute("data-stopped"), "true");
 });
 
+// github-identity-separation FR-053, task-conversation-screen FR-073.
+test("the Tasks screen says that gwt cannot write to GitHub, and which task it cannot follow", async t => {
+  let stop = null, chats = 0;
+  const works = [{ id: "w-4", status_category: "active", agents: [{ session_id: "s-4" }], managed_hook_health: { status: "degraded" } }];
+  const page = await mount({ windows: [agent("a", 4)], surface: { githubStop: () => stop, openChat: () => { chats += 1; }, getActiveWorkProjection: () => ({ active_works: works }) } });
+  t.after(page.close);
+  const show = () => { page.surface.applySchedulerStatus({ enabled: true, state: "idle", active_count: 1, max_active_agents: 2 });
+    page.show([issue(4, "launched", { related_work_refs: [{ id: "w-4" }] }), issue(5, "queued", { queue_position: 1 })]); };
+  show();
+  const bar = () => page.body.querySelector('[data-role="github-stop"]');
+  const note = number => page.body.querySelector(`[data-issue-number="${number}"] [data-key="unwatched"]`)?.textContent ?? null;
+  assert.equal(bar(), null);
+  assert.deepEqual([note(4), note(5)], ["gwt cannot follow this agent: its hooks do not work", null]);
+  stop = { title: "gwt cannot write to GitHub" };
+  show();
+  assert.equal(bar().textContent, "gwt cannot write to GitHub.");
+  page.body.querySelector('[data-action="github-stop"]').click();
+  assert.equal(chats, 1);
+});
+
 test("AC-067: a stuck task says what it waits for, in its row and in its Issue", async t => {
   const works = [{ id: "w-7", status_category: "blocked", agents: [{ session_id: "s-7", stuck: { kind: "external", reason: "The vendor has not answered." } }] },
     { id: "w-8", status_category: "blocked", agents: [{ session_id: "s-8", stuck: { kind: null, reason: "Written before kinds." } }] }];

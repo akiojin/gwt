@@ -121,3 +121,31 @@ export function mergeWaitText(minutes) {
 }
 export const mergeWaitChoices = minutes =>
   [...new Set([...MERGE_WAITS, minutes])].sort((a, b) => a - b).map(choice => [choice, mergeWaitText(choice)]);
+
+const GITHUB_APIS = [["core", "REST"], ["graphql", "GraphQL"]];
+const points = count => `${count.toLocaleString("en-US")} point${count === 1 ? "" : "s"}`;
+
+// What this computer asked GitHub in the last hour, and what asked the most
+// (github-api-budget FR-007). `null` before gwt told anything.
+export function githubUse(budget, most = 5) {
+  const apis = GITHUB_APIS.filter(([id]) => budget?.[id]);
+  if (!apis.length) return null;
+  const uses = new Map();
+  for (const [id] of apis) {
+    for (const [source, cost] of Object.entries(budget[id].cost_last_hour_by_source || {})) {
+      // "gwtd gh pr list [caller]" or "agent gh pr list".
+      const [, who, what] = source.match(/^(\S+)(?: (?:gh|http))?\s*([^[]*)/) || [];
+      const name = `${who === "agent" ? "Agents" : "gwt"}: ${what?.trim() || "other requests"}`;
+      if (cost > 0) uses.set(name, (uses.get(name) || 0) + cost);
+    }
+  }
+  const sorted = [...uses].sort((left, right) => right[1] - left[1]);
+  const rest = sorted.slice(most).reduce((sum, [, cost]) => sum + cost, 0);
+  const held = apis.map(([id]) => budget[id]).filter(api => api.throttled);
+  const until = held.map(api => api.backoff_until).filter(Boolean).sort().at(-1);
+  return {
+    text: apis.map(([id, name]) => `${name}: ${points(budget[id].points_last_hour || 0)}`).join(" · "),
+    held: held.length ? `gwt waits before it asks for more${until ? `, until ${formatClockTime(until).text}` : ""}.` : "",
+    uses: [...sorted.slice(0, most), ...(rest ? [["Everything else", rest]] : [])].map(([name, cost]) => ({ name, cost: points(cost) })),
+  };
+}

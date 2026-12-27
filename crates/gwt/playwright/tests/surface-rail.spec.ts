@@ -181,6 +181,15 @@ test.describe("Surface rail", () => {
     await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /tasks start in the PM's order as places open/);
     await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
     await page.setViewportSize({ width: 1278, height: 900 });
+    // What needs a person is read whole, and no wait is cut to a letter.
+    const needs = page.locator("#op-strip-needs-human"), cell = page.locator("#op-strip-issue-monitor");
+    for (const width of [1920, 1600, 1440, 1278]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [bar, box] = [(await cell.boundingBox())!, (await needs.boundingBox())!];
+      expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth), `"Needs attention" at ${width}px`).toBe(true);
+      expect(box.y, `"Needs attention" stands in the bar at ${width}px`).toBeLessThan(bar.y + bar.height / 2);
+      expect(await page.locator("#op-strip-decision-waits").evaluate(node => node.scrollWidth <= node.clientWidth), `waits at ${width}px`).toBe(true);
+    }
     const load = page.locator("#op-strip-runtime-health-value");
     expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     // Dismiss transient notices before capturing the Load and "Run automatically" cards.

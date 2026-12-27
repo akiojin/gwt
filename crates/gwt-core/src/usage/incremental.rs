@@ -285,7 +285,8 @@ impl<T: Default> CachedFile<T> {
     ) -> io::Result<bool> {
         file.seek(SeekFrom::Start(self.offset))?;
         let mut reader = file.take(end - self.offset);
-        let mut buffer = [0; 8192];
+        // A transcript is often megabytes, and an append is a few lines.
+        let mut buffer = vec![0; (end - self.offset).clamp(1, 64 * 1024) as usize];
         loop {
             let count = reader.read(&mut buffer)?;
             if count == 0 {
@@ -293,7 +294,11 @@ impl<T: Default> CachedFile<T> {
             }
             *bytes_read += count as u64;
             self.offset += count as u64;
-            for part in buffer[..count].split_inclusive(|byte| *byte == b'\n') {
+            let mut rest = &buffer[..count];
+            while !rest.is_empty() {
+                let end = memchr::memchr(b'\n', rest).map_or(rest.len(), |at| at + 1);
+                let (part, after) = rest.split_at(end);
+                rest = after;
                 if self.tail_applied && part.iter().any(|byte| !byte.is_ascii_whitespace()) {
                     return Ok(false);
                 }

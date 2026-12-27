@@ -208,6 +208,23 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(screen.getByRole("form", { name: "Stop task #8231?" }).getByRole("radio", { name: /^Put it at the front of the queue/ })).toBeChecked();
     });
 
+    // github-identity-separation FR-053.
+    test("says that gwt cannot write to GitHub, with a way to ask again", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await page.evaluate(() => {
+        const emit = (window as any).__taskScreenEmit, key = location.pathname.split("/")[2];
+        emit({ kind: "hub_state", hub: { app_version: "playwright", orphan_daemons: [], recent_projects: [], projects: [{ id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git" }],
+          github_app_stop: { reason: "GitHub refused the key of the App on this computer.", retry_at: 1_893_562_200, projects: [key] } } });
+      });
+      const stop = screen.locator("[data-github-stop]");
+      await expect(stop).toContainText("gwt cannot write to GitHub");
+      await expect(stop).toContainText("GitHub refused the key of the App on this computer.");
+      await expect(stop.getByRole("button", { name: "Try again now" })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-github-stop");
+    });
+
     test("is stopped after its work is saved, or now, and says who stopped it", async ({ page }, info) => {
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');

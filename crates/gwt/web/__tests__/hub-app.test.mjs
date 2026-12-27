@@ -223,7 +223,6 @@ test("gwt's settings, its updates and a report about it open with no project", a
   assert.match(settings.querySelector("h2").textContent, /gwt settings/);
   assert.deepEqual([...settings.querySelectorAll("[data-settings-tab]")].map(tab => tab.dataset.settingsTab),
     ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"], "nothing of a project");
-  assert.equal(settings.querySelector('[data-action="open-logs"]'), null, "Logs belong to a project");
   sockets[0].deliver({ kind: "machine_settings", open_screen: "home", settings_directory: "/home/me/.gwt", worktree_cleanup: "off" });
   await settle();
   assert.match(settings.textContent, /\/home\/me\/\.gwt/);
@@ -322,11 +321,11 @@ test("a project row says what waits, what runs and the last words, without rebui
   const { app, document, sockets } = fixture();
   app.showView("projects");
   sockets[0].open();
-  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2 };
+  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2, queued_tasks: 4 };
   sockets[0].deliver(hubState([{ ...projectA, autonomy }, projectB]));
   const row = key => document.querySelector(`[data-project-row="${key}"]`);
   const facts = key => [...row(key).querySelectorAll("[data-fact]")].map(node => [node.dataset.fact, node.textContent]);
-  assert.deepEqual(facts(projectA.project_key), [["working", "2 working"]], "nothing is claimed before Home's read arrives");
+  assert.deepEqual(facts(projectA.project_key), [["working", "2 working"], ["queued", "4 queued"]], "nothing is claimed before Home's read arrives");
   const before = row(projectA.project_key);
   const reads = sockets[0].sent.length;
   sockets[0].deliver({ kind: "home_conversation", request_id: 1,
@@ -337,7 +336,7 @@ test("a project row says what waits, what runs and the last words, without rebui
     ] });
   const [said, at, ...counts] = facts(projectA.project_key);
   assert.match(at.join(), /^at,Last message Jan 0?[12], 2020, \d\d:\d\d$/);
-  assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"]]);
+  assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"], ["queued", "4 queued"]]);
   assert.deepEqual(facts(projectB.project_key), [["unknown", "Decisions unavailable"]], "an unread queue is not zero");
   assert.equal(row(projectA.project_key), before);
   assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");
@@ -509,6 +508,16 @@ test("a project can stop at once, and its tasks go back to the front", async () 
     return sent().at(-1);
   };
   assert.equal((await stop()).now, undefined);
+  // Until gwt answers, the project still reads as running and takes no second press.
+  const action = document.querySelector('[data-project-autonomy-action="stop"]');
+  assert.equal(document.querySelector("[data-project-autonomy-state]").textContent, "Running");
+  assert.equal(action.getAttribute("aria-disabled"), "true");
+  action.click();
+  await settle();
+  assert.equal(document.querySelector("[data-project-stop-dialog]"), null);
+  socket.deliver(hubState([{ ...projectA, autonomy }]));
+  await settle();
+  assert.equal(action.hasAttribute("aria-disabled"), false, "gwt's answer counts, also when nothing changed");
   assert.deepEqual(await stop("now"), { kind: "set_project_autonomy", project_key: projectA.project_key, running: false, now: true });
   socket.deliver(hubState([{ ...projectA, autonomy: { ...autonomy, active_agents: 0 } }]));
   document.querySelector('[data-project-autonomy-action="stop"]').click();
@@ -562,7 +571,7 @@ test("a failed open is reported without a link", () => {
   assert.equal(alert.getAttribute("role"), "alert");
   assert.match(alert.textContent, /could not open.*not a Git repository.*Choose/i);
   sockets[0].deliver({ kind: "project_open_error", message: "TypeError: repo_0x56" });
-  assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
+  assert.match(alert.textContent, /could not open.*not available here.*Check/i);
   assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
   sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
   assert.match(alert.textContent, /for the tasks failed.*Open the project/);
@@ -578,6 +587,82 @@ test("the Hub reconnects after its socket closes", () => {
   timers.at(-1)();
   assert.equal(sockets.length, 2);
   assert.equal(new URL(sockets[1].url).search, "");
+});
+
+// SPEC logs-window FR-028 (AC-023).
+test("the log of an update that failed is read on the page, with no project open", async () => {
+  const { app, document, sockets } = fixture();
+  const sent = kind => sockets[0].sent.filter(message => message.kind === kind);
+  const failed = () => {
+    sockets[0].deliver({ kind: "update_state", state: "available", current: "9.9.9", latest: "99.0.0", asset_url: "https://example.test/a" });
+    sockets[0].deliver({ kind: "update_ready", version: "99.0.0", asset_path: "/x" });
+    sockets[0].deliver({ kind: "update_apply_pending_persisted", version: "99.0.0" });
+    sockets[0].deliver({ kind: "update_apply_error", stage: "Restart now", reason: "The helper did not start.", log_path: "/l" });
+  };
+  const record = message => ({ id: message, severity: "Error", source: "update", timestamp: new Date().toISOString(), message, detail: null, fields: {}, project_scope: null });
+  const list = () => document.querySelector("[data-hub] .logs-root");
+  sockets[0].open();
+  sockets[0].deliver(hubState([]));
+  app.showView("updates");
+  failed();
+  document.querySelector("[data-update-modal-open-log]").click();
+  await settle();
+  assert.equal(document.getElementById("update-modal"), null);
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "logs");
+  assert.deepEqual(sent("open_update_log"), [], "no file opens on the computer gwt runs on");
+  assert.deepEqual(sent("load_logs"), [{ kind: "load_logs", id: "machine-logs", scope: "global" }]);
+  sockets[0].deliver({ kind: "log_entries", id: "machine-logs", entries: [record("fail: helper did not start")] });
+  await settle();
+  assert.match(list().textContent, /gwt logs.*fail: helper did not start.*Press ↻ to read newer records\./s);
+  assert.equal(list().querySelector(".logs-scope"), null, "a project's log is on its page");
+
+  failed();
+  document.querySelector("[data-update-modal-open-log]").click();
+  assert.equal(sent("load_logs").length, 2, "the list that already shows reads the new failure");
+  sockets[0].deliver({ kind: "log_entries", id: "machine-logs", entries: [record("fail: helper did not start"), record("fail: again")] });
+  await settle();
+  assert.match(list().textContent, /fail: again/);
+
+  // A page over http has no clipboard, as on a phone: a selection is copied.
+  const copied = [], create = document.createElement.bind(document);
+  document.createElement = (name, ...rest) => Object.assign(create(name, ...rest), name === "textarea" && { select() { copied.push(this.value); } });
+  document.execCommand = () => true;
+  list().querySelector(".logs-copy-button").click();
+  await settle();
+  document.createElement = create;
+  assert.match(copied[0], /fail:/);
+
+  app.showView("home");
+  app.showView("settings");
+  await settle();
+  document.querySelector('.settings-root [data-action="open-logs"]').click();
+  await settle();
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "logs", "gwt settings lead to it too");
+  assert.equal(sent("load_logs").length, 3, "each visit reads what was written meanwhile");
+  sockets[0].deliver({ kind: "log_error", id: "machine-logs", message: "The log could not be read." });
+  await settle();
+  assert.match(list().textContent, /could not be read/);
+});
+
+test("an update on the page at / ends its last step when the new gwt answers", () => {
+  const { app, document, sockets, timers } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  app.showView("updates");
+  sockets[0].deliver({ kind: "update_state", state: "available", current: "1.0.0", latest: "99.0.0", asset_url: "https://example.test/a" });
+  for (const draw of timers.splice(0)) draw();
+  document.querySelector("[data-updates-apply]").click();
+  sockets[0].deliver({ kind: "update_ready", version: "99.0.0", asset_path: "/x" });
+  document.querySelector("[data-update-modal-restart-now]").click();
+  const request = sockets[0].sent.findLast(({ kind, request_id }) => kind === "get_update_restart_impact" && request_id.startsWith("update-restart-"));
+  sockets[0].deliver({ kind: "update_restart_impact", request_id: request.request_id, blocking: [], issue_numbers: [], continuing_agents: 0 });
+  document.querySelector("[data-update-modal-confirm-restart]").click();
+  sockets[0].handlers.close();
+  assert.match(document.getElementById("update-modal").textContent, /gwt v99\.0\.0 is starting/);
+  timers.at(-1)();
+  sockets[1].open();
+  sockets[1].deliver({ kind: "hub_state", hub: { app_version: "99.0.0", projects: [projectA] } });
+  assert.equal(document.getElementById("update-modal"), null);
 });
 
 test("the folder dialog is asked for once, and a cancel, an error or a busy one gives the button back", () => {

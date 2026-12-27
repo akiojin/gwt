@@ -414,8 +414,14 @@ pub fn agent_lineage(repo: &Path, config: &gwt_agent::LaunchConfig) -> Vec<Strin
         if let Ok(prefs) = crate::pm_registry::load_pm_prefs(
             &crate::pm_registry::pm_prefs_path_for_repo_path(repo),
         ) {
-            let profile = prefs.settings.launch_profile_or_default();
-            if gwt_agent::resolve_agent_id(&profile.agent_id).as_ref() == Some(&config.agent_id)
+            let saved = prefs.settings.launch_profile_with_agent_defaults(repo);
+            let tool = config.agent_id.command();
+            // gwt chooses the tool, the model and the reasoning as it starts
+            // the Project Manager (Issue #9052), so what was saved is not what
+            // it is started with.
+            let profile = saved.clone().for_project_manager(tool, None).normalized();
+            if (gwt_agent::resolve_agent_id(&saved.agent_id).as_ref() == Some(&config.agent_id)
+                || crate::pm_registry::project_manager_can_use(&saved.agent_id, tool))
                 && config.model == profile.model
                 && config.reasoning_level == profile.reasoning
             {
@@ -1157,17 +1163,29 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
         std::fs::create_dir_all(&worktree).unwrap();
-        let profile = crate::pm_registry::PmLaunchProfile::default_profile();
+        // What gwt itself starts it with: the model of its level, not the
+        // empty one of a profile nobody has set.
+        let profile = crate::pm_registry::PmLaunchProfile::default_profile()
+            .for_project_manager("claude", None);
+        assert!(profile.model.is_some());
         let agent = gwt_agent::resolve_agent_id(&profile.agent_id).unwrap();
         let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
-            .working_dir(worktree)
+            .working_dir(worktree.clone())
             .build();
         config.suppress_execution_control = true;
+        config.model.clone_from(&profile.model);
+        config.reasoning_level.clone_from(&profile.reasoning);
         continued(&repo, vec!["pm".into()]);
         assert!(
             admission(&repo, &agent_lineage(&repo, &config)).is_ok(),
             "a Continued PM can restart through the final owner gate without a view"
         );
+        config.model = Some("another-model".into());
+        assert!(
+            admission(&repo, &agent_lineage(&repo, &config)).is_err(),
+            "only what gwt starts the PM with is the PM"
+        );
+        config.model = profile.model;
         config.working_dir = Some(repo.clone());
         assert!(
             admission(&repo, &agent_lineage(&repo, &config)).is_err(),

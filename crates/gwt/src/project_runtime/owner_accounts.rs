@@ -28,6 +28,9 @@ pub(super) struct AccountSwitchState {
     input_writes: usize,
     next_check: Option<UtcTimestamp>,
     waiting_window: Option<crate::SchedulerWindowObservation>,
+    /// The scheduler's launch that the stopped pane belonged to. The pane of
+    /// the next account carries it on, and a limit on every account ends it.
+    scheduled: Option<crate::project_runtime::monitor::MonitorLaunch>,
 }
 
 impl AccountSwitchState {
@@ -489,7 +492,10 @@ impl OwnerState {
         let list_other_tools = reason == AccountSwitchReason::Manual;
         request.probing = true;
         let issue = (reason == AccountSwitchReason::RateLimit)
-            .then(|| self.monitor_launch(id))
+            .then(|| {
+                self.monitor_launch(id)
+                    .or_else(|| self.account_switches[id].scheduled.clone())
+            })
             .flatten()
             .and_then(|launch| launch.feedback.scheduler_launch_binding_issue_number());
         let request = self
@@ -626,6 +632,12 @@ impl OwnerState {
             .is_none()
             .then(|| next_account_check(reset, now));
         if state.retired.is_some() {
+            if request.selected.is_none() && pool.other_tool_is_free && state.scheduled.is_some() {
+                if let Some(refusal) = request.refusal.take() {
+                    self.end_waiting_launch(id, until_first_reset(refusal, reset));
+                    return;
+                }
+            }
             self.launch_switched_account(id);
             return;
         }
@@ -707,6 +719,61 @@ impl OwnerState {
         self.start_close(id.into(), runtime, CloseCause::DiagnosticExit, reply);
     }
 
+    /// Another tool became free while the stopped pane waited for an account.
+    /// Its launch ends as if it had closed on the limit just now.
+    fn end_waiting_launch(&mut self, id: &str, refusal: crate::SchedulerFailure) {
+        let Some(launch) = self
+            .account_switches
+            .remove(id)
+            .and_then(|state| state.scheduled)
+        else {
+            return;
+        };
+        let detail = "Every account of this tool reached its usage limit. Another tool goes on.";
+        self.publish_status(
+            id.into(),
+            launch.incarnation,
+            WindowProcessStatus::Stopped,
+            Some(detail.into()),
+            true,
+        );
+        self.input_jobs += 1;
+        let sender = self.sender.clone();
+        super::spawn_owner_worker(move || {
+            let result = launch
+                .closed(Some(&(detail.to_owned(), Some(refusal))), false)
+                .map(|()| None);
+            let _ = sender.send(super::OwnerMessage::MonitorFailureFinished {
+                id: launch.id,
+                incarnation: launch.incarnation,
+                result,
+            });
+        });
+    }
+
+    /// The pane that goes on with the next account is still the one that the
+    /// scheduler started for the task, so its limits and its end count there.
+    pub(super) fn carry_scheduled_launch(&mut self, id: &str) {
+        let Some(launch) = self
+            .account_switches
+            .get_mut(id)
+            .and_then(|state| state.scheduled.take())
+        else {
+            return;
+        };
+        let Some(agent) = self
+            .runtimes
+            .get_mut(id)
+            .and_then(|runtime| runtime.agent.as_mut())
+            .filter(|agent| agent.feedback.is_none())
+        else {
+            return;
+        };
+        agent.feedback = Some(launch.feedback);
+        agent.monitor_owner = Some((launch.root, launch.materializer_id));
+        agent.monitor_source = launch.source;
+    }
+
     pub(super) fn account_switch_retired(&mut self, id: &str, runtime: &WindowRuntime) {
         let Some(state) = self.account_switches.get_mut(id) else {
             return;
@@ -721,6 +788,9 @@ impl OwnerState {
         let Some(agent) = runtime.agent.as_ref() else {
             return;
         };
+        // Before the scheduler acknowledged the launch there is nothing to carry.
+        state.scheduled = super::monitor_launch_for_agent(id, runtime.incarnation, agent)
+            .filter(|launch| launch.source.is_some());
         let source = gwt_agent::session_ledger::load_session_candidate(
             &gwt_core::paths::gwt_sessions_dir(),
             &agent.snapshot.id,
@@ -1160,13 +1230,59 @@ mod tests {
         assert_eq!(super::next_account_check(Some(minutes(2)), now), minutes(2));
     }
 
+    /// The agent of a pane that the scheduler started for #42.
+    #[cfg(unix)]
+    fn scheduled_agent(
+        state: &super::OwnerState,
+        root: &std::path::Path,
+        snapshot: &gwt_agent::Session,
+        current: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> super::super::AgentRuntimeRecord {
+        super::super::AgentRuntimeRecord {
+            feedback: Some(super::super::super::launch_payload::LaunchFeedbackContext {
+                client_id: "__issue_monitor__".into(),
+                title: "Issues".into(),
+                scheduler_issue_number: Some(42),
+                scheduler_delivery_id: Some("delivery-42".into()),
+                scheduler_project_root: Some(root.into()),
+                scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: false,
+                pending_review_dispatch: None,
+            }),
+            monitor_owner: Some((root.into(), "materializer".into())),
+            monitor_terminal_failure: None,
+            monitor_answer_inflight: false,
+            binding_repair_inflight: false,
+            monitor_source: None,
+            monitor_ack_replies: Vec::new(),
+            monitor_adopt_claim: false,
+            monitor_commit_inflight: false,
+            monitor_ready: false,
+            monitor_retry_at: None,
+            monitor_startup_reported: false,
+            monitor_startup_at: None,
+            current,
+            active: super::super::tests::active_fixture(root, snapshot),
+            snapshot: snapshot.clone(),
+            capability_token: None,
+            issuer: state.issuer.clone(),
+            pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
+            pending_continue: None,
+            purpose_title: None,
+            readiness_deadline: None,
+        }
+    }
+
     /// launch-resolver FR-024: with every account of the tool at its limit,
     /// the work goes to another tool that is free, and waits only without one.
     /// The pane of the borrowed fixture runs `/bin/sh`.
     #[cfg(unix)]
     #[test]
     fn a_limit_on_every_account_goes_to_the_scheduler_when_another_tool_is_free() {
-        use super::super::tests::{active_fixture, unbound_fixture};
+        use super::super::tests::unbound_fixture;
         for other_tool_is_free in [true, false] {
             let root = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
@@ -1177,42 +1293,7 @@ mod tests {
                 .install_pane("pane".into(), 1, pane, current.clone())
                 .unwrap();
             state.runtimes.get_mut("pane").unwrap().agent =
-                Some(super::super::AgentRuntimeRecord {
-                    feedback: Some(super::super::super::launch_payload::LaunchFeedbackContext {
-                        client_id: "__issue_monitor__".into(),
-                        title: "Issues".into(),
-                        scheduler_issue_number: Some(42),
-                        scheduler_delivery_id: Some("delivery-42".into()),
-                        scheduler_project_root: Some(root.path().into()),
-                        scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
-                        scheduler_autonomous_handoff: None,
-                        scheduler_autonomous_submit_started: false,
-                        scheduler_review_dispatch: false,
-                        pending_review_dispatch: None,
-                    }),
-                    monitor_owner: Some((root.path().into(), "materializer".into())),
-                    monitor_terminal_failure: None,
-                    monitor_answer_inflight: false,
-                    binding_repair_inflight: false,
-                    monitor_source: None,
-                    monitor_ack_replies: Vec::new(),
-                    monitor_adopt_claim: false,
-                    monitor_commit_inflight: false,
-                    monitor_ready: false,
-                    monitor_retry_at: None,
-                    monitor_startup_reported: false,
-                    monitor_startup_at: None,
-                    current,
-                    active: active_fixture(root.path(), &snapshot),
-                    snapshot: snapshot.clone(),
-                    capability_token: None,
-                    issuer: state.issuer.clone(),
-                    pending_fresh: None,
-                    pending_fresh_activation_poll_at: None,
-                    pending_continue: None,
-                    purpose_title: None,
-                    readiness_deadline: None,
-                });
+                Some(scheduled_agent(&state, root.path(), &snapshot, current));
             let reset = super::UtcTimestamp::now() + time::Duration::hours(3);
             let mut switch = AccountSwitchState {
                 request: Some(super::SwitchRequest {
@@ -1258,6 +1339,105 @@ mod tests {
                 assert!(!state.runtimes.contains_key("pane"));
             }
         }
+    }
+
+    /// launch-resolver FR-024, on the second account: the pane that goes on
+    /// there still belongs to the task, and one that waits for an account does
+    /// not wait on once another tool is free.
+    #[cfg(unix)]
+    #[test]
+    fn a_task_keeps_its_scheduler_over_a_change_of_account() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut agent = scheduled_agent(&state, root.path(), &snapshot, current.clone());
+        let monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs::default(),
+        );
+        agent.monitor_source = Some(
+            crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
+                issue_number: 42,
+                identity: monitor.launch_identity(42),
+            },
+        );
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        let limit = || super::SwitchRequest {
+            incarnation: 1,
+            account_id: "used".into(),
+            reason: gwt_agent::AccountSwitchReason::RateLimit,
+            account_deleted: false,
+            selected: None,
+            probing: true,
+            read_failed: false,
+            refusal: Some(crate::SchedulerFailure::ProviderUsageLimit {
+                provider: "codex".into(),
+                resets_at: None,
+                evidence: None,
+            }),
+        };
+        let retire = |state: &mut super::OwnerState| {
+            state.account_switches.insert(
+                "pane".into(),
+                AccountSwitchState {
+                    request: Some(limit()),
+                    ..Default::default()
+                },
+            );
+            let stopped = state.runtimes.remove("pane").unwrap();
+            state.account_switch_retired("pane", &stopped);
+            stopped
+        };
+        let mut resumed = retire(&mut state);
+
+        // The same pane, resumed with another account.
+        let agent = resumed.agent.as_mut().unwrap();
+        agent.feedback = None;
+        agent.monitor_owner = None;
+        agent.monitor_source = None;
+        state.runtimes.insert("pane".into(), resumed);
+        assert!(state.monitor_launch("pane").is_none());
+        state.carry_scheduled_launch("pane");
+        let carried = state.monitor_launch("pane").expect("the task's launch");
+        assert_eq!(
+            carried.feedback.scheduler_launch_binding_issue_number(),
+            Some(42)
+        );
+        assert!(carried.source.is_some());
+
+        // Its new account is at the limit too: the stopped pane waits, and goes
+        // on in another tool as soon as one is free.
+        let stopped = retire(&mut state);
+        let probe = |state: &mut super::OwnerState, other_tool_is_free| {
+            state.input_jobs += 1;
+            state.account_pool_probed(
+                "pane",
+                1,
+                Ok(super::AccountPoolProbe {
+                    signed_in: Vec::new(),
+                    missing_model: None,
+                    other_environments: Vec::new(),
+                    other_tool_is_free,
+                }),
+            );
+        };
+        probe(&mut state, false);
+        assert!(state.account_switches["pane"].retired.is_some());
+        assert_eq!(state.input_jobs, 0);
+        probe(&mut state, true);
+        assert!(!state.account_switches.contains_key("pane"));
+        assert_eq!(state.input_jobs, 1, "the scheduler is being told");
+        assert!(matches!(
+            gwt_core::test_support::recv_event(&receiver, "the scheduler was told"),
+            super::super::OwnerMessage::MonitorFailureFinished { id, .. } if id == "pane"
+        ));
+        drop(stopped);
     }
 
     #[test]
