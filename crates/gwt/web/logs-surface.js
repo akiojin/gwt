@@ -12,8 +12,10 @@
 // - projects: a store of the open projects, `{ projects: [{ key, name, current }] }`.
 // - reportBug(): open the report about gwt itself.
 // - copyText(text): put text on the clipboard; resolves to whether it did.
-import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
-import { focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter } from "/react/islands.js";
+// - machineOnly: the page has no project. It shows gwt's own log and nothing
+//   else, and reads it again on request, since new records are not sent to it.
+import { createUiStateStore, defaultScheduleFrame } from "./ui-state-store.js";
+import { focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter } from "./react/islands.js";
 
 // What an agent said to another: the kinds a message is stored with read as three.
 function messageType(message) {
@@ -34,6 +36,7 @@ export function createLogsSurface({
   reportBug,
   copyText,
   projects,
+  machineOnly = false,
   scheduleFrame = defaultScheduleFrame,
 }) {
       const logStateMap = new Map();
@@ -102,7 +105,7 @@ export function createLogsSurface({
             // Every alert this window has received in the current scope.
             seenAlerts: new Set(),
             error: "",
-            scope: opensMachineLog ? "global" : "project",
+            scope: opensMachineLog || machineOnly ? "global" : "project",
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
             // Another open project whose log is shown; "" for the page's own.
             otherProject: "",
@@ -526,6 +529,7 @@ export function createLogsSurface({
           projects: projects?.read().projects ?? [],
           otherProject: state.scope === "project" ? state.otherProject : "",
           exported: state.exported,
+          machineOnly,
           normalizeSeverity: normalizeLogSeverity,
         };
         if (state.logsIsland) state.logsIsland.update(props);

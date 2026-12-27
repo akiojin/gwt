@@ -3082,6 +3082,7 @@ var islands_exports = {};
 __export(islands_exports, {
   bindControlExplanations: () => import_controlExplanations.bindControlExplanations,
   chooseFiles: () => import_file_input.chooseFiles,
+  copyText: () => import_clipboard.copyText,
   copyThroughSelection: () => import_clipboard.copyThroughSelection,
   createCanvas: () => import_page.createCanvas,
   createDetachedIslandContainer: () => import_island_container.createDetachedIslandContainer,
@@ -10074,10 +10075,10 @@ function Exported({ exported: { busy, error, fileName, text, records }, onClose 
     ] }) : null
   ] });
 }
-function Empty({ filtered, onClearFilters }) {
+function Empty({ filtered, machineOnly, onClearFilters }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-empty", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: filtered ? "No matching records" : "No records yet" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: filtered ? "No record fits the chosen level, process and text." : "What gwt and the agents do appears here." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: filtered ? "No record fits the chosen level, process and text." : machineOnly ? "What gwt does appears here." : "What gwt and the agents do appears here." }),
     filtered && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: onClearFilters, children: "Clear filters" })
   ] });
 }
@@ -10115,14 +10116,19 @@ function LogsWindow({
   onCopy,
   onOpenIssue,
   onReportBug,
-  messagesError
+  messagesError,
+  machineOnly = false
 }) {
   const [more, setMore] = (0, import_react.useState)(false);
   const filtering = Boolean(processKind || query || otherProject);
   const moreOpen = more || filtering;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-root", onMouseDown: onFocusWindow, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: machineOnly ? "logs-root logs-root--page" : "logs-root", onMouseDown: onFocusWindow, children: [
+    machineOnly ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "logs-heading", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { tabIndex: -1, children: "gwt logs" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What gwt itself did, with its updates. The log of a project is on the project's page." })
+    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", "data-more": moreOpen, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "scope", label: "Log source", options: SCOPES, value: scope, onChange: onScope }),
+      machineOnly ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "scope", label: "Log source", options: SCOPES, value: scope, onChange: onScope }),
       scope === "project" && projects.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "select",
         {
@@ -10191,7 +10197,7 @@ function LogsWindow({
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: error }),
     messagesError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: `The messages between agents could not be read: ${messagesError}` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "logs-timeline", "aria-label": "Log records", children: [
-      !loading && !error && entries.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { filtered: total > 0, onClearFilters }),
+      !loading && !error && entries.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { machineOnly, filtered: total > 0, onClearFilters }),
       entries.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         LogRow,
         {
@@ -10210,7 +10216,7 @@ function LogsWindow({
       !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: loading ? "logs-status info" : "logs-status", role: "status", children: loading ? "Loading logs..." : `${entries.length} visible / ${total} total` }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
         "Newest 1,000 of today (UTC). Records are deleted after 30 days.",
-        otherProject ? " Press ↻ to read newer records of this project." : ""
+        otherProject ? " Press ↻ to read newer records of this project." : machineOnly ? " Press ↻ to read newer records." : ""
       ] })
     ] })
   ] });
@@ -20298,6 +20304,7 @@ function localTimeLabel(iso) {
 export const {
   bindControlExplanations,
   chooseFiles,
+  copyText,
   copyThroughSelection,
   createCanvas,
   createDetachedIslandContainer,

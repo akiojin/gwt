@@ -1603,7 +1603,10 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     fs::create_dir_all(&machine_log_dir).expect("create machine log dir");
     fs::write(
         current_log_file(&machine_log_dir),
-        "{\"timestamp\":\"2026-08-29T00:00:00Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"snapshot-global\"},\"target\":\"gwt::logging_contract\"}\n",
+        concat!(
+            "{\"timestamp\":\"2026-08-29T00:00:00Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"snapshot-global\"},\"target\":\"gwt::logging_contract\"}\n",
+            "{\"timestamp\":\"2026-08-29T00:00:01Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"snapshot-old-project\"},\"target\":\"gwt::logging_contract\",\"project_scope\":\"0123456789abcdef\"}\n",
+        ),
     )
     .expect("write global log snapshot before the writer opens it");
 
@@ -1812,6 +1815,68 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     let exported = exported.unwrap();
     assert_eq!(exported.1, 1);
     assert!(exported.0.contains("snapshot-project-b") && !exported.0.contains("snapshot-global"));
+
+    // logs-window FR-028: the page without a project has no Logs window. It
+    // reads gwt's own log, and nothing that belongs to a project.
+    recorded_events.lock().unwrap().clear();
+    let mut on_hub = |event: serde_json::Value| {
+        runtime.handle_frontend_event_in_scope(
+            "hub-1".to_string(),
+            serde_json::from_value(event).expect("frontend event"),
+            &ClientScope::Hub,
+        )
+    };
+    // Naming the window of a project changes nothing.
+    for asked in [gwt::MACHINE_LOGS_ID, logs_a_id.as_str()] {
+        let loaded =
+            on_hub(serde_json::json!({"kind": "load_logs", "id": asked, "scope": "global"}));
+        let [OutboundEvent {
+            event: BackendEvent::LogEntries { id, entries },
+            ..
+        }] = &loaded[..]
+        else {
+            panic!("one list for the page, got {loaded:?}");
+        };
+        assert_eq!(id, gwt::MACHINE_LOGS_ID);
+        for wanted in ["snapshot-global", "Update fail: no space left"] {
+            assert!(entries.iter().any(|entry| entry.message == wanted));
+        }
+        assert!(entries
+            .iter()
+            .all(|entry| entry.project_scope.is_none() && !entry.message.contains("-project")));
+        assert!(matches!(
+            &on_hub(serde_json::json!({"kind": "load_logs", "id": asked, "scope": "project"}))[..],
+            [OutboundEvent {
+                event: BackendEvent::LogError { .. },
+                ..
+            }]
+        ));
+    }
+    assert!(on_hub(
+        serde_json::json!({"kind": "export_logs", "id": gwt::MACHINE_LOGS_ID, "request_id": 6, "scope": "global"}),
+    )
+    .is_empty());
+    let mut file = None;
+    gwt_core::test_support::wait_until("the file of gwt's own log", || {
+        file = recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                UserEvent::Dispatch(events) => events.iter().find_map(|event| match &event.event {
+                    BackendEvent::LogsExport {
+                        request_id: 6,
+                        text,
+                        ..
+                    } => Some(text.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            });
+        file.is_some()
+    });
+    let file = file.unwrap();
+    assert!(file.contains("snapshot-global") && !file.contains("snapshot-old-project"));
 
     runtime.select_project_tab_events("tab-a");
     let ui_trace_path = runtime
