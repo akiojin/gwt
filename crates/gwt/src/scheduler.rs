@@ -89,6 +89,7 @@ fn saved_switch_resume(
 mod urgent;
 pub use urgent::{SchedulerUrgentGrant, SchedulerUrgentQueue, SchedulerUrgentQueueProjection};
 
+pub(crate) mod recall;
 mod restore_wait;
 pub(crate) use restore_wait::admit_issue_restore;
 pub use restore_wait::{
@@ -20031,22 +20032,15 @@ impl SchedulerState {
             {
                 continue;
             }
-            let (state, reason, verification_ids) = match self
+            let Some(action) = self
                 .merged_issue_settlements
                 .get(&item.issue.number)
                 .map(|settlement| &settlement.action)
-            {
-                Some(MergedIssueSettlementAction::AwaitMeasurement { .. }) => (
-                    MonitorInboxState::AwaitingMeasurement,
-                    "Only measurement evidence remains; update acceptance after measurement or explicitly return to queue.",
-                    None,
-                ),
-                Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
-                    MonitorInboxState::AwaitingVerification,
-                    "Implementation delivered; only checks after the merge remain: on a release, on another host, or by the owner. Update acceptance after verification or explicitly return to queue.",
-                    Some(unmet),
-                ),
-                _ => continue,
+            else {
+                continue;
+            };
+            let Some((state, reason)) = recall::delivered_wait(action) else {
+                continue;
             };
             // Recording each candidate and rebasing preferences both revisit
             // the inbox. Classification can only park this row; if all four
@@ -20058,16 +20052,7 @@ impl SchedulerState {
             {
                 continue;
             }
-            let criteria = crate::scheduler_gate::classify_acceptance_criteria(
-                item.issue.body.as_deref().unwrap_or(""),
-            );
-            let should_wait = match verification_ids {
-                Some(unmet) => {
-                    criteria.unchecked == *unmet && criteria.only_external_verification_remaining()
-                }
-                None => criteria.only_measurement_remaining(),
-            };
-            if !should_wait {
+            if !recall::only_checks_remain(action, &item.issue) {
                 continue;
             }
             item.state = state;
