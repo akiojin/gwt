@@ -3,7 +3,7 @@ id: heavy-verification-serialization
 title: 重量級検証の直列化 — ホスト単位 verification lease と push 移譲による偽 FAIL・ポーリング浪費の根絶
 area: core
 version: 6
-revision: 1
+revision: 2
 status: current
 depends_on:
   - semantic-search-infrastructure
@@ -149,7 +149,7 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - **AC-015**（原典 AC-6）: 違反時の挙動を「警告のみ」「起動をブロック」から設定で選択できる（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
 - **AC-016**（原典 AC-7）: PM が待機列の順序を明示指定でき、以後の付与がその順序に従う（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。PM による待ち行列の並べ替えは範囲の外とした（対象外の節の「PM queue 上書き」）。削除せず明記して残す）
 - **AC-017**（原典 AC-8）: 外部要因で中断された検証記録が、FAIL ではなく「無効（void）」として区別できる
-- **AC-018**（原典 AC-9）: pre-push hook 経由で起動される重量級検証も lease の対象に含まれる
+- **AC-018**（原典 AC-9）: pre-push hook 経由で起動される重量級検証も lease の対象に含まれる（廃止、2026-12-27 に明記：順番待ちの対象は `verify.run` の実行の間だけで、pre-push は対象にしない。pre-push からは重い検証を起動しない。FR-C1〜FR-C5 と、その前の範囲の説明）
 - **AC-019**（原典 AC-4169-1）: 予約中の先頭を後続・新規 claimant が追い越さず、予約解消後は後続が進む
 - **AC-020**（原典 AC-4169-2）: bounded polling 終了時も予約が残り、逆順で再試行する 3 プロセスの取得順が予約順になる
 - **AC-021**（原典 AC-4169-3）: verify.run の deferred 応答に queue_position が出る
@@ -220,3 +220,4 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - 2026-12-22: Issue #8687 の FR-8687-3 と AC-052 を追加（version 4, revision 1）
 - 2026-12-24: 書式の検査をやめる決定（pr-ci-throughput FR-027、Issue #5170）に合わせ、FR-8687-1 と AC-050 を改めた（version 5, revision 1）
 - 2026-12-25: 2026-09-12 の PM 裁定（FR-C1〜FR-C5）で使わなくなった、枠の時間の延長、違反の検出と知らせ、PM による並べ替えの行（US-3・US-4、FR-002・FR-004、AC-004・AC-006〜AC-008・AC-012〜AC-016）に「廃止済み」と明記した。文面は変えていない（version 6, revision 1、#8149）
+- 2026-12-27: 意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、廃止または一部置き換えの印を付けた（AC-018）。元の文面は変えていない（version 6, revision 2、#8149）

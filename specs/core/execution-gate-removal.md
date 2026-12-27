@@ -3,7 +3,7 @@ id: execution-gate-removal
 title: 作業を止める実行ゲートの全廃（多重起動抑制の全廃から拡大）
 area: core
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - hooks-redesign-gate-triage
@@ -124,7 +124,7 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 
 - **AC-001**（原典 US-1）: Issue #N に `status: active` の execution generation があり保持 Session は Idle かつ pane は消滅済みのとき、Launch Agent を押すと起動が成功し agent window が開く。error pane は生成されず、`an execution generation already exists` の拒否は発生しない。
 - **AC-002**（原典 US-2）: Issue #N に ECR は存在するが works store に Work item が無いとき、Launch Agent を押すと起動が成功する。「Continue work を使え」という到達不能な案内は表示されない。
-- **AC-003**（原典 US-3）: `active_launches` が `max_active` を超えている（stale claim を含む）とき、Issue Monitor が ready な Issue を検出すると、capacity を理由に起動を保留しない。ready な Issue は検出次第起動される。
+- **AC-003**（原典 US-3）: `active_launches` が `max_active` を超えている（stale claim を含む）とき、Issue Monitor が ready な Issue を検出すると、capacity を理由に起動を保留しない。ready な Issue は検出次第起動される。（一部置き換え、2026-12-27 に明記：同時に動かす数の上限（`max_active`）は残し、上限に達していれば待ち、止まった起動や古い記録が枠を占めて起動を待たせないことは変わらない。FR-003、AC-009）
 - **AC-004**（原典 US-4）: Issue #N に対して既に agent window が 1 つ稼働しているとき、同じ Issue に対して再度 Launch すると、2 つ目の window が開く。既存 window は影響を受けない。
 - **AC-005**（原典 US-5）: 同一 owner に紐づく window が複数 persist されているとき、アプリを再起動しても、duplicate であることを理由に window を剪定しない。復元可能な window は全て復元する。
 - **AC-006**（原典 US-6）: claim が保持する window が既に消滅しているとき、`issue.monitor.stop` を実行しても `window_mismatch` で拒否されない。claim 記録は解放される。
@@ -191,3 +191,4 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - v3 r1（2026-12-08、#8149）：原典（Issue #3590 の spec コメント 5660147785、2026-12-06 更新）と箇条単位で照合した。切り詰めの差し戻し 3 件（FR-002：2026-08-24 PM supersession の後続の 1 文。FR-3590-T1・FR-3590-T2：観測・根拠の文面を原典の全文に戻した。ファイル位置の識別子と拒否文言が落ちていた）、原典にあって本ファイルに無かった要件の追加 1 件（FR-029：2026-12-06「AC-3 と SPEC #3200 FR-052 の再送契約」節。転記後に原典へ足された節）。振る舞いの 2 箇所（Issue #4395 の受け入れと検証コマンドの区別、Issue #5216 の別スライスの但し書きと受け入れ）と対象外の 1 箇所（FR-3590-T3 の「既存PR #6122の配送成立は取り消さない」）を原典の文面で補った。受け入れ基準・非機能要件は変更なし。
 - v4 r1（2026-12-10、#8149）：オーナー裁定（2026-12-10、C07「止める規則の線引き」）を反映した。追加は FR-030〜FR-034、AC-025〜AC-028、振る舞いの「止める規則の線引き」の段落、依存仕様 2 行、depends_on の hooks-redesign-gate-triage、issues の 8149。既存の行は消さず、裁定と食い違う 3 箇所（振る舞いの FR-003 改訂の経緯の末尾「生きているものは重複させない」、AC-014、依存仕様の 1 行目）に行末の注記を付けた。同居の規則の中身は新規の specs/core/same-worktree-cohabitation.md に置いた。
 - v5 r1（2026-12-25、#8526）：FR-006 に、人が始めた 2 人目を再起動後も復元することと、スケジューラーの古い起動だけをまとめる範囲を書いた。
+- v5 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、置き換えの印を付けた（AC-003）。

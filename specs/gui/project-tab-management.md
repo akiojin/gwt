@@ -3,7 +3,7 @@ id: project-tab-management
 title: プロジェクトタブ管理 — マルチプロジェクト・タブ切替・最近のプロジェクト
 area: gui
 version: 7
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -173,13 +173,13 @@ Project tab close は影響範囲が大きいため、running Agent の有無に
 - **AC-004**: 各 tab の workspace が対応する `projects/<repo-hash>/workspace.json` から読み込まれる（原典 SC-004）。
 - **AC-005**: 旧 `~/.gwt/poc/terminal/workspace.json` からの migration が `session.json` と project-scoped `workspace.json` を生成する（原典 SC-005）。
 - **AC-006**: project tab close（`×`）は agent 起動中（`running_agent_count > 0`）のときだけ確認 modal を表示し、agent 起動なしのときは即時 close する。modal の `[Cancel]` は WebSocket message を送信せず、`[Close anyway]` で初めて `CloseProjectTab` を dispatch する（原典 SC-006。注記：2026-06-16 Update の AC-010 で置き換えられた）。
-- **AC-007**: project tab 状態ピルは Agent lifecycle を `BLOCK N` / `START N` / `RUN N` の短い英字ラベルで表示し、`Idle` / `Waiting` / `Stopped` / agent なしでは表示されない（原典 SC-007）。
-- **AC-008**: Index health の ready / repairing / error は project tab 状態ピルに影響しない（原典 SC-008）。
+- **AC-007**: project tab 状態ピルは Agent lifecycle を `BLOCK N` / `START N` / `RUN N` の短い英字ラベルで表示し、`Idle` / `Waiting` / `Stopped` / agent なしでは表示されない（原典 SC-007）。（廃止、2026-12-27 に明記：アプリの中のタブは無く、返事を待つ件数と動いている担当の数は、プロジェクトの一覧の行に出す。FR-013 の廃止、specs/gui/project-list-screen.md FR-005）
+- **AC-008**: Index health の ready / repairing / error は project tab 状態ピルに影響しない（原典 SC-008）。（廃止、2026-12-27 に明記：アプリの中のタブと、その状態の印が無いので、検索の索引の状態が混ざる場所も無い。FR-013 の廃止、#7007）
 - **AC-009**: Project 切替ショートカットと Project Switcher で Project 間移動でき、window 切替ショートカットは回帰しない（原典 SC-009、2026-06-16 Update）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-010**: Project tab close は running なしでも確認 modal を表示し、Cancel 系操作では close を送信しない（原典 SC-010、2026-06-16 Update）。
 - **AC-011**: 5 分未満または表示中/focus 中の Agent 完了では通知が出ない（原典 SC-011、2026-06-16 Update）。
-- **AC-012**: 5 分以上かつ非表示/focus 外の Agent 完了・停止・異常で、分類された app 内通知と Project Switcher 未読バッジが表示される（原典 SC-012、2026-06-16 Update）。
-- **AC-013**: Notification permission が granted でない場合でも app 内 toast と未読バッジで機能が成立する（原典 SC-013、2026-06-16 Update）。
+- **AC-012**: 5 分以上かつ非表示/focus 外の Agent 完了・停止・異常で、分類された app 内通知と Project Switcher 未読バッジが表示される（原典 SC-012、2026-06-16 Update）。（一部置き換え、2026-12-27 に明記：プロジェクトを切り替える欄の未読の印は無く、未読はお知らせのベルと一覧に出す（5 分以上動いた担当が、見ていない間に終わった時に知らせることは有効）。FR-024 の廃止、specs/gui/notification-toast-center.md FR-009・FR-033）
+- **AC-013**: Notification permission が granted でない場合でも app 内 toast と未読バッジで機能が成立する（原典 SC-013、2026-06-16 Update）。（一部置き換え、2026-12-27 に明記：プロジェクトを切り替える欄の未読の印は無く、未読はお知らせのベルに出す（通知の許可が無くても、右下の札とお知らせの一覧で分かることは有効）。specs/gui/notification-toast-center.md FR-009・FR-027・FR-038）
 - **AC-014**: 単一の `Projects ▾` から switch / reopen recent / Open Folder / Clone がすべて成立する（原典 SC-014、2026-06-17 Update）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-015**: Open Project split button 撤去後も Clone from GitHub に常時到達でき、Issue #2684 の到達性 goal を回帰させない（原典 SC-015、2026-06-17 Update）。
 - **AC-016**: `Cmd+O` / `Ctrl+O` で Open Folder を一発起動でき、取り込みアクションの語句が picker と統合メニューで一貫する（原典 SC-016、2026-06-17 Update）。（2026-12-26 一部置き換え：一押しで開くのは、プロジェクトを足す画面）
@@ -232,3 +232,4 @@ PersistedSessionState
 - v4 r1（2026-12-26、#7007）：意味変更。フォルダーが動いた・消えたプロジェクトで、理由と次にすることを出すようにした（FR-028〜FR-030、AC-018〜AC-020）。同じ日に作った 2 つの形を 1 つにまとめた。
 - v5 r1（2026-12-26、#7007）：意味変更。`Cmd+O` / `Ctrl+O` は、プロジェクトを足す 1 つの画面へ進む（FR-025・AC-016。中身は specs/gui/first-run-setup.md FR-044）。
 - v6 r1（2026-12-26、#7007）：意味変更。閉じたプロジェクトが13件目から一覧と検索に出なくなっていたので、残す数を 200 件にした（FR-007）。
+- v7 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、置き換えの印を付けた（廃止 2 件：AC-007、AC-008。一部置き換え 2 件：AC-012、AC-013）。文面は変えていない。

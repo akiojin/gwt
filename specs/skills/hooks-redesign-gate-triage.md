@@ -3,7 +3,7 @@ id: hooks-redesign-gate-triage
 title: Hooks 再設計 — 3問テストによる gate triage・詰み解消・エージェント自力復旧
 area: skills
 version: 4
-revision: 1
+revision: 2
 status: current
 depends_on:
   - managed-hooks-v2
@@ -251,7 +251,7 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **AC-011**（原典 AS-11 / US-3）: Host restart 中の current Active generation で agent が continuation operation を実行すると、`rebound_current` で同一 authority を回復する。
 - **AC-012**（原典 AS-12 / US-3）: terminal または foreign-owned generation を Continue/Resume すると、`successor_created` で新 generation が Active になり predecessor binding は stale になる。
 - **AC-013**（原典 AS-13 / US-4）: 正当な完了報告に「実装しました」「検証しました」等が含まれていても、Stop するとき transcript scanner は block しない。
-- **AC-014**（原典 AS-14 / US-4）: self-improvement probe/store infrastructure failure の状態で Stop しても、warning と tracing を残し Stop を塞がない。
+- **AC-014**（原典 AS-14 / US-4）: self-improvement probe/store infrastructure failure の状態で Stop しても、warning と tracing を残し Stop を塞がない。（廃止、2026-12-27 に明記：自己改善の仕組みは機能ごと外したので、その障害を扱う処理は無い。specs/core/self-improvement-feedback-loop.md（2026-09-05 の裁定で廃止）、本仕様 FR-016）
 - **AC-015**（原典 AS-15 / US-4）: registered deterministic evidence 1 件または interpretive evidence が異なる 2 session に到達した状態で typed eligibility を評価すると、既存 Owner Resolution を通じて candidate の owner Issue が作成または再利用される。（置き換え、2026-12-25 に明記：受け手の自己改善の仕組みは 2026-09-05 の裁定で機能ごと廃止した（specs/core/self-improvement-feedback-loop.md は retired）。この行のうち、候補の登録、適格の判定、Owner Resolution に関わる部分は廃止済み。gwt の摩擦と不具合の報告は specs/core/gwt-feedback-reporting-path.md による。削除せず明記して残す）
 - **AC-016**（原典 AS-16 / US-4）: 新しい blocking gate の計画について plan/verify contract test を実行すると、recovery、visibility、positive/false-positive-negative test のいずれかが欠ける案は acceptance を満たさない。
 - **AC-017**（原典 AC-1）: `execution.status` が DE-1〜DE-8 を識別する十分な facts、severity、recovery を返す。
@@ -267,7 +267,7 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **AC-027**（原典 AC-11）: continuation が `rebound_current` と `successor_created` を正しく返す。
 - **AC-028**（原典 AC-12）: Resume 後に編集でき、predecessor stale と takeover audit を確認できる。（原典注記: 2026-07-31 delivered、PR #3408 merged — 自動 Resume 4 経路が spawn 前に continuation coordinator で PreparedContinuation へ昇格。unlinked は観察起動 carve-out として fail-open）
 - **AC-029**（原典 AC-13）: 正当な完了報告が散文 scanner で block されない。
-- **AC-030**（原典 AC-14）: self-improvement/settlement infrastructure failure が warning になり Stop を塞がない。
+- **AC-030**（原典 AC-14）: self-improvement/settlement infrastructure failure が warning になり Stop を塞がない。（一部置き換え、2026-12-27 に明記：自己改善の仕組みは機能ごと外したので、その障害は扱わない。記帳の環境の障害を警告にとどめ、終了を止めないことは有効。specs/core/self-improvement-feedback-loop.md（2026-09-05 の裁定で廃止）、本仕様 FR-014）
 - **AC-031**（原典 AC-15）: typed producer が deterministic 1 件／interpretive 2 session の eligibility と owner resolution に接続される。（置き換え、2026-12-25 に明記：受け手の自己改善の仕組みは 2026-09-05 の裁定で機能ごと廃止した（specs/core/self-improvement-feedback-loop.md は retired）。この行のうち、候補の登録、適格の判定、Owner Resolution に関わる部分は廃止済み。gwt の摩擦と不具合の報告は specs/core/gwt-feedback-reporting-path.md による。削除せず明記して残す）
 - **AC-032**（原典 AC-16）: gate governance contract tests、Rust/frontend tests、fmt、clippy、doc、coverage、ユーザー視覚確認がすべて完了する。
 - **AC-033**（原典 AS-17 / US-5）: projection/bridge/receipt failure、または managed Project State root が linked worktree と異なる exact unbound durable Session があるとき、workspace home、exact worktree、nested cwd のいずれから diagnosis を生成しても、3 つの invocation anchors が同じ exact Session recovery context を解決し、各 operation は固有 outcome に effect/cause/fingerprint/state/generation metadata を保持し、`available_recoveries` は operation-local prerequisite probe が通過する候補のみを含み、`execution.adopt` は Session binding/capability を確立できず canonical continuation を fence してしまう場合は利用不能であり、Session は `execution.continue` を使って `workspace.ensure` が利用可能になる前に 1 つの successor を作成し bind できる。legal takeover 後の valid historical rebound audit は有効なままだが、current mutation を決して授権しない。
@@ -288,10 +288,10 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **AC-048**（原典 AC-24）: AS-24 が one-shot Stop、single-use/replay-safe intent、mixed-version refusal、simultaneous protected activation、manual bypass なしの end-to-end start→Ready/merge handoff を証明する。
 - **AC-049**（原典 AS-25 / AC-25）: persisted pane の Session が current Active generation に exact に bound されているとき、startup restore が実行されると、side-effect-free preflight がその pane を選択し、global notification なしに resume する。
 - **AC-050**（原典 AS-26 / AC-26）: terminal または exact-unbound Session に 1 つの unambiguous safe continuation があるとき、coordinator が `successor_created` を返すと、launch は返された binding を Active として扱い、binding の前に `linked_issue_number` を install し、Prepared-attempt validation を決して実行しない。
-- **AC-051**（原典 AS-27 / AC-27）: 1 owner に複数の persisted panes があるとき、1 pane が current authority に一致すればその pane だけが auto-start する。複数の candidates が unbound で none が authoritative な場合、全て Paused のままである。
+- **AC-051**（原典 AS-27 / AC-27）: 1 owner に複数の persisted panes があるとき、1 pane が current authority に一致すればその pane だけが auto-start する。複数の candidates が unbound で none が authoritative な場合、全て Paused のままである。（廃止、2026-12-27 に明記：再起動の時は、人が始めた担当を、同じ課題に何人いても全部戻す。スケジューラーが残した、割当の無い古い起動の窓だけを 1 つにまとめる。specs/core/execution-gate-removal.md FR-006）
 - **AC-052**（原典 AS-28 / AC-28）: corrupt、foreign、blocked、unreadable、ambiguous、concurrently changed authority のとき、startup restore が実行されても placeholder と prior canonical Work outcome は変更されず、pane Details は non-technical recovery message を表示し、`issue_monitor_toast`、raw authority text、Work resume event はいずれも発行されない。
 - **AC-053**（原典 AS/AC-29、#3710）: stale evidence による `execution.complete` 拒否は `verify.run` を案内し、Board entry、Issue comment、`needs_human` を作らない。
-- **AC-054**（原典 AS/AC-30）: dirty Work event store による拒否は commit/push/retry を案内し、auto-escalation しない。
+- **AC-054**（原典 AS/AC-30）: dirty Work event store による拒否は commit/push/retry を案内し、auto-escalation しない。（一部置き換え、2026-12-27 に明記：記帳が済んでいなくても、取り込みを終えた作業の終了は断らず、警告を残して通す。そのことを人へ上げないことは有効。specs/core/execution-gate-removal.md FR-026）
 - **AC-055**（原典 AS/AC-31）: terminal record に対する `execution.reopen` は immutability escalation を維持する。
 - **AC-056**（原典 AS/AC-32）: 同じ reason code の表示文言を変更しても disposition は変化せず、異なる cause を同じ `permission` と表示しない。
 - **AC-057**（原典 AS-33 / AC-33、#3465）: canonical active discussion entries が Session A と Session B に owned されているとき、どちらの Session が Stop を評価しても、その Session 自身の entry だけが discussion blocker を生じ得る。entry order と他 Session の unresolved question は結果に影響しない。同一 Session proposals は block し、foreign-Session proposals は block しない（entry がどちらの順序で複数 active でも）。
@@ -355,3 +355,4 @@ data-model artifact（comment 5112948892）要約: ECR、generation ledger、bin
 - 2026-12-25: 廃止した自己改善の仕組みを前提にした FR-016・AC-015・AC-031 に置き換えを明記した（version 2, revision 1、#8149）。文面は変えていない
 - 2026-12-25: v3 r1。意味変更。T-613／T-614 のうち、実行環境の確認の部分を FR-038 と AC-070 として定めた。Issue #3393 の tasks にだけあった条件で、実装には無かった。
 - 2026-12-26: v4 r1。意味変更。FR-020 の suspend の対象と数え方を FR-039・AC-071 に定めた。要件はあったが、対象が書かれておらず、実装も無かった（#3393）。
+- 2026-12-27: v4 r2。意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、廃止または一部置き換えの印を付けた（AC-014、AC-030、AC-051、AC-054）。文面は変えていない。

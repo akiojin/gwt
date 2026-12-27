@@ -3,7 +3,7 @@ id: release-notes-window
 title: gwt の更新の画面 — 版と更新の状態・CHANGELOG バンドル閲覧・任意バージョンへの更新／ダウングレード
 area: gui
 version: 8
-revision: 1
+revision: 2
 status: current
 depends_on:
   - release-flow
@@ -139,16 +139,16 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 原典の受け入れシナリオ 1〜13 を、原典の文書の順で書き出した（原典は Issue #2780 のコメント 4786399996。シナリオは見出し語と叙述の形で、Given/When/Then の形ではない）。
 
 - **AC-001**: 現バージョン閲覧 — gwt GUI 起動後、画面上の `#app-version` バージョンラベルをクリックすると、Release Notes ウィンドウが開き、右ペインに現バージョンの notes が表示される（原典シナリオ 1、v1）
-- **AC-002**: 過去バージョン切替 — ウィンドウ内 sidebar で別バージョンを選択すると、右ペインの内容が選択バージョンに即座に切り替わる（原典シナリオ 2、v1）
+- **AC-002**: 過去バージョン切替 — ウィンドウ内 sidebar で別バージョンを選択すると、右ペインの内容が選択バージョンに即座に切り替わる（原典シナリオ 2、v1）（廃止、2026-12-27 に明記：左の版の一覧と右の枠は無くした。版ごとの 1 行を並べ、押した行の下に内容を開く。FR-026・FR-032）
 - **AC-003**: 更新通知連動 — `#update-modal`（新バージョン通知）内の "View release notes" リンクをクリックすると、最新版の notes を事前確認できる（原典シナリオ 3、v1）
 - **AC-004**: オフライン動作 — ネットワーク非接続でも、バンドルされた CHANGELOG.md からすべてのバージョン履歴を閲覧できる（原典シナリオ 4、v1）
 - **AC-005**: エラー時挙動 — CHANGELOG.md のパースに想定外の失敗があっても、UI は panic / クラッシュせず、エラー pane と repo URL を案内する（原典シナリオ 5、v1）
 - **AC-006**: 現バージョン選択時の disabled 状態 — Release Notes window で現在インストール中のバージョンを選択すると、コンテンツペイン右上のアクションボタンは "Current version" ラベルで disabled になり、クリックできない（原典シナリオ 6、v2）
-- **AC-007**: 新バージョンへの update — より新しいバージョンを選択して "Update to v{x}" をクリックすると、Release Notes window が閉じ、既存の update modal が downloading 状態で起動して進捗を表示する。Ready 後は既存の Restart now / Later フローに合流する（原典シナリオ 7、v2）
+- **AC-007**: 新バージョンへの update — より新しいバージョンを選択して "Update to v{x}" をクリックすると、Release Notes window が閉じ、既存の update modal が downloading 状態で起動して進捗を表示する。Ready 後は既存の Restart now / Later フローに合流する（原典シナリオ 7、v2）（一部置き換え、2026-12-27 に明記：版を選んで更新しても画面は閉じず、`#update-modal` がその上に開く。取得の進みを示し、済んだ後に再起動の確認へ進むことは今も有効。FR-033）
 - **AC-008**: 古いバージョンへの downgrade — より古いバージョンを選択して "Downgrade to v{x}" をクリックすると、データ互換性警告つきの確認 modal が表示される。Confirm で update flow に進み、Cancel で何も起きない（原典シナリオ 8、v2）
 - **AC-009**: GitHub tag fetch 失敗時 — 選択バージョンの tag が GitHub Releases に存在しない、または platform 用 asset が無い場合、update modal の failed 状態でエラーメッセージが表示され、Release Notes window は閉じない（原典シナリオ 9、v2）
 - **AC-010**: 未更新バイナリから最新版ノートを閲覧 — v9.61.0 実行中に更新状態が `v9.62.0` を通知している場合、上部バージョンラベル `v9.61.0 -> v9.62.0` をクリックすると Release Notes window は v9.62.0 を選択し、GitHub Release body 由来の v9.62.0 notes を表示する（原典シナリオ 10、Amendment）
-- **AC-011**: Sidebar current badge — Release Notes window の左 sidebar では、現在実行中バージョンの行に `Current` badge が表示され、選択中の row styling と混同しない（原典シナリオ 11、Amendment）
+- **AC-011**: Sidebar current badge — Release Notes window の左 sidebar では、現在実行中バージョンの行に `Current` badge が表示され、選択中の row styling と混同しない（原典シナリオ 11、Amendment）（廃止、2026-12-27 に明記：左の版の一覧は無くした。動いている版の行に `In use` の印を付ける。FR-026・FR-032）
 - **AC-012**: Release note noise suppression — Release Notes window と今後生成される `CHANGELOG.md` / GitHub Release body には、merge commit と develop 同期だけを目的にした chore commit を利用者向け item として表示しない（原典シナリオ 12、Amendment）
 - **AC-013**: Remote fallback failure — focus version が同梱履歴になく GitHub Release body 取得にも失敗した場合、window はクラッシュせずエラー pane と GitHub Releases / CHANGELOG 導線を表示する（原典シナリオ 13、Amendment）
 
@@ -211,6 +211,7 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 
 ## 変更履歴
 
+- v8 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 3 件に、廃止または一部置き換えの印を付けた（AC-002、AC-007、AC-011）。元の文面は変えていない。
 - v8 r1（2026-12-26、#7007）：意味変更。更新に失敗した時に、今の版のまま動いていて、担当が止まっていないことを出すようにした（FR-031・AC-042）。
 - v7 r1（2026-12-26、#7007）：意味変更。使う人に分かる変更を先に出すことにした（FR-039、AC-047）。
 - v6 r1（2026-12-26、#7007）：意味変更。Windows の再起動を待っている間の出し方を FR-038・AC-046 に足した。
