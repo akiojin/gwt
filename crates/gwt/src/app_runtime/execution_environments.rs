@@ -204,7 +204,8 @@ pub(crate) fn execution_environments_view(
     };
     ExecutionEnvironmentsView {
         account_order: environments::account_order(store),
-        accounts_off: store.accounts_off.clone(),
+        accounts_off: store.accounts_not_used(),
+        accounts_paid_by_use: store.accounts_paid_by_use(),
         model_servers: Vec::new(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
@@ -727,13 +728,14 @@ impl AppRuntime {
                         let of_project = root
                             .as_deref()
                             .and_then(|root| store.clone().for_project(root).ok());
-                        row.next_account_id = of_project
-                            .as_ref()
-                            .unwrap_or(&store)
+                        let used = of_project.as_ref().unwrap_or(&store);
+                        let waiting = used.accounts_that_wait_for_a_yes();
+                        row.next_account_id = used
                             .account_after_asking(&row.execution_account.account_id, |account| {
-                                sign_ins
-                                    .get(account.id.as_str())
-                                    .is_some_and(Option::is_some)
+                                !waiting.contains(&account.id)
+                                    && sign_ins
+                                        .get(account.id.as_str())
+                                        .is_some_and(Option::is_some)
                             })
                             .map(str::to_owned);
                         Some((visible, row))

@@ -1651,7 +1651,6 @@ dependencies = [
  "dunce",
  "fs2",
  "futures-util",
- "gtk",
  "gwt",
  "gwt-agent",
  "gwt-ai",

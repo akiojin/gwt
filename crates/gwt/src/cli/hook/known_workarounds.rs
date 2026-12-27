@@ -192,7 +192,8 @@ pub(crate) type Lookup =
 /// Non-denial outputs pass through untouched.
 pub fn augment_denial(repo_root: &Path, output: HookOutput) -> HookOutput {
     let budget = configured_budget();
-    if budget.is_zero() {
+    // Every hook call comes through here, and the paths can take Git.
+    if budget.is_zero() || !matches!(output, HookOutput::PreToolUsePermission { .. }) {
         return output;
     }
     augment_denial_with(
