@@ -138,8 +138,9 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
 
   return {
     visibilityModel,
-    // `issue` or `branch` is what the button stood beside.
-    open({ issue = null, branch = "" } = {}) {
+    // `issue` or `branch` is what the button stood beside. `now` presses Start
+    // on what the sheet opens with: gwt's own choices, on this computer.
+    open({ issue = null, branch = "", now = false } = {}) {
       const tasks = waitingTasks(), target = issue || !branch ? "task" : "one_off";
       const back = kept?.project === currentProject() && !issue ? kept.request : "";
       kept = null;
@@ -148,6 +149,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
         form: { ...EMPTY_FORM, target: back ? "one_off" : target, issue: issue ?? (target === "task" ? tasks[0]?.number ?? null : null), branch, request: back } }));
       load();
       if (back) searchAdvisory();
+      if (now) actions.start();
     },
     applyChoices(event) {
       const current = state.read();

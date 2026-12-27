@@ -2131,6 +2131,9 @@ pub(crate) struct ProjectRuntimeState {
     /// Issue #3702: one coalesced wake waiting for the PM composer to submit
     /// or clear. Keyed by the live PM window id.
     pub(crate) pending_pm_wakes: HashMap<String, pm::PmWakeDecision>,
+    /// The tasks that wait for a sign-in, as the last list said; `None` until
+    /// this gwt saw a list.
+    pub(crate) signed_out_tasks: Option<std::collections::BTreeSet<u64>>,
     /// Issue #4375: repositories whose PM worktree preparation is running on a
     /// blocking worker. Preparing the worktree is Git work that used to run on
     /// the GUI event loop, where it was atomic; this gate keeps a second ensure
@@ -2200,6 +2203,7 @@ pub(crate) fn initial_project_states(
                     gone_question_issues: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
+                    signed_out_tasks: Default::default(),
                     pending_pm_worktree_preparations: Default::default(),
                     pending_launch_wizard_materializations: HashMap::new(),
                     scheduler_scheduled_scans_in_flight: HashSet::new(),
@@ -5441,6 +5445,7 @@ impl AppRuntime {
                     gone_question_issues: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
+                    signed_out_tasks: Default::default(),
                     pending_pm_worktree_preparations: Default::default(),
                     pending_launch_wizard_materializations: HashMap::new(),
                     scheduler_scheduled_scans_in_flight: HashSet::new(),
@@ -8031,11 +8036,13 @@ impl AppRuntime {
                                     }
                                 }
                             }
-                            Some(gwt::SchedulerFailure::ProviderAuthenticationRequired { provider }) => {
-                                let Some(issue_number) = issue_number else {
+                            Some(gwt::SchedulerFailure::ProviderAuthenticationRequired { provider, lost }) => {
+                                let Some(issue_number) = issue_number
+                                    .or_else(|| monitor.review_window_issue(window_id))
+                                else {
                                     return SchedulerFailureCommit::Rejected;
                                 };
-                                if monitor.try_escalate_provider_auth_notice(issue_number, window_id, provider) {
+                                if monitor.try_escalate_lost_sign_in(issue_number, window_id, provider, lost.as_ref(), &now) {
                                     SchedulerFailureCommit::Committed(Some(issue_number))
                                 } else {
                                     SchedulerFailureCommit::Rejected
@@ -14494,7 +14501,7 @@ impl AppRuntime {
                         "requeue": { "issue_number": issue_number, "reason": reason }
                     }),
                 );
-                let mut events = self.scheduler_control_result_events(
+                self.scheduler_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14506,9 +14513,7 @@ impl AppRuntime {
                         // daemon and the CLI.
                         monitor.requeue_failed_issue(issue_number, reason, &now);
                     },
-                );
-                events.extend(self.go_on_after_sign_in_events(context, issue_number));
-                events
+                )
             }
             FrontendEvent::SchedulerConfigureIssue {
                 issue_number,

@@ -5529,6 +5529,9 @@ pub enum BackendEvent {
         /// Say once that agents are no longer registered.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         registration_notice: bool,
+        /// Say once what the overall Project Manager changes.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        overall_pm_notice: bool,
         /// How agents registered earlier were told to work. New work does not
         /// get it; the person can copy it.
         #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -261,7 +261,7 @@ pub(crate) fn reject_preflight_launch(
             {
                 return Err("provider rejection credential home is unresolved".into());
             }
-            let auth = crate::scheduler::provider_auth_state(
+            let auth = crate::scheduler::provider_auth_state_now(
                 &profile.agent_id,
                 &crate::scheduler::ProviderAuthProbe {
                     codex_home: codex_home.as_deref(),

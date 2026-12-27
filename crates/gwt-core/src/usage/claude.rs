@@ -227,6 +227,58 @@ fn creds_from_keychain(_service: &str) -> Option<ClaudeCreds> {
     None
 }
 
+/// When Claude Code last wrote the sign-in of `home` (`config_dir` as for
+/// [`claude_keychain_service`]). Only the date is read, never the sign-in.
+/// `None` when this computer does not tell it.
+pub fn sign_in_written_at(home: &Path, config_dir: Option<&Path>) -> Option<UtcTimestamp> {
+    let file = creds_from_file(home)
+        .and_then(|_| fs::metadata(home.join(".credentials.json")).ok())
+        .and_then(|file| file.modified().ok())
+        .map(UtcTimestamp::from);
+    file.max(keychain_item_written_at(&claude_keychain_service(
+        config_dir,
+    )))
+}
+
+/// Without `-w`, `security` prints the attributes alone and asks for nothing.
+#[cfg(target_os = "macos")]
+fn keychain_item_written_at(service: &str) -> Option<UtcTimestamp> {
+    let out = crate::process::hidden_command("security")
+        .args(["find-generic-password", "-s", service])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| keychain_modification_date(&String::from_utf8_lossy(&out.stdout)))?
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_item_written_at(_service: &str) -> Option<UtcTimestamp> {
+    None
+}
+
+/// The date in `"mdat"<timedate>=0x…  "20261227030455Z\000"`.
+#[cfg(any(target_os = "macos", test))]
+fn keychain_modification_date(attributes: &str) -> Option<UtcTimestamp> {
+    let line = attributes
+        .lines()
+        .find(|line| line.trim_start().starts_with("\"mdat\""))?;
+    let digits = line.rsplit('"').nth(1)?.split('Z').next()?;
+    if digits.len() != 14 || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let part = |range: std::ops::Range<usize>| &digits[range];
+    UtcTimestamp::parse_rfc3339(&format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        part(0..4),
+        part(4..6),
+        part(6..8),
+        part(8..10),
+        part(10..12),
+        part(12..14)
+    ))
+}
+
 /// Resolve Claude OAuth credentials. On macOS the Keychain holds the live
 /// (refreshed) token while `~/.claude/.credentials.json` can be stale and
 /// expired — yielding 401s — so the Keychain is preferred and the file is the
@@ -695,6 +747,31 @@ pub fn read_claude_session(home: &Path, session_id: &str) -> Option<SessionUsage
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keychain_item_tells_when_it_was_written() {
+        let attributes = "keychain: \"/Users/a/Library/Keychains/login.keychain-db\"\nclass: \"genp\"\nattributes:\n    \"cdat\"<timedate>=0x32303236303130313030303030305A00  \"20260101000000Z\\000\"\n    \"mdat\"<timedate>=0x32303236313232373033303435355A00  \"20261227030455Z\\000\"\n    \"svce\"<blob>=\"Claude Code-credentials\"\n";
+        assert_eq!(
+            keychain_modification_date(attributes),
+            UtcTimestamp::parse_rfc3339("2026-12-27T03:04:55Z")
+        );
+        assert_eq!(
+            keychain_modification_date("\"mdat\"<timedate>=<NULL>"),
+            None
+        );
+        assert_eq!(keychain_modification_date(""), None);
+    }
+
+    #[test]
+    fn only_a_file_with_a_sign_in_tells_when_it_was_written() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(sign_in_written_at(home.path(), Some(home.path())), None);
+        let file = home.path().join(".credentials.json");
+        fs::write(&file, "{}").unwrap();
+        assert_eq!(sign_in_written_at(home.path(), Some(home.path())), None);
+        fs::write(&file, r#"{"claudeAiOauth":{"accessToken":"token"}}"#).unwrap();
+        assert!(sign_in_written_at(home.path(), Some(home.path())).is_some());
+    }
 
     // Issue #7841 T-301: an added account's home has a Keychain item of its
     // own, never the default home's.

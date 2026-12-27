@@ -101,6 +101,7 @@ export function waitsForAnswer(status, number) {
 const HOLDS = {
   "review: changes requested on GitHub": "a reviewer, who asked for changes on GitHub",
   "checking: GitHub has not said whether the PR can merge": "GitHub, which is still checking whether it can be merged",
+  "approval: required on GitHub": "an approval on GitHub; it merges by itself after that",
 };
 const holdText = reason => text(reason).split("; ").map(part => HOLDS[part] ?? part).join("; ");
 

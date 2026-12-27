@@ -2895,6 +2895,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         wait: None,
         wait_control: None,
         needs_human_kind: None,
+        lost_sign_in: None,
         steering: None,
         review_dispatch_hold: None,
         last_failure_message: None,

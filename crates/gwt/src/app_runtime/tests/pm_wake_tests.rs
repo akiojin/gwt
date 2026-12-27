@@ -2580,6 +2580,12 @@ fn a_gone_issue_and_a_signed_out_tool_wake_the_pm_once() {
     for item in &mut inbox[1..] {
         item.error_message = Some(gwt::scheduler::provider_unauthenticated_message("codex"));
     }
+    // A review of a task that runs waits for the same tool.
+    inbox[2].state = gwt::MonitorInboxState::Launched;
+    inbox[2].error_message = inbox[2]
+        .error_message
+        .take()
+        .map(|reason| format!("independent review for PR #9 waits to start: {reason}"));
     let wake = runtime
         .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
         .expect("both are news");

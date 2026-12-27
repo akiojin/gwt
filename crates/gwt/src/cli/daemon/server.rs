@@ -5454,12 +5454,21 @@ fn try_apply_typed_scheduler_failure(
         SchedulerControl::AgentFailed {
             issue_number,
             window_id,
-            failure: Some(crate::SchedulerFailure::ProviderAuthenticationRequired { provider }),
+            failure:
+                Some(crate::SchedulerFailure::ProviderAuthenticationRequired { provider, lost }),
             ..
         } => {
-            let issue_number = issue_number.or_else(|| monitor.launched_window_issue(&window_id));
+            let issue_number = issue_number
+                .or_else(|| monitor.launched_window_issue(&window_id))
+                .or_else(|| monitor.review_window_issue(&window_id));
             Some(issue_number.is_some_and(|issue_number| {
-                monitor.try_escalate_provider_auth_notice(issue_number, &window_id, &provider)
+                monitor.try_escalate_lost_sign_in(
+                    issue_number,
+                    &window_id,
+                    &provider,
+                    lost.as_ref(),
+                    now,
+                )
             }))
         }
         SchedulerControl::AgentFailed {
@@ -5865,11 +5874,18 @@ fn apply_routine_scheduler_control(
                     now,
                 ) == crate::SchedulerProviderUsageLimitOutcome::Held
             }
-            Some(crate::SchedulerFailure::ProviderAuthenticationRequired { provider }) => {
-                let issue_number =
-                    issue_number.or_else(|| monitor.launched_window_issue(&window_id));
+            Some(crate::SchedulerFailure::ProviderAuthenticationRequired { provider, lost }) => {
+                let issue_number = issue_number
+                    .or_else(|| monitor.launched_window_issue(&window_id))
+                    .or_else(|| monitor.review_window_issue(&window_id));
                 issue_number.is_some_and(|issue_number| {
-                    monitor.try_escalate_provider_auth_notice(issue_number, &window_id, &provider)
+                    monitor.try_escalate_lost_sign_in(
+                        issue_number,
+                        &window_id,
+                        &provider,
+                        lost.as_ref(),
+                        now,
+                    )
                 })
             }
             Some(crate::SchedulerFailure::CodexDirectoryTrustPrompt) => {
@@ -13237,6 +13253,33 @@ mod agent_failure_source_contract_tests {
         assert!(volatile.launch_identity(42).active);
     }
 
+    /// A task put back while its agent was still open: what stops that agent
+    /// later still counts, though the task has given its claim back.
+    #[test]
+    fn an_agent_that_went_on_after_its_task_was_put_back_can_still_fail() {
+        let window_id = "tab-1::agent-42";
+        let mut monitor = monitor_with_launch("claim-old", window_id);
+        let source = SchedulerAgentFailureSource::Bound {
+            issue_number: 42,
+            identity: monitor.launch_identity(42),
+        };
+        assert!(monitor.try_escalate_lost_sign_in(
+            42,
+            window_id,
+            "claude",
+            None,
+            "2026-12-26T14:29:00Z"
+        ));
+        assert!(!source.matches(&monitor, window_id));
+        monitor.requeue_failed_issue(42, "back", "2026-12-26T14:29:04Z");
+        assert!(!source.matches(&monitor, window_id));
+        monitor.complete_active_launch(42, window_id);
+        assert_eq!(monitor.launch_identity(42).claim_id, None);
+        assert!(source.matches(&monitor, window_id));
+        monitor.complete_active_launch(42, "tab-1::another");
+        assert!(!source.matches(&monitor, window_id));
+    }
+
     #[test]
     fn agent_failed_from_launch_rejects_unbound_source_that_became_bound_on_disk() {
         let _prefs_budget = super::pin_prefs_hang_guard();
@@ -18916,6 +18959,7 @@ exit 0
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -19043,6 +19087,7 @@ exit 0
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -25826,6 +25871,7 @@ exit 0
                     wait: None,
                     wait_control: None,
                     needs_human_kind: None,
+                    lost_sign_in: None,
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
@@ -26363,6 +26409,7 @@ exit 1
                     wait: None,
                     wait_control: None,
                     needs_human_kind: None,
+                    lost_sign_in: None,
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
@@ -31501,6 +31548,7 @@ exit 1
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -31586,6 +31634,7 @@ exit 1
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -31723,6 +31772,7 @@ exit 1
                     wait: None,
                     wait_control: None,
                     needs_human_kind: None,
+                    lost_sign_in: None,
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
@@ -31761,6 +31811,7 @@ exit 1
                     wait: None,
                     wait_control: None,
                     needs_human_kind: None,
+                    lost_sign_in: None,
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
@@ -31849,6 +31900,7 @@ exit 1
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -32821,6 +32873,7 @@ exit 1
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -32951,6 +33004,7 @@ exit 1
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -33108,6 +33162,7 @@ exit 1
                 wait: None,
                 wait_control: None,
                 needs_human_kind: None,
+                lost_sign_in: None,
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
@@ -33546,6 +33601,7 @@ exit 1
             wait: None,
             wait_control: None,
             needs_human_kind: None,
+            lost_sign_in: None,
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
@@ -33802,6 +33858,7 @@ exit 1
                     wait: None,
                     wait_control: None,
                     needs_human_kind: None,
+                    lost_sign_in: None,
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
@@ -34867,6 +34924,7 @@ exit 1
                     wait: None,
                     wait_control: None,
                     needs_human_kind: None,
+                    lost_sign_in: None,
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
@@ -35180,6 +35238,7 @@ exit 1
             wait: None,
             wait_control: None,
             needs_human_kind: None,
+            lost_sign_in: None,
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,

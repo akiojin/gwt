@@ -361,11 +361,14 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
             signals.insert(format!("issue_gone:{}", item.issue.number));
         }
         // One signal for the tool, however many Issues wait for it.
-        if let Some(tool) = (item.state == gwt::MonitorInboxState::Queued)
-            .then_some(item.error_message.as_deref())
-            .flatten()
-            .and_then(|message| message.strip_prefix(gwt::scheduler::TOOL_SIGN_IN_REFUSAL))
-            .and_then(|message| message.split('\'').nth(1))
+        if let Some(tool) = matches!(
+            item.state,
+            gwt::MonitorInboxState::Queued | gwt::MonitorInboxState::Launched
+        )
+        .then_some(item.error_message.as_deref())
+        .flatten()
+        .and_then(|message| message.split_once(gwt::scheduler::TOOL_SIGN_IN_REFUSAL))
+        .and_then(|(_, message)| message.split('\'').nth(1))
         {
             signals.insert(format!("tool_sign_in:{tool}"));
         }
@@ -2699,13 +2702,14 @@ impl AppRuntime {
         project_root: &Path,
         inbox: &[gwt::SchedulerInboxItem],
     ) -> Vec<OutboundEvent> {
+        let events = self.sign_in_waits_over_events(project_root, inbox);
         // While the overall PM is in use, the scheduled tick notices changes.
         if gwt::overall_pm::enabled() {
-            return Vec::new();
+            return events;
         }
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         let Some(decision) = self.pm_wake_decision_at(project_root, inbox, &now) else {
-            return Vec::new();
+            return events;
         };
         match self.write_pm_wake_prompt(&decision) {
             Ok(PmWakeWrite::Queued | PmWakeWrite::Discarded) => {}
@@ -2729,7 +2733,7 @@ impl AppRuntime {
                 );
             }
         }
-        Vec::new()
+        events
     }
 
     /// The one PTY write the wake path performs, against the window id the
