@@ -51,8 +51,16 @@ impl SchedulerAgentFailureSource {
                 issue_number,
                 identity,
             } => {
+                let now = monitor.launch_identity(*issue_number);
+                // A task put back while its agent was still open keeps that
+                // agent but has given its claim back. A later launch, also one
+                // in the same window, has a claim of its own.
+                let taken_up_again = now.active
+                    && now.claim_id.is_none()
+                    && now.window_id == identity.window_id
+                    && (now.delivery_id.is_none() || now.delivery_id == identity.delivery_id);
                 identity.active
-                    && monitor.launch_identity(*issue_number) == *identity
+                    && (now == *identity || taken_up_again)
                     && monitor.launched_window_issue(window_id) == Some(*issue_number)
             }
         }
