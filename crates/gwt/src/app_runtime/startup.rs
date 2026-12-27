@@ -971,7 +971,6 @@ impl AppRuntime {
         // rule that keeps Agent PTYs behind surface initialization).
         // Projects opened later get it from `open_project_path_events`.
         self.pending_startup_pm_tabs = self.tabs.iter().map(|tab| tab.id.clone()).collect();
-        self.remember_restored_projects();
         let _ = self.persist();
     }
 

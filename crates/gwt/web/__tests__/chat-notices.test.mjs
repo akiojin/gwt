@@ -306,7 +306,7 @@ test("Home says which projects do not run by themselves, and goes quiet when the
   setAutomaticOff(["Alpha"], 3);
   assert.equal(live().length, 1);
   assert.equal(live()[0].title, "Run automatically is off in Alpha");
-  assert.match(live()[0].text, /^Nothing starts there by itself/);
+  assert.match(live()[0].text, /^No task starts there by itself/);
   assert.equal(noticeMark(live()), null, "the person chose it, so nothing is wrong");
   const before = store.read();
   setAutomaticOff(["Alpha"], 3);
@@ -318,7 +318,7 @@ test("Home says which projects do not run by themselves, and goes quiet when the
   assert.deepEqual(live()[0].steps, ["Alpha", "Beta", "Gamma"]);
   setAutomaticOff(["Alpha", "Beta", "Gamma"], 3);
   assert.equal(live()[0].title, "Run automatically is off in every project");
-  assert.match(live()[0].text, /^Nothing starts by itself/);
+  assert.match(live()[0].text, /^No task starts by itself/);
   setAutomaticOff(["Alpha"], 1);
   assert.equal(live()[0].title, "Run automatically is off in Alpha", "the only project has a name");
   setAutomaticOff([], 1);

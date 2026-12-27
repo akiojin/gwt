@@ -170,41 +170,96 @@ fn a_project_the_person_closed_stays_closed_until_they_open_it() {
         let _home = ScopedGwtHome::set(temp.path());
         let (mut runtime, contexts) = started_again(temp.path(), &["closed"]);
         choose(&contexts[0], choice, effect);
-        runtime.follow_home(true, Instant::now());
-        assert!(
-            runtime
-                .project_state(&contexts[0])
-                .unwrap()
-                .project_views
-                .home
-                .is_none(),
-            "{choice:?} {effect:?}"
-        );
+        let nothing = |runtime: &mut AppRuntime, when: &str| {
+            runtime.home_start.next_at = None;
+            runtime.follow_home(true, Instant::now());
+            let state = runtime.project_state(&contexts[0]).unwrap();
+            assert!(
+                state.project_views.home.is_none(),
+                "{choice:?} {effect:?} {when}"
+            );
+        };
+        nothing(&mut runtime, "in the same run");
+        runtime.home_start = Default::default();
+        runtime.remember_restored_projects();
+        nothing(&mut runtime, "after a restart");
         if effect.is_none() {
             continue;
         }
 
-        // Opened after that, and still open when gwt ended.
-        let policy = store::load(&contexts[0].project_root).unwrap();
-        let views = &mut runtime
-            .project_state_mut(&contexts[0])
-            .unwrap()
-            .project_views;
-        views.seed_fixture_view(gwt::project_execution_policy::ActualViewReceipt {
-            receipt_id: "opened-again".into(),
-            accepted_at: gwt_core::timestamp::UtcTimestamp::now(),
-            admitted_policy_revision: policy.revision,
-        });
-        runtime.persist_actual_project_views(&contexts[0]).unwrap();
-        runtime
-            .project_state_mut(&contexts[0])
-            .unwrap()
-            .project_views
-            .clear_fixture_views();
-        runtime.remember_restored_projects();
-        runtime.follow_home(true, Instant::now() + Duration::from_secs(6));
+        // Opened after that, and still open when gwt ended, twice: a run in
+        // which nobody opened anything forgets nothing.
+        let root = &contexts[0].project_root;
+        let revision = store::load(root).unwrap().revision;
+        gwt::project_execution_policy::note_opened(root, revision).unwrap();
+        for _ in 0..2 {
+            runtime.home_start = Default::default();
+            runtime.remember_restored_projects();
+            runtime.persist_actual_project_views(&contexts[0]).unwrap();
+        }
+        runtime.follow_home(true, Instant::now());
         assert_eq!(started(&runtime, &contexts), [true], "{choice:?}");
     }
+}
+
+#[test]
+fn a_stop_ends_what_home_started_at_once_and_a_start_brings_it_back() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, contexts) = started_again(temp.path(), &["one", "two", "three"]);
+    let now = Instant::now();
+    runtime.follow_home(true, now);
+    assert_eq!(started(&runtime, &contexts), [true, false, false]);
+    runtime.set_project_autonomy_events(&contexts[0], "hub".into(), false, false, None);
+    assert_eq!(
+        started(&runtime, &contexts),
+        [false; 3],
+        "it does not wait for the turn of the others"
+    );
+    run_automatically(&contexts[0].project_root, false);
+    runtime.follow_home(true, now + Duration::from_secs(6));
+    runtime.follow_home(true, now + Duration::from_secs(12));
+    assert_eq!(started(&runtime, &contexts), [false, true, true]);
+
+    // The PM or a command turned it on, and only the status tells.
+    pause_pm(&contexts[0].project_root, false);
+    run_automatically(&contexts[0].project_root, true);
+    let status = gwt::SchedulerState::with_prefs(
+        Default::default(),
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+            &contexts[0].project_root,
+        ))
+        .unwrap(),
+    )
+    .status_view();
+    runtime.remember_scheduler_status(Some(&contexts[0].project_root), &status);
+    runtime.follow_home(true, now + Duration::from_secs(18));
+    assert_eq!(started(&runtime, &contexts), [true; 3]);
+}
+
+#[test]
+fn a_start_that_could_not_be_saved_is_tried_again() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, contexts) = started_again(temp.path(), &["one"]);
+    let path = gwt::project_execution_policy::observation_path(&contexts[0].project_root);
+    fs::create_dir_all(path.join("in the way")).unwrap();
+    let now = Instant::now();
+    runtime.follow_home(true, now);
+    assert!(!runtime
+        .project_state(&contexts[0])
+        .unwrap()
+        .project_views
+        .is_open());
+    fs::remove_dir_all(&path).unwrap();
+    runtime.follow_home(true, now + Duration::from_secs(6));
+    assert_eq!(started(&runtime, &contexts), [true]);
+    assert!(
+        runtime
+            .project_execution_admission(&contexts[0], &[])
+            .is_ok(),
+        "the earlier failure holds nothing back"
+    );
 }
 
 #[test]

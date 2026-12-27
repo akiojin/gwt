@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(crate) struct ProjectViewState {
     challenges: HashMap<String, String>,
-    observation_unavailable: bool,
+    pub(super) observation_unavailable: bool,
     pending_invalidation: Option<ObservationInvalidation>,
     invalidation_inflight: bool,
     pub(super) views: HashMap<String, (String, ActualViewReceipt)>,
@@ -185,6 +185,12 @@ impl AppRuntime {
             .expect("current project")
             .project_views
             .observation_unavailable = false;
+        let revision = policy.as_ref().map_or(0, |policy| policy.revision);
+        if let Err(error) =
+            gwt::project_execution_policy::note_opened(&context.project_root, revision)
+        {
+            tracing::warn!(%error, "Home may not go on with this project after a restart");
+        }
         self.project_opened_events(context)
     }
 
@@ -304,10 +310,7 @@ impl AppRuntime {
                 .project_views
                 .last_open_receipt
                 .clone()
-                .or_else(|| home.cloned())
-                .or_else(|| {
-                    gwt::project_execution_policy::last_open_receipt(&context.project_root)
-                }),
+                .or_else(|| home.cloned()),
             close_intents: state.project_views.close_intents.clone(),
             observed_at: gwt_core::timestamp::UtcTimestamp::now(),
         };

@@ -5945,6 +5945,7 @@ impl AppRuntime {
             agent_backend_latest_probe_generations: HashMap::new(),
         };
         app.rebuild_window_lookup();
+        app.remember_restored_projects();
         for context in app.project_contexts() {
             if let Err(error) = app.persist_actual_project_views(&context) {
                 tracing::warn!(%error, "Restored Project observation could not be published");
@@ -15320,12 +15321,17 @@ impl AppRuntime {
         force_stop: Option<gwt::scheduler::ProjectForceStop>,
     ) -> Vec<OutboundEvent> {
         let mut events = Vec::new();
+        if !running {
+            // At once, before anything that still waits its turn to start.
+            events.extend(self.stop_from_home(context));
+        }
         if let Some(force) = force_stop {
             if running {
                 return events;
             }
             self.invalidate_scheduler_list(&context.project_root);
-            return self.project_force_stop_worker(context, client_id, Some(force));
+            events.extend(self.project_force_stop_worker(context, client_id, Some(force)));
+            return events;
         }
         if running {
             // Nothing starts by halves: without an account the project stays
