@@ -367,6 +367,9 @@ pub struct GitPruneEnvironment {
     repo_path: PathBuf,
     base_branch: String,
     merged_prs: Option<BTreeMap<String, u64>>,
+    /// The commits this pass judges. Agents push and fetch in the same
+    /// repository meanwhile, which moves its tracking refs.
+    heads: Option<BTreeMap<String, String>>,
 }
 
 impl GitPruneEnvironment {
@@ -375,6 +378,7 @@ impl GitPruneEnvironment {
             repo_path: repo_path.to_path_buf(),
             base_branch: base_branch.to_string(),
             merged_prs: None,
+            heads: None,
         }
     }
 
@@ -408,11 +412,16 @@ impl PruneEnvironment for GitPruneEnvironment {
     }
 
     fn unmerged_commits(&mut self, branch: &str) -> Option<u64> {
-        count_unmerged_commits(&self.repo_path, &self.base_branch, branch)
+        if self.heads.is_none() {
+            self.heads = Some(remote_branch_heads(&self.repo_path, &[]).ok()?);
+        }
+        let head = self.heads.as_ref()?.get(branch)?;
+        count_commits_ahead(&self.repo_path, &self.base_branch, head)
     }
 
     fn delete_batch(&mut self, branches: &[String]) -> Result<(), String> {
-        push_delete_batch(&self.repo_path, branches)
+        let heads = self.heads.as_ref().ok_or("no branch was judged")?;
+        push_delete_batch(&self.repo_path, branches, heads)
     }
 }
 
@@ -421,7 +430,11 @@ impl PruneEnvironment for GitPruneEnvironment {
 /// Any failure — a missing tracking ref, an unreadable object — answers `None`
 /// so the branch is kept rather than deleted on an unverified guess.
 pub fn count_unmerged_commits(repo_path: &Path, base_branch: &str, branch: &str) -> Option<u64> {
-    let range = format!("origin/{base_branch}..origin/{branch}");
+    count_commits_ahead(repo_path, base_branch, &format!("origin/{branch}"))
+}
+
+fn count_commits_ahead(repo_path: &Path, base_branch: &str, commit: &str) -> Option<u64> {
+    let range = format!("origin/{base_branch}..{commit}");
     let output =
         run_git_observing_operation_deadline(&["rev-list", "--count", range.as_str()], repo_path)
             .ok()?;
@@ -455,13 +468,17 @@ pub fn delete_refspecs(branches: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The commit each branch of `origin` had at the last fetch.
+/// The commit each branch of `origin` had at the last fetch; of all of them
+/// when `branches` is empty.
 pub fn remote_branch_heads(
     repo_path: &Path,
     branches: &[String],
 ) -> Result<BTreeMap<String, String>, String> {
     const ORIGIN: &str = "refs/remotes/origin/";
-    let refs: Vec<String> = branches.iter().map(|b| format!("{ORIGIN}{b}")).collect();
+    let mut refs: Vec<String> = branches.iter().map(|b| format!("{ORIGIN}{b}")).collect();
+    if refs.is_empty() {
+        refs.push(ORIGIN.to_string());
+    }
     let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
     args.extend(refs.iter().map(String::as_str));
     let output = run_git_observing_operation_deadline(&args, repo_path)
@@ -479,9 +496,13 @@ pub fn remote_branch_heads(
 }
 
 /// `git push origin :refs/heads/<a> :refs/heads/<b> ...` for one batch. Each
-/// goes only while it still has the commit that was judged: what somebody
-/// pushed since the fetch stays.
-pub fn push_delete_batch(repo_path: &Path, branches: &[String]) -> Result<(), String> {
+/// goes only while it still has the commit of `heads`, which is the one that was
+/// judged: what somebody pushed since then stays.
+pub fn push_delete_batch(
+    repo_path: &Path,
+    branches: &[String],
+    heads: &BTreeMap<String, String>,
+) -> Result<(), String> {
     if branches.is_empty() {
         return Ok(());
     }
@@ -490,12 +511,11 @@ pub fn push_delete_batch(repo_path: &Path, branches: &[String]) -> Result<(), St
             return Err(format!("refusing to delete protected branch: {branch}"));
         }
     }
-    let heads = remote_branch_heads(repo_path, branches)?;
     let mut leases = Vec::new();
     for branch in branches {
         let head = heads
             .get(branch)
-            .ok_or_else(|| format!("the fetched commit of {branch} is not known"))?;
+            .ok_or_else(|| format!("the commit of {branch} was not judged"))?;
         leases.push(format!("--force-with-lease=refs/heads/{branch}:{head}"));
     }
     let refspecs = delete_refspecs(branches);
@@ -578,8 +598,12 @@ mod tests {
 
     #[test]
     fn push_delete_batch_refuses_a_protected_branch_before_spawning_git() {
-        let error = push_delete_batch(Path::new("/nonexistent"), &["develop".to_string()])
-            .expect_err("protected branches must be refused");
+        let error = push_delete_batch(
+            Path::new("/nonexistent"),
+            &["develop".to_string()],
+            &BTreeMap::new(),
+        )
+        .expect_err("protected branches must be refused");
         assert!(error.contains("develop"), "{error}");
     }
 
