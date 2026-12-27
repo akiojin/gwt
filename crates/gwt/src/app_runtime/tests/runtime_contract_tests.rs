@@ -879,49 +879,59 @@ fn a_task_put_back_after_a_sign_in_tells_its_open_agent_to_go_on() {
 /// FR-180: whoever ends the wait, the open agent hears it once.
 #[test]
 fn an_open_agent_goes_on_once_its_task_no_longer_waits_for_the_sign_in() {
-    let temp = tempdir().unwrap();
-    let _home = ScopedGwtHome::set(temp.path());
-    let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
-    let context = runtime.test_context();
-    assert!(runtime.tabs[0]
-        .workspace
-        .set_linked_issue_number("agent", Some(42)));
-    let state = runtime.project_state_mut(&context).unwrap();
-    state.pm_sessions.clear();
-    state.saved_pm_session = None;
-    let reason = gwt::scheduler::provider_reauthentication_required_message("claude");
-    runtime.window_details.insert(id.clone(), reason.clone());
-    let mut told = |state, message: Option<&str>| {
-        // The window of an agent that stopped there says why.
-        if let Some(message) = message {
-            runtime.window_details.insert(id.clone(), message.into());
-        }
-        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
-            panic!("queued fixture workers");
-        };
-        let tasks = Arc::clone(tasks);
-        let before = tasks.lock().unwrap().len();
-        let mut item = super::pm_wake_inbox_item(42, state);
-        item.error_message = message.map(str::to_owned);
-        runtime.sign_in_waits_over_events(&context.project_root, &[item]);
-        let after = tasks.lock().unwrap().len();
-        after - before
-    };
     use gwt::MonitorInboxState::{Launched, NeedsHuman, Queued};
-    assert_eq!(
-        told(Queued, None),
-        1,
-        "put back before a restarted gwt saw it wait"
-    );
-    assert_eq!(told(Launched, None), 0, "it was not parked yet");
-    assert_eq!(told(NeedsHuman, Some(&reason)), 0);
-    assert_eq!(told(NeedsHuman, Some(&reason)), 0);
-    assert_eq!(told(Queued, None), 1);
-    assert_eq!(told(Launched, None), 0, "once");
-    // A person stopped it meanwhile, and put it back later.
-    assert_eq!(told(NeedsHuman, Some(&reason)), 0);
-    assert_eq!(told(NeedsHuman, Some("stopped")), 0);
-    assert_eq!(told(Queued, None), 0);
+    let reason = gwt::scheduler::provider_reauthentication_required_message("claude");
+    let parked = || (NeedsHuman, reason.clone());
+    let free = |state| (state, String::new());
+    // What each list says of the task, and how often its agent is told.
+    let lists = [
+        vec![
+            (free(Launched), 0),
+            (parked(), 0),
+            (parked(), 0),
+            (free(Queued), 1),
+            (free(Launched), 0),
+        ],
+        // Put back before a restarted gwt saw it wait.
+        vec![(free(Queued), 1), (free(Launched), 0)],
+        // A person stopped it meanwhile, and put it back later.
+        vec![
+            (free(Launched), 0),
+            (parked(), 0),
+            ((NeedsHuman, "stopped".into()), 0),
+            (free(Queued), 0),
+        ],
+    ];
+    for (case, list) in lists.into_iter().enumerate() {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+        let context = runtime.test_context();
+        assert!(runtime.tabs[0]
+            .workspace
+            .set_linked_issue_number("agent", Some(42)));
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pm_sessions.clear();
+        state.saved_pm_session = None;
+        if case == 1 {
+            runtime.window_details.insert(id.clone(), reason.clone());
+        }
+        for (step, ((state, message), times)) in list.into_iter().enumerate() {
+            let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+                panic!("queued fixture workers");
+            };
+            let tasks = Arc::clone(tasks);
+            let before = tasks.lock().unwrap().len();
+            let mut item = super::pm_wake_inbox_item(42, state);
+            if !message.is_empty() {
+                runtime.window_details.insert(id.clone(), message.clone());
+                item.error_message = Some(message);
+            }
+            runtime.sign_in_waits_over_events(&context.project_root, &[item]);
+            let told = tasks.lock().unwrap().len() - before;
+            assert_eq!(told, times, "case {case}, step {step}");
+        }
+    }
 }
 
 #[test]
