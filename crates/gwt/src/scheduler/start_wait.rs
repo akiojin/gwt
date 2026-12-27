@@ -398,7 +398,14 @@ impl SchedulerState {
             waits.push(wait);
         }
         let observed = self.open_pr_observations.get(&number);
-        if let Some(hold) = observed.and_then(|observation| observation.hold.as_ref()) {
+        // A review of that pull request that is tried again starts by itself.
+        let reviewed_again = self
+            .autonomous_record(number)
+            .is_some_and(|record| self.has_queued_review_retry(record));
+        if let Some(hold) = observed
+            .and_then(|observation| observation.hold.as_ref())
+            .filter(|_| !reviewed_again)
+        {
             let mut wait = IssueStartWait::new(
                 Code::PullRequestOpen,
                 format!(
