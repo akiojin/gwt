@@ -900,7 +900,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                 .map_err(super::io_as_api_error)?;
             let prefs = crate::scheduler_prefs_path_for_repo_path(env.repo_path());
             if let Ok(prefs) = crate::load_scheduler_prefs(&prefs) {
-                name_reviewed_merges(&mut read.items, &prefs.autonomous_records);
+                name_reviewed_merges(&mut read.items, &prefs);
             }
             render_pr_inventory(out, &read);
             0
@@ -1930,10 +1930,7 @@ fn parse_pr_edit_args(args: &[&String]) -> Result<PrCommand, CliParseError> {
 /// and that GitHub would merge now, while nothing is set to merge it: name the
 /// operation that does. In a repository without a merge workflow nobody else
 /// would, and the task never ended.
-fn name_reviewed_merges(
-    items: &mut [gwt_git::PrInventoryItem],
-    records: &[crate::AutonomousIssueRecord],
-) {
+fn name_reviewed_merges(items: &mut [gwt_git::PrInventoryItem], prefs: &crate::SchedulerPrefs) {
     for item in items.iter_mut().filter(|item| {
         item.lifecycle == "MERGE-CANDIDATE"
             && !item.is_draft
@@ -1941,8 +1938,9 @@ fn name_reviewed_merges(
             && item.is_cross_repository == Some(false)
             && item.blocker.is_none()
     }) {
-        let reviewed = records.iter().any(|record| {
-            record.phase == crate::AutonomousPhase::Delivering
+        let reviewed = prefs.autonomous_records.iter().any(|record| {
+            (record.phase == crate::AutonomousPhase::Delivering
+                || handed_over_for_its_merge(prefs, record, item.number))
                 && record.pr_number == Some(item.number)
                 && record.reviewed_sha.is_some()
                 && record.reviewed_sha == item.head_sha
@@ -1952,6 +1950,25 @@ fn name_reviewed_merges(
             item.default_action_operation = Some("pr.auto_merge.enable".to_string());
         }
     }
+}
+
+/// Issues asked a person because nothing merged this passed pull request in
+/// time (`DeliveringExit::NobodyMerges`). The PM may still merge it. Every other
+/// reason to ask a person, a stop by the person included, stays theirs alone.
+fn handed_over_for_its_merge(
+    prefs: &crate::SchedulerPrefs,
+    record: &crate::AutonomousIssueRecord,
+    pr_number: u64,
+) -> bool {
+    record.phase == crate::AutonomousPhase::NeedsHuman
+        && record.review_passed == Some(true)
+        && prefs.autonomous_mode
+        && prefs.failed_issues.iter().any(|failed| {
+            failed.issue_number == record.issue_number
+                && failed.message.starts_with(&format!(
+                    "PR #{pr_number} passed its review and checks, but auto-merge is not on for it"
+                ))
+        })
 }
 
 pub(super) fn render_pr_inventory(out: &mut String, read: &gwt_git::PrInventoryRead) {
@@ -5391,7 +5408,14 @@ fn main() -> ExitCode {
             item(|item| item.is_cross_repository = Some(true)),
             item(|item| item.lifecycle = "CI-RED".into()),
         ];
-        super::name_reviewed_merges(&mut items, std::slice::from_ref(&record));
+        let named_by = |items: &mut [gwt_git::PrInventoryItem], record| {
+            let prefs = crate::SchedulerPrefs {
+                autonomous_records: vec![record],
+                ..Default::default()
+            };
+            super::name_reviewed_merges(items, &prefs);
+        };
+        named_by(&mut items, record.clone());
         let named: Vec<_> = items
             .iter()
             .map(|item| item.default_action_operation.as_deref())
@@ -5407,8 +5431,74 @@ fn main() -> ExitCode {
             ..record
         };
         let mut items = [item(|_| {})];
-        super::name_reviewed_merges(&mut items, &[reviewing]);
+        named_by(&mut items, reviewing);
         assert_eq!(items[0].default_action, "propose merge");
+    }
+
+    /// FR-017: Issues asks a person when nobody merged the passed PR in time.
+    /// The PM may still merge it at the reviewed head, and only it: not what a
+    /// person stopped, nor what waits for them for another reason.
+    #[test]
+    fn a_passed_pull_request_handed_to_a_person_still_names_the_merge() {
+        const NOW: &str = "2026-07-02T00:10:00Z";
+        let handed_over = |end: &dyn Fn(&mut crate::SchedulerState)| {
+            let mut state = crate::SchedulerState::new(crate::SchedulerConfig::default());
+            state.set_autonomous_mode(true);
+            state.set_enabled(true);
+            state.complete_active_launch_at(2, "tab::agent-2", NOW);
+            state.set_autonomous_phase(2, crate::AutonomousPhase::Implementing);
+            state.begin_review(2, 7, "abc");
+            state.record_review_verdict(2, true);
+            state.begin_delivering(2);
+            end(&mut state);
+            assert_eq!(
+                state.autonomous_record(2).unwrap().phase,
+                crate::AutonomousPhase::NeedsHuman
+            );
+            state.prefs()
+        };
+        let named = |prefs: &crate::SchedulerPrefs, head: &str| {
+            let mut item = seeded_inventory_item();
+            item.number = 7;
+            item.lifecycle = "MERGE-CANDIDATE".into();
+            item.default_action_operation = None;
+            item.is_draft = false;
+            item.auto_merge_enabled = false;
+            item.is_cross_repository = Some(false);
+            item.blocker = None;
+            item.head_sha = Some(head.into());
+            let mut items = [item];
+            super::name_reviewed_merges(&mut items, prefs);
+            let [item] = items;
+            item.default_action_operation.is_some()
+        };
+        let nobody_merges = |state: &mut crate::SchedulerState| {
+            state.exit_delivering(2, 7, crate::DeliveringExit::NobodyMerges, NOW)
+        };
+
+        let stopped = |state: &mut crate::SchedulerState| {
+            let kind = crate::NeedsHumanKind::UserChoiceRequired;
+            state.escalate_to_needs_human(2, kind, "stopped: by the person")
+        };
+
+        let mut prefs = handed_over(&nobody_merges);
+        assert!(named(&prefs, "abc"));
+        assert!(!named(&prefs, "newer"), "a commit after the review");
+        prefs.autonomous_mode = false;
+        assert!(!named(&prefs, "abc"), "unattended work is off");
+
+        for other in [
+            handed_over(&|state| {
+                state.exit_delivering(2, 7, crate::DeliveringExit::ClosedUnmerged, NOW)
+            }),
+            handed_over(&stopped),
+            handed_over(&|state| {
+                nobody_merges(state);
+                stopped(state);
+            }),
+        ] {
+            assert!(!named(&other, "abc"), "{:?}", other.failed_issues);
+        }
     }
 
     /// An unmeasured fact is absent, never rendered as a zero.
