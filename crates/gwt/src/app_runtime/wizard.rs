@@ -6690,7 +6690,7 @@ impl AppRuntime {
         }
         events.extend(non_head_selection_toast);
         let message = if review_prompt.is_some() {
-            "Issues independent review launched".to_string()
+            gwt::notices::REVIEW_LAUNCHED.to_string()
         } else {
             "Issues launch requested".to_string()
         };

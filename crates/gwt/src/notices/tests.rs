@@ -113,8 +113,8 @@ fn a_cause_is_one_row_with_its_count_and_the_page_agrees_on_causes() {
     );
     assert_eq!(list.rows()[1].count, 2);
     assert_eq!(
-        list.rows()[1].message,
-        "Issue #7 steering requested (2): slow"
+        list.rows()[1].details.as_deref(),
+        Some("Issue #7 steering requested (2): slow")
     );
     assert_eq!(list.rows()[0].count, 1, "another level is another row");
 }
@@ -479,6 +479,58 @@ fn a_press_that_the_screen_answers_leaves_no_notice() {
     assert!(signal("Issues launch requested").is_some());
 }
 
+/// notification-toast-center FR-043: a person reads what happened to the task,
+/// and nothing of the queue's own housekeeping.
+#[test]
+fn what_the_queue_did_is_told_in_words_for_a_person() {
+    let told = |level: &str, text: &str| {
+        let mut list = NoticeList::default();
+        observe(&mut list, issues(level, text, Some(2)), 1);
+        let row = list.rows().first()?;
+        Some((row.message.clone(), row.details.clone()))
+    };
+    for (text, message) in [
+        ("Issues launch requested", "The task started."),
+        (REVIEW_LAUNCHED, "Its review started."),
+        (
+            "Issue #2 gate passed \u{2014} auto-merge armed",
+            "It passed its checks and its review. It is merged by itself.",
+        ),
+        ("Issue #2 merged autonomously", "The change was merged."),
+        (
+            "Issue #2 closed after PR #3 merged",
+            "The change was merged, and the task is done.",
+        ),
+    ] {
+        assert_eq!(told("info", text), Some((message.into(), None)), "{text}");
+    }
+    for (text, message) in [
+        (
+            "Issue #2 attempt 1/3 failed (retry scheduled): the pane closed",
+            "Try 1 of 3 failed. gwt tries it again by itself.",
+        ),
+        (
+            "Issue #2 attempt 3/3 failed (attempts spent): the pane closed",
+            "Try 3 of 3 failed. gwt does not try it again by itself.",
+        ),
+        (
+            "Issue #2 requeued: its launch is gone",
+            "It went back into the queue.",
+        ),
+    ] {
+        let kept = Some(text.to_owned());
+        assert_eq!(told("warn", text), Some((message.into(), kept)), "{text}");
+    }
+    for own in [
+        "Issue #2: released idle window p::a (execution_settled) \u{2014} released automatically by Issues",
+        "Issue #2: launch binding moved from idle window p::a (review_settled) to running window p::b",
+    ] {
+        assert_eq!(told("info", own), None, "{own}");
+    }
+    let known = "Issue #2 goes on: its tool is signed in again";
+    assert_eq!(told("info", known), Some((known.into(), None)));
+}
+
 #[test]
 fn tasks_that_are_not_ready_are_told_as_that_and_not_as_an_account() {
     let mut list = NoticeList::default();
@@ -670,4 +722,27 @@ fn an_agent_that_waits_for_no_answer_says_what_it_waits_for() {
         2,
     );
     assert!(list.rows()[0].resolved);
+}
+
+/// A start that a tool refused fails until the person signs in, so it is no
+/// "tries again by itself".
+#[test]
+fn a_refused_start_asks_to_sign_in_again() {
+    let mut list = NoticeList::default();
+    let told = format!(
+        "Issue #7 launch hit transient infrastructure (retry in 30s, no attempt consumed): {}the 'claude' CLI has no usable credentials. Log the CLI in.",
+        crate::scheduler::TOOL_SIGN_IN_REFUSAL
+    );
+    observe(&mut list, issues("info", &told, Some(7)), 1);
+    observe(&mut list, issues("info", &told, Some(7)), 2);
+    let [row] = &list.rows[..] else {
+        panic!("one row for the same wait: {:?}", list.rows);
+    };
+    assert_eq!(row.title.as_deref(), Some("Sign in again"));
+    assert_eq!(row.category, NotificationCategory::Decision);
+    assert_eq!(row.count, 1);
+    assert!(row
+        .details
+        .as_deref()
+        .is_some_and(|told| told.starts_with("the 'claude' CLI")));
 }

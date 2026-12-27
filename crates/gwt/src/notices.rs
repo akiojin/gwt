@@ -354,6 +354,57 @@ struct SavedNotices {
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
+/// What gwt says when the independent review of a task starts.
+pub const REVIEW_LAUNCHED: &str = "Issues independent review launched";
+
+/// What the queue did with one task, in words for a person (FR-043). `None`
+/// for its own housekeeping, which changes nothing about the task. A text that
+/// is not known here stays as it is.
+fn queue_news(text: &str) -> Option<String> {
+    static TASK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^Issue #\d+:? +").expect("task prefix"));
+    static TRY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^attempt (\d+)/(\d+) failed \((.+?)\): ").expect("failed try")
+    });
+    let own = &text[TASK.find(text).map_or(0, |found| found.end())..];
+    if own.starts_with("released idle window ") || own.starts_with("launch binding moved ") {
+        return None;
+    }
+    if let Some(tried) = TRY.captures(own) {
+        let next = match &tried[3] {
+            "retry scheduled" => "gwt tries it again by itself.",
+            "waiting for the PM's decision" => "The Project Manager decides how it goes on.",
+            _ => "gwt does not try it again by itself.",
+        };
+        return Some(format!("Try {} of {} failed. {next}", &tried[1], &tried[2]));
+    }
+    let known = match own {
+        LAUNCH_REQUESTED => "The task started.",
+        REVIEW_LAUNCHED => "Its review started.",
+        "gate passed \u{2014} auto-merge armed" => {
+            "It passed its checks and its review. It is merged by itself."
+        }
+        "merged autonomously" => "The change was merged.",
+        _ if own.starts_with("closed after PR #") => "The change was merged, and the task is done.",
+        _ if own.starts_with("launch hit transient infrastructure ") => {
+            "It could not start this time. gwt tries it again by itself."
+        }
+        _ if own.starts_with("requeued") || own.starts_with("returned to the queue") => {
+            "It went back into the queue."
+        }
+        _ if own.starts_with("steering requested ") => {
+            "The Project Manager was asked to look at this task."
+        }
+        _ if own.starts_with("retry hold released ") => "It can start again.",
+        _ if own.starts_with("answered ") => "It goes on with the answer.",
+        _ if own.starts_with("failover: ") => "Another tool or account goes on with it.",
+        _ if own.starts_with("gate closed for ") => {
+            "It is not merged yet. Its checks or its review still need something."
+        }
+        _ => return Some(text.to_owned()),
+    };
+    Some(known.to_owned())
+}
 
 /// The dialog that opened or closed already answers the press.
 const ANSWERS_ON_SCREEN: [&str; 2] = [SETTINGS_OPENED, SETTINGS_SAVED];
@@ -472,6 +523,10 @@ impl WaitReason {
 
 /// The part of `text` that says a tool has to be signed in to again.
 fn sign_in_reason(text: &str) -> Option<&str> {
+    let refused = crate::scheduler::TOOL_SIGN_IN_REFUSAL;
+    if let Some((_, reason)) = text.split_once(refused) {
+        return Some(reason.trim());
+    }
     let at = text.find(" reauthentication required")?;
     let start = text[..at].rfind(": ").map_or(0, |colon| colon + 2);
     Some(text[start..].trim())
@@ -660,9 +715,11 @@ impl NoticeList {
             return;
         }
         let waits = transition == Some(MonitorNotificationTransition::NeedsHuman);
-        // The agent's own row tells it, with what to do.
+        // The agent's own row tells it, with what to do. A start that a tool
+        // refused is tried again, and fails until the person signs in.
+        let asks = waits || text.contains(crate::scheduler::TOOL_SIGN_IN_REFUSAL);
         if let (true, Some(reason), Some(project_key), Some(number)) =
-            (waits, sign_in_reason(text), &project_key, issue_number)
+            (asks, sign_in_reason(text), &project_key, issue_number)
         {
             let mut row = Notice::new(
                 agent_row_id(project_key, &issue_subject(number), "waiting"),
@@ -684,8 +741,13 @@ impl NoticeList {
                     .to_owned()
             }
             (true, false) => failure_message(text),
-            _ => text.to_owned(),
+            (false, true) => text.to_owned(),
+            (false, false) => match queue_news(text) {
+                Some(news) => news,
+                None => return,
+            },
         };
+        let reworded = !waits && message != text && text.contains(": ");
         let issue = issue_number.map_or_else(String::new, |number| number.to_string());
         let kind = if waits { "issues-waiting" } else { "issues" };
         let mut row = Notice::new(
@@ -701,7 +763,7 @@ impl NoticeList {
         );
         row.title = waits.then(|| "Needs your attention".to_owned());
         let details = closed_window(text).map_or(text, |(_, cause)| cause);
-        row.set_details(failed.then_some(details));
+        row.set_details((failed || reworded).then_some(details));
         row.issue_number = issue_number;
         // The same stall, and one more try to start the same issue, are no
         // news once they were read.

@@ -664,9 +664,31 @@ fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
     }
     // The newer scan ends first.
     for event in counted.into_iter().rev() {
-        if let UserEvent::WaitingDecisionsCounted { scan, waiting } = event {
-            runtime.waiting_decisions_counted(scan, waiting);
+        if let UserEvent::WaitingDecisionsCounted {
+            scan,
+            waiting,
+            tasks,
+        } = event
+        {
+            runtime.waiting_decisions_counted(scan, waiting, tasks);
         }
         assert_eq!(label(&runtime), "Needs you (3)");
     }
+
+    // What the badges of a page count too: a merged task to check.
+    let root = runtime.tabs[0].project_root.clone();
+    let mut merged = [pm_wake_inbox_item(
+        7,
+        gwt::MonitorInboxState::AwaitingVerification,
+    )];
+    merged[0].own_checks = 2;
+    runtime.replace_knowledge_monitor_snapshot(&root, &merged);
+    runtime.scan_waiting_decisions();
+    let task = tasks.lock().unwrap().remove(0);
+    task();
+    let counted = std::mem::take(&mut *recorded.lock().unwrap());
+    assert!(counted.iter().any(|event| matches!(
+        event,
+        UserEvent::WaitingDecisionsCounted { waiting, .. } if waiting.count == 4
+    )));
 }

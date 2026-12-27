@@ -103,7 +103,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["agent", "id"],
         replies: &["agent_backend_deleted", "agent_backend_error"],
         snapshot: Some("agent.backend.list"),
-        effect: "Deletes this saved backend, including its stored key, from this machine.",
+        effect: "Deletes this saved backend, including its stored key, from this computer.",
     },
     read(
         "agent.backend.list",
@@ -120,7 +120,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["agent_id"],
         replies: &["custom_agent_deleted", "custom_agent_error"],
         snapshot: Some("agent.custom.list"),
-        effect: "Deletes this custom agent definition from this machine.",
+        effect: "Deletes this custom agent definition from this computer.",
     },
     read(
         "agent.custom.list",
@@ -137,7 +137,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["enabled"],
         replies: &["supported_agent_list", "supported_agent_maintenance"],
         snapshot: None,
-        effect: "Changes whether gwt updates the installed AI tools on this machine by itself.",
+        effect: "Changes whether gwt updates the installed AI tools on this computer by itself.",
     },
     read(
         "agent.tool.list",
@@ -154,7 +154,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["agent_id", "action"],
         replies: &["supported_agent_maintenance"],
         snapshot: None,
-        effect: "Installs or updates this AI tool on this machine.",
+        effect: "Installs or updates this AI tool on this computer.",
     },
     HostOperation {
         name: "container.change",
@@ -242,7 +242,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["url", "parent_path"],
         replies: &["clone_project_done", "clone_project_error"],
         snapshot: None,
-        effect: "Downloads this repository into a new folder on this machine and opens it as a project.",
+        effect: "Downloads this repository into a new folder on this computer and opens it as a project.",
     },
     read(
         "project.container_use.read",
@@ -313,7 +313,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["agent_resource"],
         replies: SYSTEM_SETTINGS,
         snapshot: Some("settings.system.read"),
-        effect: "Changes the CPU and build limits gwt applies to every agent on this machine.",
+        effect: "Changes the CPU and build limits gwt applies to every agent on this computer.",
     },
     read(
         "settings.autostart.read",
@@ -330,7 +330,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["enabled"],
         replies: &["autostart_status", "autostart_error"],
         snapshot: Some("settings.autostart.read"),
-        effect: "Changes whether gwt starts when you sign in to this machine.",
+        effect: "Changes whether gwt starts when you sign in to this computer.",
     },
     read(
         "settings.board_auth.read",
@@ -357,7 +357,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["name"],
         replies: ENVIRONMENT_SETS,
         snapshot: Some("settings.environment_set.list"),
-        effect: "Adds an empty set of environment variables on this machine.",
+        effect: "Adds an empty set of environment variables on this computer.",
     },
     HostOperation {
         name: "settings.environment_set.default.set",
@@ -377,7 +377,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["name"],
         replies: ENVIRONMENT_SETS,
         snapshot: Some("settings.environment_set.list"),
-        effect: "Deletes this set of environment variables, with the keys saved in it, from this machine. It cannot be brought back, and projects that use it get none until another is chosen.",
+        effect: "Deletes this set of environment variables, with the keys saved in it, from this computer. It cannot be brought back, and projects that use it get none until another is chosen.",
     },
     read(
         "settings.environment_set.list",
@@ -427,7 +427,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["settings"],
         replies: NOTIFICATION_SETTINGS,
         snapshot: Some("settings.notifications.read"),
-        effect: "Changes which notices this machine shows, their sound and the quiet hours.",
+        effect: "Changes which notices this computer shows, their sound and the quiet hours.",
     },
     read(
         "settings.system.read",
@@ -511,7 +511,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["enabled"],
         replies: &[],
         snapshot: None,
-        effect: "Changes whether gwt uses this machine's Claude sign-in to read the account's usage.",
+        effect: "Changes whether gwt uses this computer's Claude sign-in to read the account's usage.",
     },
     HostOperation {
         name: "usage.refresh",

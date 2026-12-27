@@ -187,6 +187,7 @@ pub(crate) fn execution_environments_view(
                 docker_services: Vec::new(),
             },
         );
+    let mut shown = std::collections::BTreeSet::new();
     let (pm_saved, pm_list) = store.pm_list();
     let pm = PmExecutionEnvironmentsView {
         saved: pm_saved,
@@ -239,8 +240,11 @@ pub(crate) fn execution_environments_view(
         environments,
         via_options,
         project,
+        // An open project is known by its worktree, and by the folder around it
+        // in the list of recent ones.
         project_accounts: projects
             .iter()
+            .filter(|project| shown.insert(project.key.as_str()))
             .map(|project| ProjectAccountsView {
                 project_key: project.key.clone(),
                 title: project.title.clone(),
@@ -426,7 +430,7 @@ fn account_session_title(
 ) -> String {
     let mut parts = vec![if is_pm { "Project Manager" } else { tool }.to_string()];
     parts.extend(issue.map(|number| format!("#{number}")));
-    parts.extend(project_root.map(gwt::project_title_from_path));
+    parts.extend(project_root.map(gwt::project_title_from_worktree));
     parts.join(" · ")
 }
 
@@ -469,7 +473,7 @@ pub(crate) fn launch_wizard_environment_view(
                 format!("{chosen} was chosen for this launch.")
             } else {
                 format!(
-                    "{} is not installed on this machine.",
+                    "{} is not installed on this computer.",
                     tool_name(&entry.tool)
                 )
             },

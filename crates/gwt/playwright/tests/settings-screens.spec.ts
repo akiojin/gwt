@@ -641,7 +641,7 @@ test.describe("Machine settings", () => {
   });
 
   test("a refused save returns to the saved language and says why", async ({ page }, info) => {
-    const language = page.getByLabel("Output Language", { exact: true });
+    const language = page.getByLabel("Language agents write in", { exact: true });
     const status = page.locator('[data-role="system-settings-status"]');
     await expect(language).toHaveValue("auto");
     await language.selectOption("ja");

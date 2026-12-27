@@ -300,7 +300,7 @@ export function IssueOther({ store, actions }) {
           <UnassignedAgents agents={view.agents} />
         </section>
         <section className="workspace-overview-detail-pane" aria-label="The selected work">
-          {view.detail ? <Detail key={view.detail.id} detail={view.detail} actions={actions} /> : <Empty>Select a piece of work</Empty>}
+          {view.detail ? <Detail key={view.detail.id} detail={view.detail} actions={actions} /> : <Empty>{view.rows.length ? "Select a piece of work" : "Nothing is worked on without a task"}</Empty>}
         </section>
       </div>
     </details>

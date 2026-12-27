@@ -197,6 +197,7 @@ __export(time_format_exports, {
   formatClockTime: () => formatClockTime,
   formatElapsed: () => formatElapsed,
   formatObservedTime: () => formatObservedTime,
+  limitInWords: () => limitInWords,
   shortIdentifier: () => shortIdentifier
 });
 module.exports = __toCommonJS(time_format_exports);
@@ -223,11 +224,11 @@ function formatObservedTime(value, { now = /* @__PURE__ */ new Date(), timeZone 
   const relative = elapsed < MINUTE ? "just now" : elapsed < HOUR ? `${Math.floor(elapsed / MINUTE)} min ago` : elapsed < DAY ? `${Math.floor(elapsed / HOUR)} h ago` : `${Math.floor(elapsed / DAY)} days ago`;
   return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
 }
-function localTime(date, now, timeZone) {
+function localTime(date, now, timeZone, before = " ") {
   const at = parts(date, timeZone), today = parts(now, timeZone);
   const day = (offset) => dayKey(parts(new Date(now.getTime() + offset), timeZone));
   const clock = `${at.hour}:${at.minute}`;
-  return dayKey(at) === dayKey(today) ? `today ${clock}` : dayKey(at) === day(-DAY) ? `yesterday ${clock}` : dayKey(at) === day(DAY) ? `tomorrow ${clock}` : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
+  return dayKey(at) === dayKey(today) ? `today${before}${clock}` : dayKey(at) === day(-DAY) ? `yesterday${before}${clock}` : dayKey(at) === day(DAY) ? `tomorrow${before}${clock}` : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}${before === " " ? ", " : before}${clock}`;
 }
 function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
@@ -242,7 +243,13 @@ function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
 function formatClockTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
   if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
-  return { text: localTime(new Date(time), now, timeZone), title: value };
+  return { text: localTime(new Date(time), now, timeZone, " at "), title: value };
+}
+function limitInWords(detail, options) {
+  const found = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(typeof detail === "string" ? detail.trim() : "");
+  if (!found) return "";
+  const [, tool, until] = found;
+  return `The usage limit of ${tool[0].toUpperCase()}${tool.slice(1)} is reached. It goes on ${formatClockTime(until, options).text}.`;
 }
 function shortIdentifier(value) {
   const full = String(value ?? "");
@@ -6985,7 +6992,7 @@ const COPY = {
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
-  waitingFor: (label) => `waiting since ${label}`,
+  waitingFor: (label) => `asked ${label}`,
   reply: "Reply to this topic",
   replyMessage: "Reply to this message",
   quoted: "Show the message this answers",
@@ -9191,7 +9198,7 @@ function IssueOther({ store, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { view, actions }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UnassignedAgents, { agents: view.agents })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "workspace-overview-detail-pane", "aria-label": "The selected work", children: view.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { detail: view.detail, actions }, view.detail.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "Select a piece of work" }) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "workspace-overview-detail-pane", "aria-label": "The selected work", children: view.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { detail: view.detail, actions }, view.detail.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: view.rows.length ? "Select a piece of work" : "Nothing is worked on without a task" }) })
     ] })
   ] });
 }
@@ -14922,7 +14929,7 @@ var import_update_impact = require("src/components/update-impact.js");
 const CHANGELOG_URL = "https://github.com/akiojin/gwt/blob/main/CHANGELOG.md";
 const COPY = {
   title: "gwt updates",
-  lead: "The version of gwt on this machine, its updates and what changed.",
+  lead: "The version of gwt on this computer, its updates and what changed.",
   phase: {
     checking: "Checking…",
     unchecked: "Not checked yet",
@@ -14955,7 +14962,7 @@ const COPY = {
   waitingFor: (count, noun) => count ? `Waiting for ${count} ${noun}${count === 1 ? "" : "s"} to finish. gwt starts no new tasks until then, and updates by itself after that.` : "Everything has finished. gwt updates shortly.",
   waitingList: "What the update waits for",
   stopWaiting: "Stop waiting",
-  noAssetWhy: "This release has no download for this machine.",
+  noAssetWhy: "This release has no download for this computer.",
   releasePage: "Open the release page",
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   nothingStops: "Nothing is running now, so updating stops no work.",
@@ -16410,9 +16417,9 @@ function Language({ id, store, onChoose }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     import_SettingsRow.SettingsRow,
     {
-      title: "Output Language",
+      title: "Language agents write in",
       labelFor: id,
-      help: "Used for narrative outputs (work summaries and messages between agents). Settings UI text and gwtd subcommands stay English.",
+      help: "Agents write their summaries and their messages to each other in it. gwt itself stays in English.",
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSelect, { id, value: language || "auto", choices: LANGUAGES, onChoose })
     }
   );
@@ -17286,14 +17293,14 @@ function CustomAgents({ stores, actions }) {
   const { catalog, statusMessage, statusKind } = (0, import_useStoreSelector.useStoreSelector)(stores.customAgents, selectState, FRAME);
   const { id: editing } = (0, import_useStoreSelector.useStoreSelector)(stores.customAgentEditor, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", style: { margin: "8px 0" }, onClick: actions.openAgentBackends, children: "＋ Add Claude Code backend (moved to Agent Backends)" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", style: { margin: "8px 0" }, onClick: actions.openAgentBackends, children: "Add another provider for Claude Code in Agent Backends" }),
     statusMessage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { label: "Status", labelStyle: { color: STATUS_COLOR[statusKind] || "var(--color-text-muted)" }, "data-role": "custom-agent-status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mock-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: statusMessage }) }) }) : null,
     catalog.agents.length ? catalog.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CustomAgent, { agent, editing: agent.id === editing, actions }, agent.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mock-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: catalog.loading ? "Loading custom agents…" : "No custom agents configured yet." }) }) })
   ] });
 }
 const BACKEND_AGENTS = [
-  ["claudeCode", "Claude Code", "No Claude Code backend profiles saved. Default Anthropic upstream is used."],
-  ["codex", "Codex", "No Codex backend profiles saved. Default OpenAI upstream is used."]
+  ["claudeCode", "Claude Code", "None is added, so Claude Code uses Anthropic itself."],
+  ["codex", "Codex", "None is added, so Codex uses OpenAI itself."]
 ];
 function AgentBackends({ stores }) {
   const { backends } = (0, import_useStoreSelector.useStoreSelector)(stores.agentBackends, selectState, FRAME);

@@ -223,7 +223,7 @@ impl AppRuntime {
     }
 
     /// The merged tasks of a project that wait for the person's own checks.
-    fn own_checks_of(&self, root: &Path) -> Vec<gwt::OwnChecksView> {
+    pub(super) fn own_checks_of(&self, root: &Path) -> Vec<gwt::OwnChecksView> {
         let Some(state) = self.project_state_for_root(root) else {
             return Vec::new();
         };
@@ -240,11 +240,32 @@ impl AppRuntime {
             .collect()
     }
 
+    /// Whether a window that waits needs the person (decision-queue FR-019).
+    pub(super) fn window_asks_the_person(&self, id: &str) -> bool {
+        self.asked_of_the_person(id).is_some()
+    }
+
+    /// What a window that waits needs from the person: an answer, or its tool
+    /// signed in to again. `Some(None)` is a question its tool does not name.
+    /// With a usage limit, or on the way to another account, gwt goes on by
+    /// itself.
+    fn asked_of_the_person(&self, id: &str) -> Option<Option<String>> {
+        use gwt::pm_hold::{of_waiting_window, PmHold};
+        let detail = self.window_details.get(id).map(String::as_str);
+        if detail.and_then(gwt::pm_limit::from_status_detail).is_some() {
+            return None;
+        }
+        match of_waiting_window(detail) {
+            PmHold::Asking { detail } => Some(detail),
+            PmHold::SignedOut { tool } => Some(Some(format!("Sign in to {tool} again"))),
+            _ => None,
+        }
+    }
+
     /// The agents of a project that wait in their terminal for the person's
     /// answer. The PM asks in its chat, and what gwt goes on with by itself (a
     /// quota, another account) asks for nothing.
     pub(super) fn asking_agents_of(&self, tab: &ProjectTabRuntime) -> Vec<gwt::AskingAgentView> {
-        use gwt::pm_hold::{of_waiting_window, PmHold};
         let state = self.project_state_for_tab(&tab.id);
         let inbox = state.map(|state| state.scheduler_inbox_cache.borrow());
         let inbox = inbox.as_ref().and_then(|inbox| inbox.as_deref());
@@ -256,15 +277,10 @@ impl AppRuntime {
                 let status = self.window_status(&id).unwrap_or(window.status);
                 if status != WindowProcessStatus::Waiting
                     || self.window_is_pm(&tab.project_root, &id, window)
-                    || self.window_quota_wait(&id).is_some()
                 {
                     return None;
                 }
-                let PmHold::Asking { detail } =
-                    of_waiting_window(self.window_details.get(&id).map(String::as_str))
-                else {
-                    return None;
-                };
+                let detail = self.asked_of_the_person(&id)?;
                 let issue = window.linked_issue_number.and_then(|number| {
                     let mut items = inbox.unwrap_or_default().iter();
                     items.find(|item| item.issue.number == number)

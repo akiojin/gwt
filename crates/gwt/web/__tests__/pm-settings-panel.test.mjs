@@ -37,20 +37,20 @@ const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 test("PM patrol uses the same project and monitor state on both surfaces", () => {
   const running = { available: true, is_running: true };
   const patrol = (pm, enabled, effective_state) => projectManagerState(pm, { enabled }, { effective_state }).patrol;
-  assert.equal(patrol(running,true,"running"),"Patrol active");
+  assert.equal(patrol(running,true,"running"),"Run automatically is on");
   assert.equal(patrol(running,false,"running"),"Run automatically is off");
-  assert.equal(patrol(running,true,"stopped"),"Patrol stopped with the project");
-  assert.equal(patrol({...running, paused:true},true,"running"),"Patrol stopped with the project");
+  assert.equal(patrol(running,true,"stopped"),"Stopped with the project");
+  assert.equal(patrol({...running, paused:true},true,"running"),"Stopped with the project");
   assert.equal(patrol({...running,is_running:false},true,"running"),"");
 });
 
 test("#8521: one read-only project status resolves conflicting PM, Monitor and execution inputs", () => {
   for (const [run, paused, enabled, effective, label, patrol] of [
-    [true, false, true, "running", "Running", "Patrol active"],
+    [true, false, true, "running", "Running", "Run automatically is on"],
     [false, false, true, "running", "PM stopped", ""],
     [false, false, true, "stopped", "Project stopped", ""],
-    [true, true, true, "running", "Project stopped", "Patrol stopped with the project"],
-    [true, false, false, "stopping", "Project stopping", "Patrol stopped with the project"],
+    [true, true, true, "running", "Project stopped", "Stopped with the project"],
+    [true, false, false, "stopping", "Project stopping", "Stopped with the project"],
     [true, false, false, "running", "Off", "Run automatically is off"],
     [true, false, true, "waiting", "Waiting", "Project waiting"],
     [true, false, true, "selection_pending", "Selection pending", "Project selection pending"],
@@ -437,14 +437,14 @@ test("#7728 AC-2: the PM patrol follows the project stop/start without its own s
     assert.equal([...view.querySelectorAll("button")].some(button => /^(Pause|Resume)$/.test(button.textContent)), false);
     const status = required(view, '[data-role="pm-autonomy-status"]');
     assert.ok(status.classList.contains("settings-status"));
-    assert.equal(status.textContent, "Patrol stopped with the project");
+    assert.equal(status.textContent, "Stopped with the project");
     assert.equal(status.getAttribute("role"), "status");
     assert.equal(status.getAttribute("aria-live"), "polite");
     assert.match(status.getAttribute("aria-description"), /follows the project stop\/start/);
   }
   panel.applyStatus({ ...RUNNING_STATUS, paused: false });
   for (const view of views) {
-    assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Patrol active");
+    assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Run automatically is on");
   }
   assert.equal(sent.some(message => message.kind === "set_pm_paused"), false);
 });
@@ -735,8 +735,8 @@ test("Settings shows exactly one PM state line, and the patrol line only while t
   const block = { kind: "launch_failed", restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager.", observed_at: "2026-12-11T00:00:00Z" };
   const cases = [
     [{ ...RUNNING_STATUS, is_running: false, is_starting: true, running_agent_id: null }, "starting", /^Starting$/, null],
-    [RUNNING_STATUS, "running", /^Running as: Claude Code$/, "Patrol active"],
-    [{ ...RUNNING_STATUS, paused: true }, "running", /^Running as/, "Patrol stopped with the project"],
+    [RUNNING_STATUS, "running", /^Running as: Claude Code$/, "Run automatically is on"],
+    [{ ...RUNNING_STATUS, paused: true }, "running", /^Running as/, "Stopped with the project"],
     [{ ...RUNNING_STATUS, is_running: false, running_agent_id: null }, "stopped", /^Not running$/, null],
     [{ ...RUNNING_STATUS, is_running: false, start_block: block }, "stopped", /not running: the launch was refused/, null],
     [{ ...RUNNING_STATUS, is_running: false, start_block: { ...block, restart_clears_it: false } }, "blocked", /cannot start: the launch was refused\. Restarting will not clear this/, null],
@@ -751,7 +751,7 @@ test("Settings shows exactly one PM state line, and the patrol line only while t
       assert.equal(patrol().textContent, patrolText);
     } else {
       assert.equal(patrol().hidden, true, `${kind}: a stopped PM is never shown as patrolling`);
-      assert.doesNotMatch(view.textContent, /Patrol active/);
+      assert.doesNotMatch(view.textContent, /Run automatically is on/);
     }
   }
   const order = [...view.querySelectorAll('[data-role]')].map(node => node.dataset.role);
@@ -794,7 +794,7 @@ test("#8553: patrol and drain changes preserve pending interval edits and valida
   panel.applyMonitorStatus({ enabled: false });
   assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Run automatically is off");
   panel.applyExecutionStatus({ effective_state: "stopped" });
-  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Patrol stopped with the project");
+  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Stopped with the project");
   assert.equal(interval.value, "7");
   assert.equal(interval.getAttribute("aria-invalid"), "true");
   assert.deepEqual(sent, []);
