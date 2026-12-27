@@ -1543,6 +1543,7 @@ const SPECS_SKIPPED_LINT_STEPS: &[&str] = &[
     "Run Clippy",
     "Compile coverage build stamp tests",
     "Check coverage build stamps",
+    WINDOWS_CODE_STEP,
 ];
 
 /// FR-021 / FR-022: `Clippy & Rustfmt` always runs, but on a specs-only pull
@@ -1610,12 +1611,6 @@ fn a_specs_only_change_skips_only_the_rust_steps_of_the_lint_job() {
                 "lint.yml: `{label}` must run unless the decision is the literal `true`"
             );
             skipped.push(label);
-        } else if label == WINDOWS_CODE_STEP {
-            assert_eq!(
-                text(step, "if"),
-                "${{ github.base_ref == 'develop' && steps.specs.outputs.specs_only != 'true' }}",
-                "lint.yml: `{label}` must run on every develop pull request with more than specs"
-            );
         } else {
             assert!(
                 step.get("if").is_none(),

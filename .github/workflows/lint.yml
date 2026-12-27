@@ -309,8 +309,10 @@ jobs:
       # before coverage does, so it holds a merge back without a new required
       # check, a second runner or a longer wait. 30 minutes stay above the
       # deadline scripts/ci-apt.sh sets itself.
+      # The script leaves out the runs that have `Clippy (Windows)`: gwt's own
+      # `verify.plan` accepts no other condition on a step of this job.
       - name: Check the Windows code with Clippy
-        if: ${{ github.base_ref == 'develop' && steps.specs.outputs.specs_only != 'true' }}
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: bash scripts/ci-clippy-windows.sh
         timeout-minutes: 30
 

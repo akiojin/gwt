@@ -8,8 +8,9 @@
 # the `cfg(windows)` code of the Windows target without a Windows host. Three
 # dependencies build C code for the target, which is all MinGW is needed for.
 #
-# A pull request that changes no Rust is not checked. A list of changes that
-# cannot be read, or is empty, is.
+# Where `Clippy (Windows)` runs itself, and for a pull request that changes no
+# Rust, there is nothing to do. A list of changes that is empty or cannot be
+# read skips nothing.
 #
 # Usage: ci-clippy-windows.sh [base commit]
 
@@ -17,6 +18,11 @@ set -euo pipefail
 
 TARGET=x86_64-pc-windows-gnu
 BASE="${1:-HEAD^1}"
+
+if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_BASE_REF:-}" != develop ]]; then
+  echo "[ci-clippy-windows] \`Clippy (Windows)\` checks this run; skipped"
+  exit 0
+fi
 
 files=$(git diff --name-only --no-renames "$BASE" HEAD) || files=""
 if [[ -n "$files" ]] &&

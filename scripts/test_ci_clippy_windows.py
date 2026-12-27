@@ -32,6 +32,7 @@ class ClippyWindowsTests(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
         }
+        self.env.pop("GITHUB_ACTIONS", None)
         self.git("init", "-q")
         self.commit("README.md")
 
@@ -82,6 +83,15 @@ class ClippyWindowsTests(unittest.TestCase):
             with self.subTest(base):
                 self.calls.unlink(missing_ok=True)
                 self.assertIn("cargo clippy", self.run_script(base)[1])
+
+    def test_only_a_develop_pull_request_is_checked_in_ci(self) -> None:
+        self.commit("src/a.rs")
+        for base in ("main", ""):
+            with self.subTest(base):
+                code = self.run_script(GITHUB_ACTIONS="true", GITHUB_BASE_REF=base)
+                self.assertEqual(code, (0, ""))
+        _, calls = self.run_script(GITHUB_ACTIONS="true", GITHUB_BASE_REF="develop")
+        self.assertIn("cargo clippy", calls)
 
     def test_a_finding_fails_the_check(self) -> None:
         self.commit("src/a.rs")
