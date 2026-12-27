@@ -378,7 +378,7 @@ pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Acco
         }
         Some(AgentId::ClaudeCode) => claude_is_billed_by_use(home, &used, |key| {
             // The shell that runs the tests is not part of them.
-            std::env::var(key).ok().filter(|_| !cfg!(test))
+            gwt_core::env::var(key).ok().filter(|_| !cfg!(test))
         }),
         _ => false,
     }
