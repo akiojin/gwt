@@ -2227,7 +2227,7 @@ fn scheduler_status_lists_the_candidates_of_an_ambiguous_layout_root() {
 #[test]
 fn gwtd_starts_without_the_desktop_libraries() {
     // glibc's loader prints what it would load, and does not run the program.
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gwtd"))
+    let output = hidden_command(env!("CARGO_BIN_EXE_gwtd"))
         .env("LD_TRACE_LOADED_OBJECTS", "1")
         .output()
         .expect("list the libraries of gwtd");
