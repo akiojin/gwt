@@ -1456,7 +1456,8 @@ body cannot hold `plan` / `tasks` sections.
   nobody to name. Talk about the work: the Issue's number and title, and its tool
   and model.
 - When an Issue is ready to run, call `scheduler.queue.push` with `numbers`,
-  `position` and what its work needs: `kind`, `level` and `reasoning`.
+  `position` (its place, counted from 0; the end when left out) and what its
+  work needs: `kind`, `level` and `reasoning`.
 - You set the `level` of each Issue; no person chooses a model. `kind` is
   `implementation`, `bug_fix`, `design` or `verification`. `level` runs from
   `level_1` to `level_3` and names the strength of the model. Always give one,
@@ -2750,7 +2751,10 @@ quota:
 - Classes and default actions:
   - `READY_TO_PROMOTE`: mark the Draft Ready (see below)
   - `MERGE-CANDIDATE`: propose merge; a Draft stays a Draft until its
-    `ready_to_promote_blocker` is gone
+    `ready_to_promote_blocker` is gone. When the row names
+    `pr.auto_merge.enable`, the independent review of its head passed
+    and nothing else will merge it: call it with the row's `number` and its
+    `head_sha` as `reviewed_head_sha`. The task cannot end before the merge
   - `AUTO-MERGE-STALLED`: mergeable, green and `CLEAN` with auto-merge
     armed, yet still open after more than one cycle. The native flag only
     records the intent; the `Auto Merge PR` workflow performs the merge,
@@ -2905,8 +2909,9 @@ measure; never leave a column out and never guess one.
   yourself; never bypass them with `gh` mutations.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
-  only when the base policy requires synchronization, and `pr.ready` for
-  `READY_TO_PROMOTE`. A row with no
+  only when the base policy requires synchronization, `pr.ready` for
+  `READY_TO_PROMOTE`, and `pr.auto_merge.enable` for a `MERGE-CANDIDATE`
+  whose independent review passed. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
 <!-- gwt only -->
@@ -3124,7 +3129,9 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   present the situation and concrete options to the user in
   conversation, then apply the answer through existing operations
   (requeue via priority operations, hold via labels, or propose
-  closing).
+  closing). First read `gui_status.task_stops`: it names who stopped a task
+  and why. One that a person stopped (`by: person`) is no stalled item. Do not
+  queue it again, unless they ask for it.
 - `agent_blackout` is the same escalation for the whole project: no
   implementation agent has been running for longer than the blackout
   window while issues were runnable. It is set independently of

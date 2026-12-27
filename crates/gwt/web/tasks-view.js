@@ -200,3 +200,28 @@ export function notResumedView({ left = [], windows, tasks, issueOf, busy = () =
   return { title: `${all.length === 1 ? "1 task" : `${all.length} tasks`} did not go on when gwt was opened again`, rows: all.slice(0, shown),
     more: all.length > shown ? { rest: all.length - shown, next: shown + PAGE } : null };
 }
+
+const REQUEST_STATES = { pending: "Not started", in_progress: "In progress", waiting: "Waiting", completed: "Done", cancelled: "Cancelled" };
+const requestOpen = request => !["completed", "cancelled"].includes(request.status);
+
+// What the person asked the PM (FR-083), from the PM's own record: the open
+// requests first, each with what holds it or comes next.
+export function askedView({ overview, problem = null, filter = "open", query = "", folded = true, shown = WAITING_SHOWN }) {
+  const text = query.trim().toLowerCase();
+  if (filter !== "open" || (!problem && overview?.state !== "ready")) return null;
+  const all = overview?.tasks ?? [], pending = text ? 0 : overview?.pending_intake ?? 0;
+  const matching = all.filter(request => !text || (request.title || "").toLowerCase().includes(text));
+  if (!matching.length && !pending && (text || !problem)) return null;
+  const rows = [...matching.filter(requestOpen), ...matching.filter(request => !requestOpen(request))];
+  const open = rows.filter(requestOpen).length, total = overview?.total ?? 0;
+  return {
+    title: "What you asked the PM", folded: text ? false : folded, problem, pending,
+    tally: [`${open} open`, rows.length > open ? `${rows.length - open} ended` : ""].filter(Boolean).join(" · "),
+    rows: rows.slice(0, shown).map(({ key, title, status, wait_reason: wait, next_action: next, review_required: review, child_progress: parts }) => ({
+      key, title: title || "Untitled request", state: REQUEST_STATES[status] ?? "",
+      notes: [requestOpen({ status }) ? wait || next : "", review ? "The PM checks it again" : "", parts ? `${parts.completed} of ${parts.total} parts done` : ""].filter(Boolean),
+    })),
+    more: rows.length > shown ? { rest: rows.length - shown, next: shown + PAGE } : null,
+    unlisted: total > all.length && !text ? `Only the first ${all.length} of ${total} requests are listed.` : "",
+  };
+}

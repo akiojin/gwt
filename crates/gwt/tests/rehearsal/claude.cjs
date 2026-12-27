@@ -1,0 +1,265 @@
+// A stand-in for the `claude` command: the same arguments, terminal, hooks and
+// conversation file, with the thinking replaced by the written parts in
+// `people.cjs`. It reaches nothing outside this machine and holds no account.
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+
+const HOME = process.env.REHEARSAL_HOME;
+const argv = process.argv.slice(2);
+const config = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude");
+const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.stringify(value)}\n`);
+// What goes wrong around the agents, written by the driver:
+// {"limit": "3:05pm", "until": <ms>}, {"signedOut": true}. Read before each model answer.
+const weather = () => {
+  try { const now = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")); return now.until <= Date.now() ? {} : now; } catch { return {}; }
+};
+
+if (argv.includes("--version") || argv.includes("-v")) { console.log("2.1.216 (Claude Code)"); process.exit(0); }
+if (argv.includes("--help") || argv.includes("-h")) { console.log("Usage: claude [options] [command] [prompt]\n\nOptions:\n  --dangerously-skip-permissions\n  --permission-mode <mode>\n  --model <model>\n  --effort <level>\n  --settings <file-or-json>\n  --resume [value]\n  --continue\n  --fork-session\n  --session-id <uuid>\n  --append-system-prompt <prompt>\n"); process.exit(0); }
+if (argv[0] === "auth") {
+  const signedIn = !weather().signedOut;
+  if (argv[1] === "status") { console.log(JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? "claude.ai" : "none", email: "person@example.invalid", subscriptionType: "max" })); process.exit(signedIn ? 0 : 1); }
+  process.exit(0);
+}
+
+const values = new Set(["--settings", "--resume", "-r", "--model", "--effort", "--permission-mode", "--session-id", "--append-system-prompt", "--append-system-prompt-file", "--system-prompt", "--add-dir", "--allowedTools", "--disallowedTools", "--mcp-config", "--output-format", "--input-format", "--max-turns", "--fallback-model", "--agents", "--json-schema"]);
+const option = name => { const at = argv.indexOf(name); return at < 0 ? undefined : argv[at + 1]; };
+const words = argv.filter((arg, i) => !arg.startsWith("-") && !values.has(argv[i - 1]));
+log("claude-starts.jsonl", { at: new Date().toISOString(), pid: process.pid, cwd: process.cwd(), argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GWT_|CLAUDE)/.test(k))) });
+if (argv.includes("-p") || argv.includes("--print")) { console.log(""); process.exit(0); }
+
+// ------------------------------------------------------------- conversation file
+const cwd = process.cwd();
+const folder = path.join(config, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+const resumed = option("--resume") ?? option("-r");
+const fork = argv.includes("--fork-session");
+let session = option("--session-id") ?? randomUUID(), last = null;
+fs.mkdirSync(folder, { recursive: true });
+if (resumed) {
+  const from = resumed.endsWith(".jsonl") ? resumed : path.join(folder, `${resumed}.jsonl`);
+  if (!fs.existsSync(from)) { console.log(`No conversation found with session ID: ${resumed}`); process.exit(1); }
+  if (!fork) session = resumed;
+  else fs.writeFileSync(path.join(folder, `${session}.jsonl`), fs.readFileSync(from, "utf8").split("\n").filter(Boolean).map(line => JSON.stringify({ ...JSON.parse(line), sessionId: session })).join("\n") + "\n");
+}
+const file = path.join(folder, `${session}.jsonl`);
+const past = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+last = past.at(-1)?.uuid ?? null;
+function record(type, body) {
+  const row = { parentUuid: last, isSidechain: false, userType: "external", cwd, sessionId: session, version: "2.1.216", gitBranch: "", type, ...body, uuid: randomUUID(), timestamp: new Date().toISOString() };
+  last = row.uuid; past.push(row);
+  fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+  return row;
+}
+const model = option("--model") ?? "claude-opus";
+const usage = { input_tokens: 1200, cache_creation_input_tokens: 0, cache_read_input_tokens: 800, output_tokens: 300 };
+const spoke = (content, more = {}) => record("assistant", { message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model, content, stop_reason: "end_turn", usage }, ...more });
+const heard = (content, more = {}) => record("user", { message: { role: "user", content }, ...more });
+
+// --------------------------------------------------------------------- terminal
+let typed = "", busy = false, drawn = 0, limited = null;
+const width = () => process.stdout.columns || 100;
+function clear() { if (drawn) process.stdout.write(`\x1b[${drawn}A\r\x1b[J`); drawn = 0; }
+function draw() {
+  clear();
+  const line = "─".repeat(Math.max(10, width() - 1)), shown = typed.replace(/\n/g, " ").slice(0, width() - 4);
+  const rows = [...(busy ? ["✻ Working… (esc to interrupt)", ""] : [""]), line, `❯ ${shown}`, line, argv.includes("--dangerously-skip-permissions") ? "  ⏵⏵ bypass permissions on (shift+tab to cycle)" : "  ? for shortcuts"];
+  if (limited) rows.splice(-1, 0, `  ⚠ Usage limit reached · limit resets ${limited}`, `    Continuing automatically at ${limited} · esc to cancel`);
+  process.stdout.write(rows.join("\r\n") + "\r\n"); drawn = rows.length;
+}
+function print(text) { clear(); process.stdout.write(`${text.replace(/\n/g, "\r\n")}\r\n`); draw(); }
+
+// ------------------------------------------------------------------------ hooks
+function hooksFor(event, subject) {
+  const inline = option("--settings");
+  const sources = [path.join(config, "settings.json"), path.join(cwd, ".claude/settings.json"), path.join(cwd, ".claude/settings.local.json"), inline];
+  const found = [];
+  for (const source of sources.filter(Boolean)) {
+    let settings; try { settings = JSON.parse(source.trimStart().startsWith("{") ? source : fs.readFileSync(source, "utf8")); } catch { continue; }
+    for (const group of settings.hooks?.[event] ?? []) if (!group.matcher || group.matcher === "*" || !subject || new RegExp(`^(?:${group.matcher})$`).test(subject)) found.push(...(group.hooks ?? []));
+  }
+  return [...new Map(found.filter(h => h.type === "command").map(h => [h.command + (h.args ?? []).join(" "), h])).values()];
+}
+async function hook(event, more = {}, subject) {
+  const input = JSON.stringify({ session_id: session, transcript_path: file, cwd, permission_mode: "bypassPermissions", hook_event_name: event, ...more });
+  const outcome = { context: [], block: null };
+  await Promise.all(hooksFor(event, subject).map(async entry => {
+    const { code, stdout, stderr } = await run(entry.args ? entry.command : "/bin/sh", entry.args ?? ["-c", entry.command], input, (entry.timeout ?? 60) * 1000, { CLAUDE_PROJECT_DIR: cwd });
+    let answer = {}; try { answer = stdout.trim().startsWith("{") ? JSON.parse(stdout) : { text: stdout.trim() }; } catch { answer = { text: stdout.trim() }; }
+    const own = answer.hookSpecificOutput ?? {};
+    log("hooks.jsonl", { at: new Date().toISOString(), session, event, subject, code, ...(stderr.trim() ? { stderr: stderr.slice(0, 1500) } : {}), ...(stdout.trim() ? { stdout: stdout.slice(0, 6000) } : {}) });
+    if (code === 2) outcome.block = stderr.trim() || "blocked";
+    if (answer.decision === "block") outcome.block = answer.reason ?? "blocked";
+    if (own.permissionDecision === "deny") outcome.block = own.permissionDecisionReason ?? "denied";
+    if (answer.continue === false) outcome.stop = answer.stopReason ?? "stopped";
+    if (own.updatedInput) outcome.input = own.updatedInput;
+    const said = own.additionalContext ?? (["SessionStart", "UserPromptSubmit"].includes(event) ? answer.text : "");
+    if (said) outcome.context.push(said);
+  }));
+  return outcome;
+}
+function run(command, args, input, timeout, extra = {}) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, { cwd, env: { ...process.env, CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: session, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "", stderr = "", timer = setTimeout(() => child.kill("SIGKILL"), timeout);
+    child.stdout.on("data", d => { stdout += d; }); child.stderr.on("data", d => { stderr += d; });
+    child.on("error", error => { clearTimeout(timer); resolve({ code: 127, stdout, stderr: String(error) }); });
+    child.on("close", code => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    child.stdin.on("error", () => {}); child.stdin.end(input);
+  });
+}
+
+// ------------------------------------------------------------------------ a turn
+class Interrupted extends Error {}
+class Refused extends Error {}
+let interrupted = false;
+const queue = [], waiting = [];
+const api = {
+  home: HOME, rehearsal: JSON.parse(fs.readFileSync(path.join(HOME, "rehearsal.json"), "utf8")), cwd, session: () => session, past, context: [], log,
+  sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  // One thing said to the person at the terminal.
+  say(text) { guard(); spoke([{ type: "text", text }]); print(`⏺ ${text}`); },
+  // One tool call, with the hooks before and after it.
+  async bash(command, { input = "", timeout = 120_000, allowFailure = false } = {}) {
+    guard();
+    const id = `toolu_${randomUUID().slice(0, 12)}`, shown = input ? `${command} <<'JSON'\n${input}\nJSON` : command;
+    spoke([{ type: "tool_use", id, name: "Bash", input: { command: shown } }], {});
+    print(`⏺ Bash(${shown.split("\n")[0].slice(0, 90)})`);
+    const before = await hook("PreToolUse", { tool_name: "Bash", tool_input: { command: shown }, tool_use_id: id }, "Bash");
+    if (before.block) {
+      heard([{ type: "tool_result", tool_use_id: id, is_error: true, content: before.block }]);
+      print(`  ⎿ ${before.block.split("\n")[0]}`);
+      if (allowFailure) return { code: 2, stdout: "", stderr: before.block, blocked: true };
+      throw new Error(`the tool was refused: ${before.block}`);
+    }
+    const done = await run("/bin/bash", ["-c", input ? command : shown], input, timeout);
+    const said = `${done.stdout}${done.stderr ? `\n${done.stderr}` : ""}`.trim();
+    heard([{ type: "tool_result", tool_use_id: id, is_error: done.code !== 0, content: said.slice(0, 20_000) }]);
+    print(`  ⎿ ${said.split("\n")[0]?.slice(0, width() - 6) ?? ""}`);
+    const after = await hook(done.code === 0 ? "PostToolUse" : "PostToolUseFailure", { tool_name: "Bash", tool_input: { command: shown }, tool_response: { stdout: done.stdout, stderr: done.stderr, interrupted: false }, tool_use_id: id }, "Bash");
+    api.context.push(...before.context, ...after.context);
+    // What the person or gwt typed meanwhile is read between two tools.
+    while (queue.length) { const more = queue.shift(); await accept(more, true); }
+    guard();
+    if (done.code !== 0 && !allowFailure) throw new Error(`${command} exited ${done.code}: ${said.slice(0, 1500)}`);
+    return done;
+  },
+  // One gwtd operation, as an agent sends it.
+  async gwtd(operation, params = {}, { allowFailure = false, timeout } = {}) {
+    const done = await api.bash("gwtd", { input: JSON.stringify({ schema_version: 1, operation, params }), allowFailure: true, timeout });
+    let envelope; try { envelope = JSON.parse(done.stdout); } catch { envelope = { ok: false, output: `${done.stdout}${done.stderr}` }; }
+    log("operations.jsonl", { at: new Date().toISOString(), session, cwd, operation, params, ok: envelope.ok, code: done.code, output: String(envelope.output ?? JSON.stringify(envelope)).slice(0, 8000), ...(done.stderr ? { stderr: done.stderr.slice(0, 3000) } : {}) });
+    if (!envelope.ok && !allowFailure) throw new Error(`${operation} failed: ${envelope.output ?? JSON.stringify(envelope)}`.slice(0, 3000));
+    let output = envelope.output; try { output = JSON.parse(envelope.output); } catch { /* plain text */ }
+    return allowFailure ? { ok: envelope.ok, output, envelope } : output;
+  },
+  // What reached this conversation since the last call (typed while busy).
+  heard: () => waiting.splice(0),
+};
+function guard() {
+  if (interrupted) throw new Interrupted();
+  const now = weather();
+  if (now.limit || now.signedOut) throw new Refused(now.limit ? `You've hit your 5-hour limit · resets ${now.limit} (UTC)` : "Please run /login · API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.");
+}
+async function accept(text, midTurn = false) {
+  const said = await hook("UserPromptSubmit", { prompt: text });
+  if (said.block) { print(`UserPromptSubmit operation blocked by hook:\n${said.block}`); return false; }
+  if (midTurn) { record("attachment", { attachment: { type: "queued_command", prompt: text, commandMode: "prompt", humanTurn: true, origin: { kind: "human" }, timestamp: new Date().toISOString() } }); waiting.push(text); }
+  else heard(text);
+  print(`❯ ${text.split("\n")[0].slice(0, width() - 3)}`);
+  for (const context of said.context) record("attachment", { attachment: { type: "hook_additional_context", content: [context], hookEvent: "UserPromptSubmit" } });
+  api.context.push(...said.context);
+  return true;
+}
+async function turn(text) {
+  limited = null; busy = true; interrupted = false; draw();
+  // Read again each time, so that a part can be rewritten while it runs.
+  delete require.cache[require.resolve("./people.cjs")];
+  const { answer, stopping } = require("./people.cjs");
+  try {
+    if (await accept(text)) {
+      guard();
+      await answer(api, text);
+      // The Stop hook may send the turn back to work, as in the real command.
+      for (let round = 0; ; round++) {
+        const end = await hook("Stop", { stop_hook_active: round > 0, last_assistant_message: past.findLast?.(r => r.type === "assistant")?.message.content.find(c => c.type === "text")?.text });
+        if (!end.block) break;
+        heard(`Stop hook feedback:\n${end.block}`, { isMeta: true });
+        print(`⏺ Stop hook: ${end.block.split("\n")[0].slice(0, 120)}`);
+        api.log("stop-blocks.jsonl", { at: new Date().toISOString(), session, cwd, round, reason: end.block });
+        if (round >= 6) break;
+        await stopping(api, end.block, round);
+      }
+    }
+  } catch (error) {
+    if (error instanceof Interrupted) { heard("[Request interrupted by user]"); print("  ⎿ Interrupted · What should Claude do instead?"); }
+    else if (error instanceof Refused) {
+      // As 2.1.358 writes both on its screen.
+      const { limit, until } = weather();
+      spoke([{ type: "text", text: error.message }], { isApiErrorMessage: true, error: limit ? "rate_limit" : "authentication_failed", ...(limit ? {} : { apiErrorStatus: 401 }) });
+      limited = limit ?? null;
+      print(limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
+      if (limit && until) setTimeout(goOn, until - Date.now()).unref();
+      await hook("StopFailure", { error: limit ? "rate_limit" : "authentication_failed", error_details: error.message });
+    } else {
+      log("mistakes.jsonl", { at: new Date().toISOString(), session, cwd, error: String(error.stack).slice(0, 5000) });
+      spoke([{ type: "text", text: `Rehearsal: ${error.message}` }]); print(`⏺ Rehearsal: ${error.message}`);
+      await hook("Stop", { stop_hook_active: true });
+    }
+  }
+  busy = false; draw();
+  if (queue.length) await turn(queue.shift());
+}
+
+// It goes on by itself once the limit has ended, with these very words.
+function goOn() {
+  if (!limited || busy) return;
+  print("✻ Usage limit reset · Continuing automatically");
+  void turn("Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.");
+}
+
+// ----------------------------------------------------------------------- typing
+function submit() {
+  const text = typed.trim(); typed = "";
+  if (!text) { draw(); return; }
+  if (text === "/exit" || text === "/quit") return leave(0);
+  log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, text: text.slice(0, 6000) });
+  if (busy) { queue.push(text); draw(); } else void turn(text);
+}
+async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
+let pasting = false, held = "";
+function input(chunk) {
+  let text = held + chunk; held = "";
+  while (text) {
+    if (pasting) { const end = text.indexOf("\x1b[201~"); if (end < 0) { typed += text; text = ""; } else { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; } continue; }
+    if (text.startsWith("\x1b[200~")) { pasting = true; text = text.slice(6); continue; }
+    if ("\x1b[200~".startsWith(text) && text.length > 1) { held = text; break; }
+    const c = text[0];
+    if (c === "\x1b") {
+      const sequence = /^\x1b(\[[0-9;?<>]*[A-Za-z~]|O[A-Z])/.exec(text);
+      if (sequence) { text = text.slice(sequence[0].length); continue; }
+      text = text.slice(1); if (busy) interrupted = true; else typed = ""; continue;
+    }
+    text = text.slice(1);
+    if (c === "\r") submit();
+    else if (c === "\x03") { if (busy) interrupted = true; else if (typed) typed = ""; else { void leave(0); return; } }
+    else if (c === "\x04") { void leave(0); return; }
+    else if (c === "\x15") typed = "";
+    else if (c === "\x7f") typed = typed.slice(0, -1);
+    else if (c >= " " || c === "\n") typed += c;
+  }
+  draw();
+}
+
+(async () => {
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  process.stdin.setEncoding("utf8"); process.stdin.on("data", input);
+  process.stdout.write("\x1b[?2004h");
+  process.stdout.write(` ▐▛███▜▌   Claude Code v2.1.216\r\n▝▜█████▛▘  ${model}\r\n  ▘▘ ▝▝    ${cwd}\r\n\r\n`);
+  for (const signal of ["SIGTERM", "SIGHUP"]) process.once(signal, () => void leave(0));
+  const start = await hook("SessionStart", { source: resumed ? "resume" : "startup", model }, resumed ? "resume" : "startup");
+  api.context.push(...start.context);
+  draw();
+  if (words.length) { log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, first: true, text: words[0].slice(0, 6000) }); await turn(words[0]); }
+})();

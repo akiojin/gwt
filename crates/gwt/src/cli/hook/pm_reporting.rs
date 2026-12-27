@@ -653,7 +653,7 @@ pub(crate) fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput 
         // stop_hook_active flag. This is not a successful report or authority.
         receipt.stop_reminder_sent = true;
         write_receipt(worktree, &receipt)?;
-        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report. Post the user's question and your answer with JSON operation `pm.report.post`, `kind:\"qa\"`, before stopping. This reminder is issued once per turn; an unresolved report does not prevent the next Stop."))
+        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report. Post the user's question and your answer with JSON operation `pm.report.post`, `kind:\"qa\"`, `question`, `body` and the `instruction` object, before stopping. This reminder is issued once per turn; an unresolved report does not prevent the next Stop."))
     });
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, "PM reporting Stop reminder failed open");
