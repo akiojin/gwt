@@ -3747,7 +3747,7 @@ fn unbound_agent_pty_publishes_process_identity_for_session_observation() {
 /// know, and every gwt hook in it. A launch knows the version; the file does not.
 #[cfg(unix)]
 #[test]
-fn only_a_newer_claude_is_asked_at_launch_to_report_the_usage_limit() {
+fn a_claude_is_asked_at_launch_to_report_only_the_stops_it_knows() {
     use gwt::project_runtime::{
         events::OwnerCommand,
         test_support::{OwnerLaunchStage, ProjectOwnerHarness},
@@ -3764,7 +3764,11 @@ fn only_a_newer_claude_is_asked_at_launch_to_report_the_usage_limit() {
     let _path = prepend_tool_parent_to_path(&claude);
     let owner = owner_fixture_block_on(ProjectOwnerHarness::start(&repo)).unwrap();
     configure_owner_fixture_start_gate(&owner);
-    for (issue, version, reports) in [(4501, "2.1.77", false), (4502, "2.1.78", true)] {
+    for (issue, version, fails, interrupts) in [
+        (4501, "2.1.77", false, false),
+        (4502, "2.1.78", true, false),
+        (4503, "2.1.335", true, true),
+    ] {
         write_executable_test_file(
             &claude,
             &format!(
@@ -3809,15 +3813,22 @@ fn only_a_newer_claude_is_asked_at_launch_to_report_the_usage_limit() {
         };
         let file = read(&worktree.join(".claude/settings.local.json"));
         assert!(file["hooks"]["PreToolUse"].is_array(), "{version}");
-        assert!(file["hooks"].get("StopFailure").is_none(), "{version}");
+        for event in ["StopFailure", "Interrupt"] {
+            assert!(file["hooks"].get(event).is_none(), "{version}: {event}");
+        }
         let given = session
             .launch_args
             .iter()
             .position(|arg| arg == "--settings")
             .map(|at| read(Path::new(&session.launch_args[at + 1])));
+        let asked = |event: &str| {
+            given
+                .as_ref()
+                .is_some_and(|given| given["hooks"][event].is_array())
+        };
         assert_eq!(
-            given.is_some_and(|given| given["hooks"]["StopFailure"].is_array()),
-            reports,
+            (asked("StopFailure"), asked("Interrupt")),
+            (fails, interrupts),
             "{version}: {:?}",
             session.launch_args
         );

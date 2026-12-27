@@ -1685,6 +1685,35 @@ fn spawn_workspace_projection_reload(
     });
 }
 
+/// The person goes back to gwt's copy of the record, which is then read as
+/// after any other change.
+fn spawn_workspace_projection_restore(
+    spawner: &app_runtime::BlockingTaskSpawner,
+    proxy: app_runtime::AppEventProxy,
+    context: app_runtime::ProjectContext,
+    copy_from: u64,
+) {
+    let proxy = proxy.for_project(context.clone());
+    spawner.spawn(move || {
+        let project_root = context.project_root.clone();
+        match gwt_core::workspace_projection::readable_copy::restore_readable_copy(
+            &project_root,
+            copy_from,
+        ) {
+            Ok(kept) => {
+                tracing::info!(?kept, "went back to the copy of the workspace state");
+                if let Some(event) = load_workspace_projection_user_event(&project_root) {
+                    proxy.send(event);
+                }
+            }
+            Err(error) => proxy.send(UserEvent::WorkspaceStateRestoreFailed {
+                project_root,
+                cause: error.to_string(),
+            }),
+        }
+    });
+}
+
 fn load_workspace_projection_user_event(project_root: &Path) -> Option<UserEvent> {
     let loaded = (|| {
         // Both canonical files belong to the same writer admission boundary.
@@ -1694,6 +1723,11 @@ fn load_workspace_projection_user_event(project_root: &Path) -> Option<UserEvent
     })();
     match loaded {
         Ok(mut projection) => {
+            if let Err(error) =
+                gwt_core::workspace_projection::readable_copy::keep_readable_copy(project_root)
+            {
+                tracing::warn!(%error, "could not copy the workspace state");
+            }
             // This helper runs on the watcher thread or a blocking runtime
             // worker. Materialize the linked-Issue fallback here so the Tao
             // handler never reopens issue-cache files while applying the
@@ -2529,7 +2563,7 @@ fn daemon_broadcast_user_event(
             Some(UserEvent::DaemonRuntimeStatus { id, status, detail })
         }
         gwt::runtime_daemon_events::RuntimeDaemonEvent::Hook { event } => {
-            Some(UserEvent::DaemonRuntimeHook(event))
+            Some(UserEvent::DaemonRuntimeHook(*event))
         }
         gwt::runtime_daemon_events::RuntimeDaemonEvent::ApprovalOverlay { id, waiting } => {
             Some(UserEvent::DaemonRuntimeApprovalOverlay { id, waiting })
@@ -3050,6 +3084,10 @@ enum UserEvent {
     WorkspaceProjectionPatchFailed {
         context: app_runtime::ProjectContext,
         revision: u64,
+    },
+    WorkspaceStateRestoreFailed {
+        project_root: PathBuf,
+        cause: String,
     },
     WorkspaceStateLoadFailed {
         project_root: PathBuf,
@@ -4451,6 +4489,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-1".to_string()),
             project_root: Some(project_root.display().to_string()),
             branch: Some("work/runtime".to_string()),
@@ -5433,6 +5472,7 @@ mod tests {
                 gwt_session_id: Some("session-1".to_string()),
                 continuation_readiness_nonce: None,
                 native_prompt_id: None,
+                turn_failure: None,
                 agent_session_id: Some("agent-1".to_string()),
                 project_root: Some("E:/gwt/test-repo".to_string()),
                 branch: Some("feature/runtime".to_string()),
@@ -6437,6 +6477,7 @@ mod tests {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
+            decision_answers_held: Default::default(),
             overall_pm: Default::default(),
             decision_answer_sequence: 0,
             waiting_decisions: Default::default(),
@@ -6490,6 +6531,7 @@ mod tests {
             provider_quota_holds: std::collections::HashMap::new(),
             provider_quota_candidates: std::collections::HashMap::new(),
             provider_api_error_holds: std::collections::HashMap::new(),
+            window_early_stops: std::collections::HashMap::new(),
             released_provider_quota_notices: std::collections::HashMap::new(),
             provider_usage_accounts: Vec::new(),
             last_agent_activity: std::collections::HashMap::new(),
@@ -8170,6 +8212,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: None,
             project_root: Some("E:/gwt/test-repo".to_string()),
             branch: Some("feature/test".to_string()),
@@ -13203,6 +13246,13 @@ fn main() -> std::io::Result<()> {
                 if let Some(projection) = projection {
                     app.queue_workspace_projection_patch(&project_root, projection);
                 }
+                clients.dispatch(events);
+            }
+            Event::UserEvent(UserEvent::WorkspaceStateRestoreFailed {
+                project_root,
+                cause,
+            }) => {
+                let events = app.handle_workspace_state_restore_failed(&project_root, cause);
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::WorkspaceStateLoadFailed { project_root, error }) => {

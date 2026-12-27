@@ -24,7 +24,9 @@ pub mod source;
 pub mod state;
 pub mod types;
 
-pub use api_error::{describe_provider_api_error, detect_provider_api_error, ProviderApiError};
+pub use api_error::{
+    describe_provider_api_error, detect_provider_api_error, ProviderApiError, TurnFailure,
+};
 pub use consumption::{ConsumptionBreakdown, DayConsumption, ProviderConsumption};
 pub use limit_notice::{
     describe_provider_limit_notice, detect_provider_limit_notice, ProviderLimitNotice,

@@ -502,6 +502,25 @@ test("a disconnected force stop is reported and never replayed on reconnect", as
   assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
 });
 
+test("what went wrong names its project and can be dismissed", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  const [socket] = sockets;
+  socket.open();
+  socket.deliver(hubState([projectA]));
+  const error = document.querySelector(".gwt-hub__error");
+  const dismiss = () => document.querySelector('[data-hub-action="dismiss-error"]');
+  assert.equal(dismiss(), null);
+  socket.deliver({ kind: "project_start_refused", message: "Alpha did not start. Its folder must be laid out for gwt first.", needs_account: false });
+  await Promise.resolve();
+  assert.match(error.textContent, /Alpha did not start/);
+  assert.equal(error.hasAttribute("hidden"), false);
+  dismiss().click();
+  await Promise.resolve();
+  assert.equal(error.hasAttribute("hidden"), true);
+  assert.equal(dismiss(), null);
+});
+
 // issue-monitor-autonomous-mode AC-080.
 test("a Start pressed on a lost connection is told and never sent by the next one", async () => {
   const { app, document, sockets, timers } = fixture();

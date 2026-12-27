@@ -270,6 +270,10 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
         "settings",
         "Read and change the running gwt's settings (registered PM)",
     ),
+    (
+        "spec",
+        "Find a specification's code, a file's specifications, and record which one a change follows",
+    ),
     ("usage", "Refresh AI tool usage in the running gwt"),
     ("verify", "Plan and run recorded verification"),
     ("workflow", "Workflow policy bypass mode"),

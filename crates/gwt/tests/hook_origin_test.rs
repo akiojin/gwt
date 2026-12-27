@@ -284,6 +284,32 @@ fn an_end_from_outside_the_session_does_not_end_it() {
         for conversation in ["talk-1", "talk-2", ""] {
             let end = aftermath(&["claude"], conversation, "Stop", None, true, child);
             assert_eq!(end.runtime_status, "Running", "{child:?} {conversation:?}");
+            assert_eq!(end.unattributed, 1, "{child:?} {conversation:?}");
         }
+    }
+}
+
+/// hook-registration-ownership FR-033: where the processes above the hook do
+/// not lead to the session's child, those that carry the session's environment
+/// still show a CLI that runs inside the session's own.
+#[test]
+fn an_inner_cli_is_told_apart_without_the_sessions_child() {
+    for child in [Child::Beside, Child::OutOfSight] {
+        let stop = |chain: &[&str]| aftermath(chain, "talk-1", "Stop", None, false, child);
+        let inner = stop(&["claude", "tool", "codex"]);
+        assert!(
+            !inner.stdout.contains("block"),
+            "{child:?}: {}",
+            inner.stdout
+        );
+        assert_eq!(inner.unattributed, 1, "{child:?}");
+        // Nothing shows that this end is another CLI's, so its gates stay.
+        let unknown = stop(&["claude"]);
+        assert!(
+            unknown.stdout.contains("gwt-plan-spec"),
+            "{child:?}: {}",
+            unknown.stdout
+        );
+        assert_eq!(unknown.unattributed, 1, "{child:?}");
     }
 }

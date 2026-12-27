@@ -1021,7 +1021,7 @@ impl AppRuntime {
         // After a restart the first list may already hold a task that was put
         // back. Its window still says that the agent stopped there.
         let waited = state.signed_out_tasks.replace(waiting);
-        let mut events = Vec::new();
+        let mut put_back = std::collections::BTreeSet::new();
         for item in inbox {
             let goes_on = matches!(
                 item.state,
@@ -1031,21 +1031,25 @@ impl AppRuntime {
                 .as_ref()
                 .is_none_or(|waited| waited.contains(&item.issue.number));
             if goes_on && waited {
-                events.extend(self.go_on_after_sign_in_events(&context, item.issue.number));
+                put_back.insert(item.issue.number);
             }
         }
-        events
+        if put_back.is_empty() {
+            return Vec::new();
+        }
+        self.go_on_after_sign_in_events(&context, &put_back)
     }
 
     /// An agent whose tool was signed out stays open at its prompt, so putting
     /// its task back starts nothing new. It is told to go on instead. Signed
     /// out still, it says so again, and the task waits for the person again.
     /// The Project Manager stands the same way, and no round reaches it while
-    /// it waits, so it is started on its round here, unless it is paused.
+    /// it waits, so it is started on its round here, unless it is paused: once,
+    /// however many tasks go on.
     pub(crate) fn go_on_after_sign_in_events(
         &mut self,
         context: &super::ProjectContext,
-        issue_number: u64,
+        issues: &std::collections::BTreeSet<u64>,
     ) -> Vec<OutboundEvent> {
         let pm_paused = {
             use gwt::pm_registry::{load_pm_prefs, pm_prefs_path_for_repo_path};
@@ -1066,7 +1070,10 @@ impl AppRuntime {
                 if !signed_out {
                     continue;
                 }
-                if window.linked_issue_number == Some(issue_number) {
+                if window
+                    .linked_issue_number
+                    .is_some_and(|issue| issues.contains(&issue))
+                {
                     stopped.push((id, format!("{GO_ON_AFTER_SIGN_IN}\r")));
                 } else if !pm_paused && self.window_is_pm(&tab.project_root, &id, window) {
                     let round = gwt::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION;

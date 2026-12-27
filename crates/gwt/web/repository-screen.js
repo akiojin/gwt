@@ -19,7 +19,7 @@ const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, view: null,
   selected: Object.freeze([]), showAll: Object.freeze({ branches: false, github: false, worktrees: false }),
   github: Object.freeze({ checking: false, error: null }),
-  checking: null, checkError: null,
+  checking: null, checkError: null, savedCopied: null,
   auto: Object.freeze({ saving: false, confirm: false, error: null }),
   files: Object.freeze({ worktree: null, folders: {}, path: null, content: null, loading: false, error: null, copied: null, jump: 0 }),
 });
@@ -81,7 +81,7 @@ export function createRepositoryScreen({
 
   function reload() {
     waiting.delete("check");
-    patch({ loading: true, error: null, checking: null, checkError: null });
+    patch({ loading: true, error: null, checking: null, checkError: null, savedCopied: null });
     request("load", { action: "load" }, ({ view }) => show(view), error => patch({ loading: false, error }));
   }
 
@@ -218,6 +218,12 @@ export function createRepositoryScreen({
       let copied = "Path copied.";
       try { await copyText(path); } catch { copied = "The path could not be copied."; }
       if (model.read().files.path === path) patchFiles({ copied });
+    },
+    copyRestore: async ({ commit, restore }) => {
+      patch({ savedCopied: null });
+      let copied = true;
+      try { await copyText(restore); } catch { copied = false; }
+      patch({ savedCopied: { commit, copied } });
     },
     // Removing files without being asked each time is confirmed once.
     chooseAuto: mode => {

@@ -188,7 +188,7 @@ pub const TABLE: &[HostOperation] = &[
         params: &["id"],
         replies: &[],
         snapshot: Some("pane.restart.candidates"),
-        effect: "Starts this stopped agent again in its own window, with its saved conversation. It uses the plan's limits.",
+        effect: "Starts this stopped agent again in its own window, with its saved conversation. It uses its account's limits, or is billed where that account is billed for each use.",
     },
     read(
         "pane.restart.candidates",
@@ -598,6 +598,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     (
         "RestartWedgedOwner",
         "Press Restart daemon at the foot of the project's page in gwt. It is there while the project does not respond, and it stops every agent of this computer that runs under it.",
+    ),
+    (
+        "RestoreWorkspaceStateCopy",
+        "Press Go back to a copy in the notice that gwt could not read the project's record, and check the time of the copy.",
     ),
     (
         "ResumeNextPoolAccount",

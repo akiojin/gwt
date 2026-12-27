@@ -43,6 +43,13 @@ export const REPOSITORY: RepositoryFixture = {
       { name: "fix/typo", author: "Ren Sato", updated: "2026-11-30 11:05:00 +0900", issue: null, merged: true },
     ],
     github_checked_at: "2026-12-26T05:02:00Z",
+    saved_work: {
+      total: 24,
+      copies: [
+        { branch: "work/issue-119-export-of-very-long-customer-names", saved_at: "2026-12-25T02:14:09Z", commit: "4f1c2d8e9b7a6053c1d2e3f405162738495a6b7c", based_on: "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d", files: ["src/export/customers.ts", "src/export/columns.ts", "docs/資料.md"], file_count: 3, restore: "git branch recovered/work/issue-119-20261225T021409Z-4f1c2d8e9b7a 4f1c2d8e9b7a6053c1d2e3f405162738495a6b7c" },
+        { branch: "work/issue-98", saved_at: "2026-12-11T09:40:00Z", commit: "0b1c2d3e4f5061728394a5b6c7d8e9f00b1c2d3e", files: ["notes.txt"], file_count: 1, restore: "git branch recovered/work/issue-98-20261211T094000Z-0b1c2d3e4f50 0b1c2d3e4f5061728394a5b6c7d8e9f00b1c2d3e" },
+      ],
+    },
     auto_cleanup: { device: "off", project: null, repository_known: true, recent: [] },
   },
   files: {

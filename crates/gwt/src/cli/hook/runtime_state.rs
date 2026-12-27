@@ -239,7 +239,7 @@ fn write_state_with_left_work(
         .as_ref()
         .and_then(|state| state.active_tool_calls.clone());
     match (event, tool_use_id) {
-        ("SessionStart" | "Stop", _) => active_tool_calls = Some(Default::default()),
+        ("SessionStart" | "Stop" | "Interrupt", _) => active_tool_calls = Some(Default::default()),
         ("PreToolUse", Some(id)) => {
             active_tool_calls
                 .get_or_insert_with(Default::default)
@@ -604,7 +604,7 @@ impl HookCompletionContext {
             .map_or("completion", |observation| observation.event.as_str());
         let wait = match event {
             "UserPromptSubmit" => PROMPT_RUNTIME_SESSION_LEASE_WAIT,
-            "PreToolUse" | "PostToolUse" | "Stop" => TOOL_RUNTIME_SESSION_LEASE_WAIT,
+            "PreToolUse" | "PostToolUse" | "Stop" | "Interrupt" => TOOL_RUNTIME_SESSION_LEASE_WAIT,
             _ => OWNED_RUNTIME_SESSION_LEASE_WAIT,
         };
         let deadline = operation_deadline::now() + wait;

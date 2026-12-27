@@ -2698,6 +2698,8 @@ pub struct AppRuntime {
     pub(crate) decision_answers_sent: HashSet<String>,
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
+    /// Since when an answer waits for an agent that is still starting.
+    pub(crate) decision_answers_held: HashMap<String, ((String, u64), std::time::Instant)>,
     pub(crate) decision_answer_sequence: u64,
     pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
@@ -2854,6 +2856,8 @@ pub struct AppRuntime {
     /// output has genuinely stopped — which is exactly the state being
     /// reported.
     pub(crate) provider_api_error_holds: HashMap<String, gwt_core::usage::ProviderApiError>,
+    /// Why the turn of an agent ended before its end, as its owner says.
+    pub(crate) window_early_stops: HashMap<String, String>,
     /// Issue #3616: the newest account-level usage snapshot, used only to
     /// corroborate a screen notice. Never a trigger on its own: the poller is
     /// silent while no client is connected and Claude's account read is opt-in.
@@ -5867,6 +5871,7 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            decision_answers_held: HashMap::new(),
             waiting_decisions: Default::default(),
             overall_pm: Default::default(),
             decision_answer_sequence: 0,
@@ -5923,6 +5928,7 @@ impl AppRuntime {
             provider_quota_holds: HashMap::new(),
             provider_quota_candidates: HashMap::new(),
             provider_api_error_holds: HashMap::new(),
+            window_early_stops: HashMap::new(),
             released_provider_quota_notices: HashMap::new(),
             provider_usage_accounts: Vec::new(),
             last_agent_activity: HashMap::new(),
@@ -12463,6 +12469,7 @@ impl AppRuntime {
             // These operations target the authenticated project connection.
             FrontendEvent::CreateWindow { .. }
             | FrontendEvent::RetryWorkspaceStateLoad
+            | FrontendEvent::RestoreWorkspaceStateCopy { .. }
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
@@ -13375,6 +13382,15 @@ impl AppRuntime {
                         level: level.into(), message, issue_number: None,
                     })]));
                 });
+                Vec::new()
+            }
+            FrontendEvent::RestoreWorkspaceStateCopy { copy_from } => {
+                crate::spawn_workspace_projection_restore(
+                    &self.blocking_tasks,
+                    self.proxy.clone(),
+                    context.clone(),
+                    copy_from,
+                );
                 Vec::new()
             }
             FrontendEvent::RetryWorkspaceStateLoad => {
@@ -14595,9 +14611,16 @@ impl AppRuntime {
             FrontendEvent::LoadFinishedWork { request_id } => {
                 self.finished_work_events(client_id, context, request_id)
             }
-            FrontendEvent::LoadThemes { request_id } => {
-                self.theme_events(client_id, context, request_id, themes::ThemeRequest::Read)
-            }
+            FrontendEvent::LoadThemes {
+                request_id,
+                further,
+            } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                further,
+                themes::ThemeRequest::Read,
+            ),
             FrontendEvent::Repository {
                 request_id,
                 request,
@@ -14634,20 +14657,27 @@ impl AppRuntime {
             FrontendEvent::SetProjectEnvironmentSet { name } => {
                 self.project_environment_set_events(&client_id, &context.project_root, Some(name))
             }
-            FrontendEvent::DeleteTheme { number, request_id } => self.theme_events(
+            FrontendEvent::DeleteTheme {
+                number,
+                request_id,
+                further,
+            } => self.theme_events(
                 client_id,
                 context,
                 request_id,
+                further,
                 themes::ThemeRequest::Delete(number),
             ),
             FrontendEvent::ChangeTheme {
                 number,
                 request_id,
+                further,
                 change,
             } => self.theme_events(
                 client_id,
                 context,
                 request_id,
+                further,
                 themes::ThemeRequest::Change(number, change),
             ),
             FrontendEvent::ListAgentBackends { agent } => vec![OutboundEvent::reply(
@@ -15406,7 +15436,10 @@ impl AppRuntime {
             return Some("Tasks need a Git project.".to_string());
         }
         if tab.is_some_and(|tab| tab.migration_pending) {
-            return Some("Finish the project migration first, then turn this on.".to_string());
+            let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+            return Some(format!(
+                "{name} did not start. Its folder must be laid out for gwt first. Open the project, choose Change the layout, and then press Start again."
+            ));
         }
         match fill_scheduler_launch_profiles(root) {
             Ok(true) => None,
@@ -17363,6 +17396,7 @@ impl AppRuntime {
                 exit_confirmed,
                 exit_code,
                 hook_status,
+                stopped_by,
             } => {
                 let Some(id) = self.window_id_for_owner_pane(context, identity, &id, incarnation)
                 else {
@@ -17381,6 +17415,7 @@ impl AppRuntime {
                     Some(hook_status) => self.window_hook_states.insert(id.clone(), hook_status),
                     None => self.window_hook_states.remove(&id),
                 };
+                self.observe_early_stop(&id, stopped_by);
                 let mut events = self.flush_runtime_output_batch(&id);
                 events.extend(self.apply_owner_status_projection(&id, status, detail));
                 events
