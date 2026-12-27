@@ -682,7 +682,11 @@ impl OwnerState {
                 // holds the tool and carries the work on with another one.
                 let refusal = until_first_reset(refusal, reset);
                 self.account_switches.remove(id);
-                self.hand_limit_to_scheduler(id, refusal);
+                if at_work(&self.runtimes[id]) {
+                    self.report_limit(id, refusal);
+                } else {
+                    self.hand_limit_to_scheduler(id, refusal);
+                }
                 return;
             }
         }
@@ -691,17 +695,11 @@ impl OwnerState {
             // and the scheduler holds the tool.
             let refusal = request.refusal.take();
             self.account_switches.remove(id);
-            let runtime = &self.runtimes[id];
-            if runtime.pty.try_wait().ok().flatten().is_some() {
-                if let Some(refusal) = refusal {
-                    self.hand_limit_to_scheduler(id, refusal);
-                }
-            } else {
-                let detail = runtime
-                    .detail
-                    .clone()
-                    .unwrap_or_else(|| LIMIT_DETAIL.into());
-                self.runtime_monitor_failure(id, &detail, refusal, false);
+            let ended = self.runtimes[id].pty.try_wait().ok().flatten().is_some();
+            match refusal {
+                Some(refusal) if ended => self.hand_limit_to_scheduler(id, refusal),
+                Some(refusal) => self.report_limit(id, refusal),
+                None => {}
             }
             return;
         }
@@ -747,6 +745,16 @@ impl OwnerState {
         let runtime = self.runtimes.remove(id).expect("ready account switch");
         let (reply, _) = oneshot::channel();
         self.start_close(id.into(), runtime, CloseCause::AccountSwitch, reply);
+    }
+
+    /// The scheduler holds the tool of a pane that goes on living.
+    fn report_limit(&mut self, id: &str, refusal: crate::SchedulerFailure) {
+        let detail = self
+            .runtimes
+            .get(id)
+            .and_then(|runtime| runtime.detail.clone())
+            .unwrap_or_else(|| LIMIT_DETAIL.into());
+        self.runtime_monitor_failure(id, &detail, Some(refusal), false);
     }
 
     /// What a limit does when another tool is free: the scheduler holds this
@@ -1197,6 +1205,18 @@ fn another_tool_can_start(root: &std::path::Path, issue: u64, tool: &str) -> boo
     })
 }
 
+/// Whether the agent of a living pane may still be at work. A tool can go on
+/// past its limit until its turn ends, so only a turn that ended, or that the
+/// tool itself says was refused, lets another tool take the work.
+fn at_work(runtime: &WindowRuntime) -> bool {
+    let stopped = runtime.policy.quota_refusal_reported
+        || matches!(
+            runtime.hook_status,
+            Some(WindowProcessStatus::Idle | WindowProcessStatus::Waiting)
+        );
+    !stopped && runtime.pty.try_wait().ok().flatten().is_none()
+}
+
 fn ready_to_switch(runtime: &WindowRuntime, request: &SwitchRequest) -> bool {
     runtime.incarnation == request.incarnation
         && runtime.agent.as_ref().is_some_and(|agent| {
@@ -1404,9 +1424,15 @@ mod tests {
     #[test]
     fn a_limit_on_every_account_goes_to_the_scheduler_when_another_tool_is_free() {
         use super::super::{tests::unbound_fixture, CloseCause, OwnerMessage};
-        for (no_other_account, other_tool_is_free) in
-            [(false, true), (false, false), (true, true), (true, false)]
-        {
+        use crate::persistence::WindowState::{Idle, Running};
+        for (no_other_account, other_tool_is_free, hook_status) in [
+            (false, true, Idle),
+            (false, true, Running),
+            (false, false, Idle),
+            (true, true, Idle),
+            (true, true, Running),
+            (true, false, Idle),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
             let (snapshot, pane) = unbound_fixture(root.path());
@@ -1417,6 +1443,7 @@ mod tests {
                 .unwrap();
             state.runtimes.get_mut("pane").unwrap().agent =
                 Some(scheduled_agent(&state, root.path(), &snapshot, current));
+            state.runtimes.get_mut("pane").unwrap().hook_status = Some(hook_status);
             let reset = super::UtcTimestamp::now() + time::Duration::hours(3);
             let mut switch = AccountSwitchState {
                 request: Some(super::SwitchRequest {
@@ -1476,7 +1503,12 @@ mod tests {
                     break message;
                 }
             };
-            if other_tool_is_free {
+            if other_tool_is_free && hook_status == Running {
+                // A tool can go on past its limit until its turn ends.
+                assert!(!state.account_switches.contains_key("pane"));
+                assert!(state.runtimes.contains_key("pane"));
+                told(|message| matches!(message, OwnerMessage::MonitorFailureFinished { .. }));
+            } else if other_tool_is_free {
                 // The scheduler starts nothing for the task beside a pane that
                 // lives, so this one ends and takes its limit along.
                 assert!(!state.account_switches.contains_key("pane"));
