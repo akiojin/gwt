@@ -415,6 +415,7 @@ pub fn prepare_agent_launch(
         {
             emit(AgentLaunchEvent::Progress { message });
         }
+        let account_choice = selected_account.as_ref().map(|selected| selected.choice);
         let (execution_account, verified_copilot, model_key) = selected_account
             .map_or((None, None, None), |selected| {
                 (Some(selected.account), selected.copilot, selected.key)
@@ -491,18 +492,18 @@ pub fn prepare_agent_launch(
                 worktree_path.display()
             )
         })?;
-        // Without it the launch still goes on: gwt then waits for the notice on
-        // the screen to stay.
-        if let Err(error) = gwt_agent::model_connection::report_claude_usage_limit(
+        // Without it the launch still goes on: gwt then only has the words on
+        // the screen.
+        if let Err(error) = gwt_agent::model_connection::report_claude_stops(
             &mut config,
-            gwt_skills::claude_usage_limit_hooks(
+            gwt_skills::claude_stop_hooks(
                 managed_assets
                     .hook_bin
                     .as_deref()
                     .unwrap_or(gwt_skills::CANONICAL_HOOK_BIN),
             ),
         ) {
-            tracing::warn!(%error, "Claude Code will not report the usage limit by itself");
+            tracing::warn!(%error, "Claude Code will not report a turn that ends without Stop");
         }
         phases.mark("managed_assets");
         phase.finish();
@@ -594,6 +595,7 @@ pub fn prepare_agent_launch(
             execution_account,
             config.execution_account_switch_reason,
         );
+        session.execution_account_choice = account_choice;
         // Keep a separate observation identity if the resumed authority
         // cannot be installed. Never overwrite the coordinator's Session.
         let unbound_session_id = session.id.clone();

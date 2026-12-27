@@ -16,7 +16,7 @@ const weather = () => {
   try { const now = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")); return now.until <= Date.now() ? {} : now; } catch { return {}; }
 };
 
-if (argv.includes("--version") || argv.includes("-v")) { console.log("2.1.216 (Claude Code)"); process.exit(0); }
+if (argv.includes("--version") || argv.includes("-v")) { console.log("2.1.358 (Claude Code)"); process.exit(0); }
 if (argv.includes("--help") || argv.includes("-h")) { console.log("Usage: claude [options] [command] [prompt]\n\nOptions:\n  --dangerously-skip-permissions\n  --permission-mode <mode>\n  --model <model>\n  --effort <level>\n  --settings <file-or-json>\n  --resume [value]\n  --continue\n  --fork-session\n  --session-id <uuid>\n  --append-system-prompt <prompt>\n"); process.exit(0); }
 if (argv[0] === "auth") {
   const signedIn = !weather().signedOut;
@@ -47,7 +47,7 @@ const file = path.join(folder, `${session}.jsonl`);
 const past = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 last = past.at(-1)?.uuid ?? null;
 function record(type, body) {
-  const row = { parentUuid: last, isSidechain: false, userType: "external", cwd, sessionId: session, version: "2.1.216", gitBranch: "", type, ...body, uuid: randomUUID(), timestamp: new Date().toISOString() };
+  const row = { parentUuid: last, isSidechain: false, userType: "external", cwd, sessionId: session, version: "2.1.358", gitBranch: "", type, ...body, uuid: randomUUID(), timestamp: new Date().toISOString() };
   last = row.uuid; past.push(row);
   fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
   return row;
@@ -193,7 +193,7 @@ async function turn(text) {
       }
     }
   } catch (error) {
-    if (error instanceof Interrupted) { heard("[Request interrupted by user]"); print("  ⎿ Interrupted · What should Claude do instead?"); }
+    if (error instanceof Interrupted) { heard("[Request interrupted by user]"); print("  ⎿ Interrupted · What should Claude do instead?"); await hook("Interrupt", { source: "user", reason: "stop" }, "user"); }
     else if (error instanceof Refused) {
       // As 2.1.358 writes both on its screen.
       const { limit, until } = weather();
@@ -201,7 +201,8 @@ async function turn(text) {
       limited = limit ?? null;
       print(limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
       if (limit && until) setTimeout(goOn, until - Date.now()).unref();
-      await hook("StopFailure", { error: limit ? "rate_limit" : "authentication_failed", error_details: error.message });
+      const cause = limit ? "rate_limit" : "authentication_failed";
+      await hook("StopFailure", { error: cause, last_assistant_message: error.message }, cause);
     } else {
       log("mistakes.jsonl", { at: new Date().toISOString(), session, cwd, error: String(error.stack).slice(0, 5000) });
       spoke([{ type: "text", text: `Rehearsal: ${error.message}` }]); print(`⏺ Rehearsal: ${error.message}`);
@@ -258,7 +259,7 @@ function input(chunk) {
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.setEncoding("utf8"); process.stdin.on("data", input);
   process.stdout.write("\x1b[?2004h");
-  process.stdout.write(` ▐▛███▜▌   Claude Code v2.1.216\r\n▝▜█████▛▘  ${model}\r\n  ▘▘ ▝▝    ${cwd}\r\n\r\n`);
+  process.stdout.write(` ▐▛███▜▌   Claude Code v2.1.358\r\n▝▜█████▛▘  ${model}\r\n  ▘▘ ▝▝    ${cwd}\r\n\r\n`);
   for (const signal of ["SIGTERM", "SIGHUP"]) process.once(signal, () => void leave(0));
   const start = await hook("SessionStart", { source: resumed ? "resume" : "startup", model }, resumed ? "resume" : "startup");
   api.context.push(...start.context);

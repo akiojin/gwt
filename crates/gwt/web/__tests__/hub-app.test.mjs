@@ -335,7 +335,7 @@ test("a project row says what waits, what runs and the last words, without rebui
       { project_key: projectB.project_key, title: "Beta", waiting_count: null, decisions: [], error: "unreadable" },
     ] });
   const [said, at, ...counts] = facts(projectA.project_key);
-  assert.match(at.join(), /^at,Last message Jan 0?[12], 2020, \d\d:\d\d$/);
+  assert.match(at.join(), /^at,Last message Jan 0?[12], 2020 at \d\d:\d\d$/);
   assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"], ["queued", "4 queued"]]);
   assert.deepEqual(facts(projectB.project_key), [["unknown", "Decisions unavailable"]], "an unread queue is not zero");
   assert.equal(row(projectA.project_key), before);
@@ -466,6 +466,12 @@ test("the Hub footer counts the tasks of every project and opens them", () => {
   app.receive({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [{ project_key: "aaaaaaaaaaaaaaaa", title: "Alpha" }], recent_projects: [] } });
   numbers().dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.deepEqual(assigned, ["/p/aaaaaaaaaaaaaaaa?view=issues"], "the tasks of the project that presses most");
+
+  // decision-queue FR-019: the same number as the header, with a question of the overall PM.
+  const queue = (project_key, title, waiting_count) => ({ project_key, title, waiting_count, decisions: [] });
+  sockets[0].deliver({ kind: "home_conversation", request_id: 1, projects: [queue("aaaaaaaaaaaaaaaa", "Alpha", 1)],
+    all: { pm_state: "running", replying: false, messages: [], before: null, waiting_total: 2, unreadable: [], error: null, own: queue("0".repeat(16), "Overall PM", 1) } });
+  assert.equal(numbers().title, "Open Tasks. In all projects: 1 running, 2 need you, 1 error");
 });
 
 test("a disconnected force stop is reported and never replayed on reconnect", async () => {
@@ -494,6 +500,25 @@ test("a disconnected force stop is reported and never replayed on reconnect", as
   assert.deepEqual(requests(), [{ kind: "set_project_autonomy", project_key: projectA.project_key,
     running: false, force_stop: { deadline_ms: 1, target } }]);
   assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
+});
+
+test("what went wrong names its project and can be dismissed", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  const [socket] = sockets;
+  socket.open();
+  socket.deliver(hubState([projectA]));
+  const error = document.querySelector(".gwt-hub__error");
+  const dismiss = () => document.querySelector('[data-hub-action="dismiss-error"]');
+  assert.equal(dismiss(), null);
+  socket.deliver({ kind: "project_start_refused", message: "Alpha did not start. Its folder must be laid out for gwt first.", needs_account: false });
+  await Promise.resolve();
+  assert.match(error.textContent, /Alpha did not start/);
+  assert.equal(error.hasAttribute("hidden"), false);
+  dismiss().click();
+  await Promise.resolve();
+  assert.equal(error.hasAttribute("hidden"), true);
+  assert.equal(dismiss(), null);
 });
 
 // issue-monitor-autonomous-mode AC-080.

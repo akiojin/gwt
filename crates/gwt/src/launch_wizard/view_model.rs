@@ -639,8 +639,8 @@ impl LaunchWizardState {
         let mut summary = self.issue_plan_summary_view();
         summary.extend(if self.wizard_mode == LaunchWizardMode::StartWork {
             vec![LaunchWizardSummaryView {
-                label: "Workspace".to_string(),
-                value: "Current project".to_string(),
+                label: "Project".to_string(),
+                value: "This project".to_string(),
             }]
         } else {
             vec![LaunchWizardSummaryView {

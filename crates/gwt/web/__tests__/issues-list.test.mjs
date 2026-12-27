@@ -68,6 +68,37 @@ test("AC-039: every issue is listed once, in the order a person looks", async t 
     [5, "Queued · 1"], [6, "Not queued"]]);
 });
 
+// FR-061, decision-queue FR-019: the navigation knows whom a waiting agent waits for.
+test("only what the person answers needs them, and a task says who stopped it", async t => {
+  const asked = { 3: "paused", 4: "waiting", 5: "running", 6: "waiting" };
+  let changed = null;
+  const windows = [agent("limit", 3, { status: "waiting" }), agent("asks", 4, { status: "waiting" }), agent("both", 5), agent("both-2", 5, { status: "waiting" }), agent("goes-on", 6)];
+  const page = await mount({ windows,
+    surface: { taskAsked: { of: number => asked[number] ?? null, subscribe: change => { changed = change; return () => {}; } },
+      windowCatalogModel: createUiStateStore({ catalog: { appState: { tabs: [{ workspace: { windows: [{ id: "win-1", preset: "issue" }, ...windows] } }] }, runtimeStates: {}, waitingDetails: { limit: "claude usage limit reached — reset time unknown" } } }) } });
+  t.after(page.close);
+  const status = stops => page.surface.applySchedulerStatus({ enabled: true, state: "active", active_count: 4, max_active_agents: 8, terminal_queue: [], ...stops });
+  status({ task_stops: [{ issue_number: 7, state: "stopped", by: "person", at: "2026-12-25T05:30:00Z", reason: "" }] });
+  page.show([issue(3, "launched"), issue(4, "launched"), issue(5, "launched"), issue(6, "launched"), issue(7)]);
+  page.show([issue(7, "needs_human")]);
+  assert.deepEqual(page.rows(), [[7, "Stopped"]], "a page that just opened has the stops before the rows of the queue");
+  page.show([issue(3, "launched"), issue(4, "launched"), issue(5, "launched"), issue(6, "launched"), issue(7)]);
+  page.surface.applySchedulerInbox([{ issue: { number: 7, title: "Seven", state: "open" }, state: "needs_human", error_message: "stopped: no reason given",
+    stuck: { kind: "decision", reason: "no reason given" } }]);
+  assert.deepEqual(page.rows(), [[6, "Needs you"], [4, "Needs you"], [5, "Running"], [7, "Stopped"], [3, "Stuck"]]);
+  const row = number => page.body.querySelector(`.knowledge-row[data-issue-number="${number}"]`).textContent;
+  assert.match(row(3), /The usage limit of Claude is reached\. It goes on when it resets\./);
+  assert.match(row(6), /A question about it waits for your answer\./);
+  assert.match(row(7), /You stopped this task at /);
+  assert.doesNotMatch(row(7), /decision|no reason given/);
+  asked[3] = "running";
+  changed();
+  assert.deepEqual(page.rows().find(([number]) => number === 3), [3, "Running"]);
+  // An empty list is left out on the way here; the last one must not stay.
+  status({});
+  assert.doesNotMatch(row(7), /You stopped/);
+});
+
 test("AC-040: the filters count what they show, and closed issues are not in the list", async t => {
   const page = await mount();
   t.after(page.close);

@@ -114,6 +114,7 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, provider_quota_candidates);
         $visit!($runtime, $id, released_provider_quota_notices);
         $visit!($runtime, $id, provider_api_error_holds);
+        $visit!($runtime, $id, window_early_stops);
         $visit!($runtime, $id, last_agent_activity);
         $visit!($runtime, $id, last_scheduler_heartbeat);
     };

@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { agentAvatar, knownToolName } from "./agent-avatar.js";
+import { waitInWords } from "./time-format.js";
 
 const configuredPm = member => member?.traits?.dedicated_pm === true;
 const holdsPmRole = member => !!member && (member.is_pm || configuredPm(member) || member.assignment?.role === "pm");
@@ -212,7 +213,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const current = liveWork(member), target = workTarget(current);
     const unavailable = member.assignment?.session_id && activityModel.read().count === null;
     const reason = current && windowCatalogModel.read().catalog.waitingDetails?.[current.window_id];
-    const purpose = reason ? `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "No task now";
+    const purpose = reason ? waitInWords(reason) || `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "No task now";
     return {
       // A new run of the member's work is another row: a control that was
       // about to be pressed never opens the work that followed.

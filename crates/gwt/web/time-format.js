@@ -25,14 +25,14 @@ export function formatObservedTime(value, { now = new Date(), timeZone } = {}) {
   return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
 }
 
-function localTime(date, now, timeZone) {
+function localTime(date, now, timeZone, before = " ") {
   const at = parts(date, timeZone), today = parts(now, timeZone);
   const day = offset => dayKey(parts(new Date(now.getTime() + offset), timeZone));
   const clock = `${at.hour}:${at.minute}`;
-  return dayKey(at) === dayKey(today) ? `today ${clock}`
-    : dayKey(at) === day(-DAY) ? `yesterday ${clock}`
-      : dayKey(at) === day(DAY) ? `tomorrow ${clock}`
-        : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
+  return dayKey(at) === dayKey(today) ? `today${before}${clock}`
+    : dayKey(at) === day(-DAY) ? `yesterday${before}${clock}`
+      : dayKey(at) === day(DAY) ? `tomorrow${before}${clock}`
+        : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}${before === " " ? ", " : before}${clock}`;
 }
 
 // How long something has lasted, in its largest unit.
@@ -52,7 +52,20 @@ export function formatElapsed(value, now = new Date()) {
 export function formatClockTime(value, { now = new Date(), timeZone } = {}) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
   if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
-  return { text: localTime(new Date(time), now, timeZone), title: value };
+  return { text: localTime(new Date(time), now, timeZone, " at "), title: value };
+}
+
+// The words gwt keeps for an agent that waits without asking anybody, as a
+// person says them, or "" when they say something else (pm_limit.rs, pm_hold.rs).
+export function waitInWords(detail, options) {
+  const said = typeof detail === "string" ? detail.trim() : "", again = until => `It goes on ${formatClockTime(until, options).text}.`;
+  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(said);
+  if (limit) return `The usage limit of ${limit[1][0].toUpperCase()}${limit[1].slice(1)} is reached. ${again(limit[2])}`;
+  if (said === "Resuming with another account") return "It goes on with another account.";
+  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(said);
+  if (!held) return "";
+  const resets = /^account (?:resets at (\S+)|reset time unknown)$/.exec(held[1]);
+  return resets ? `Every account it can use is at its limit. ${again(resets[1])}` : `It cannot go on: ${held[1]}.${held[2] ? ` ${held[2]}` : ""}`;
 }
 
 // A hash or ID is shown by its first eight characters; the full value is the title.

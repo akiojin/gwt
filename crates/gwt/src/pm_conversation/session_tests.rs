@@ -175,6 +175,27 @@ fn claude_work_is_one_entry_between_the_words_and_unfolds_on_request() {
     assert!(fixture.unfold("gone", None).is_none());
 }
 
+/// A long task is in a file, and gwt's own first words say so.
+#[test]
+fn what_gwt_says_first_is_not_said_by_the_person() {
+    let task = "Read the complete initial task from the UTF-8 file `/tmp/gwt-1/task.md`, then follow its instructions.";
+    let mut fixture = fixture(
+        AgentId::ClaudeCode,
+        &[
+            claude("first", "user", json!(task)),
+            claude("later", "user", json!(task)),
+        ],
+    );
+    let authors: Vec<_> = fixture
+        .page()
+        .latest
+        .messages
+        .iter()
+        .map(|message| message.author)
+        .collect();
+    assert_eq!(authors, [Some(PmConversationAuthor::Gwt), None]);
+}
+
 #[test]
 fn a_growing_entry_keeps_its_id_and_reads_only_what_was_added() {
     let mut fixture = fixture(
