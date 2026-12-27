@@ -16,8 +16,8 @@ use std::{
 use gwt_terminal::{
     pty::{PtySpawn, SpawnConfig},
     seat_host::{
-        end_unusable_seat, forget_lost_seat, recorded_seats, run_from_stdin, SeatHostConnection,
-        SeatHostLaunch, SeatRecord, SEAT_HOST_ARG,
+        end_unusable_seat, forget_lost_seat, protocol::LAUNCH_REPLY_PREFIX, recorded_seats,
+        run_from_stdin, SeatHostConnection, SeatHostLaunch, SeatRecord, SEAT_HOST_ARG,
     },
     Pane, PaneStatus, PtyHandle,
 };
@@ -111,28 +111,38 @@ fn read_until(pane: &mut Pane, reader: &mut dyn Read, text: &str) {
 fn a_seat_that_starts_after_its_launch_was_given_up_is_ended() {
     let dir = tempfile::tempdir().unwrap();
     let gate = dir.path().join("gate");
-    let pid = dir.path().join("pid");
+    let answer = dir.path().join("answer");
     let mut late = launch(dir.path(), None);
     let mut args = vec![
         "-c".to_string(),
-        "until [ -e \"$0\" ]; do sleep 0.05; done; exec \"$@\"".to_string(),
+        "until [ -e \"$0\" ]; do sleep 0.05; done; answer=$1; shift; \"$@\" | tee \"$answer\""
+            .to_string(),
         gate.display().to_string(),
+        answer.display().to_string(),
         late.program.display().to_string(),
     ];
     args.append(&mut late.args);
     late.args = args;
     late.program = "/bin/sh".into();
-    let script = format!("echo $$ > '{}'; exec sleep 600", pid.display());
-    let given_up =
-        SeatHostConnection::launch_within(&late, shell(&script), Duration::from_millis(200));
+    let given_up = SeatHostConnection::launch_within(
+        &late,
+        shell("exec sleep 600"),
+        Duration::from_millis(200),
+    );
     assert!(given_up.is_err());
 
     std::fs::write(&gate, "").unwrap();
+    // The host names the agent it started. The agent itself can be ended
+    // before it does anything a test could see.
     let mut child = None;
     wait_until("the seat starts", || {
-        child = std::fs::read_to_string(&pid)
-            .ok()
-            .and_then(|text| text.trim().parse::<u32>().ok());
+        child = std::fs::read_to_string(&answer).ok().and_then(|text| {
+            text.lines()
+                .find_map(|line| line.split_once(LAUNCH_REPLY_PREFIX))
+                .and_then(|(_, reply)| serde_json::from_str::<serde_json::Value>(reply).ok())
+                .and_then(|reply| reply["child_pid"].as_u64())
+                .map(|pid| u32::try_from(pid).unwrap())
+        });
         child.is_some()
     });
     wait_until("the seat is ended", || !is_running(child.unwrap()));
