@@ -253,6 +253,8 @@ function input(chunk) {
 }
 
 (async () => {
+  // Until it has started it reads nothing, and what was typed is gone.
+  await api.sleep(api.rehearsal.boot ?? 0);
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.setEncoding("utf8"); process.stdin.on("data", input);
   process.stdout.write("\x1b[?2004h");
