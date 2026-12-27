@@ -94,7 +94,7 @@ const ACCOUNT_CHOICES = {
   most_left: "Every account had little left, and this one had the most.",
   next_usable: "The accounts before it could not be used.",
 };
-export const accountChoice = choice => ACCOUNT_CHOICES[choice] ?? "";
+const accountChoice = choice => ACCOUNT_CHOICES[choice] ?? "";
 
 function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, check }) {
   const tokens = [["in", measured.input_tokens], ["cached", measured.cache_tokens], ["out", measured.output_tokens]].filter(([, value]) => Number.isFinite(value))
