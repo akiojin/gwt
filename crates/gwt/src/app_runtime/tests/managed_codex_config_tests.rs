@@ -2003,6 +2003,11 @@ fn a_start_by_hand_trusts_only_the_folder_that_gwt_made_for_it() {
         assert!(proof(&main, &other).is_none(), "{what}");
     }
 
+    let sent = format!("refs/remotes/origin/{}", config.branch.as_deref().unwrap());
+    git_in(&main, &["update-ref", &sent, "HEAD"]);
+    assert!(proof(&main, &config).is_none(), "somebody else's branch");
+    git_in(&main, &["update-ref", "-d", &sent]);
+
     let elsewhere = temp.path().join("elsewhere");
     let (from, to) = (made.to_str().unwrap(), elsewhere.to_str().unwrap());
     git_in(&main, &["worktree", "move", from, to]);

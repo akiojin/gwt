@@ -2042,7 +2042,8 @@ pub fn starts_new_branch_of_gwt(project_root: &Path, config: &gwt_agent::LaunchC
 }
 
 /// agent-management FR-252: the folder that gwt itself just made for a start
-/// by hand: Git knows the branch at the place where gwt puts it. The caller has
+/// by hand: Git knows the branch at the place where gwt puts it, and the fetch
+/// on the way brought no branch of that name from somebody else. The caller has
 /// checked [`starts_new_branch_of_gwt`]. Codex asks when any of this is unknown.
 pub fn hand_started_codex_worktree(
     project_root: &Path,
@@ -2056,6 +2057,13 @@ pub fn hand_started_codex_worktree(
     let worktrees = gwt_git::WorktreeManager::new(&main_worktree_root)
         .list()
         .ok()?;
+    let on_github = format!("refs/remotes/origin/{branch}");
+    if !gwt_git::list_existing_refs(&main_worktree_root, &[&on_github])
+        .ok()?
+        .is_empty()
+    {
+        return None;
+    }
     let known = crate::launch_runtime::usable_worktree_path_for_branch(&worktrees, branch)?;
     let canonical = |path: &Path| canonical_launch_path(path, "started by hand").ok();
     let folder = canonical(config.working_dir.as_deref()?)?;
