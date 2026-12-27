@@ -3298,6 +3298,7 @@ enum UserEvent {
     WaitingDecisionsCounted {
         scan: u64,
         waiting: gwt::cli::tray::menu::WaitingDecisions,
+        tasks: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
     },
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
@@ -13374,9 +13375,7 @@ fn main() -> std::io::Result<()> {
                 // closing a decision through gwtd) are delivered on this tick.
                 app.scan_decision_answers();
                 app.scan_overall_pm();
-                if tray_icon_handle.is_some() {
-                    app.scan_waiting_decisions();
-                }
+                app.scan_waiting_decisions();
                 let mut events = app.terminal_convergence_tick_events();
                 // Issue #3906 AC-8: the 15 s convergence tick is also the
                 // update drain's clock (two clear ticks = quiescent).
@@ -13651,13 +13650,12 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::DecisionAnswersPending { project_root, deliveries }) => {
                 clients.dispatch(app.deliver_decision_answers(&project_root, deliveries));
-                // An answer given on a page shows in the menu bar at once.
-                if tray_icon_handle.is_some() {
-                    app.scan_waiting_decisions();
-                }
+                // An answer given on a page shows in the menu bar and the
+                // navigation at once.
+                app.scan_waiting_decisions();
             }
-            Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting }) => {
-                app.waiting_decisions_counted(scan, waiting);
+            Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting, tasks }) => {
+                clients.dispatch(app.waiting_decisions_counted(scan, waiting, tasks));
             }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);

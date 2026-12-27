@@ -1031,7 +1031,7 @@ test("Issue #4862 failed launches with no window show their reason outside Activ
   await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("Fix the cause, then return the issue to the queue.");
 });
 
-test("Issue #4862 PM stop stays Stuck outside the queue while a stale pane lingers", async ({ page }) => {
+test("Issue #4862 PM stop stays Stopped outside the queue while a stale pane lingers", async ({ page }) => {
   await page.evaluate(() => {
     const fixture = window as any;
     fixture.__queueSetEntries([{ number: 5, title: "PM stopped issue", state: "open", labels: [],
@@ -1049,8 +1049,8 @@ test("Issue #4862 PM stop stays Stuck outside the queue while a stale pane linge
   });
   const held = inGroup(page, "stopped", 5);
   await expect(held).toBeVisible();
-  await expect(stateOf(page, 5)).toHaveText("Stuck");
-  await expect(held.locator('[data-key="reason"]')).toHaveText("PM paused for investigation");
+  await expect(stateOf(page, 5)).toHaveText("Stopped");
+  await expect(held.locator('[data-key="reason"]')).toHaveText("This task was stopped. “PM paused for investigation”");
   await expect(held.locator('[data-key="recovery"]')).toHaveCount(0);
   await expect(inGroup(page, "active", 5)).toHaveCount(0);
   await expect(inGroup(page, "queued", 5)).toHaveCount(0);

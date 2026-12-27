@@ -359,7 +359,7 @@ test("AC-037: a passed message says why it is not read yet", async () => {
       { ...sentTo(BETA, "Beta", "queued"), reason: "This project's PM is not running." }, sentTo(GAMMA, "Gamma", "queued"),
       { ...sentTo(DELTA, "Delta", "unavailable"), reason: "The project is not open." }, sentTo(OMEGA, "Omega")] })]));
   const rows = [...home.document.querySelectorAll(".gwt-home__route-item")].map(node => node.textContent);
-  assert.match(rows[0], /Alpha.*usage limit\. It reads this when the limit resets \(\S+ \d\d:\d\d\)/);
+  assert.match(rows[0], /Alpha.*usage limit\. It reads this when the limit resets \(\S+ at \d\d:\d\d\)/);
   assert.match(rows[1], /Beta.*is not running/);
   assert.match(rows[2], /Gamma.*finishes what it is on/);
   assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open it and pass this on/);
@@ -539,9 +539,9 @@ test("AC-039: at its usage limit a PM says when it answers, and what was sent is
   const home = fixture();
   const limited = held => ({ ...projectView(ALPHA, "Alpha"), pm_limit: { returns_at: later }, held });
   await home.load([limited([])], undefined);
-  assert.match(pmNotice(home).textContent, /usage limit\. It answers \w+ \d.*What you send is kept/);
+  assert.match(pmNotice(home).textContent, /usage limit\. It answers \w+ at \d.*What you send is kept/);
   assert.equal(pmNotice(home).querySelector("button"), null, "it goes on by itself");
-  assert.match(hint(home), /You can send now\. The PM reads it \w+ \d/);
+  assert.match(hint(home), /You can send now\. The PM reads it \w+ at \d/);
   await home.type("Look at the footer");
   assert.equal(home.$("[data-home-send]").disabled, false);
   await home.submit();
@@ -550,7 +550,7 @@ test("AC-039: at its usage limit a PM says when it answers, and what was sent is
   await settle();
   const said = home.messages().filter(message => message.textContent.includes("Look at the footer"));
   assert.equal(said.length, 1, "shown once");
-  assert.match(said[0].textContent, /Kept\. The PM reads it \w+ \d/);
+  assert.match(said[0].textContent, /Kept\. The PM reads it \w+ at \d/);
   assert.equal(home.$("[data-home-reply-waiting], .gwt-home__reply-waiting"), null, "nobody is replying");
   await click(home.$("[data-home-held-cancel]"));
   const cancel = home.sent("home_message_cancel")[0];
