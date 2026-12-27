@@ -652,11 +652,12 @@ fn workspace_shards_preserve_the_complete_serial_test_selection() {
 /// code PRs on 2026-12-10), so `Test (Rust)` waited for one shard. They own
 /// a job that `Test (Rust)` still requires.
 const LIVE_JOB: &str = "test-linux-live";
-const LIVE_STEPS: [&str; 5] = [
+const LIVE_STEPS: [&str; 6] = [
     "Build checkout binaries for the live Issues regression",
     "Install Chromium for the live Issues regression",
     "Verify Issues operator hold in both themes",
     "Gate in-budget perf routes in both themes",
+    "Walk a task from the request to the report",
     "Retain Issues operator hold evidence",
 ];
 
@@ -806,6 +807,25 @@ fn required_linux_live_job_gates_in_budget_perf_routes_in_both_themes() {
     ] {
         assert!(spec.contains(target), "the gate must drive {target}");
     }
+}
+
+/// The parts between a request and its report each had tests, and a reviewed
+/// pull request still waited for a merge that nobody made.
+#[test]
+fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
+    let steps = workflow["jobs"][LIVE_JOB]["steps"].as_sequence().unwrap();
+    let position = |name: &str| steps.iter().position(|step| step["name"] == name);
+    let walk = position("Walk a task from the request to the report").unwrap();
+    assert!(position("Build checkout binaries for the live Issues regression").unwrap() < walk);
+    let step = &steps[walk];
+    assert!(step["if"].is_null() && step["continue-on-error"].is_null());
+    assert_eq!(step["timeout-minutes"].as_u64(), Some(12));
+    let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
+    assert_eq!(step["run"], format!("node --test {file}"));
+    let flows = read(file);
+    assert_eq!(flows.matches("  test(\"").count(), 2);
+    assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 
 #[test]

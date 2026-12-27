@@ -544,7 +544,6 @@ export function HomeConversation({ store, actions, drafts }) {
             ) : null}
           </p>
         </div>
-        {!view.inProject ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
         {view.terminal ? <button type="button" className="text-button gwt-home__terminal" data-home-terminal disabled={!view.terminal.windowId}
           title={view.terminal.windowId ? undefined : COPY.noTerminal} onClick={actions.openTerminal}>{COPY.terminal}</button> : null}
       </header>

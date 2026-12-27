@@ -15,7 +15,7 @@ async function sheet({ tasks = TASKS, room = null, choices = CHOICES, open = {} 
   const { document, window } = parseHTML("<!doctype html><html><body><button id='opener'>Start by hand</button></body></html>");
   Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
   const harness = { sent: [], acted: [], searches: [], opened: [], project: "/one", room, sendResult: "sent" };
-  const start = createStartByHand({ document, send: message => harness.sent.push(message),
+  const start = createStartByHand({ document, send: message => { harness.sent.push(message); return harness.sendResult; },
     sendAction: action => { harness.acted.push(action); return harness.sendResult; },
     waitingTasks: () => [...tasks], room: () => harness.room, requestWorkAdvisory: request => harness.searches.push(request),
     similarWork: { opens: found => Boolean(found.target), open: found => harness.opened.push(found.title) }, currentProject: () => harness.project });
@@ -51,6 +51,18 @@ test("one press starts the chosen task, and the sheet closes once the work began
   assert.ok(page.find('[data-start-action="cancel"]').disabled);
   await page.wizard(null);
   assert.ok(!page.find("h2"));
+});
+
+// issue-monitor-autonomous-mode AC-080.
+test("a Start pressed on a lost connection says so and can be pressed again", async () => {
+  const page = await sheet();
+  page.sendResult = "unavailable";
+  await page.press("start");
+  assert.match(page.text(), /not connected, so nothing was started/);
+  page.sendResult = "sent";
+  await page.press("start");
+  assert.equal(page.starts().length, 2);
+  assert.doesNotMatch(page.text(), /nothing was started/);
 });
 
 test("a reason to wait stands beside the button", async () => {

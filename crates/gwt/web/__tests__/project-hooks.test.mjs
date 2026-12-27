@@ -154,6 +154,10 @@ test("a refused question removes nothing, and a change is never sent twice", asy
   assert.deepEqual(again.sent.map(message => message.kind), ["get_hook_doctor", "update_user_hooks", "get_hook_doctor"]);
   assert.match(again.container.querySelector('[role="alert"]').textContent, /may not have been made/);
   again.reply(scripts([]));
+  assert.match(again.container.querySelector('[role="alert"]').textContent, /may not have been made/, "it stands beside the list that was read again");
+  again.hooks.check();
+  again.reply(scripts([]));
+  assert.equal(again.container.querySelector('[role="alert"]'), null, "it goes with the next look");
   again.offline();
   again.hooks.check();
   assert.equal(again.hooks.store.read().pending, 0, "a lost connection leaves nothing waiting");

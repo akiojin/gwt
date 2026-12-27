@@ -194,6 +194,25 @@ test("the question a task waits with is answered under its conversation", () => 
   at.close();
 });
 
+test("a question whose answer was taken back on another screen waits here again", () => {
+  const at = page(), box = () => at.host.querySelector("[data-question]");
+  const question = { id: "d1", issue: 7, question: "Which tab comes first?", options: ["Issue", "Logs"] };
+  const notes = extra => at.screen.receive({ kind: "task_notes", request_id: at.asked("load_task_notes").at(-1).request_id, issue_number: 7, entries: [], ...extra });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  notes({ question });
+  at.click('[data-home-option="0"]');
+  at.screen.receive({ kind: "decision_result", id: "p", request_id: at.asked("answer_decision")[0].request_id, decision_id: "d1", action: "answer", ok: true });
+  notes({});
+  assert.equal(box(), null);
+  at.screen.receive({ kind: "task_notes_changed" });
+  notes({ question });
+  assert.ok(box(), "what was read after the answer tells how it is now");
+  assert.equal(at.host.querySelector("[data-answered]"), null);
+  assert.equal(box().querySelector('[data-home-option="0"]').disabled, false);
+  at.close();
+});
+
 test("a connection that went while another screen stood here leaves no read waiting", () => {
   const at = page(), asked = () => at.asked("load_task_notes");
   at.screen.open(7);

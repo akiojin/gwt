@@ -1,3 +1,4 @@
+import { knownToolName } from "../agent-avatar.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -611,15 +612,11 @@ test("old lane identity vocabulary is absent from production presentation wiring
 });
 
 test("Agent title role badges resolve runtime identity instead of generic presets", () => {
-  assert.doesNotMatch(appSource.match(/const AGENT_ROLE_LABELS = Object.freeze\(\{[\s\S]*?\}\)/)?.[0] || "", /gemini/i);
+  assert.deepEqual(["claude", "claude-code", "codex", "grok", "gh", "gemini", "", null].map(knownToolName),
+    ["Claude Code", "Claude Code", "Codex", "Grok Build", "GitHub Copilot", "", "", ""]);
   assert.match(
     appSource,
-    /const\s+AGENT_ROLE_LABELS\s*=\s*Object\.freeze\(\{[\s\S]*claude:\s*"Claude Code"[\s\S]*codex:\s*"Codex"[\s\S]*grok:\s*"Grok Build"/,
-    "expected Agent role badges to map runtime ids to display names",
-  );
-  assert.match(
-    appSource,
-    /function\s+agentRoleLabel\(windowData\)[\s\S]+windowData\?\.agent_id[\s\S]+AGENT_ROLE_LABELS/,
+    /function\s+agentRoleLabel\(windowData\)[\s\S]+knownToolName\(windowData\?\.agent_id\)/,
     "expected Agent role badge labels to resolve from window.agent_id",
   );
   assert.match(
@@ -1110,12 +1107,12 @@ test("fixed window headers offer no titlebar drag, docking, or ungroup controls"
 });
 test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-3038 FR-011 / US-5)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  // Base wizard buttons become ghost — the solid dark-block treatment is
-  // reserved for the single primary action per view.
+  // Base wizard buttons stand on the ground of a card (operator-design-system
+  // FR-054); the solid fill is reserved for the single primary action per view.
   assert.match(
     css,
-    /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*transparent/,
-    "base .wizard-button must be ghost (transparent background)",
+    /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*var\(--color-surface\)/,
+    "base .wizard-button stands on the card ground",
   );
   // Primary stays the single solid fill.
   assert.match(

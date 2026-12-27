@@ -3,7 +3,7 @@ id: frontend-protocol
 title: フロントエンドプロトコル — WebSocket イベント契約・トランスポート・状態同期
 area: core
 version: 4
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -349,12 +349,12 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 
 ## 受け入れ基準
 
-- **AC-001**: protocol.rs で定義された全 17 種の FrontendEvent と全 10 種の BackendEvent が本 SPEC に文書化されている（原典 SC-001）。
-- **AC-002**: 全イベントのペイロード型・フィールド名・シリアライズ形式が実装コードと一致している（原典 SC-002）。
+- **AC-001**: protocol.rs で定義された全 17 種の FrontendEvent と全 10 種の BackendEvent が本 SPEC に文書化されている（原典 SC-001）。（廃止、2026-12-27 に明記：本仕様の一覧は初めの 27 種のままで、全件ではない。イベントの全件は `crates/gwt/src/protocol.rs` を正とする。機能要件の「FrontendEvent」の節の 2026-12-25 の補足）
+- **AC-002**: 全イベントのペイロード型・フィールド名・シリアライズ形式が実装コードと一致している（原典 SC-002）。（廃止、2026-12-27 に明記：イベントの形は `crates/gwt/src/protocol.rs` を正とし、本仕様の一覧は転記した時の記録である。機能要件の「FrontendEvent」の節の 2026-12-25 の補足）
 - **AC-003**: base64 エンコーディングの対象フィールド・エンジン仕様が明記されている（原典 SC-003）。
 - **AC-004**: マルチクライアント時の Broadcast / Client ディスパッチルールが全イベントについて定義されている（原典 SC-004）。
 - **AC-005**: 接続・切断・再接続時のセマンティクスが定義されている（原典 SC-005）。
-- **AC-006**: 共通型（WindowGeometry, CanvasViewport, ArrangeMode, FocusCycleDirection, WindowProcessStatus, WindowPreset, ProjectKind）の全バリアントが列挙されている（原典 SC-006）。
+- **AC-006**: 共通型（WindowGeometry, CanvasViewport, ArrangeMode, FocusCycleDirection, WindowProcessStatus, WindowPreset, ProjectKind）の全バリアントが列挙されている（原典 SC-006）。（一部置き換え、2026-12-27 に明記：自由に置けるキャンバスを無くしたので、`WindowGeometry`、`CanvasViewport`、`ArrangeMode` は無い。ほかの共通の型は有効で、今の値は `crates/gwt/src/protocol.rs` などのコードを正とする。FR-028〜FR-030、#7007）
 - **AC-007**: エッジケース（不正 JSON、存在しない ID、パストラバーサル等）の挙動が定義されている（原典 SC-007）。
 - **AC-008**: 複数ペイン同時の高頻度 stdout バースト下でも、`TerminalInput` の WS 受信から PTY write 開始までの latency が output FIFO 深さに比例して増加しない。計測は `gwt_input_trace` の `fast_path_write` stage が `ws_recv` に対して 1:1 近傍を保つこと、および `ws_dispatch`（fallback 経路）の発生率が有意に 0 に近いこと（原典 SC-008）。
 - **AC-009**: fast-path が失敗する経路（registry miss / write error / lock poisoned）では、従来の proxy → event loop 経路が代替として機能し、handle_runtime_status(Error) による UI 通知を失わない（原典 SC-009）。
@@ -458,3 +458,4 @@ BackendEvent の例：
 - v3 r1（2026-12-25、#8149）：意味変更。無くなった画面（自由配置のキャンバス、File Tree）の行に「廃止済み」を、人がモデルと推論を選ぶ操作（FR-017）に置き換えを明記した。イベントの一覧の正本を `crates/gwt/src/protocol.rs` とした。文面は変えていない。
 - v4 r1（2026-12-26、#8149）：意味変更。廃止した画面の操作のシナリオ（US-5・US-7）に、廃止を明記した。文面は変えていない。
 - v4 r2（2026-12-26、#7518）：意味を変えない明確化。FR-086 に、コンテナの設定を変える操作と、PM のモデルを変える操作を持たない理由を書いた。
+- v4 r3（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 3 件に、置き換えの印を付けた（AC-001、AC-002、AC-006）。元の文面は変えていない。

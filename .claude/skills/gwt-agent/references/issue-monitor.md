@@ -75,6 +75,16 @@ into the plan; ask again:
 JSON
 ```
 
+Read what each merge without a person stood on: the gates, the reviewer's tool
+and model, the reviewed and the merged commit, the attempts and the times.
+`number` narrows it to one Issue:
+
+```bash
+"$GWT_BIN" <<'JSON'
+{"schema_version":1,"operation":"scheduler.merges","params":{"number":42}}
+JSON
+```
+
 The registered project PM and the user decide which Issues start, the order, and
 when a seat starts or stops. Nobody chooses who works on an Issue. From any other
 agent Session, the operations that change these (`priority.*`,

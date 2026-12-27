@@ -2447,7 +2447,43 @@ pub(crate) struct ProviderQuotaCandidate {
 #[derive(Debug, Clone)]
 pub(crate) enum WindowCloseMonitorResult {
     Noop,
-    Failed(gwt::runtime_daemon_events::SchedulerControlPublishError),
+    Failed(WindowCloseFailure),
+}
+
+/// What an accepted close could not finish. The window is gone either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowCloseFailure {
+    /// How far the clean-up came: `cancel_launch`, `owner_close` or `after_close`.
+    pub(crate) stage: &'static str,
+    pub(crate) error: String,
+    /// Nobody confirmed that the program of the window ended.
+    pub(crate) process_may_remain: bool,
+    pub(crate) window: ClosedWindow,
+}
+
+/// The closed window as the person knew it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ClosedWindow {
+    pub(crate) title: String,
+    pub(crate) issue_number: Option<u64>,
+    /// Its program had ended before the close, so none can be left.
+    pub(crate) had_ended: bool,
+}
+
+impl WindowCloseFailure {
+    /// The one alert of launch-flow-responsiveness AC-075.
+    pub(crate) fn message(&self) -> String {
+        let window = match self.window.title.trim() {
+            "" => "A window".to_string(),
+            title => format!("“{title}”"),
+        };
+        let said = if self.process_may_remain {
+            gwt::notices::CLOSED_PROGRAM_MAY_RUN
+        } else {
+            gwt::notices::CLOSED_CLEANUP_FAILED
+        };
+        format!("{window} {said} ({})", self.error)
+    }
 }
 
 pub struct AppRuntime {
@@ -8362,9 +8398,12 @@ impl AppRuntime {
                     );
                 }
             }
-            WindowCloseMonitorResult::Failed(error) => {
+            WindowCloseMonitorResult::Failed(failure) => {
                 tracing::warn!(
-                    error = %error,
+                    window_id,
+                    stage = failure.stage,
+                    process_may_remain = failure.process_may_remain,
+                    error = %failure.error,
                     operation = "window-closed",
                     "Issues close finalizer failed"
                 );
@@ -8377,8 +8416,8 @@ impl AppRuntime {
                                 notification_transition: None,
                                 notification_transition_id: None,
                                 level: "error".to_string(),
-                                message: error.to_string(),
-                                issue_number: None,
+                                message: failure.message(),
+                                issue_number: failure.window.issue_number,
                             },
                         )
                         .with_error_project_root(&context.project_root),
@@ -12797,6 +12836,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
@@ -14417,7 +14457,7 @@ impl AppRuntime {
                         "requeue": { "issue_number": issue_number, "reason": reason }
                     }),
                 );
-                self.scheduler_control_result_events(
+                let mut events = self.scheduler_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14429,7 +14469,9 @@ impl AppRuntime {
                         // daemon and the CLI.
                         monitor.requeue_failed_issue(issue_number, reason, &now);
                     },
-                )
+                );
+                events.extend(self.go_on_after_sign_in_events(context, issue_number));
+                events
             }
             FrontendEvent::SchedulerConfigureIssue {
                 issue_number,
@@ -14526,6 +14568,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
@@ -14997,12 +15040,18 @@ impl AppRuntime {
             .filter(|window| window.preset.is_agent_terminal())
             .filter_map(|window| {
                 let id = combined_window_id(&context.tab_id, &window.id);
-                status_for(&id).map(|status| {
-                    (
-                        id,
-                        gwt::idle_seats::status_for_attention(status, window.released),
-                    )
-                })
+                let status =
+                    gwt::idle_seats::status_for_attention(status_for(&id)?, window.released);
+                // The PM has its own mark, and works on no task: while nothing
+                // is wrong with it, "1 running" would name work that is not there.
+                let quiet = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Idle
+                );
+                (!quiet || !self.window_is_pm(&context.project_root, &id, window))
+                    .then_some((id, status))
             })
             .collect()
     }
@@ -18662,7 +18711,9 @@ impl AppRuntime {
                             && refusal.message == error
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
-                    let mut notification = if genuine_restore_failure {
+                    // A PM that starts over says so itself, with this reason.
+                    let mut notification = if genuine_restore_failure && pm_restore_retry.is_none()
+                    {
                         let detail = Self::restore_failure_detail(
                             &error,
                             restore_refusal

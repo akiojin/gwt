@@ -128,14 +128,17 @@ function sideView({ list, waiting, currentKey, open }) {
     issue: open.issue, windowId: null, title: [`#${open.issue}`, open.title].filter(Boolean).join(" "), name: open.title || `#${open.issue}`, state: "", stateLabel: "", folded: false,
     url: projectSessionUrlPath(currentKey, { issue: open.issue }), current: true } : null);
   const first = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
-  const shown = here && !first.includes(here) ? [...first, here] : first;
+  const shown = here && !first.includes(here) ? [...first, here] : [...first];
+  const more = rows.filter(row => !shown.includes(row));
+  // One task takes no more room than the button that would hide it.
+  if (more.length === 1) shown.push(more.pop());
   const inState = state => rows.reduce((count, row) => count + (row.state === state), 0);
   const [running, asking, error] = ["running", "waiting", "error"].map(inState);
   // The numbers in the bar at the foot of a page without a project. They lead
   // to the tasks of the project whose task presses most.
   const counts = list.loaded ? { running, waiting: asking, error, url: rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
     label: `Open Tasks. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
-  return { loaded: list.loaded, counts, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)), next, pm: list.pm };
+  return { loaded: list.loaded, counts, projects, tasks: shown, more, next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {

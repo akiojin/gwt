@@ -217,7 +217,8 @@ export function createSettingsSurface({
   const setSystemStatus = (statusMessage, statusKind) => patchSystem({ statusMessage, statusKind });
   function saveSystem(patch, message) {
     patchSystem({ ...patch, statusMessage: "Saving…", statusKind: "info" });
-    send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", ...message });
+    // Only what was changed goes out: another window may have saved the rest since.
+    send({ kind: "update_system_settings", ...message });
   }
   function setAgentResource(patch) {
     const agentResource = { ...systemSettingsModel.read().agentResource, ...patch };
@@ -334,9 +335,12 @@ export function createSettingsSurface({
   }
 
   // Letters, a picture, or neither for the mark that comes from the name.
+  let markQueued = false;
   function setProjectMark(root, { mark = null, picture = null } = {}) {
     projectMarkModel.update(state => ({ ...state, pending: true, error: "" }));
-    if (projectSend(root)({ kind: "set_project_mark", mark, picture: picture && picture.split(",")[1] }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
+    const went = projectSend(root)({ kind: "set_project_mark", mark, picture: picture && picture.split(",")[1] });
+    markQueued = went === "queued";
+    if (went === "unavailable") applyProjectMark({ error: "gwt is not connected." });
   }
   function applyProjectMark({ error }) {
     projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
@@ -547,6 +551,11 @@ export function createSettingsSurface({
       const base = projectBaseModel.read();
       if (base.pending) requestBaseBranch(base.root);
     }
+    // One that waited for the connection goes out now; one that was on its way
+    // is never answered.
+    if (projectMarkModel.read().pending && !markQueued) applyProjectMark({ error: "The connection was lost, so this change may not have been made. Look before you repeat it." });
+    markQueued = false;
+    for (const section of [teamSettings, ownComputers, pmOverview, standingInstructions, projectContainers, developerMode]) section?.connected();
   }
 
   const released = island => island && (() => island.unmount());
@@ -620,10 +629,7 @@ export function createSettingsSurface({
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
-      setLanguage: language => {
-        patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
-        send({ kind: "update_system_settings", language });
-      },
+      setLanguage: language => saveSystem({ language }, { language }),
       setCodexTrust: trust => saveSystem({ codexTrustManagedHooks: trust }, { codex_trust_managed_hooks: trust }),
       setCpuLimit: text => setAgentNumber("cpuLimitPercent", text, 100, "CPU limit must be a whole number between 1 and 100, or empty for automatic."),
       setBuildJobs: text => setAgentNumber("buildJobs", text, Infinity, "Build parallelism must be a whole number of at least 1, or empty for automatic."),

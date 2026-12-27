@@ -2,7 +2,7 @@
 id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
-version: 7
+version: 8
 revision: 2
 status: current
 depends_on:
@@ -244,23 +244,25 @@ status summary が表示されているとき、hover / focus / click / touch �
 ### rollout 履歴の走査（2026-12-23、Issue #8136）
 
 - **FR-051**: Codex の `sessions/` の走査は、リンク解決後に走査中の祖先ディレクトリと同一になるディレクトリへは降りない。一律の深さ上限は設けず、深い履歴と祖先へ戻らない共有リンクは走査する。走査中のディレクトリを識別できない場所では、通常のディレクトリの走査を続け、`sessions/` より下のリンクへは降りない。
+- **FR-052**: 担当の端末の画面から、Claude Code の上限とサインイン切れを読む。今の版（2.1.358 で実物を確かめた）は、上限を入力欄の下に「Usage limit reached · limit resets <時刻>」と出し、サインイン切れを「Please run /login · API Error: 401 …」か「Login expired · Please run /login」などと出す。前の版の出し方も読み続ける。入力欄の上に出る上限の文は、道具の出力と見分けが付かないので、それだけでは上限としない。
+- **FR-053**: 上限が終わると、今の Claude Code は決まった文を自分に打って続きを始める。この文を人の発言と読まない。PM の会話には出さず、PM に質疑の報告を求めない。
 
 ## 受け入れ基準
 
-- **AC-001**: シナリオ 1（アカウント枠の pill）の期待結果を満たす。
+- **AC-001**: シナリオ 1（アカウント枠の pill）の期待結果を満たす。（一部置き換え、2026-12-27 に明記：画面の下の帯に使用量の印と、押して開く詳細は置かず、契約の枠ごとの使った割合と戻る時刻は、アカウントの画面の行に出す。FR-010 の置き換え、specs/core/tools-and-accounts.md FR-025）
 - **AC-002**: シナリオ 2（Claude アカウント枠 opt-in）の期待結果を満たす。
-- **AC-003**: シナリオ 3（per-session footer（上位版））の期待結果を満たす。
+- **AC-003**: シナリオ 3（per-session footer（上位版））の期待結果を満たす。（一部置き換え、2026-12-27 に明記：端末の下の帯には出さず、モデル、トークン、会話の残りはタスクの画面の「Session details」に出す。specs/gui/task-conversation-screen.md FR-022）
 - **AC-004**: シナリオ 4（劣化表示）の期待結果を満たす。
 - **AC-005**: シナリオ 5（GUI クローズ時停止）の期待結果を満たす。
-- **AC-006**: シナリオ 6（使用量一覧）の期待結果を満たす。
+- **AC-006**: シナリオ 6（使用量一覧）の期待結果を満たす。（廃止、2026-12-27 に明記：使用量だけの窓は作らず、契約の枠はアカウントの画面の行に、作業ごとの値はタスクの画面の「Session details」に出す。FR-021 の廃止、specs/core/tools-and-accounts.md FR-025、specs/gui/task-conversation-screen.md FR-022）
 - **AC-007**: シナリオ 7（Fable weekly バー）の期待結果を満たす。
 - **AC-008**: シナリオ 8（Usage credits 行）の期待結果を満たす。
 - **AC-009**: シナリオ 9（Fable セッションの context 残量）の期待結果を満たす。
 - **AC-010**: シナリオ 10（Safe Claude User-Agent Probe）の期待結果を満たす。
-- **AC-011**: シナリオ 11（Provider label）の期待結果を満たす。
+- **AC-011**: シナリオ 11（Provider label）の期待結果を満たす。（廃止、2026-12-27 に明記：画面の下の帯に使用量のまとめを置かないので、会社の短い名前も出さず、アカウントの画面の行に会社と製品の名前を出す。FR-034 の廃止、specs/core/tools-and-accounts.md FR-025）
 - **AC-012**: シナリオ 12（代表値と severity）の期待結果を満たす。
-- **AC-013**: シナリオ 13（3 provider 以上の省略）の期待結果を満たす。
-- **AC-014**: シナリオ 14（単一詳細面の維持）の期待結果を満たす。
+- **AC-013**: シナリオ 13（3 provider 以上の省略）の期待結果を満たす。（廃止、2026-12-27 に明記：画面の下の帯に使用量のまとめを置かないので、1 件と `+N` に省く形も無く、アカウントの画面に全部を 1 行ずつ出す。FR-037 の廃止、specs/core/tools-and-accounts.md FR-025）
+- **AC-014**: シナリオ 14（単一詳細面の維持）の期待結果を満たす。（廃止、2026-12-27 に明記：画面の下の帯のまとめと、そこから開く小さな詳細は作らず、使った割合と戻る時刻はアカウントの画面の行に出す。FR-011・FR-022 の廃止、specs/core/tools-and-accounts.md FR-025）
 - **AC-015**: `cargo test -p gwt-core --all-features` の usage パーサ / 状態機械テストが GREEN（アカウント枠 Codex: 両 reset スキーマ・null(exec)・ファイル不在・最新ファイル選択 / Claude: 全窓・部分窓・opus null・非 200）（原典 成功基準）。
 - **AC-016**: `cargo test -p gwt-core --all-features` の per-session テストが GREEN（Codex `total_token_usage` 集計、Claude transcript 集計、モデル context 上限テーブル、上限未知モデルの残量非表示）（原典 成功基準）。
 - **AC-017**: `cargo test -p gwt --all-features` の protocol/event 契約テストとポーラー間隔テスト（Claude アカウント枠 ≥ 180s、GUI 切断で停止）が GREEN（原典 成功基準）。
@@ -272,7 +274,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-023**: headed Chromium で dark / light の両 theme、normal / warning / danger、2 provider / 3 provider 以上、hover / click popover を確認し、console / page error がない。User Verification Result が `confirmed` になるまで PR を create / update しない（原典 2026-08-30 follow-up 成功基準）。（廃止済み、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。削除せず明記して残す）
 - **AC-4256-1**: Authentication switch fixtures invalidate the old account usage/reset and durable provider/Issue retry holds, including persistence/reload.（Issue #4256、原典 ID を保持）
 - **AC-4256-2**: Evidence exposes fingerprint and actual observation age; rereading an unchanged rollout does not advance freshness or a relative reset deadline.（Issue #4256、原典 ID を保持）
-- **AC-4256-3**: A newer usable observation releases the same-account hold; older/unknown observations and another provider do not do so.（Issue #4256、原典 ID を保持）
+- **AC-4256-3**: A newer usable observation releases the same-account hold; older/unknown observations and another provider do not do so.（Issue #4256、原典 ID を保持）（一部置き換え、2026-12-27 に明記：使用量の新しい値が良くても、断られた記録は解かず、人が解いた時、アカウントが替わった時、戻る時刻が来た時に解く（古い値や、ほかの会社の値で解かないことは有効）。specs/monitor/launch-profile-candidate-pool.md の #4908 の追補）
 - **AC-4256-4**: Relevant regression tests, cargo test -p gwt-core -p gwt --all-features, cargo clippy --all-targets --all-features -- -D warnings, and required headed UI verification pass.（Issue #4256、原典 ID を保持）
 - **AC-042**: Given account A has a provider quota hold, when local authentication changes to account B, the next usage poll / Monitor scan invalidates A usage/reset and records a durable release that also clears the matching Issue retry holds. A newer usable observation for the same account releases a contradicted hold through the same path.（Issue #4256 の User scenario、元は ID なし、転記時に付番）
 - **AC-5037-1**: Native refusal positives and the incident/tool/Board/code-block negatives pass at parser and runtime entrypoints.（Issue #5037、原典 ID を保持）
@@ -289,11 +291,11 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-031**: claude-fable-5 / claude-mythos-5 は 1M、既存 explicit1M / Claude200k / unknown fallback は維持。（Phase 8、原典 ID を保持）
 - **AC-032**: 旧 snapshot の serde 互換と credits-only の cache/cooldown/failed-refresh 維持を検証する。（Phase 8、原典 ID を保持）
 - **AC-033**: checkout+fresh HOME の実 headed dark/light により機能 assertion と console/page error ゼロを確認する。（Phase 8、原典 ID を保持）
-- **AC-034**: (US-11, FR-042/FR-043) Codex と Claude Code、Fable20%・Opus70% を含む snapshot で、CX の既存集約と CC 内の `Fable weekly 20%` / `Opus weekly 70%` が hover 前から同時に見え、モデルが provider 件数へ加算されない。(visual)（Phase 11、原典 ID を保持）
-- **AC-035**: (US-11, FR-044) 同じ account snapshot で active pane/session/model を Fable→Opus→Codex へ切替え、hover/focus 無し・focus 有りを比較しても両モデル名・値・順序が変わらない。次の snapshot で一方の値だけを変えると対応するモデルだけが更新され、詳細も一致する。（Phase 11、原典 ID を保持）
+- **AC-034**: (US-11, FR-042/FR-043) Codex と Claude Code、Fable20%・Opus70% を含む snapshot で、CX の既存集約と CC 内の `Fable weekly 20%` / `Opus weekly 70%` が hover 前から同時に見え、モデルが provider 件数へ加算されない。(visual)（Phase 11、原典 ID を保持）（一部置き換え、2026-12-27 に明記：画面の下の帯に CX と CC の欄は常に出さず、Fable と Opus の週の値は、アカウントの画面の行に別々に出す。FR-043 の一部置き換え）
+- **AC-035**: (US-11, FR-044) 同じ account snapshot で active pane/session/model を Fable→Opus→Codex へ切替え、hover/focus 無し・focus 有りを比較しても両モデル名・値・順序が変わらない。次の snapshot で一方の値だけを変えると対応するモデルだけが更新され、詳細も一致する。（Phase 11、原典 ID を保持）（一部置き換え、2026-12-27 に明記：比べる場所は画面の下の帯ではなく、アカウントの画面の行である（見ている担当やモデルを替えても、Fable と Opus の値と順が変わらないことは有効）。FR-043 の一部置き換え、FR-044）
 - **AC-036**: (US-11, FR-045) Fable0%/Opus 欠損、Fable 欠損/Opus0%、両枠欠損、null/非数値、Disabled/NoData/Unavailable、last-good Stale を検証し、実 0% と未提供/取得不能を区別し、stale 値を fresh にも 0% にも捏造しない。（Phase 11、原典 ID を保持）
 - **AC-037**: (US-11, FR-046) 共通 5h100%・全体週次 95%・Fable20%・Opus70% 等でモデル値を保持したまま CC 全体の既存警告を示す。hover 詳細の各モデル kind/value/reset と常時表示が一致し、reset 欠損を捏造せず、quota/refusal/admission の契約を変更しない。（Phase 11、原典 ID を保持）
-- **AC-038**: (US-11, FR-042/FR-046) Codex 最大 window、劣化 token、79/80/94/95 境界、limit_reached、既存 3+provider selection/安定順/全件 accessible summary の回帰を検証する。CC が選択されたときは両モデルが残る。（Phase 11、原典 ID を保持）
+- **AC-038**: (US-11, FR-042/FR-046) Codex 最大 window、劣化 token、79/80/94/95 境界、limit_reached、既存 3+provider selection/安定順/全件 accessible summary の回帰を検証する。CC が選択されたときは両モデルが残る。（Phase 11、原典 ID を保持）（一部置き換え、2026-12-27 に明記：画面の下の帯のまとめが無いので、CX と CC の代表の値と、3 社以上を省く形は当てはまらない（上限と、読めない値の見分け方は有効）。FR-035・FR-037 の廃止、FR-043 の一部置き換え）
 - **AC-039**: (US-11, FR-047) 1440/768/360CSSpx と 200% 表示倍率で両モデル名・期間・値/状態が同時に見え、重なり/clip/ellipsis/横スクロールによる隠蔽がない。reflow しても popover trigger、他の status/navigation 領域、更新時のレイアウトが機能する。(visual)（Phase 11、原典 ID を保持）（一部置き換え、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。FR-047 の注記のとおりに読む。削除せず明記して残す）
 - **AC-040**: (US-11, FR-048) dark/light の実 headed browser で、モデルごとの通常/警告/危険/未提供/stale 表示、accessible name、keyboard 導線、可視 focus、既存 popover/reset を機能 assertion で確認し、console/page error をゼロとする。screenshot/trace と Agent Visual Check を保存し、実ユーザー確認が無い場合はその結果を作らない。(visual)（Phase 11、原典 ID を保持）
 - **AC-041**: (US-11, FR-049) 新規 backend schema/polling/auth/quota 変更がないこと、または実 payload 一次証拠がある最小 mapping 変更の根拠と回帰検証を確認する。今回 source HEAD に一致する fresh canonical verification、独立 review、必須 CI/coverage、配送先への source 包含を確認して初めて追加 slice を完了とし、旧 PR/旧 PASS を新 slice の実績へ転用しない。（Phase 11、原典 ID を保持）
@@ -315,6 +317,8 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-046**: エージェントの画面に残った制限の表示は、書かれたリセットの時刻を過ぎたら制限として扱わない。年の無い日付は現在に最も近い年と読む。時刻だけの表示は、今日のこれからの時刻か、日付をまたぐ直前なら翌日の時刻と読み、それ以外は過ぎた時刻と読む。リセットの時刻を読み取れない表示は、これまでどおり制限として扱う。
 - **AC-047**: 画面が 1 つもつながっていない間は、予約済みの Issue の起動の前の照合があっても、使用量を取りに行く通信と資格情報の読み取りが 0 回である。照合は、最後に読めた値とその時刻で行われる。画面がつながっている間の照合でも、Claude への問い合わせの間隔は 180 秒を下回らない。（検証方法：自動テスト）（FR-006・FR-007）
 - **AC-048**: 既定のアカウントと、足した Claude Code のアカウントの両方に会話がある時、Today と This week と日別の数は、両方の合計になる。2 つの置き場に写しがある答えは 1 回だけ数える。前の版で既定の置き場への参照になっているアカウントの分は、2 重に数えない。（検証方法：Rust の単体テスト）（FR-024）
+- **AC-049**: 2.1.358 の画面をそのまま入れると、上限は戻る時刻と一緒に、サインイン切れはサインイン切れとして読まれる。同じ文が道具の出力や返事の引用にある時と、戻る時刻を過ぎた時は読まれない。（FR-052。検証方法：自動テスト）
+- **AC-050**: 上限の後の決まった文だけの発言は、人の発言に数えない。人の言葉が付いていれば数える。（FR-053。検証方法：自動テスト）
 
 ## 非機能要件
 
@@ -359,3 +363,5 @@ status summary が表示されているとき、hover / focus / click / touch �
 - v5 r2（2026-12-25、#9051）：FR-007 の注記を、gwtd が使用量を集める形を既定オフで入れたことに合わせた。決まりは変えていない。
 - v6 r1（2026-12-25、#7007）：意味変更。下の帯の使用量のまとめと、「アカウントの行」という置き場所が無くなったことを、FR-010・FR-034・FR-035・FR-037・FR-043・FR-047・FR-048・FR-050 と AC-021・AC-023・AC-039・AC-CX-CREDITS-1 に明記した。元の文面は変えていない。
 - v7 r2（2026-12-26、#7007、全体のモックとの比べ直し）：設定の Usage & Limits を無くし、アカウントの詳細へ寄せたことを、FR-009・FR-028 に書いた。
+- v8 r1（2026-12-26、#7007）：意味変更。今の Claude Code の上限とサインイン切れの出し方を読むこと（FR-052、AC-049）と、上限の後に自分で打つ文を人の発言と読まないこと（FR-053、AC-050）を足した。出し方が変わっていて、どちらも読めなくなっていたため。
+- v8 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 10 件に、置き換えの印を付けた（廃止 4 件：AC-006、AC-011、AC-013、AC-014。一部置き換え 6 件：AC-001、AC-003、AC-4256-3、AC-034、AC-035、AC-038）。文面は変えていない。

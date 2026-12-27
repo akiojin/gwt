@@ -43,4 +43,4 @@ pub use routing::{
 pub use sections::{
     extract_sections, ExtractedSection, SectionName, SectionParseError, SectionPart,
 };
-pub use spec_ops::{SpecOps, SpecOpsError, WriteReceipt};
+pub use spec_ops::{section_sha256, SpecOps, SpecOpsError, WriteReceipt};

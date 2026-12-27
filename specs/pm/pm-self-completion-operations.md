@@ -2,8 +2,8 @@
 id: pm-self-completion-operations
 title: PM が自律的に完結できない操作の棚卸しと実装 — 人間に投げている作業を機能に落とす
 area: pm
-version: 6
-revision: 1
+version: 7
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -74,6 +74,7 @@ supersedes_issues:
 - **FR-009**: （#7361、元は ID なし・転記時に付番）FR-003 の公開カタログから、現在の登録済み PM が共通名簿に有効な実装メンバーを 1 人追加できる。PM が表示名とツールを指定すると、追加したメンバーの ID が返る。登録には既存の名簿と同じ名前・ツールの検証を適用し、現在の割当と起動候補を保持する。
 - **FR-010**: （#4800、元は ID なし・転記時に付番）`release.status` は保存済み manifest の `pending_update_version`（payload 消失時も版を保持し、`update_stage: payload_missing` と再ダウンロードを案内）、staged/drain 待機状態、観測時刻・次評価時刻・理由、および直近 apply result を別フィールドで返す。存在しない payload の適用を owner_action で案内しない。apply-result の attempt は直近 marker 内の値であり通算試行回数として扱わない。失敗後の再試行は認め、同時進行中の要求と graceful commit は一度に収束させる。待機や拒否は update ログに stage/reason を記録する。再起動なし・仮想時刻の回帰テストで確認する。remote の未配信 bump（`pending_version`）と、この端末に download 済みの pending update は異なるものであり、`pending_version` の既存意味は維持する。
 - **FR-016**: 操作の一覧は 1 つだけにする。1 行ごとに、区分（読むだけ・変える・消す）、範囲（端末・プロジェクト）、必須の引数、読むだけの操作を書き込みに変える引数を持たせる。`pm.capabilities` はこれを `class`・`scope`・`required_params`・`changes_with` として返し、今ある欄は変えない。画面でしかできない、人だけの操作には付けない。フックが「読むだけ」とみなす操作も同じ一覧から引く。書き込みに変える引数が付いた呼び出しは、読むだけとみなさない。（#9168。pm-agent FR-087・FR-088 の一部）
+- **FR-017**: 独立レビューに合格したコミットのままで、GitHub が今取り込める PR（非 Draft、同じリポジトリ、`MERGE-CANDIDATE`、自動の取り込みの予約なし）は、`pr.list` の行に `pr.auto_merge.enable` を名指しする。取り込む仕組みを持たないリポジトリでは、ほかに取り込む者がいないので、PM がこの操作で取り込む。使うのは既存の操作（FR-7501-01）だけで、必須の検査・保護・SHA の一致の確かめは変えない。gwt 自身は取り込みを有効にも無効にもしない（[[issue-monitor-autonomous-mode]] FR-018）。レビューの前、レビューの後に新しいコミットが載った PR、Draft、外部の fork には名指ししない。
 - **FR-5353-1**: （#5353）raw GitHub write の拒否は timeout、env、nice、command、xargs、bash/sh/pwsh の command 本文、subshell、pipeline の後段、loop 本体に適用する。quoted data と read-only gh の利用は維持する。任意 shell の汎用 sandbox を新設しない。
 - **FR-5353-2**: （#5353）外部 fork PR 専用の `pr.auto_merge.enable` は既存 PM 権限基盤を利用し、同一 repository、exact PR number、レビュー済み head SHA に結び付いた instruction_id または native approval_id を要求する。caller の自己申告で承認を生成しない。既存の正規 source verification/Ready 経路は変更しない。
 - **FR-5353-3**: （#5353）mutation 直前の fresh PR snapshot が OPEN・非 Draft・外部 fork・SHA 一致・mergeable・既知で成功した CI・承認済み review・未解決 thread ゼロであることを確かめる。unknown、不一致、CI/review 不足は拒否する。既存 SHA 固定 auto-merge adapter と GitHub native protection を利用し、force/admin merge を提供しない。監査に repo、PR number、SHA、委任根拠と結果を残す。
@@ -121,7 +122,7 @@ supersedes_issues:
 - **AC-001**: `issue.close` / `issue.reopen` が JSON operation として実装され、plain Issue と `gwt-spec` Issue の両方で state を変更できる。変更が Monitor inbox に次スキャンで反映される（検証方法：原典 AC-1）。
 - **AC-002**: `issue.reopen` の直後に `issue.monitor.requeue` を呼ぶと、その Issue がキューへ戻る（readiness を満たす場合）。回帰テストで固定する（検証方法：原典 AC-2）。
 - **AC-003**: 稼働中バイナリが既定 branch head より古い場合に、operation の出力から PM が検出できる。2026-09-11 の実測（app: Sep 10 01:29 / develop head: `85a216ee6`、trust fix `5b10bca75` 未反映）をテストケースの元にする（検証方法：原典 AC-3）。
-- **AC-004**: `pm.capabilities` が、実行不能な operation について `reason` と `owner_action` を返す。`autonomous_mode` の ON は `permission` + GUI 操作名を返す（検証方法：原典 AC-4）。
+- **AC-004**: `pm.capabilities` が、実行不能な operation について `reason` と `owner_action` を返す。`autonomous_mode` の ON は `permission` + GUI 操作名を返す（検証方法：原典 AC-4）。（一部置き換え、2026-12-27 に明記：登録済みの PM は `autonomous_mode` をオンにできるので、できない操作には数えない。できない操作に、理由と、利用者がする操作を返すことは有効。specs/pm/pm-agent.md FR-008、本仕様 AC-018 の v3 の変更（#8083））
 - **AC-005**: `issue.monitor.status` の `stall_reason` が、`enabled=false` / `max_active` 飽和 / quota hold / trust 未登録 / キュー空 を区別して返す（検証方法：原典 AC-5）。
 - **AC-006**: `gwt-pm` skill に FR-005 のチェックが記載され、skill parity テストが通る（検証方法：原典 AC-6）。
 - **AC-007**: 本仕様着地後、PM の報告に現れる「operation 不足に起因するオーナー操作待ち」が 0 件になる（権限による GUI 専用操作は、必要な操作名が添えられた形で残ってよい）。運用観測で測る基準であり、原典でも未達のまま（検証方法：原典 AC-7）。
@@ -138,7 +139,7 @@ supersedes_issues:
 - **AC-018**: （2026-10-15 追加）PM の禁止事項は「一律禁止」ではなく「許可の段階」で決める。ユーザーの手作業を増やす一律禁止を残さない。段階 1（ユーザー指示）: ユーザーの指示（記録された instruction id）で明示された操作は、PM が監査付きの正規 operation で実行できる。拒否する hook は、指示 id を渡せば通る経路を持つ。段階 2（承認）: 指示が無い操作でも、PM が「何を・なぜ・取り消し方」を示して承認を求め、ユーザーが承認したら実行できる。承認は記録し、同じ種類の操作を次回から承認不要にする選択肢を出す。段階 3（禁止のまま）: ユーザー指示や承認があっても実行しないのは、他人のデータの破壊や秘密情報の外部送信など、取り消せず影響が repo の外に及ぶ操作だけとする。その一覧を本仕様に明記する。hook の拒否文には、どの段階に当たるか、通すには何が要るか（指示 id か承認か）を必ず書く。AC-014〜AC-016 の 3 操作（Discussion 作成、required checks、自動更新）は段階 1 または 2 で実行できることを、実際の操作で確かめる。実運用観測は原典でも未達のまま（検証方法：原典 AC-18）。（v3 で変更：リポジトリの管理の変更（FR-011）は段階 1・2 から外す。required checks は、この基準の「実際の操作で確かめる」対象にも含めない。#8617）（v3 で変更：オーナー方針 2026-11-28（#8083、PR #8094）により、段階 2 の承認の画面は無い。指示の無い操作も、段階 3 と、個別の操作の確認（CI、レビュー、先頭のコミットの一致など）で断られるものを除いて、PM は承認を待たずに実行する。例外は、画面の操作を頼むときの確認付きの操作（specs/core/gui-gwtd-operation-parity.md の FR-009）で、利用者が同じ中身を承認してから 1 回だけ動く。実行は監査記録と Reports に残し、後まで残る変更は、残すか戻すかを Decide の項目で利用者に聞く。登録された PM 以外が実行できないことは変わらない）
 - **AC-019**: （2026-10-15 追加）「人間だけが行う」前提で意図的に用意していない、または拒否するように作った PM 向け操作も、AC-018 の段階 1・2 で実行できるように実装する。例: `update.settings.set`（今はテストで「存在しないこと」を固定している: `json_envelope.rs` の `update.settings.set` を `UnknownSubcommand` とするテスト、`issue.monitor.config.set` の `auto_apply_updates` を「Settings > System で設定」と拒否するテスト）。こうした「意図的な不在・拒否」を、コードとテストから全件洗い出して一覧にする（テストの assert、拒否文に「人間が」「Settings で」「GUI で」を含むもの、hook の固定拒否）。一覧の各項目を、実装するか、AC-018 の段階 3（取り消せず repo の外に影響）に当たるかで判定し、段階 3 以外はすべて実装する。「意図的な不在」を固定していたテストは、段階 1・2 で通ることを確かめるテストに置き換える。追補（2026-10-16、原典「AC-19 extension: exact Work close」）: Add workspace.close for the live registered repository PM with an explicit exact work_id and close_kind done or discarded. Reuse the GUI Work lifecycle writer and Host decision: active_agents=0 and manual_close_allowed=true. Unknown, foreign, ambiguous or unavailable target/authority/liveness refuses before effects; caller-supplied safety booleans cannot authorize it. Return explicit correlated success/refusal and exact target identity. Close records lifecycle only and never removes branches/worktrees or completes a different execution. Preserve immutable event semantics（検証方法：原典 AC-19）。
 - **AC-020**: （#5353）Issue #5353 AC-1 の複合コマンド書き込みが拒否され、quoted data/read の回帰が通る（検証方法：原典 AC-20）。
-- **AC-021**: （#5353）委任・レビュー済み外部 PR に exact SHA 固定の正規 auto-merge 経路と前後監査がある。未承認/unknown/不一致は mutation なしで拒否される（検証方法：原典 AC-21）。
+- **AC-021**: （#5353）委任・レビュー済み外部 PR に exact SHA 固定の正規 auto-merge 経路と前後監査がある。未承認/unknown/不一致は mutation なしで拒否される（検証方法：原典 AC-21）。（一部置き換え、2026-12-27 に明記：承認が無いことだけを理由には断らず、登録済みの PM は承認を待たずに実行できる。先頭のコミットの一致、CI、レビューの確かめで断ることと、前後の監査の記録は有効。本仕様 AC-018 の v3 の変更（#8083））
 - **AC-022**: （#5353）未設定 fork の default_action と拒否文が委任経路・human merge の条件/理由を示す（検証方法：原典 AC-22）。
 - **AC-023**: （#5353）上記 source を canonical verify.run、Ready PR、required CI を通して develop に配送する（検証方法：原典 AC-23）。
 - **AC-B1-01**: （B1）固定 f351/asset/inventory/source/lock/toolchain と actual binary tuple を検査。原典では未実装（検証方法：原典 AC-B1-01）。
@@ -162,6 +163,7 @@ supersedes_issues:
 - **AC-026**: `pm.capabilities` は 3 つの操作だけを新しく実行できないものとして、`owner_action` と一緒に出す。PM の指示文、hook の案内、スケジューラーの理由の文、README の両言語が同じ説明になる（検証方法：各部の既存テスト）。
 - **AC-027**: FR-015 の 5 つの確認が、入口を開ける変更に入っている。入口はまだ開いていないので未達（検証方法：その変更の自動テストと、検証用リポジトリでの確認）。
 - **AC-028**: 区分の無い操作は組み立てられない。前からフックが読むだけとしていた操作は、すべて読むだけのまま通る。名前が書き込みや削除を表す操作、確認の要る画面の操作、リポジトリの管理の操作は、読むだけに入っていない。必須の引数は、受け付ける側が実際に求めるものと一致する。`pm.capabilities` の各操作に、区分、範囲、必須の引数がある。（検証方法：自動テスト）（FR-016）
+- **AC-029**: レビューに合格したコミットのままの PR だけに `pr.auto_merge.enable` が名指しされ、新しいコミットが載った物、予約済みの物、Draft、外部の fork、検査に落ちた物、レビュー中の物には出ない（FR-017。検証方法：自動テスト）
 
 ## 非機能要件
 
@@ -191,7 +193,9 @@ B1 FR-005 / FR-B1-002 recovery clarification の第 2 段落（原典）: The tw
 
 ## 変更履歴
 
-- v6 r1（2026-12-26、#9043）：意味変更。FR-004 に、空の待ち行列の裏にある準備不足の件数と、`spec` の節の無い SPEC の扱いを足した。
+- v7 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または一部置き換えの印を付けた（AC-004、AC-021）。文面は変えていない。
+- v6 r1（2026-12-26、#4249）：意味変更。レビューに合格した PR を PM が取り込むこと（FR-017、AC-029）を足した。本物の gwt と代わりの相手で通した時に、取り込む仕組みの無いリポジトリでは、合格した PR が誰にも取り込まれず、タスクが終わらなかったため。
+- v7 r1（2026-12-26、#9043）：意味変更。FR-004 に、空の待ち行列の裏にある準備不足の件数と、`spec` の節の無い SPEC の扱いを足した。
 - v5 r1（2026-12-25、#9168）：意味変更。操作の一覧を 1 つにし、区分、範囲、必須の引数を持たせる FR-016・AC-028 を足した。
 - v4 r1（2026-12-25、#8617）：意味変更。FR-014 に、いまの値を読めなかったときに GitHub の理由を返すことを足した。
 - v3 r1（2026-12-24、#8617）：オーナー裁定 57〜63（2026-12-14）と裁定 63 の追記（2026-12-15）を反映し、PM に任せるリポジトリの管理の変更の範囲を狭めた。FR-011〜FR-015、AC-024〜AC-027 を追加し、FR-7311-1・FR-7311-2・AC-015・AC-018 に置き換えの注記を付けた。管理権限を隔離する身元がまだ無いので、いまは 3 つの操作をすべて断り、利用者が GitHub で行う。あわせて、AC-018 の承認の段を、実行して後で確かめるいまの動き（#8083）に合わせた。
