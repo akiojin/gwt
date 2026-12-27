@@ -410,7 +410,12 @@ mod tests {
 
     #[test]
     fn what_only_looks_like_a_secret_name_stays_readable() {
-        for line in ["project_key: 8fc8bbaa", "bypass: on", "KEY: Enter", "3 pass: ok"] {
+        for line in [
+            "project_key: 8fc8bbaa",
+            "bypass: on",
+            "KEY: Enter",
+            "3 pass: ok",
+        ] {
             assert!(shared_text(line).contains(line), "{}", shared_text(line));
         }
     }
