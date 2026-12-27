@@ -116,7 +116,7 @@ async function serveKnown(page: Page) {
           { type: "pane_grid", id: "w1", cols: 80, rows: 24 },
           { kind: "terminal_snapshot", id: "w1", data_base64: btoa("ready for you") },
         ];
-        const phone = (window.phone ??= { sent: [], connects: 0 });
+        const phone = (window.phone ??= { sent: [], connects: 0, without: null });
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
         if (phone.connect === "ended") throw new LinkFailure("ended");
