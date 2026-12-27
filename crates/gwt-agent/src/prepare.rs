@@ -1809,9 +1809,15 @@ fn probe_host_runner_bounded_with_hub(
         timeout,
         poll_interval,
     } = request;
-    let spawn_id = next_agent_spawn_id();
     let label = runner_probe_trace_label(kind);
     let start = Instant::now();
+    let running = gwt_core::process_console::RunningCommand::start(
+        hub,
+        gwt_core::process_console::ProcessKind::AgentBootstrap,
+        label,
+        None,
+    );
+    let spawn_id = running.spawn_id();
     tracing::info!(
         target: "gwt.process.summary",
         kind = "agent",
@@ -1888,6 +1894,7 @@ fn probe_host_runner_bounded_with_hub(
         poll_interval,
     );
     publish_runner_probe_capture(hub, spawn_id, &outcome.stdout, &outcome.stderr);
+    running.end(outcome.exit_code);
     let note = if outcome.timed_out {
         Some("timeout")
     } else if outcome.error.is_some() {
@@ -2484,12 +2491,6 @@ fn is_absolute_windows_executable(candidate: &str) -> bool {
         && characters.next() == Some(':')
         && matches!(characters.next(), Some('\\' | '/'))
         && candidate.to_ascii_lowercase().ends_with(".exe")
-}
-
-static AGENT_SPAWN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_agent_spawn_id() -> u64 {
-    AGENT_SPAWN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -5098,7 +5099,13 @@ fi
         }
         assert!(outcome.stdout.trim().is_empty());
         assert!(outcome.stderr.trim().is_empty());
-        assert!(console.trim().is_empty());
+        // The command itself and how it ended, and nothing that it printed.
+        let (start, end) = console.split_once('\n').expect("two lines");
+        assert_eq!(start, "$ direct runner health probe");
+        assert!(
+            end.starts_with("→ exit=1 (") && !end.contains('\n'),
+            "{end}"
+        );
     }
 
     #[cfg(unix)]

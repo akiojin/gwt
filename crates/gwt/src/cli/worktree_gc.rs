@@ -51,6 +51,8 @@ pub enum WorktreeCommand {
         base: Option<String>,
         /// Restrict the sweep to these branches; empty means every worktree.
         branches: Vec<String>,
+        /// Why the PM asks for it, for the card the user approves.
+        reason: Option<String>,
     },
     /// `worktree.saved_work` — list the uncommitted work that was set aside
     /// before a worktree was removed (Issue #8069).
@@ -286,10 +288,16 @@ pub(super) fn run<E: CliEnv>(
             dry_run,
             base,
             branches,
+            reason,
         } => {
             let repo_path = env.repo_path().to_path_buf();
             let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
-            let report = run_remove_merged(&repo_path, &base, &branches, dry_run)?;
+            let report = if dry_run || !super::deletion_approval::needed() {
+                serde_json::to_value(run_remove_merged(&repo_path, &base, &branches, dry_run)?)
+                    .map_err(super::serde_as_api_error)?
+            } else {
+                remove_approved(&repo_path, &base, branches, reason.as_deref())?
+            };
             out.push_str(
                 &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
             );
@@ -347,6 +355,70 @@ pub(crate) struct RemoveMergedReport {
     pub failed: Vec<RemovalKept>,
     /// Requested branches that no listed worktree holds.
     pub not_found: Vec<String>,
+}
+
+/// Remove what the caller may remove: a PM asks the user first, with every
+/// folder and branch on one card.
+fn remove_approved(
+    repo_path: &Path,
+    base: &str,
+    mut branches: Vec<String>,
+    reason: Option<&str>,
+) -> Result<serde_json::Value, SpecOpsError> {
+    use super::deletion_approval::{self, Approval, Doomed};
+
+    branches.sort();
+    branches.dedup();
+    let json = |report: &RemoveMergedReport| {
+        serde_json::to_value(report).map_err(super::serde_as_api_error)
+    };
+    let mut plan = run_remove_merged(repo_path, base, &branches, true)?;
+    let doomed: Vec<Doomed> = plan
+        .candidates
+        .iter()
+        .filter_map(|entry| {
+            Some(Doomed {
+                folder: Some(entry.worktree.clone()),
+                branch: entry.branch.clone()?,
+                head: git_stdout(&entry.worktree, &["rev-parse", "HEAD"])
+                    .ok()
+                    .map(|head| head.trim().to_string()),
+            })
+        })
+        .collect();
+    if doomed.is_empty() {
+        plan.dry_run = false;
+        return json(&plan);
+    }
+    let approval = deletion_approval::ask(
+        repo_path,
+        &deletion_approval::Request {
+            operation: "worktree.remove_merged",
+            params: serde_json::json!({ "base": base, "branches": branches }),
+            reason,
+            doomed: &doomed,
+            effect: format!(
+                "gwt deletes {} on this computer. All changes in them are merged, and nothing in them is in use or unsaved. The agents' own notes are copied first.",
+                match doomed.len() {
+                    1 => "1 folder and its branch".to_string(),
+                    count => format!("{count} folders and their branches"),
+                }
+            ),
+        },
+    )?;
+    match approval {
+        Approval::Withheld(answer) => {
+            let mut report = json(&plan)?;
+            report["approval"] = answer;
+            Ok(report)
+        }
+        Approval::Granted(attempt) => {
+            let named: Vec<String> = doomed.into_iter().map(|one| one.branch).collect();
+            let run = run_remove_merged(repo_path, base, &named, false)
+                .and_then(|done| Ok((done.removed.len() == named.len(), json(&done)?)));
+            deletion_approval::finish(repo_path, &attempt, run)
+        }
+    }
 }
 
 /// Remove merged, idle, clean `work/*` worktrees (Issue #7324). What keeps a
@@ -1860,6 +1932,9 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _person = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -1924,6 +1999,7 @@ mod tests {
                 dry_run: true,
                 base: None,
                 branches: Vec::new(),
+                reason: None,
             },
             &mut out,
         )
@@ -1958,6 +2034,7 @@ mod tests {
                 dry_run: false,
                 base: None,
                 branches: vec!["work/issue-2".to_string()],
+                reason: None,
             },
             &mut out,
         )
@@ -1976,6 +2053,7 @@ mod tests {
                 dry_run: false,
                 base: None,
                 branches: Vec::new(),
+                reason: None,
             },
             &mut out,
         )

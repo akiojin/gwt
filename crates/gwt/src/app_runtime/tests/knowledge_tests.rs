@@ -1437,18 +1437,9 @@ fn app_runtime_open_scheduler_audits_navigation_without_mutation() {
         enabled: true,
     })
     .expect("existing Start audit");
-    let launch = super::super::frontend_user_action_log(&FrontendEvent::SchedulerLaunchNow {
-        issue_number: 3165,
-        linked_issue_kind: None,
-    })
-    .expect("existing Launch now audit");
     assert_eq!(
         (start.action, start.mode.as_str()),
         ("set_issue_monitor_enabled", "on")
-    );
-    assert_eq!(
-        (launch.action, launch.ui_target.as_str()),
-        ("issue_monitor_launch_now", "3165")
     );
 }
 
@@ -1828,9 +1819,10 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
         })
     });
     let refused = ask(serde_json::json!({"kind": "load_command_output", "id": "no-window"}));
-    assert!(!refused
-        .iter()
-        .any(|event| matches!(event.event, BackendEvent::CommandOutput { .. })));
+    assert!(matches!(
+        &refused[..],
+        [OutboundEvent { event: BackendEvent::LogError { id, .. }, .. }] if id == "no-window"
+    ));
 
     // logs-window FR-028: the page without a project has no Logs window. It
     // reads gwt's own log, and nothing that belongs to a project.

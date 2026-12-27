@@ -692,15 +692,24 @@ then run canonical verification through it.
 Identity comes first: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`.
 The Workspace identity gate refuses every other command, the bootstrap build
 included, until `workspace.ensure` succeeds, so run that first `pane.name` and
-`workspace.ensure` through the resolved installed gwtd. The checkout-binary
-rule below applies from the build onward.
+`workspace.ensure` through the resolved installed gwtd.
 
-Decide first whether the checkout binary is needed. Only operations that
-execute checkout code need it: `execution.*`, `workspace.*`, `build.*`,
-`verify.*`, and any operation added in the checkout. Read-only `issue.*`,
-`pr.*`, `board.*`, and `search` operations run through the resolved installed
-gwtd (`GWT_BIN_PATH` / PATH). Never wait for the build or a lease just to read
-Issue, PR, or Board state.
+After the build, two binaries exist, and each has its part. The records of the
+work go through the resolved installed gwtd (`GWT_BIN_PATH` / PATH), the build
+that the running gwt uses: `execution.*`, `workspace.*`, `build.*` (it records
+the phases of the work and compiles nothing), `issue.*`, `pr.*`, `board.*`, and
+`search`. The verification of the checkout goes through
+`<checkout-root>/target/debug/gwtd`: `verify.*`, and any operation added in the
+checkout. `verify.run` also saves its result: leave that to the checkout binary,
+and let the installed gwtd read it at `execution.complete`. Never wait for the
+build or a lease just to read Issue, PR, or Board state.
+
+When your change adds to the shape of a record, the installed gwtd may refuse
+what the checkout binary saved ("unreadable", a hash mismatch, "upgrade gwtd").
+Do not answer that with `execution.repair`, which sets the good record aside.
+Run `verify.plan` and `verify.run` again through the installed gwtd. If it
+refuses that too, say so on the Board and leave the close to the PM. Try the new
+shape itself only with a separate HOME.
 
 ## Persisted Work files
 
@@ -1162,15 +1171,22 @@ canonical 検証をその binary で実行します。
 identity が最初です: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`。
 Workspace identity gate は `workspace.ensure` が成功するまで bootstrap build を
 含む他のすべてのコマンドを拒否するため、最初の `pane.name` と `workspace.ensure`
-は解決済みの installed gwtd で実行します。下記の checkout binary の規則は
-build 以降に適用されます。
+は解決済みの installed gwtd で実行します。
 
-先に checkout binary が必要かを判断します。必要なのは checkout のコードを
-実行する operation だけです: `execution.*`、`workspace.*`、`build.*`、
-`verify.*`、および checkout で追加した operation。読み取りの `issue.*`、
-`pr.*`、`board.*`、`search` は解決済みの installed gwtd（`GWT_BIN_PATH` /
-PATH）で実行します。Issue / PR / Board の状態を知るためだけに build や
-lease を待たないでください。
+build の後は binary が2つになり、役目を分けます。作業の記録は、動いている gwt と
+同じ build の、解決済みの installed gwtd（`GWT_BIN_PATH` / PATH）で行います:
+`execution.*`、`workspace.*`、`build.*`（作業の段階の記録で、何も build しない）、
+`issue.*`、`pr.*`、`board.*`、`search`。checkout の検証は
+`<checkout-root>/target/debug/gwtd` で行います: `verify.*`、および checkout で
+追加した operation。`verify.run` は結果の保存もします。保存は checkout binary に
+任せ、`execution.complete` の時に installed gwtd が読みます。Issue / PR / Board の
+状態を知るためだけに build や lease を待たないでください。
+
+記録の形を足す変更では、checkout binary が保存した物を installed gwtd が断ることが
+あります（「unreadable」、hash の不一致、「upgrade gwtd」）。その時に
+`execution.repair` をしないでください。正しい記録が脇へ移されます。installed gwtd で
+`verify.plan` と `verify.run` をやり直してください。それも断られたら、Board に書き、
+終わりの記録は PM に任せてください。新しい形そのものは、別の HOME でだけ試します。
 
 ## Persisted Work files
 

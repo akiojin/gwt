@@ -225,6 +225,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const changeNotice = createDetachedIslandContainer(doc);
   const registrationNotice = createRegistrationNotice({ container: changeNotice, send });
   machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
+  // It came while this page is open: gwt may have something to say about it.
+  const overallPm = createUiStateStore(null);
+  let overallPmWas = null;
+  overallPm.subscribe(on => on, on => {
+    if (on && overallPmWas !== true) send({ kind: "get_machine_settings" });
+    overallPmWas = on;
+  });
   const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
   const githubApps = createGithubApps({ document: doc, window: win, send });
   const githubAppsReplies = createUiStateStore(null);
@@ -549,6 +556,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event?.kind === "update_state" && event.state !== "failed") updates.update(() => ({ ...event }));
     if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
     if (event?.kind === "notice_list") { noticeChanges.update(() => ({ ...event })); return; }
+    // A refused answer says nothing of the overall Project Manager.
+    if (event?.kind === "home_conversation" && event.pm !== undefined) overallPm.update(() => Boolean(event.all));
     if (event && picker.receive(event)) return;
     if (event && home.receive(event)) return;
     if (event?.kind === "github_apps") { githubAppsReplies.update(() => ({ ...event })); return; }

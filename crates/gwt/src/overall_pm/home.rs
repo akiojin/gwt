@@ -15,6 +15,7 @@ use crate::{
 };
 
 const PAGE: usize = 50;
+const UNREADABLE: &str = "The decision queue could not be read.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +117,10 @@ pub struct HomeOverallView {
     pub messages: Vec<Entry>,
     pub before: Option<String>,
     pub waiting_total: usize,
+    /// The overall PM's own questions, answered like those of a project
+    /// (decision-queue FR-026). It is no project, so `projects` leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<Box<crate::HomeProjectConversationView>>,
     pub unreadable: Vec<Unreadable>,
     pub error: Option<String>,
 }
@@ -180,6 +185,7 @@ pub fn read(
         messages: Vec::new(),
         before: None,
         waiting_total: 0,
+        own: None,
         unreadable: Vec::new(),
         error: None,
     };
@@ -200,12 +206,24 @@ pub fn read(
         .as_ref()
         .and(view.messages.first())
         .map(|entry| entry.at.clone());
-    for project in projects.iter().chain(own_questions().as_ref()) {
-        let Some(queue) = crate::pm_current::load_decisions(&project.root) else {
+    let own = own_questions();
+    for project in projects.iter().chain(own.as_ref()) {
+        let queue = crate::pm_current::load_decisions(&project.root);
+        if own.as_ref().is_some_and(|own| own.key == project.key) {
+            let mut asked = crate::HomeProjectConversationView::from_queue(
+                project.key.clone(),
+                project.name.clone(),
+                false,
+                queue.clone().ok_or_else(|| UNREADABLE.to_string()),
+            );
+            asked.trim_for_home();
+            view.own = Some(Box::new(asked));
+        }
+        let Some(queue) = queue else {
             view.unreadable.push(Unreadable {
                 project_key: project.key.clone(),
                 name: project.name.clone(),
-                reason: "The decision queue could not be read.".into(),
+                reason: UNREADABLE.into(),
             });
             continue;
         };

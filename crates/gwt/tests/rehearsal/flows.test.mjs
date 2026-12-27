@@ -91,7 +91,8 @@ function watching(rig) {
 }
 
 describe("a task from the request to the report", { concurrency: true, timeout: 540_000 }, () => {
-  test("asked, answered, stopped, put back, merged and reported", () => walk({ pace: 12 }, async (rig, step) => {
+  // The person asks while the PM still starts.
+  test("asked, answered, stopped, put back, merged and reported", () => walk({ pace: 12, boot: 3000 }, async (rig, step) => {
     await step("the PM makes a theme and one task", () => rig.asks());
     const question = await step("the agent starts and asks", () => rig.question());
     await step("it may wait for the answer", async () => {

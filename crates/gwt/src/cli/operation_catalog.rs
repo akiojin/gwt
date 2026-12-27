@@ -1087,8 +1087,8 @@ mod tests {
     #[test]
     fn every_machine_setting_is_offered_to_the_pm_or_kept_with_a_step() {
         use crate::host_operations::{find, OWNER_ONLY_VALUES};
-        // It only puts away a notice the person has read.
-        const SCREEN_ONLY: &str = "registration_notice_read";
+        // They only put away a notice the person has read.
+        const SCREEN_ONLY: [&str; 2] = ["registration_notice_read", "overall_pm_notice_read"];
         let source = include_str!("../machine_settings.rs");
         let (_, fields) = source
             .split_once("pub struct MachineSettingsChange {")
@@ -1100,7 +1100,7 @@ mod tests {
             .filter_map(|line| line.trim().strip_prefix("pub ")?.split(':').next())
             .collect();
         assert!(fields.len() > offered.len(), "the scan reads {fields:?}");
-        for field in fields.iter().filter(|field| **field != SCREEN_ONLY) {
+        for field in fields.iter().filter(|field| !SCREEN_ONLY.contains(field)) {
             let kept = OWNER_ONLY_VALUES
                 .iter()
                 .any(|(event, value, _)| (event, value) == (&"UpdateMachineSettings", field));

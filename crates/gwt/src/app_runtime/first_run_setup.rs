@@ -94,10 +94,14 @@ impl AppRuntime {
             Ok(path) => path,
             Err(message) => return refuse(message),
         };
-        let installed = self.installed_tools();
+        let cache = self.launch_wizard_cache.clone();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
         match self.blocking_tasks.try_spawn(move || {
+            // A tool can have been installed in a terminal since gwt started,
+            // and Start takes only what gwt knows to be there.
+            cache.detect_agents_again();
+            let installed = super::execution_environments::installed_tools(&cache);
             let event = Self::setup_checks_event(&installed, &config, identity.as_ref())
                 .unwrap_or_else(|message| BackendEvent::FirstRunSetupError { message });
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(

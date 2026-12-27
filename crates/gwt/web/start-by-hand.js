@@ -5,13 +5,18 @@ import { createUiStateStore } from "./ui-state-store.js";
 // makes. What it can offer comes from gwt once it opens; the start itself is
 // the same launch as every other, whose state gwt sends back here.
 const EMPTY_FORM = Object.freeze({ target: "task", issue: null, request: "", tool: "", branch: "", docker: false });
-const NO_CHOICES = Object.freeze({ loading: true, error: "", tools: [], local: [], remote: [], docker: false });
+const NO_CHOICES = Object.freeze({ loading: true, error: "", tools: [], local: [], remote: [], docker: false, dockerFirst: false });
 const NO_ADVISORY = Object.freeze({ loading: false, results: [] });
-const CLOSED = Object.freeze({ open: false, form: EMPTY_FORM, tasks: [], room: null, choices: NO_CHOICES, advisory: NO_ADVISORY,
+const CLOSED = Object.freeze({ open: false,
+  // The queued task the sheet was opened for: its own work starts.
+  queued: null,
+  // The person chose the place; until then the queue's own stands.
+  placed: false, form: EMPTY_FORM, tasks: [], room: null, choices: NO_CHOICES, advisory: NO_ADVISORY,
   // "" while the person writes; "sent" once Start was pressed; "seen" after gwt began it.
   start: "", cancellable: false, message: "", error: "",
   // gwt keeps the start open until it runs or is called off.
   session: false, holder: null, asked: "" });
+const ONCE_HERE = "Only this start runs on this computer. The project's setting stays as it is.";
 const START_BY_HAND_ID = "start-by-hand";
 const ADVISORY_DELAY_MS = 280;
 const SIMILAR_KINDS = { works: "Earlier work", issues: "Task", specs: "Specification", board: "Message" };
@@ -19,10 +24,16 @@ const SIMILAR_KINDS = { works: "Earlier work", issues: "Task", specs: "Specifica
 // A start that gwt is carrying out cannot be called off from here.
 const isLocked = state => Boolean(state.asked || state.start && !state.cancellable);
 
+// The queue's own work, as "Launch now" starts it. Choosing another task or
+// another kind of start on the sheet leaves the queue out of it.
+const fromQueue = ({ form, queued }) => (queued !== null && form.target === "task" && form.issue === queued);
+
 // What the sheet says it cannot start yet, or "" when it can.
-function startByHandHold({ form, tasks, room, choices }) {
+function startByHandHold(state) {
+  const { form, tasks, room, choices } = state;
   if (form.target === "terminal") return "";
-  if (room && room.active >= room.max) return `${room.max === 1 ? "One task already runs, and only one runs" : `${room.max} tasks already run, and no more than ${room.max} run`} at once. Start it when one finishes, or change the number in Settings.`;
+  // "Launch now" does not wait for a free place; that is what it is for.
+  if (room && !fromQueue(state) && room.active >= room.max) return `${room.max === 1 ? "One task already runs, and only one runs" : `${room.max} tasks already run, and no more than ${room.max} run`} at once. Start it when one finishes, or change the number in Settings.`;
   if (form.target === "task" && !form.issue) return tasks.length ? "Choose a task." : "No task is waiting to start.";
   if (form.target === "one_off" && !form.request.trim()) return "Write what the agent should do.";
   const tool = choices.tools.find(item => (item.tool ?? "") === form.tool);
@@ -37,7 +48,7 @@ function startByHandView(state) {
   return {
     form, tasks: state.tasks, advisory: state.advisory, error: state.error, holder, asked: state.asked,
     choices: known ? choices : { ...choices, local: [form.branch, ...choices.local] },
-    toolNote: tool?.note || "",
+    toolNote: tool?.note || "", placeNote: fromQueue(state) && !form.docker && choices.dockerFirst ? ONCE_HERE : "",
     hold: startByHandHold(state),
     starting: Boolean(state.start), locked: isLocked(state), message: state.start ? state.message || "Preparing the work…" : "",
   };
@@ -54,7 +65,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
 
   function load() {
     patch({ choices: { ...state.read().choices, loading: true, error: "" } });
-    send({ kind: "load_start_by_hand", request_id: ++request, issue_number: state.read().form.issue });
+    send({ kind: "load_start_by_hand", request_id: ++request, issue_number: state.read().form.issue, ...(fromQueue(state.read()) ? { from_queue: true } : {}) });
   }
 
   function forgetAdvisory() {
@@ -91,12 +102,14 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const tasks = target === "task" ? waitingTasks() : state.read().tasks;
       patch({ tasks });
       setForm({ target, ...(target === "task" && !state.read().form.issue ? { issue: tasks[0]?.number ?? null } : {}) });
+      // Whether a tool waits for a free place depends on what is started.
+      if (state.read().queued !== null) load();
     },
     setIssue(issue) { setForm({ issue }); load(); },
     setRequest(text) { setForm({ request: text }); searchAdvisory(); },
     setTool: tool => setForm({ tool }),
     setBranch: branch => setForm({ branch }),
-    setDocker: docker => setForm({ docker }),
+    setDocker: docker => { patch({ placed: true }); setForm({ docker }); },
     reload: load,
     openSimilar(index) {
       const current = state.read(), result = current.advisory.results[index];
@@ -111,7 +124,8 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       patch({ start: "sent", cancellable: false, message: "", error: "" });
       const sent = send({ kind: "start_by_hand", target: form.target, issue_number: form.target === "task" ? form.issue : null,
         request: form.target === "one_off" ? form.request.trim() : "", tool: form.target === "terminal" ? null : form.tool || null,
-        branch: form.branch || null, docker: form.target !== "terminal" && form.docker && current.choices.docker });
+        branch: form.branch || null, docker: form.target !== "terminal" && form.docker && current.choices.docker,
+        ...(fromQueue(current) ? { from_queue: true } : {}) });
       if (sent === "unavailable") patch({ start: "", error: "gwt is not connected, so nothing was started. Try again once it is connected." });
     },
     // The session that holds the work is stopped or shown once.
@@ -138,22 +152,26 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
 
   return {
     visibilityModel,
-    // `issue` or `branch` is what the button stood beside.
-    open({ issue = null, branch = "" } = {}) {
+    // `issue` or `branch` is what the button stood beside. `now` presses Start
+    // on what the sheet opens with: gwt's own choices, on this computer.
+    // `fromQueue`: the queue's own work on it starts, without waiting for its turn.
+    open({ issue = null, branch = "", now = false, fromQueue: queued = false } = {}) {
       const tasks = waitingTasks(), target = issue || !branch ? "task" : "one_off";
       const back = kept?.project === currentProject() && !issue ? kept.request : "";
       kept = null;
       if (issue && !tasks.some(task => task.number === issue)) tasks.unshift({ number: issue, title: "" });
-      state.update(() => ({ ...CLOSED, open: true, tasks, room: room(),
+      state.update(() => ({ ...CLOSED, open: true, tasks, room: room(), queued: queued ? issue : null,
         form: { ...EMPTY_FORM, target: back ? "one_off" : target, issue: issue ?? (target === "task" ? tasks[0]?.number ?? null : null), branch, request: back } }));
       load();
       if (back) searchAdvisory();
+      if (now) actions.start();
     },
     applyChoices(event) {
       const current = state.read();
       if (!current.open || event.request_id !== request) return;
-      const choices = { loading: false, error: event.error || "", tools: event.tools || [], local: event.local_branches || [], remote: event.remote_branches || [], docker: event.docker === true };
-      const form = { ...current.form, docker: current.form.docker && choices.docker, tool: choices.tools.some(tool => (tool.tool ?? "") === current.form.tool) ? current.form.tool : "" };
+      const choices = { loading: false, error: event.error || "", tools: event.tools || [], local: event.local_branches || [], remote: event.remote_branches || [], docker: event.docker === true, dockerFirst: event.docker_first === true };
+      const place = !current.placed && fromQueue(current) ? event.docker_first === true : current.form.docker;
+      const form = { ...current.form, docker: place && choices.docker, tool: choices.tools.some(tool => (tool.tool ?? "") === current.form.tool) ? current.form.tool : "" };
       patch({ choices, form });
     },
     // True when the state belongs to a start of this sheet.
@@ -168,7 +186,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const holder = wizard.holder_decision || null, error = wizard.error || wizard.hydration_error || "";
       const moving = Boolean(wizard.runtime_resolution_pending || wizard.launch_materialization_pending || wizard.is_hydrating);
       // A page that opened later still gets the question and the reason.
-      if (!current.open && (holder || error)) this.open({ issue: wizard.linked_issue_number || null });
+      if (!current.open && (holder || error)) this.open({ issue: wizard.linked_issue_number || null, fromQueue: wizard.from_queue === true });
       if (!state.read().open) return true;
       const answered = !holder || holder.fingerprint !== current.holder?.fingerprint || error;
       patch({ session: true, holder, error, start: error || holder ? "" : "seen", asked: answered ? "" : current.asked,

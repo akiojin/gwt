@@ -324,6 +324,84 @@ fn the_check_of_github_settles_the_sign_in_for_every_page() {
     assert_eq!(settled(None), None);
 }
 
+// first-run-setup AC-024: the answers are those of Claude Code 2.1.358 and of
+// Codex signed in with a key.
+#[test]
+fn a_sign_in_that_is_billed_by_use_says_who_bills_it() {
+    let billed = |changes: &[(&'static str, Answer)], id: &str| {
+        let checks = with(changes);
+        let check = checks.iter().find(|check| check.id == id).expect(id);
+        assert_eq!(check.state, CheckState::Ready);
+        check.tool.clone().expect(id).billed_by
+    };
+    for id in ["claude", "codex"] {
+        assert_eq!(billed(&[], id), None, "{id} uses a plan");
+    }
+    let key = Ok((0, "Logged in using an API key - sk-***0000"));
+    let codex = billed(&[("codex login status", key)], "codex");
+    assert_eq!(codex.as_deref(), Some("OpenAI"));
+    for (answer, who) in [
+        (
+            r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"ANTHROPIC_API_KEY"}"#,
+            "Anthropic",
+        ),
+        (
+            r#"{"loggedIn":true,"authMethod":"third_party","apiProvider":"bedrock"}"#,
+            "Your cloud provider",
+        ),
+    ] {
+        let claude = billed(&[("claude auth status --json", Ok((0, answer)))], "claude");
+        assert_eq!(claude.as_deref(), Some(who));
+    }
+}
+
+// setup-prerequisites-discoverability AC-009.
+#[test]
+fn the_stand_in_for_git_on_a_new_mac_is_no_git() {
+    for (said, expected) in [
+        (
+            "xcode-select: note: No developer tools were found, requesting install.",
+            (CheckState::Missing, Some(CheckReason::NotInstalled)),
+        ),
+        (
+            "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)",
+            (CheckState::Missing, Some(CheckReason::NotInstalled)),
+        ),
+        (
+            "You have not agreed to the Xcode license agreements.",
+            (CheckState::Unknown, Some(CheckReason::CheckFailed)),
+        ),
+    ] {
+        let checks = with(&[("git --version", Ok((1, said)))]);
+        assert_eq!(result(&checks, "git"), expected, "{said}");
+    }
+}
+
+// setup-prerequisites-discoverability AC-010.
+#[test]
+fn a_command_is_named_only_where_its_package_manager_is() {
+    let commands = |brew: Answer| {
+        let mut checks = ["github", "node", "git"].map(|id| SetupCheck {
+            install_command: Some(match id {
+                "github" => "brew install gh".into(),
+                "node" => "brew install node".into(),
+                _ => "xcode-select --install".into(),
+            }),
+            ..SetupCheck::missing(id, CheckReason::NotInstalled)
+        });
+        let probe = machine(&[("brew --version", brew)]);
+        leave_out_commands_that_cannot_run(&mut checks, probe.as_ref());
+        checks.map(|check| check.install_command.is_some())
+    };
+    assert_eq!(commands(Ok((0, "Homebrew 5.0.0"))), [true, true, true]);
+    assert_eq!(commands(Err(io::ErrorKind::NotFound)), [false, false, true]);
+    assert_eq!(
+        commands(Err(io::ErrorKind::TimedOut)),
+        [true, true, true],
+        "no answer does not mean that it is missing"
+    );
+}
+
 #[test]
 fn a_fine_grained_token_is_not_called_missing_a_scope() {
     for answer in [

@@ -254,6 +254,7 @@ fn judge_local_files(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
             summarize(&unrecognized)
         ));
     }
+    archive_fits(root, &records).map_err(|error| format!("local records not copied: {error}"))?;
     Ok(records)
 }
 
@@ -490,6 +491,22 @@ fn discard_archive(archive: Option<&Path>) {
     }
 }
 
+/// Whether a removal can copy `records` out. Judged before it is offered, so
+/// that nobody approves a removal that cannot happen.
+fn archive_fits(root: &Path, records: &BTreeSet<PathBuf>) -> std::io::Result<()> {
+    if records.len() > ARCHIVE_MAX_FILES {
+        return Err(std::io::Error::other(format!("{} files", records.len())));
+    }
+    let mut bytes = 0;
+    for record in records {
+        bytes += std::fs::symlink_metadata(root.join(record))?.len();
+    }
+    if bytes > ARCHIVE_MAX_BYTES {
+        return Err(std::io::Error::other(format!("{bytes} bytes")));
+    }
+    Ok(())
+}
+
 /// Copy `records` under the project data directory and read every copy back.
 fn archive_records(
     target: &Target<'_>,
@@ -499,16 +516,7 @@ fn archive_records(
     if records.is_empty() {
         return Ok(None);
     }
-    if records.len() > ARCHIVE_MAX_FILES {
-        return Err(std::io::Error::other(format!("{} files", records.len())));
-    }
-    let mut bytes = 0;
-    for record in records {
-        bytes += std::fs::symlink_metadata(target.root.join(record))?.len();
-    }
-    if bytes > ARCHIVE_MAX_BYTES {
-        return Err(std::io::Error::other(format!("{bytes} bytes")));
-    }
+    archive_fits(target.root, records)?;
     let parent =
         gwt_core::paths::gwt_project_dir_for_repo_path(target.project_root).join(ARCHIVE_DIR_NAME);
     std::fs::create_dir_all(&parent)?;

@@ -1651,7 +1651,6 @@ dependencies = [
  "dunce",
  "fs2",
  "futures-util",
- "gtk",
  "gwt",
  "gwt-agent",
  "gwt-ai",
@@ -1921,6 +1920,13 @@ dependencies = [
  "toml",
  "toml_edit",
  "windows",
+]
+
+[[package]]
+name = "gwt-spec-links"
+version = "9.186.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

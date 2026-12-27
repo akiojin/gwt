@@ -238,6 +238,7 @@ fn prepare_agent_launch_composes_session_env_without_spawning() {
         execution_intent: gwt_agent::ExecutionLaunchIntent::Automatic,
         launch_route: gwt_agent::LaunchRoute::Manual,
         automatic_restore: false,
+        place_once: false,
         permission_decision: gwt_agent::PermissionModeDecision::default(),
     };
 

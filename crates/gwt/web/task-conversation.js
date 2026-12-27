@@ -27,7 +27,7 @@ import { notResumed } from "./task-sessions.js";
 //     finished: whether its issue is closed or its change is in,
 //     finishedAt: when that was, in words, as far as the page knows,
 //     answered: { id, question, answer, busy, error } | null, the last answer
-//     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
+//     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry, inDocker } | null,
 //     stuck: what it waits for before it can go on, { kind, label, reason } | null,
 //     question: a card of `needs-you.js` with `busy` | null,
 //     checks: what the merged change waits for, from `task-answers.js` | null,

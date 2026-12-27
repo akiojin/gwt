@@ -4,6 +4,6 @@ export function pythonText({ versions, found = [], install_command: command = ""
     command,
     needs: `Needs ${versions}.${found.length ? ` Found, but not usable: ${found.join("; ")}.` : ""}`,
     next: command ? "To install it, run this in a terminal, then press Check again."
-      : "Install one of them with your system's package manager, then press Check again.",
+      : "Install one of them from python.org or with your system's package manager, then press Check again.",
   };
 }

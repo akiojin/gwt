@@ -38,3 +38,18 @@ test("it claims no number and no personality this computer does not have", () =>
   notice.receive({ kind: "machine_settings", registration_notice: true, worker_count: 1 });
   assert.match(items().join(" "), /Up to 1 task runs at once/);
 });
+
+test("a computer that worked without the overall Project Manager is told what it changes", () => {
+  const { container, notice, sent, items } = mount();
+  const both = { kind: "machine_settings", registration_notice: true, overall_pm_notice: true };
+  notice.receive(both);
+  assert.match(container.textContent, /You no longer register agents/);
+  assert.equal(container.querySelectorAll("section").length, 1, "one at a time");
+  notice.receive({ ...both, registration_notice: undefined });
+  assert.match(container.textContent, /One Project Manager for all your projects/);
+  assert.match(items().join(" "), /Each project keeps its own Project Manager.*uses some of your plans/);
+  container.querySelector("button").click();
+  assert.deepEqual(sent, [{ kind: "update_machine_settings", overall_pm_notice_read: true }]);
+  notice.receive({ kind: "machine_settings" });
+  assert.equal(container.querySelector("section"), null);
+});

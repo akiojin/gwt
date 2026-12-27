@@ -13,7 +13,7 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms));
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, projects = ["rehearsal"], config = "", updates = false } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", updates = false } = {}) {
   const at = name => join(home, name), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
@@ -52,7 +52,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   writeFileSync(at(".gitconfig"), `[user]\n  name = Rehearsal\n  email = rehearsal@example.invalid\n[init]\n  defaultBranch = ${base}\n`);
   // Another gwt of this machine may hold the usual port.
   if (!existsSync(at(".gwt/config.toml"))) writeFileSync(at(".gwt/config.toml"), `[board]\noauth_redirect_port = 0\n${config}`);
-  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace, projects }));
+  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace, boot, projects }));
   // Git keeps saying "github.com", and only what travels goes to the local copy.
   // A setting would also change the address gwt reads from the project.
   const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();

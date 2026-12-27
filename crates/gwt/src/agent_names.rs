@@ -2181,6 +2181,9 @@ fn session_belongs_to_project(root: &Path, session: &gwt_agent::Session) -> bool
         ) == expected
 }
 
+/// Why no agent can start: every place is taken.
+pub const NO_FREE_PLACE: &str = "As many tasks run now as this computer is set to. Start this one after another ends, or raise \"Tasks at once\" in gwt settings.";
+
 #[allow(clippy::too_many_arguments)]
 fn reserve_project_member_inner(
     root: &Path,
@@ -2489,7 +2492,7 @@ fn reserve_project_member_inner(
                 >= roster.implementation_enabled_count()
         {
             return Err(std::io::Error::other(
-                "Agent roster capacity is occupied",
+                NO_FREE_PLACE,
             ));
         }
         let index = if let Some(member_id) = inherited_member_id {

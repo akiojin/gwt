@@ -89,28 +89,26 @@ fn frontend_scheduler_events_use_snake_case_wire_shape() {
         FrontendEvent::SetSchedulerAutonomousMode { enabled: false }
     ));
 
-    let event: FrontendEvent =
-        serde_json::from_str(r#"{"kind":"issue_monitor_launch_now","issue_number":42}"#)
-            .expect("launch now event");
-    assert!(matches!(
-        event,
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 42,
-            linked_issue_kind: None
-        }
-    ));
-
-    let event: FrontendEvent = serde_json::from_str(
-        r#"{"kind":"issue_monitor_launch_now","issue_number":3165,"linked_issue_kind":"spec"}"#,
-    )
-    .expect("configure spec event");
-    assert!(matches!(
-        event,
-        FrontendEvent::SchedulerLaunchNow {
-            issue_number: 3165,
-            linked_issue_kind: Some(gwt::LinkedIssueKind::Spec)
-        }
-    ));
+    // "Launch now" is a start by hand of the queue's own work.
+    for (json, queued) in [
+        (
+            r#"{"kind":"start_by_hand","target":"task","issue_number":42}"#,
+            None,
+        ),
+        (
+            r#"{"kind":"start_by_hand","target":"task","issue_number":3165,"from_queue":true}"#,
+            Some(3165),
+        ),
+        (
+            r#"{"kind":"start_by_hand","target":"one_off","request":"Look","issue_number":7,"from_queue":true}"#,
+            None,
+        ),
+    ] {
+        let Ok(FrontendEvent::StartByHand { ask }) = serde_json::from_str(json) else {
+            panic!("start by hand event: {json}");
+        };
+        assert_eq!(ask.queued_issue(), queued, "{json}");
+    }
 
     // Issue #3628 AC-3: the GUI recovery for a row whose launch is already
     // gone. It deliberately names no launch identity — an `agent_failed` row

@@ -16,6 +16,7 @@ mod completion_pr;
 mod concern;
 pub mod daemon;
 pub(crate) mod decision;
+mod deletion_approval;
 pub mod delivered_owner;
 pub(crate) mod delivery_paths;
 mod design;

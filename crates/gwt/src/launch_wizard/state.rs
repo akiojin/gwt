@@ -103,6 +103,7 @@ impl LaunchWizardState {
             issue_tool: None,
             issue_place: None,
             one_go: None,
+            from_queue: false,
         };
         state.branch_name = state.context.normalized_branch_name.clone();
         state.sync_selected_agent_options();

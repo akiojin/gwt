@@ -66,15 +66,24 @@ then run canonical verification through it.
 Identity comes first: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`.
 The Workspace identity gate refuses every other command, the bootstrap build
 included, until `workspace.ensure` succeeds, so run that first `pane.name` and
-`workspace.ensure` through the resolved installed gwtd. The checkout-binary
-rule below applies from the build onward.
+`workspace.ensure` through the resolved installed gwtd.
 
-Decide first whether the checkout binary is needed. Only operations that
-execute checkout code need it: `execution.*`, `workspace.*`, `build.*`,
-`verify.*`, and any operation added in the checkout. Read-only `issue.*`,
-`pr.*`, `board.*`, and `search` operations run through the resolved installed
-gwtd (`GWT_BIN_PATH` / PATH). Never wait for the build or a lease just to read
-Issue, PR, or Board state.
+After the build, two binaries exist, and each has its part. The records of the
+work go through the resolved installed gwtd (`GWT_BIN_PATH` / PATH), the build
+that the running gwt uses: `execution.*`, `workspace.*`, `build.*` (it records
+the phases of the work and compiles nothing), `issue.*`, `pr.*`, `board.*`, and
+`search`. The verification of the checkout goes through
+`<checkout-root>/target/debug/gwtd`: `verify.*`, and any operation added in the
+checkout. `verify.run` also saves its result: leave that to the checkout binary,
+and let the installed gwtd read it at `execution.complete`. Never wait for the
+build or a lease just to read Issue, PR, or Board state.
+
+When your change adds to the shape of a record, the installed gwtd may refuse
+what the checkout binary saved ("unreadable", a hash mismatch, "upgrade gwtd").
+Do not answer that with `execution.repair`, which sets the good record aside.
+Run `verify.plan` and `verify.run` again through the installed gwtd. If it
+refuses that too, say so on the Board and leave the close to the PM. Try the new
+shape itself only with a separate HOME.
 
 `verify.run` classifies each command before admission (Issues #4196 / #4823).
 `--workspace`, `--all`, `--all-targets`, `--exclude`, multiple packages or

@@ -23,7 +23,8 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 1. identity が build より先: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`。最初の 2 つは installed gwtd で実行する。
 2. 初回 build は lease 不要の bootstrap step であり、heavy な検証コマンドではない。順序は build → `verify.plan` → `verify.run` とし、lease を保持・待機したまま build しない。
-3. checkout のコードを実行する operation（`execution.*` / `workspace.*` / `build.*` / `verify.*`）には、以後 `<checkout-root>/target/debug/gwtd` を明示して使う。`GWT_BIN_PATH` や PATH 上のバイナリは、これらの operation には使わない。読み取りの `issue.*` / `pr.*` / `board.*` は installed gwtd で実行してよい。
+3. build の後は役目を分ける。作業の記録（`execution.*` / `workspace.*` / `build.*` / `issue.*` / `pr.*` / `board.*`）は installed gwtd（`GWT_BIN_PATH` か PATH）、検証（`verify.*` と、checkout で足した operation）は `<checkout-root>/target/debug/gwtd` を明示して使う。
+4. 記録の形を足す変更で、installed gwtd が検証の結果を読めない時は、`execution.repair` をせず、installed gwtd で `verify.plan` と `verify.run` をやり直す。それも断られたら Board に書き、PM に任せる。
 
 通常のコマンド:
 
@@ -63,6 +64,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - **変更規模の大小に関わらず `feat` / `fix` / `refactor` は仕様策定・TDD を省略しない。** 適用除外は次のみ: `docs:` / `chore:` タイプの変更、1 行程度の明白な typo 修正、AGENTS.md / README.md 等の指示・説明ファイルのみの変更。`fix:` のバグ修正は除外しない（原因調査 → SPEC 確認 → TDD → 再発防止確認で扱う）。
 - 実装前に `specs/` と既存 Issue の両方を検索する。`gwt-search` の `scopes:["specs"]` は SPEC Issue が対象。既存仕様を優先して更新し、該当なしと確認した場合のみ新設する。
 - 仕様の正本は `specs/<領域>/<仕様ID>.md`（[仕様管理](specs/core/spec-management.md)）。新規仕様は `gwt-register-issue` の `references/spec-file.md` で起草し、登録時チェック後に仕様 PR を出す。別身元の承認は不要で、必須 CI 通過のみで自動マージする。
+- 製品のコードを変える PR は、仕様も変えるか、本文に `Spec: <仕様のパス> <基準ID>` か `Spec unchanged: <理由>` を書く（[FR-044](specs/core/spec-management.md)）。
 - 仕様策定ではユーザーインタビューを必須とし、技術実装・UX・懸念点・トレードオフまで踏み込んだ質問を、仕様が十分に詰まるまで継続する。曖昧さを推測で埋めたまま確定しない。
 - 新規 work は `gwt-register-issue`、既存 Issue は `gwt-execute #N`、調査・議論は `gwt-discussion` から始める。設計の照合には `gwt-arch-review` を使う。
 - TDD: 仕様の受け入れシナリオに基づき、**実装コードより先にテストコードを書き、RED（失敗）を確認してから実装に進む**。仕様が確定するまで実装に入らない。変えないと約束した振る舞いの部分は RED を求めず、変更前の版で通したテストを同じ期待値のまま通す（`gwt-execute` の behavior-preserving branch）。

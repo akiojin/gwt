@@ -63,6 +63,8 @@ pub(crate) struct OverallPmRuntime {
     enabled: Option<bool>,
     /// The one delivery each PM is being handed, by project key.
     handing_out: HashMap<String, HandingOut>,
+    /// The projects whose PM has words of the owner still waiting for it.
+    keeping: HashSet<String>,
     /// When a delivery was first seen waiting for a busy PM.
     waiting_since: HashMap<String, Instant>,
     sequence: u64,
@@ -270,6 +272,10 @@ impl AppRuntime {
         state
             .waiting_since
             .retain(|id, _| waiting.iter().any(|delivery| delivery.id == *id));
+        let handing_out = &state.handing_out;
+        state.keeping.retain(|key| {
+            handing_out.contains_key(key) || waiting.iter().any(|delivery| delivery.to == *key)
+        });
         let mut served: HashSet<String> = state.handing_out.keys().cloned().collect();
         for delivery in waiting {
             if !served.insert(delivery.to.clone()) {
@@ -318,7 +324,10 @@ impl AppRuntime {
             return Vec::new();
         };
         // The PM may have started something else, or a person started typing.
-        let busy = self.window_status(&claimed.window_id) == Some(WindowProcessStatus::Running);
+        let busy = matches!(
+            self.window_status(&claimed.window_id),
+            Some(WindowProcessStatus::Running | WindowProcessStatus::Starting)
+        );
         if !self.pm_takes_input(&claimed.window_id, busy && delivery.is_from_owner()) {
             self.overall_pm.handing_out.remove(&claimed.to);
             self.put_back(delivery.id, false);
@@ -349,9 +358,14 @@ impl AppRuntime {
         }
         match self.window_status(window_id) {
             Some(WindowProcessStatus::Idle) => true,
-            Some(WindowProcessStatus::Running) => overdue,
+            // A tool that never says that it has started takes them in the end.
+            Some(WindowProcessStatus::Running | WindowProcessStatus::Starting) => overdue,
             _ => false,
         }
+    }
+
+    pub(super) fn keeps_words_for(&self, key: &str) -> bool {
+        self.overall_pm.keeping.contains(key)
     }
 
     /// Whether what gwt types into a window would not reach its agent as a
@@ -505,7 +519,7 @@ impl AppRuntime {
     /// Keep what the owner said in a project's channel while its PM waits for
     /// its quota. It is typed in, in order, when the PM is back.
     pub(super) fn hold_channel_message(
-        &self,
+        &mut self,
         client_id: ClientId,
         key: String,
         worktree: PathBuf,
@@ -517,6 +531,7 @@ impl AppRuntime {
             attachments,
             from,
         } = said;
+        self.overall_pm.keeping.insert(key.clone());
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();

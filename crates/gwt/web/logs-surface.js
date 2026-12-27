@@ -73,6 +73,12 @@ export function createLogsSurface({
           return;
         }
         const state = ensureLogState(response.windowId);
+        if (response.kind === "log_error" && !state.loading && state.scope === "commands" && state.outputAskedAt) {
+          state.outputAskedAt = 0;
+          state.error = response.message;
+          renderLogs(response.windowId);
+          return;
+        }
         if (!finishLogRequest(response.windowId)) return;
         if (response.kind === "log_error") {
           state.error = response.message;
@@ -281,7 +287,7 @@ export function createLogsSurface({
         if (state?.scope !== "commands") return;
         const waits = state.outputAskedAt && Date.now() - state.outputAskedAt < outputLostAfter;
         const element = windowMap.get(windowId);
-        if (!waits && element?.isConnected && !element.ownerDocument.hidden) {
+        if (!waits && element?.isConnected && !element.closest("[hidden]") && !element.ownerDocument.hidden) {
           const sent = send({ kind: "load_command_output", id: windowId, after: state.output.last() });
           state.outputAskedAt = sent === "unavailable" ? 0 : Date.now();
         }
@@ -296,12 +302,14 @@ export function createLogsSurface({
       function applyCommandOutput(news) {
         const state = logStateMap.get(news.windowId);
         if (!state) return;
+        // An answer from 0 empties the list first.
+        const changes = !state.outputRead || state.error || news.after === 0 || news.lines.length || news.cut.length;
         state.outputAskedAt = 0;
-        state.error = "";
-        const first = !state.outputRead;
+        // The error may be of the list that was chosen since.
+        if (state.scope === "commands") state.error = "";
         state.outputRead = true;
         state.output.apply(news);
-        if (state.scope === "commands" && (first || news.lines.length)) scheduleLiveLogRender(news.windowId);
+        if (state.scope === "commands" && changes) scheduleLiveLogRender(news.windowId);
       }
 
       const shownList = (state) => ({

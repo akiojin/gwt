@@ -45,6 +45,10 @@ pub struct OverallPmState {
     /// The project key of the overall PM's repository, once it exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_key: Option<String>,
+    /// Whether to say what the overall PM changes. Decided once, when it is
+    /// first turned on (first-run-setup FR-023).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<bool>,
 }
 
 impl Default for OverallPmState {
@@ -55,6 +59,7 @@ impl Default for OverallPmState {
             revision: 0,
             changed_at: None,
             home_key: None,
+            notice: None,
         }
     }
 }
@@ -150,7 +155,29 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T
 /// Turn the overall PM on or off. Only this machine's own switch changes: the
 /// projects' PMs, their conversations and the record stay as they are.
 pub fn set_enabled(enabled: bool) -> io::Result<OverallPmState> {
-    mutate(|state| state.enabled = enabled)
+    // Only a computer that already had projects is used to something else. A
+    // project that cannot be read is a project too.
+    let used_before = enabled
+        && crate::machine_agent_settings::projects()
+            .ok()
+            .flatten()
+            .is_none_or(|projects| !projects.is_empty());
+    mutate(|state| {
+        if enabled && !state.enabled && state.home_key.is_none() {
+            state.notice.get_or_insert(used_before);
+        }
+        state.enabled = enabled;
+    })
+}
+
+/// Whether the person is still to be told what the overall PM changes.
+pub fn notice_waits() -> bool {
+    load().is_ok_and(|state| state.enabled && state.notice == Some(true))
+}
+
+/// The person read it, and it is not said again.
+pub fn notice_read() -> io::Result<()> {
+    mutate(|state| state.notice = Some(false)).map(|_| ())
 }
 
 fn git(home: &Path, args: &[&str]) -> io::Result<()> {

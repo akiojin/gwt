@@ -584,6 +584,10 @@ pub struct LaunchConfig {
     /// producing authority, where a restore must never reactivate a terminal
     /// execution generation.
     pub automatic_restore: bool,
+    /// A person chose the place for this work alone (launch-wizard FR-192), so
+    /// a later launch does not run there because of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_once: bool,
     /// Issue #4543: the Permission Mode Decision this launch was materialized
     /// under, already checked against the argv and environment above.
     ///
@@ -1332,6 +1336,7 @@ impl AgentLaunchBuilder {
             execution_intent: self.execution_intent,
             launch_route: self.launch_route,
             automatic_restore: false,
+            place_once: false,
             permission_decision,
         }
     }

@@ -154,8 +154,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SelectKnowledgeBridgeEntry` | GUI 内部 | — | Knowledge ウィンドウ内の選択とプレビューを更新する。 |
 | `EditIssue` | 対応 | `issue.edit`, `issue.comment`, `issue.close` | 選択中の課題の題名を変える、コメントを足す、閉じる。課題詳細を更新する。 |
 | `EditIssueSubtask` | 一部対応 | `issue.edit` | 課題本文の子課題を追加・削除し、選択中の課題詳細を更新する。エンベロープでは本文を編集できる。 |
-| `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
-| `RunWorkspaceCleanup` | 一部対応 | `worktree.remove_merged` | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。`worktree.remove_merged` は `branches` で名指しでき、取り込み済みで、誰も使っておらず、消して困るものが無いときだけ消す。リモートのブランチの削除と、フォルダーの強制削除は GUI だけで行う。 |
+| `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。PM が消す時は、ブランチを全部載せたカードの承認が要る。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
+| `RunWorkspaceCleanup` | 一部対応 | `worktree.remove_merged` | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。`worktree.remove_merged` は `branches` で名指しでき、取り込み済みで、誰も使っておらず、消して困るものが無いときだけ消す。PM が消す時は、フォルダーとブランチを全部載せたカードの承認が要る。リモートのブランチの削除と、フォルダーの強制削除は GUI だけで行う。 |
 | `SyncBranchCleanup` | GUI 内部 | — | 再接続したブラウザへ実行中のクリーンアップの履歴を再配信する。 |
 | `ClearBranchCleanupStatus` | GUI 内部 | — | 確認済みクリーンアップの GUI 進捗履歴を破棄する。 |
 | `RebuildIndexCell` | 対応 | `index.rebuild` | インデックスの対象スコープを指定して再構築する。 |
@@ -179,7 +179,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadTaskNotes` | 一部対応 | `board.show` | タスクの会話に並べる記録と、答えを待つ問いを表示用に読む。問いは `decision.list` でも読める。 |
 | `ReplyToTaskNote` | 一部対応 | `board.post` | 記録のスレッドに返事を残す点が対応する。利用者の言葉として残し、そのスレッドに書いた担当へ知らせるのは画面の経路だけである。 |
 | `LoadStartByHand` | 読み取り | — | 「手で始める」で選べるツール、ブランチ、動かす場所を読む。 |
-| `StartByHand` | 人だけ | — | 「手で始める」の1枚に書いた内容で、担当か端末を始める。PM はタスクを順番に入れて始める。 |
+| `StartByHand` | 人だけ | — | 「手で始める」の1枚に書いた内容で、担当か端末を始める。タスクの「Launch now」もこれで始める。PM はタスクを順番に入れて始める。 |
 | `LoadStartNote` | 読み取り | — | まだ始まっていないタスクに、利用者が残した一言を読む。 |
 | `SaveStartNote` | 人だけ | — | 始まる時に担当へ渡す一言を、この端末に残す。空にすると取り消す。GitHub には書かない。 |
 | `LoadMergedChecks` | 読み取り | — | 取り込んだ後に確かめる物を、タスクごとに、確かめる人と一緒に読む。 |
@@ -251,7 +251,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `OpenScheduler` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
 | `ListScheduler` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
 | `AddTask` | 対応 | `issue.create`, `pm.theme.link`, `scheduler.queue.push` | タスクを、内容とテーマを付けて足し、望めば待ち行列に入れる（specs/gui/theme-management.md FR-025）。 |
-| `SchedulerLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
 | `SchedulerRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |
 | `SchedulerConfigureIssue` | GUI 内部 | — | 個別 Issue の起動設定ウィザードを開く。 |
 | `SchedulerConfigureProfile` | GUI 内部 | — | Issues の起動プロファイル編集ウィザードを開く。 前の画面のもので、今の画面は送らない。 |

@@ -617,6 +617,8 @@ impl AppRuntime {
             open: self
                 .project_tab_incarnations
                 .values()
+                // The overall PM's place is no project, and nothing beside it is.
+                .filter(|incarnation| !gwt::overall_pm::is_home(&incarnation.project_root))
                 .map(|incarnation| {
                     (
                         incarnation.project_root.clone(),
