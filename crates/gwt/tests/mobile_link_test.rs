@@ -580,6 +580,25 @@ async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
     assert_eq!(stage.github.lock().mailboxes.len(), 1, "no new mailbox");
 }
 
+// mobile-remote-access FR-006
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_was_given_up_is_no_failure_once_the_phone_is_connected() {
+    let stage = stage(unix_now).await;
+    stage.pc.turn_on().await;
+    let (phone, line) = stage.paired().await;
+    drop(line);
+    // The phone tries again before the PC gave up on its last try.
+    let mut given_up = stage.dial(&phone).await.unwrap();
+    let mut line = stage.dial(&phone).await.unwrap();
+    line.authenticate(&phone).await;
+    line.shows("ready$ ").await;
+    given_up.hang_up();
+    given_up.ended().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["link"]["last_failure"], Value::Null);
+}
+
 // mobile-remote-access FR-030, AC-041
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_has_the_size_of_the_screen_that_used_it_last() {
