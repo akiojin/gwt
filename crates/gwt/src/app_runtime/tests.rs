@@ -2193,6 +2193,7 @@ fn sample_runtime_with_events(
         pool_account_logins: HashMap::new(),
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
+        decision_answers_held: HashMap::new(),
         overall_pm: Default::default(),
         decision_answer_sequence: 0,
         waiting_decisions: Default::default(),

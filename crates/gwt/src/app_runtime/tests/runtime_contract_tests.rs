@@ -1763,7 +1763,8 @@ fn a_decision_answer_follows_the_conversation_that_waits() {
     use gwt_core::decision_queue as queue;
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let (mut runtime, probe, _) = owner_browser_input_fixture(temp.path());
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&window_id).unwrap().status = WindowProcessStatus::Running;
     let repo = temp.path().join("browser-input-project");
     let mut session = probe.session.as_ref().unwrap().clone();
     let item = queue::register(&repo, &decision_registration("session-before", "storage"))
@@ -1781,6 +1782,48 @@ fn a_decision_answer_follows_the_conversation_that_waits() {
     assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
 }
 
+/// decision-queue FR-026: an agent that is still starting loses what is typed
+/// into it, so its answer waits until it has started, or for two minutes.
+#[test]
+fn a_decision_answer_waits_until_its_agent_has_started() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let repo = temp.path().join("browser-input-project");
+    let session_id = probe.session.as_ref().unwrap().id.clone();
+    let is = |runtime: &mut AppRuntime, status| {
+        runtime.runtimes.get_mut(&window_id).unwrap().status = status;
+    };
+    let answered = |target: &str| {
+        let item = queue::register(&repo, &decision_registration(&session_id, target))
+            .unwrap()
+            .item;
+        queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    };
+    let waiting = |runtime: &mut AppRuntime| {
+        runtime.scan_decision_answers();
+        drain_decision_queue(runtime);
+        queue::pending_deliveries(&repo).unwrap().len()
+    };
+
+    is(&mut runtime, WindowProcessStatus::Starting);
+    answered("storage");
+    assert_eq!(waiting(&mut runtime), 1);
+    is(&mut runtime, WindowProcessStatus::Running);
+    assert_eq!(waiting(&mut runtime), 0);
+
+    // A tool that never says that it has started.
+    is(&mut runtime, WindowProcessStatus::Starting);
+    answered("format");
+    assert_eq!(waiting(&mut runtime), 1);
+    for (_, since) in runtime.decision_answers_held.values_mut() {
+        *since -= std::time::Duration::from_secs(120);
+    }
+    assert_eq!(waiting(&mut runtime), 0);
+    assert!(runtime.decision_answers_held.is_empty());
+}
+
 /// Issue #7742 AC-2: the answer goes from gwtd straight into the pane of the
 /// session that waits for it. No PM session takes part in the delivery.
 #[test]
@@ -1789,6 +1832,7 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&window_id).unwrap().status = WindowProcessStatus::Running;
     let repo = temp.path().join("browser-input-project");
     let session_id = probe.session.as_ref().unwrap().id.clone();
     // The PM is gone: neither the registry nor this runtime knows one.
