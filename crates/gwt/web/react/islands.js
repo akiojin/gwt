@@ -15436,6 +15436,19 @@ const COPY = {
     outcomes: { removed: "Cleaned up", proposed: "Can be cleaned up", kept: "Kept", failed: "Failed" },
     records: (path) => `Its records are in ${path}`
   },
+  saved: {
+    title: "Saved before a cleanup",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in this project: it makes a new branch and changes none that you have.",
+    unread: "The saved changes could not be read. Choose Refresh to try again.",
+    at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
+    files: (count) => `${plural(count, "file")} changed`,
+    more: (count) => `and ${count} more`,
+    copy: "Copy command",
+    copied: "Command copied.",
+    notCopied: "The command could not be copied. Copy it from below.",
+    copyOf: (branch) => `Copy the command that brings back the changes of ${branch}`,
+    older: (shown, total) => `The latest ${shown} of ${total} are listed.`
+  },
   files: {
     title: "Files",
     lead: "Read only. Files that Git ignores and files that usually hold secrets are not shown.",
@@ -15617,6 +15630,43 @@ function Worktrees({ view, side, actions, onView }) {
     rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "repo-screen__table", children: firstRows(rows, view.showAll.worktrees).map((worktree) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WorktreeRow, { side, worktree, view, actions, onView }, worktree.path)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__empty", children: copy.empty }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowAll, { rows, open: view.showAll.worktrees, onOpen: () => actions.showAll("worktrees") }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoCleanup, { view, actions })
+  ] });
+}
+function SavedWork({ view, actions }) {
+  const { saved_work: saved } = view.view;
+  const copy = COPY.saved;
+  if (saved === void 0 || saved?.total === 0) return null;
+  const copies = saved?.copies ?? [];
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "repo-screen__section", "aria-label": copy.title, "data-repo-saved": true, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
+      copy.title,
+      saved ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__count", children: saved.total }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: copy.lead }),
+    saved ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: copy.unread }),
+    copies.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "repo-screen__table", children: copies.map((entry) => {
+      const unnamed = entry.file_count - entry.files.length;
+      const answered = view.savedCopied?.commit === entry.commit ? view.savedCopied : null;
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "repo-screen__row repo-screen__row--saved", "data-repo-saved-copy": entry.commit, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-name", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__mono repo-screen__name", children: entry.branch }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", children: copy.at(shortTime(entry.saved_at), entry.based_on) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "repo-screen__saved-files", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: copy.files(entry.file_count) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "repo-screen__mono", children: [
+              entry.files.map((file) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: file }, file)),
+              unnamed > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: copy.more(unnamed) }) : null
+            ] })
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-action repo-screen__saved-action", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-restore": true, title: entry.restore, "aria-label": copy.copyOf(entry.branch), onClick: () => actions.copyRestore(entry), children: copy.copy }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", role: "status", children: answered ? answered.copied ? copy.copied : copy.notCopied : "" })
+        ] }),
+        answered && !answered.copied ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "repo-screen__mono repo-screen__saved-command", children: entry.restore }) : null
+      ] }, `${entry.commit}:${entry.branch}`);
+    }) }) : null,
+    saved && saved.total > copies.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: copy.older(copies.length, saved.total) }) : null
   ] });
 }
 function Picked({ view, actions }) {
@@ -15822,6 +15872,7 @@ function RepositoryScreen({ store, side, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Branches, { view, actions, onView }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OnGithub, { view, actions }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Worktrees, { side, view, actions, onView }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SavedWork, { view, actions }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Files, { view, actions, sectionRef: filesRef, viewerRef }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Picked, { view, actions })
     ] }) : null

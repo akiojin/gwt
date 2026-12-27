@@ -2,17 +2,17 @@
 //! (`refs/gwt/rescue/`, Issues #3649 and #8069). Reading only: nothing here
 //! removes a saved copy or touches a branch.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use gwt_core::{GwtError, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) const SAVED_WORK_REFS: &str = "refs/gwt/rescue/";
 
 /// How many changed files are named for one copy.
 const NAMED_FILES: usize = 20;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedWork {
     /// The branch whose worktree was removed.
     pub branch: String,
@@ -20,7 +20,7 @@ pub struct SavedWork {
     pub saved_at: String,
     pub commit: String,
     /// The commit the worktree was on.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub based_on: Option<String>,
     /// Changed files, the first few by name.
     pub files: Vec<String>,
@@ -60,24 +60,13 @@ pub fn list_saved_work(
     // The label starts with the time.
     found.sort_by(|left, right| right.cmp(left));
     let total = found.len();
+    found.truncate(limit);
+    let changed = changed_files(repo_path, found.iter().map(|(_, _, commit, _)| *commit))?;
     let saved = found
         .into_iter()
-        .take(limit)
         .map(|(label, branch, commit, based_on)| {
-            let changed = git(
-                repo_path,
-                &[
-                    "-c",
-                    "core.quotePath=false",
-                    "diff-tree",
-                    "--root",
-                    "--no-commit-id",
-                    "--name-only",
-                    "-r",
-                    commit,
-                ],
-            )?;
-            Ok(SavedWork {
+            let changed = changed.get(commit).map_or("", String::as_str);
+            SavedWork {
                 branch: branch.to_string(),
                 saved_at: saved_at(label),
                 commit: commit.to_string(),
@@ -89,10 +78,41 @@ pub fn list_saved_work(
                     .collect(),
                 file_count: changed.lines().count(),
                 restore: format!("git branch {} {commit}", restored_branch(branch, label)),
-            })
+            }
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
     Ok((saved, total))
+}
+
+/// The files each commit changed, one a line, from one Git call.
+fn changed_files<'a>(
+    repo_path: &Path,
+    commits: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, String>> {
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "log.showRoot=true",
+        "log",
+        "--no-walk=unsorted",
+        "--no-show-signature",
+        "--no-renames",
+        "--name-only",
+        "--format=%x00%H",
+    ];
+    let options = args.len();
+    args.extend(commits);
+    // Without a commit, Git would read the current one.
+    if args.len() == options {
+        return Ok(HashMap::new());
+    }
+    args.push("--");
+    Ok(git(repo_path, &args)?
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .map(|(commit, files)| (commit.to_string(), files.trim_matches('\n').to_string()))
+        .collect())
 }
 
 /// `20261226T101530Z-0123456789ab` as `2026-12-26T10:15:30Z`; another label
