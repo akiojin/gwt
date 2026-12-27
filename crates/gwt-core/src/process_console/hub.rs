@@ -52,6 +52,9 @@ pub struct ProcessConsoleHub {
 struct HubInner {
     capacity: usize,
     rings: [Mutex<Ring>; ProcessKind::ALL.len()],
+    /// Where the numbers of this run start: anywhere, so a number of an
+    /// earlier run is not one of this run. A page can count this far exactly.
+    first_seq: u64,
     last_seq: AtomicU64,
     sender: broadcast::Sender<ProcessLine>,
 }
@@ -66,11 +69,14 @@ struct Ring {
 /// What a reader that knows the hub up to one line has not seen yet.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessConsoleNews {
+    /// The line these come after. 0 means that these are all there are, also
+    /// when the reader asked with a number of an earlier run of gwt.
+    pub after: u64,
     /// In the order they were pushed.
     pub lines: Vec<ProcessLine>,
     /// Ask for what comes after this one next.
     pub last_seq: u64,
-    /// Kinds of which some of these lines are gone or were left out.
+    /// Kinds of which some of these lines are gone.
     pub cut: Vec<ProcessKind>,
 }
 
@@ -84,11 +90,13 @@ impl ProcessConsoleHub {
     pub fn with_capacity(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
         let rings = std::array::from_fn(|_| Mutex::new(Ring::default()));
+        let first_seq = (uuid::Uuid::new_v4().as_u128() >> 76) as u64 + 1;
         Self {
             inner: Arc::new(HubInner {
                 capacity,
                 rings,
-                last_seq: AtomicU64::new(0),
+                first_seq,
+                last_seq: AtomicU64::new(first_seq),
                 sender,
             }),
         }
@@ -134,12 +142,12 @@ impl ProcessConsoleHub {
         out
     }
 
-    /// The lines after `seq`, the newest first to be kept when they hold more
-    /// than `max_bytes` of text. A `seq` from before gwt started again counts
-    /// as 0, which asks for everything.
-    pub fn news_after(&self, seq: u64, max_bytes: usize) -> ProcessConsoleNews {
+    /// The lines after `seq`. One that is not of this run counts as 0, which
+    /// asks for everything.
+    pub fn news_after(&self, seq: u64) -> ProcessConsoleNews {
         let last_seq = self.inner.last_seq.load(Ordering::SeqCst);
-        let seq = if seq > last_seq { 0 } else { seq };
+        let this_run = self.inner.first_seq..=last_seq;
+        let seq = if this_run.contains(&seq) { seq } else { 0 };
         let mut cut = Vec::new();
         let mut lines = Vec::new();
         for (ring, kind) in self.inner.rings.iter().zip(ProcessKind::ALL) {
@@ -155,22 +163,9 @@ impl ProcessConsoleHub {
                     .cloned(),
             );
         }
-        lines.sort_unstable_by_key(|line| std::cmp::Reverse(line.seq));
-        let mut bytes = 0;
-        let kept = lines
-            .iter()
-            .take_while(|line| {
-                bytes += line.message.len();
-                bytes <= max_bytes
-            })
-            .count();
-        for line in lines.drain(kept..) {
-            if !cut.contains(&line.kind) {
-                cut.push(line.kind);
-            }
-        }
-        lines.reverse();
+        lines.sort_unstable_by_key(|line| line.seq);
         ProcessConsoleNews {
+            after: seq,
             lines,
             last_seq,
             cut,
@@ -305,35 +300,50 @@ mod tests {
         };
         hub.push(line(ProcessKind::Gh, "gh 1"));
         hub.push(line(ProcessKind::Git, "git 1"));
-        let first = hub.news_after(0, usize::MAX);
+        let first = hub.news_after(0);
         assert_eq!(texts(&first), ["gh 1", "git 1"]);
-        assert_eq!((first.last_seq, first.cut.len()), (2, 0));
+        assert_eq!((first.after, first.cut.len()), (0, 0));
+        assert_eq!(first.last_seq, first.lines[1].seq);
 
         // Nothing new, then five lines of Git where three are kept.
-        let none = hub.news_after(first.last_seq, usize::MAX);
-        assert_eq!((texts(&none).len(), none.last_seq), (0, 2));
+        let none = hub.news_after(first.last_seq);
+        assert_eq!((texts(&none).len(), none.last_seq), (0, first.last_seq));
         for number in 2..=6 {
             hub.push(line(ProcessKind::Git, &format!("git {number}")));
         }
-        let news = hub.news_after(first.last_seq, usize::MAX);
+        let news = hub.news_after(first.last_seq);
         assert_eq!(texts(&news), ["git 4", "git 5", "git 6"]);
-        assert_eq!((news.last_seq, news.cut), (7, vec![ProcessKind::Git]));
+        assert_eq!(
+            (news.last_seq, news.after),
+            (first.last_seq + 5, first.last_seq)
+        );
+        assert_eq!(news.cut, [ProcessKind::Git]);
         // The lines this reader has seen may go without a word.
-        assert!(hub.news_after(news.last_seq, usize::MAX).cut.is_empty());
+        assert!(hub.news_after(news.last_seq).cut.is_empty());
     }
 
+    /// A page that stayed open while gwt started again asks with the number
+    /// it had. The new run may have more lines than that by then.
     #[test]
-    fn too_much_text_leaves_the_newest_lines_and_says_so() {
+    fn a_number_of_an_earlier_run_asks_for_everything() {
+        let earlier = ProcessConsoleHub::new();
+        earlier.push(line(ProcessKind::Gh, "gone"));
+        let known = earlier.news_after(0).last_seq;
+
         let hub = ProcessConsoleHub::new();
-        hub.push(line(ProcessKind::Gh, "12345"));
-        hub.push(line(ProcessKind::Git, "1234"));
-        hub.push(line(ProcessKind::Git, "56"));
-        let news = hub.news_after(0, 6);
-        assert_eq!(news.lines.len(), 2);
-        assert_eq!(news.lines[0].message, "1234");
-        assert_eq!(news.cut, [ProcessKind::Gh]);
-        // A number from before gwt started again asks for everything.
-        assert_eq!(hub.news_after(900, usize::MAX).lines.len(), 3);
+        for number in 0..5 {
+            hub.push(line(ProcessKind::Gh, &format!("line {number}")));
+        }
+        for not_ours in [0, 1, known, u64::MAX] {
+            let news = hub.news_after(not_ours);
+            assert_eq!((news.after, news.lines.len()), (0, 5), "{not_ours}");
+        }
+        // The page has asked while the hub was still empty.
+        let empty = ProcessConsoleHub::new();
+        let start = empty.news_after(0).last_seq;
+        empty.push(line(ProcessKind::Gh, "first"));
+        let news = empty.news_after(start);
+        assert_eq!((news.after, news.lines.len()), (start, 1));
     }
 
     #[test]
