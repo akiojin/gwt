@@ -191,6 +191,16 @@ test.describe("Surface rail", () => {
       expect(await page.locator("#op-strip-decision-waits").evaluate(node => node.scrollWidth <= node.clientWidth), `waits at ${width}px`).toBe(true);
     }
     const load = page.locator("#op-strip-runtime-health-value");
+    // The same beside a version that waits to be installed (gui-full-refresh FR-020).
+    await page.locator("#app-version").evaluate(node => { node.removeAttribute("hidden"); node.textContent = "v9.108.0 -> v9.109.0"; });
+    for (const width of [1500, 1440, 1366, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [bar, box] = [(await cell.boundingBox())!, (await needs.boundingBox())!];
+      expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth), `"Needs attention" beside an update at ${width}px`).toBe(true);
+      expect(box.y, `"Needs attention" stands in the bar beside an update at ${width}px`).toBeLessThan(bar.y + bar.height / 2);
+      expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth), `the load beside an update at ${width}px`).toBe(true);
+    }
+    await page.setViewportSize({ width: 1278, height: 900 });
     expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     // Dismiss transient notices before capturing the Load and "Run automatically" cards.
     await page.locator(".toast-alerts__dismiss").evaluateAll(buttons => buttons.forEach(button => (button as HTMLElement).click()));
