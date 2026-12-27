@@ -78,6 +78,21 @@ export function stuckView(stuck) {
   return kind || reason ? { kind, label: kind ? STUCK_KINDS[kind] : "", reason } : null;
 }
 
+// How the review of a task stands, as the scheduler writes it, in words for a
+// person. Any other text stays as it is.
+export function reviewInWords(message) {
+  const said = text(message), own = /^independent review for PR #(\d+) (?:at \S+ )?(.*)$/s.exec(said);
+  if (!own) return said;
+  const review = `The review of pull request #${own[1]}`, at = value => `at ${clockTime(value) || value}`;
+  const later = /^is backing off until (\S+) \(attempt (\d+)\/(\d+) failed: (.*)\)$/s.exec(own[2]);
+  if (later) return `${review} is tried again ${at(later[1])}. Try ${later[2]} of ${later[3]} failed: ${later[4]}`;
+  const held = /^waits to start, next try at (\S+): (.*)$/s.exec(own[2]);
+  if (held) return `${review} waits to start and is tried again ${at(held[1])}: ${held[2]}`;
+  if (/^returned a FAIL verdict /.test(own[2])) return `${review} asked for changes. It is reviewed again once the pull request changes.`;
+  const over = /^failed (\d+)\/\d+ times \(last error: (.*)\); dispatch stops /s.exec(own[2]);
+  return over ? `${review} failed ${over[1]} times, the last one with: ${over[2]}. The Project Manager looks at it.` : said;
+}
+
 // Why gwt gave a task up, without the scheduler's own wording around the cause,
 // and after how many tries when it ran out of them.
 export function givenUp(message) {

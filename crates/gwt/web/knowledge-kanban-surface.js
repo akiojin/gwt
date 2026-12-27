@@ -5,7 +5,7 @@ import { cleanupBlockedTitle, closeBlockedText } from "./issue-other-surface.js"
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, reviewInWords, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { createIssueTalk } from "./issue-talk.js";
@@ -367,9 +367,9 @@ function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
   const canonicalHuman = entry?.monitor_state === "needs_human" && Object.hasOwn(entry, "human_attention");
   const steeringReason = entry?.steering_attention?.reason
     ? entry?.readiness_diagnosis || failureReason || exclusion || entry.steering_attention.reason : "";
-  const reason = cleanupPending ? "Session cleanup pending"
+  const reason = reviewInWords(cleanupPending ? "Session cleanup pending"
     : stopReason ?? (canonicalHuman ? entry.human_attention?.reason || ""
-      : steeringReason || entry?.review_attention?.reason || entry?.readiness_diagnosis || failureReason || exclusion || attentionReason);
+      : steeringReason || entry?.review_attention?.reason || entry?.readiness_diagnosis || failureReason || exclusion || attentionReason));
   if (reason) {
     const title = reason === exclusion && startWaits.length > 1
       ? startWaits.map(startWaitLabel).join("\n") : "";
