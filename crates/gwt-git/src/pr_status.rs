@@ -5189,6 +5189,9 @@ pub struct PrMergeReadback {
     /// has neither approved it nor withdrawn the review since. GitHub itself
     /// holds the merge only where the base branch requires reviews.
     pub changes_requested: bool,
+    /// `autoMergeRequest` is set: GitHub merges the PR once it may. The gate
+    /// readback does not ask for it and leaves it false.
+    pub auto_merge_enabled: bool,
 }
 
 impl PrMergeReadback {
@@ -5198,7 +5201,8 @@ impl PrMergeReadback {
     }
 }
 
-/// Parse `gh pr view --json state,mergeable,mergeStateStatus,reviewDecision`.
+/// Parse `gh pr view --json
+/// state,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest`.
 pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let field = |name: &str| {
@@ -5214,6 +5218,9 @@ pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
         changes_requested: field("reviewDecision")
             .trim()
             .eq_ignore_ascii_case("CHANGES_REQUESTED"),
+        auto_merge_enabled: value
+            .get("autoMergeRequest")
+            .is_some_and(|request| !request.is_null()),
     })
 }
 
@@ -5239,7 +5246,7 @@ where
             "view",
             &number,
             "--json",
-            "state,mergeable,mergeStateStatus,reviewDecision",
+            "state,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest",
         ],
     )?;
     if !output.success {
@@ -5363,7 +5370,8 @@ mod tests {
     fn merge_readback_distinguishes_conflicting_and_behind() {
         let read = |json: &str| {
             try_fetch_pr_merge_readback_with(Path::new("/repo"), 7, |_, args| {
-                assert!(args.contains(&"state,mergeable,mergeStateStatus,reviewDecision"));
+                assert!(args
+                    .contains(&"state,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest"));
                 Ok(GhCliOutput {
                     success: true,
                     stdout: json.to_string(),
