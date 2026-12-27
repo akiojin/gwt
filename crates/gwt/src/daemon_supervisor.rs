@@ -1104,8 +1104,9 @@ impl UpdateDaemonTarget {
                 Some(false) => {}
                 Some(true) => match crate::process::host_process_start_time(endpoint.pid) {
                     Some(current) if current != *started_at => {}
-                    Some(_) => return Ok(None),
-                    None => return Err("daemon process birth could not be verified".into()),
+                    // A process that ends right here still counts as alive with
+                    // no birth to read. Look again; the caller's deadline holds.
+                    Some(_) | None => return Ok(None),
                 },
                 None => return Err("daemon process exit could not be verified".into()),
             }
@@ -1535,6 +1536,11 @@ mod tests {
         };
 
         assert!(target.lease_after_exit(home.path()).unwrap().is_none());
+        // It ended between the two readings: still there, but with no birth.
+        // The caller looks again instead of giving up the whole update.
+        let unreadable = crate::process::test_clock::ProcessClock::new(pid, 0, 0);
+        assert!(target.lease_after_exit(home.path()).unwrap().is_none());
+        drop(unreadable);
         let holder = crate::scheduler::acquire_scheduler_daemon_lease(&prefs).unwrap();
         // Model the original process exiting and the OS reusing its PID.
         target.owner = Some((
