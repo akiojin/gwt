@@ -491,6 +491,19 @@ pub fn prepare_agent_launch(
                 worktree_path.display()
             )
         })?;
+        // Without it the launch still goes on: gwt then waits for the notice on
+        // the screen to stay.
+        if let Err(error) = gwt_agent::model_connection::report_claude_usage_limit(
+            &mut config,
+            gwt_skills::claude_usage_limit_hooks(
+                managed_assets
+                    .hook_bin
+                    .as_deref()
+                    .unwrap_or(gwt_skills::CANONICAL_HOOK_BIN),
+            ),
+        ) {
+            tracing::warn!(%error, "Claude Code will not report the usage limit by itself");
+        }
         phases.mark("managed_assets");
         phase.finish();
         let phase = LaunchPhaseTimer::start("session");

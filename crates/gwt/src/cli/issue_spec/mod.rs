@@ -368,6 +368,13 @@ pub(super) fn run<E: CliEnv>(
                 }),
             };
             let list = env.client().list_spec_issues(&filter)?;
+            // An empty answer reads like a call that did not work.
+            if list.is_empty() {
+                out.push_str(&match filter.state {
+                    Some(_) => format!("No {} SPEC Issues\n", state.as_deref().unwrap_or_default()),
+                    None => "No SPEC Issues\n".to_string(),
+                });
+            }
             for spec in list {
                 let state_marker = match spec.state {
                     gwt_github::client::IssueState::Open => "OPEN",
