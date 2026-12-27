@@ -2765,8 +2765,8 @@ button.op-status-strip__cell {
   .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert):has(#op-strip-needs-human:not([hidden])) { min-width: 10.5em; }
   .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert, [data-state="disabled"]):has(#op-strip-needs-human:not([hidden])) .op-status-strip__value { display: none; }
   .op-status-strip__cell--issue-monitor[data-state="disabled"]:has(#op-strip-needs-human:not([hidden])) { min-width: 13.5em; }
-  .op-status-strip__cell--issue-monitor[data-state="disabled"] > #op-strip-needs-human:not([hidden]) { margin-left: var(--space-2); }
   .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert) > #op-strip-needs-human:not([hidden]) { display: inline; margin-left: 0; }
+  .op-status-strip__cell--issue-monitor[data-state="disabled"] > #op-strip-needs-human:not([hidden]) { margin-left: var(--space-2); }
   .op-status-strip__cell--runtime-health { flex-shrink: 0; min-width: max-content; }
 }
 
