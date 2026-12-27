@@ -3,7 +3,7 @@ id: profile-window
 title: Profile ウィンドウ — プロファイル管理と環境変数グリッド
 area: gui
 version: 4
-revision: 1
+revision: 2
 status: current
 depends_on:
   - settings-and-profiles
@@ -119,7 +119,7 @@ supersedes_issues:
 - **AC-001**: Profile ウィンドウでプロファイル一覧表示、active 切替、profile CRUD、env_vars CRUD、disabled_env CRUD、Result 表示ができる（原典 SC-001）。
 - **AC-002**: Profile 変更が `config.toml` に即時反映され、複数 Profile window に同じ最新 snapshot が表示される（原典 SC-002）。
 - **AC-003**: `default` profile 制約、重複 key、存在しない profile などの invalid 操作が backend contract で拒否される（原典 SC-003）。
-- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。
+- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。（廃止、2026-12-27 に明記：自由に置ける窓とキャンバスは無い。環境変数の画面は、gwt の設定の「Environment variables」のタブに置く。FR-024、#7007）
 - **AC-005**: （AC-009、AC-010 で置き換え）Profile Metadata より下に旧 Profile variables / Disabled OS variables / Merged preview / Save Now が残らず、単一グリッドとして操作できる（原典 SC-005）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B14）
@@ -148,6 +148,7 @@ supersedes_issues:
 
 ## 変更履歴
 
+- v4 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、置き換えの印を付けた（AC-004）。元の文面は変えていない。
 - v4 r1（2026-12-26、#7007、全体のモックとの比べ直し）：意味変更。「Device default」の言葉を、何に効くかが分かる言葉に変え、この端末の変数を名前で探せるようにした（FR-025、FR-026）。
 - v3 r1（2026-12-26、#7007）：意味変更。束を替える時に、保存を断られた内容が消えないようにした（FR-030、AC-013）。
 - v2 r2（2026-12-26、#7007）：FR-019 の、使っているプロジェクトの名前の出し方を書いた。

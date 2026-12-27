@@ -86,6 +86,13 @@ pub struct WriteReceipt {
     pub verification_error: Option<String>,
 }
 
+/// Names one text of a section, so that an edit can say which one it was made
+/// from. Newlines around the text do not count: no read returns them.
+pub fn section_sha256(content: &str) -> String {
+    let canonical = crate::sections::trim_surrounding_newlines(content);
+    format!("{:x}", Sha256::digest(canonical.as_bytes()))
+}
+
 /// High-level SPEC operations backed by an [`IssueClient`] and a [`Cache`].
 pub struct SpecOps<C: IssueClient> {
     client: C,
@@ -378,7 +385,7 @@ impl<C: IssueClient> SpecOps<C> {
             Ok(WriteReceipt {
                 bytes: canonical.len(),
                 parts: parts_written,
-                sha256: format!("{:x}", Sha256::digest(canonical.as_bytes())),
+                sha256: section_sha256(&canonical),
                 location,
                 comment_ids,
                 largest_part_bytes,
@@ -630,7 +637,7 @@ impl<C: IssueClient> SpecOps<C> {
             Ok(WriteReceipt {
                 bytes: canonical.len(),
                 parts: parts_written,
-                sha256: format!("{:x}", Sha256::digest(canonical.as_bytes())),
+                sha256: section_sha256(&canonical),
                 location,
                 comment_ids: ids,
                 largest_part_bytes,

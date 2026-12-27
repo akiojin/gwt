@@ -117,7 +117,8 @@ Use this for section-managed SPEC Issues.
    refactor. Handle promised behavior through the behavior-preserving branch,
    and always run its step 5 review.
 6. Update the owner Issue tasks section through `issue.spec.edit` as tasks are
-   completed.
+   completed. Pass `data.sha256` of the `issue.spec.section` read it was made
+   from as `expected_sha256`; when it is refused, read again and redo it.
 
 ## direct mode
 

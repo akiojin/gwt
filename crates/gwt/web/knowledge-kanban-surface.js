@@ -2526,12 +2526,16 @@ export function createKnowledgeKanbanSurface({
         ) {
           return false;
         }
-        send({
+        const sent = send({
           kind: "resume_workspace_agent",
           operation_id: operationId,
           session_id: sessionId,
           agent_session_id: session?.agent_session_id || null,
         });
+        if (sent === "unavailable") {
+          launchPending?.release(knowledgeRelatedWorkPendingKey(sessionId));
+          return false;
+        }
         return true;
       }
 
@@ -2618,7 +2622,8 @@ export function createKnowledgeKanbanSurface({
         };
         try {
           const outcome = send(message);
-          explain(outcome === "unavailable" || outcome === false
+          // The page itself says that nothing was sent without a connection.
+          explain(outcome === "unavailable" ? "" : outcome === false
             ? "Queue change could not be sent. Reconnect and try again."
             : outcome === "queued"
               ? "Queue change is waiting for reconnection; it has not been confirmed."

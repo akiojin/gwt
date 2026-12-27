@@ -132,11 +132,10 @@ export function createBranchesCleanupSurface({
       force_filesystem_delete: forceFilesystemDelete,
       operation_id: operationId,
     };
-    if (windowId === WORKSPACE_CLEANUP_WINDOW_ID) {
-      send({ kind: "run_workspace_cleanup", branch: branches[0], ...options });
-    } else {
-      send({ kind: "run_branch_cleanup", id: windowId, branches, ...options });
-    }
+    const sent = send(windowId === WORKSPACE_CLEANUP_WINDOW_ID
+      ? { kind: "run_workspace_cleanup", branch: branches[0], ...options }
+      : { kind: "run_branch_cleanup", id: windowId, branches, ...options });
+    if (sent === "unavailable") failRunningBranchCleanup(windowId, "gwt is not connected, so nothing was deleted. Try again once it is connected.");
   }
 
   function applyProgress(windowId, event) {
