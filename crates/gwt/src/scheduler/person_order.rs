@@ -85,9 +85,14 @@ impl PersonOrder {
         let mut changes = Vec::new();
         for (&placed, placed_at) in &self.placed {
             let was = place(&self.before, placed);
-            if (was.is_some() || self.elsewhere.contains(&placed))
-                && !still_queued.contains(&placed)
-            {
+            let is = place(&after, placed);
+            // It left this line, or the last one under another computer name.
+            let left = if was.is_some() {
+                is.is_none()
+            } else {
+                self.elsewhere.contains(&placed) && !still_queued.contains(&placed)
+            };
+            if left {
                 changes.push(PersonOrderChange {
                     placed,
                     placed_at: placed_at.clone(),
@@ -96,7 +101,7 @@ impl PersonOrder {
                 });
                 continue;
             }
-            let (Some(was), Some(is)) = (was, place(&after, placed)) else {
+            let (Some(was), Some(is)) = (was, is) else {
                 continue;
             };
             for (at, &other) in after.iter().enumerate() {
@@ -486,16 +491,27 @@ mod tests {
         let mut prefs = monitor.prefs();
         assert!(prefs.person_placed.contains_key(&3));
 
-        let changes = AgreedOrders::default()
-            .keep(&mut prefs, |prefs| {
+        let mut asks = |change: fn(&mut SchedulerState)| {
+            let changes = AgreedOrders::default().keep(&mut prefs, |prefs| {
                 let mut monitor =
                     SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone());
-                monitor.terminal_queue_remove_all_terminals(&[3], NOW);
+                change(&mut monitor);
                 *prefs = monitor.prefs();
                 Ok(())
-            })
-            .unwrap();
-        assert_eq!((changes.len(), changes[0].placed), (1, 3));
+            });
+            let changes = changes.unwrap().into_iter();
+            changes.map(|change| change.placed).collect::<Vec<_>>()
+        };
+        let all = |monitor: &mut SchedulerState| {
+            monitor.terminal_queue_remove_all_terminals(&[3], NOW);
+        };
+        assert_eq!(asks(all), [3]);
+        // It waits under both names: leaving this line asks too.
+        assert!(asks(|monitor| monitor.terminal_queue_push(&[3], "pm", NOW)).is_empty());
+        assert_eq!(
+            asks(|monitor| monitor.terminal_queue_remove(&[3], NOW)),
+            [3]
+        );
     }
 
     /// A new order of the whole list marks the tasks that came forward.
