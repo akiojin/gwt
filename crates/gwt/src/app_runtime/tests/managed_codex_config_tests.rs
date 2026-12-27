@@ -1942,6 +1942,44 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
     assert!(error.contains("failed to trust gwt-managed Codex worktree"));
 }
 
+/// agent-management FR-252: a project with a reserved name for a start by hand,
+/// and the launch that makes its branch.
+fn hand_start(temp: &Path) -> (PathBuf, gwt_agent::LaunchConfig) {
+    let main = temp.join("project");
+    fs::create_dir_all(&main).unwrap();
+    init_repo_with_initial_commit(&main);
+    let branch = gwt::start_work::reserve_start_work_branch_name_for_project(
+        &main,
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
+    .unwrap();
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .branch(branch)
+        .base_branch("HEAD")
+        .build();
+    config.env_vars.insert(
+        "CODEX_HOME".to_string(),
+        temp.join("codex").display().to_string(),
+    );
+    fs::create_dir_all(temp.join("codex")).unwrap();
+    (main, config)
+}
+
+fn git_in(folder: &Path, args: &[&str]) {
+    let done = gwt_core::process::run_git_logged(args, Some(folder)).unwrap();
+    assert!(done.status.success(), "{args:?}");
+}
+
+/// Put the branch where gwt puts it.
+fn make_worktree(main: &Path, config: &mut gwt_agent::LaunchConfig) -> PathBuf {
+    let branch = config.branch.clone().unwrap();
+    let made = gwt_git::worktree::sibling_worktree_path(main, &branch);
+    let folder = made.to_str().unwrap();
+    git_in(main, &["worktree", "add", "-b", &branch, folder]);
+    config.working_dir = Some(made.clone());
+    made
+}
+
 /// agent-management FR-252: of the starts by hand, only the folder that gwt
 /// made at its own place for the branch is trusted.
 #[test]
@@ -1949,50 +1987,99 @@ fn a_start_by_hand_trusts_only_the_folder_that_gwt_made_for_it() {
     use super::super::hand_started_codex_worktree as proof;
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let main = temp.path().join("project");
-    let branch = "work/20261227-1127";
-    let made = temp.path().join(branch);
-    let elsewhere = temp.path().join("elsewhere");
-    for folder in [&main, &made, &elsewhere] {
-        fs::create_dir_all(folder).unwrap();
-    }
-    let known = |path: &Path| {
-        vec![gwt_git::WorktreeInfo {
-            path: path.to_path_buf(),
-            branch: Some(branch.to_string()),
-            locked: false,
-            prunable: false,
-        }]
-    };
-    let config = |folder: &Path| {
-        gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
-            .working_dir(folder)
-            .branch(branch)
-            .build()
-    };
-    assert!(proof(&main, &config(&made), &known(&made)).is_some());
-    for (what, folder, git_knows) in [
-        ("another folder than Git knows", &elsewhere, &made),
-        (
-            "a folder somebody else put the branch in",
-            &elsewhere,
-            &elsewhere,
-        ),
-        ("the project itself", &main, &main),
-        ("the folder above", &temp.path().to_path_buf(), &made),
-    ] {
-        assert!(
-            proof(&main, &config(folder), &known(git_knows)).is_none(),
-            "{what}"
-        );
-    }
-    assert!(
-        proof(&main, &config(&made), &[]).is_none(),
-        "Git knows none"
-    );
-    let mut docker = config(&made);
+    let (main, mut config) = hand_start(temp.path());
+    let made = make_worktree(&main, &mut config);
+    assert!(proof(&main, &config).is_some());
+
+    let mut docker = config.clone();
     docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
-    assert!(proof(&main, &docker, &known(&made)).is_none());
+    assert!(proof(&main, &docker).is_none(), "Docker");
+    for (what, folder) in [
+        ("the project itself", main.as_path()),
+        ("the folder above", temp.path()),
+    ] {
+        let mut other = config.clone();
+        other.working_dir = Some(folder.to_path_buf());
+        assert!(proof(&main, &other).is_none(), "{what}");
+    }
+
+    let elsewhere = temp.path().join("elsewhere");
+    let (from, to) = (made.to_str().unwrap(), elsewhere.to_str().unwrap());
+    git_in(&main, &["worktree", "move", from, to]);
+    config.working_dir = Some(elsewhere);
+    assert!(proof(&main, &config).is_none(), "a folder a person chose");
+    // What cannot be read does not stop the start: Codex asks.
+    assert!(proof(&temp.path().join("none"), &config).is_none());
+}
+
+/// agent-management FR-252: the reservation stays, so a person can open the
+/// branch again later, when others may have added to it.
+#[test]
+fn a_start_by_hand_does_not_trust_a_branch_that_was_there_already() {
+    use super::super::starts_new_branch_of_gwt as new;
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (main, config) = hand_start(temp.path());
+    assert!(new(&main, &config));
+
+    let mut opened = config.clone();
+    opened.base_branch = None;
+    assert!(!new(&main, &opened), "opened as an existing branch");
+    let mut chosen = config.clone();
+    chosen.branch = Some("feature/mine".into());
+    assert!(!new(&main, &chosen), "a name the person chose");
+    for place in ["refs/heads", "refs/remotes/origin"] {
+        let name = format!("{place}/{}", config.branch.as_deref().unwrap());
+        for args in [
+            vec!["update-ref", name.as_str(), "HEAD"],
+            vec!["update-ref", "-d", name.as_str()],
+        ] {
+            git_in(&main, &args);
+            assert_eq!(new(&main, &config), args.contains(&"-d"), "{name}");
+        }
+    }
+}
+
+/// agent-management FR-252: `untrusted` on the project, or on a folder above
+/// it, also holds for the folder that gwt made from it.
+#[test]
+fn a_start_by_hand_leaves_an_untrusted_project_to_codex() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (main, mut config) = hand_start(temp.path());
+    make_worktree(&main, &mut config);
+    let managed = super::super::hand_started_codex_worktree(&main, &config).unwrap();
+    let codex_home = temp.path().join("codex");
+    let file = codex_home.join("config.toml");
+    let register = || {
+        super::super::register_codex_managed_project_trust_for_resolved_launch_with_host_context(
+            &temp.path().join(".gwt/config.toml"),
+            &managed,
+            &config,
+            None,
+            Some(codex_home.as_os_str()),
+            Some(temp.path()),
+        )
+    };
+    let marked = |folder: &Path, level: &str| {
+        let mut project = toml::Table::new();
+        project.insert("trust_level".into(), level.into());
+        let mut projects = toml::Table::new();
+        projects.insert(folder.display().to_string(), project.into());
+        let mut root = toml::Table::new();
+        root.insert("projects".into(), projects.into());
+        toml::to_string(&root).unwrap()
+    };
+    for folder in [main.as_path(), temp.path()] {
+        let before = marked(folder, "untrusted");
+        fs::write(&file, &before).unwrap();
+        assert!(register().is_err(), "{}", folder.display());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+    fs::write(&file, marked(&temp.path().join("other"), "untrusted")).unwrap();
+    assert!(register().unwrap().is_some(), "another project's mark");
+    fs::write(&file, marked(&main, "trusted")).unwrap();
+    assert!(register().unwrap().is_some());
 }
 
 #[test]

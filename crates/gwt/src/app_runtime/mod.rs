@@ -1373,8 +1373,8 @@ use launch::{
     effective_host_codex_config_path, hand_started_codex_worktree,
     maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
-    scheduler_trust_candidate_from_feedback, validate_scheduler_managed_codex_worktree,
-    HostEnvKeySemantics, SchedulerTrustCandidate,
+    scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt,
+    validate_scheduler_managed_codex_worktree, HostEnvKeySemantics, SchedulerTrustCandidate,
 };
 #[cfg(test)]
 pub(crate) use launch::{continue_work_readiness_decision, ReadinessDeadlineDecision};
