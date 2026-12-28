@@ -257,8 +257,9 @@ test("signs no challenge that names something else", async () => {
 });
 
 test("says when its access has ended or GitHub is away", async () => {
-  await assert.rejects((await computer({ status: 401 })).start(), failsAs("ended"));
+  await assert.rejects((await computer({ status: 401 })).start(), failsAs("key"));
   await assert.rejects((await computer({ status: 404 })).start(), failsAs("ended"));
+  await assert.rejects((await computer({ status: 410 })).start(), failsAs("ended"));
   await assert.rejects((await computer({ status: 503 })).start(), failsAs("github"));
 });
 

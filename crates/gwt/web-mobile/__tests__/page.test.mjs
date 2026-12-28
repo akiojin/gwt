@@ -135,6 +135,29 @@ test("each computer is asked with its own key only, and one that is gone changes
   assert.ok(!kept.some(({ hostId, key }) => hostId === "7th" && key));
 });
 
+// mobile-remote-access FR-043, AC-049
+test("a key GitHub no longer knows takes nothing of the computer off this phone", async () => {
+  let known = false;
+  const { page, storage, calls, press, comeBack, rows } = await phone(
+    await Promise.all(["6th", "7th", "8th"].map(async name => entry(name, "gwt", { quiet: true, key: await createDeviceKey() }))),
+    token => (known || token === "token-8th" ? new Promise(() => {}) : new Response("{}", { status: 401 })),
+  );
+  assert.match(rows()[0].join(), /Needs a new code/);
+  assert.match(rows()[1].join(), /Needs a new code/);
+  assert.match(rows()[2].join(), /Connecting/);
+  const asked = calls.length;
+  await comeBack();
+  assert.equal(calls.length, asked, "it does not go on asking with a key that is refused");
+
+  await press("6th");
+  assert.match(page.textContent, /no longer accepts this phone’s key for 6th/);
+  known = true;
+  await press("Try again");
+  assert.match(page.textContent, /Connecting to 6th/);
+  assert.equal(calls.at(-1).token, "token-6th", "the key is still there");
+  assert.ok([...storage.kept.values()].every(({ ended, mailbox }) => !ended && mailbox));
+});
+
 test("a phone whose answer is still open asks again when the person says so", async () => {
   const { page, press } = await phone(
     [entry("6th"), entry("7th"), ["asked", { computer: computer("new", "gwt", { key: await createDeviceKey() }), deviceId: "asked", code: "123456", until: 1 }]],

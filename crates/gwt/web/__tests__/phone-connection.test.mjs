@@ -172,7 +172,7 @@ test("says where to answer once the phone is being allowed", async () => {
   assert.equal(screen.container.querySelector("[role=alert]").textContent, "no display");
   screen.answer(state({ pairing: { ...waiting, asking: true, problem: null } }));
   await screen.press("Allow");
-  assert.match(screen.container.textContent, /window gwt opened/);
+  assert.match(screen.container.textContent, /one more window.*Allow this phone.*taskbar/);
   assert.ok(![...screen.container.querySelectorAll("button")].some(node => node.textContent === "Allow"));
 });
 

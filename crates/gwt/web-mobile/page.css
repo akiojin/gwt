@@ -48,6 +48,7 @@ body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 @keyframes turn { to { transform: rotate(1turn); } }
 @keyframes glow { 50% { opacity: 0.35; } }
 .actions { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-5); }
+.actions:empty { padding: 0; }
 
 .checks, .steps { padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); list-style: none; }
 .checks li { display: grid; grid-template-columns: 20px 1fr; gap: 0 var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); }
@@ -63,6 +64,7 @@ body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
   .checks .now i { border-color: var(--color-state-active); animation: glow var(--motion-pulse) ease-in-out infinite; }
 }
 .checks .failed i { border-color: var(--color-state-blocked); background: var(--color-state-blocked); }
+.number { color: var(--color-text-strong); font-size: 32px; line-height: 1.2; letter-spacing: 0.04em; }
 .steps { counter-reset: step; }
 .steps li { display: flex; gap: var(--space-3); align-items: center; min-height: 52px; padding: var(--space-3) var(--space-4); color: var(--color-text); }
 .steps li::before { color: var(--color-state-active); font-weight: 700; content: counter(step); counter-increment: step; }
@@ -74,15 +76,18 @@ body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 .computers li { display: flex; align-items: center; }
 .computers li + li { border-top: 1px solid var(--color-border); }
 .computers .open { display: grid; flex: 1; grid-template-columns: 44px 1fr; gap: 0 var(--space-3); align-items: center; min-width: 0; padding: var(--space-3) 0 var(--space-3) var(--space-3); border: 0; background: none; font-weight: 400; text-align: left; }
-.computers .open .mark { grid-row: 1 / span 3; width: 44px; height: 44px; }
+.computers .open .mark { grid-row: 1 / span 4; width: 44px; height: 44px; }
 .computers .open > :not(.mark) { grid-column: 2; overflow-wrap: anywhere; }
 .computers b { color: var(--color-text-strong); font-size: 17px; line-height: 1.35; }
 .computers .open > span:not(.mark) { color: var(--color-text); }
 .computers small { color: var(--color-text-muted); font-size: 13px; }
+/* One line, whatever it says: the rows keep their places under the finger. */
+.computers .now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .computers :is(.trouble, .ended) { color: var(--color-warning); }
+.computers .add { width: 100%; margin-top: var(--space-3); }
 .computers .edit { flex: none; width: 48px; padding: 0; color: var(--color-text-muted); }
-/* What waits on any of them comes first, each under the name of its computer. */
-.waits { display: flex; flex-direction: column; gap: var(--space-5); margin-bottom: var(--space-8); }
+/* What waits on any of them, each under the name of its computer. It comes by itself, so nothing that is pressed stands below it. */
+.waits { display: flex; flex-direction: column; gap: var(--space-5); margin-top: var(--space-8); }
 .waits section { display: flex; flex-direction: column; gap: var(--space-2); }
 .waits[hidden], .waits [hidden] { display: none; }
 .waits > h2 { font-size: 21px; line-height: 1.35; letter-spacing: -0.01em; }
@@ -108,6 +113,8 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .terminal-view { flex: 1; overflow: auto; min-height: 0; padding: var(--space-2); background: var(--color-canvas-dark); color: var(--color-terminal-text); }
 .terminal-view .xterm { width: max-content; }
 .terminal-view .xterm-viewport { background: none; }
+.terminal-view { position: relative; }
+.terminal-view .blank { position: absolute; inset: var(--space-4) var(--space-4) auto; z-index: 1; max-width: 420px; color: var(--color-terminal-text); font-size: 15px; }
 .terminal-probe { position: absolute; visibility: hidden; font-family: var(--font-mono), monospace; line-height: normal; white-space: pre; }
 /* The last screens of a connection that is away: seen to be old, and nothing can be sent. */
 .notice { display: flex; position: absolute; top: calc(env(safe-area-inset-top) + 60px); left: 50%; z-index: 2; gap: var(--space-2); align-items: center; width: max-content; max-width: calc(100% - 2 * var(--space-4)); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 14px; line-height: 1.4; transform: translateX(-50%); }

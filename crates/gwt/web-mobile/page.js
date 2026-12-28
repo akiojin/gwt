@@ -270,6 +270,7 @@ const TROUBLES = {
   computer: "Did not answer",
   direct: "No direct connection",
   invalid: "Could not be trusted",
+  key: "Needs a new code",
 };
 
 /// When the person added it, which tells computers of one name apart.
@@ -278,19 +279,19 @@ const hasTwin = computer => computers.some(other => nameOf(other) === nameOf(com
 
 const needYou = count => count > 0 && (count === 1 ? "1 needs you" : `${count > 99 ? "99+" : count} need you`);
 
-/// One line about a computer, and the mark before it.
+/// One line about a computer, and the mark before it. It never takes a second
+/// line, so that news of one computer moves none of the others.
 function stateOf(computer) {
-  const added = hasTwin(computer) ? ` · ${addedAt(computer)}` : "";
-  if (isOver(computer)) return ["ended", `Access has ended. Add it again.${added}`];
+  if (isOver(computer)) return ["ended", "Access has ended. Add it again."];
   const { lastUsedAt, os } = computer;
   const link = together.get(placeOf(computer));
   if (link) {
-    const state = link.connection && !link.away ? ["Connected", link.project.view ? needYou(link.project.waiting) : "Checking…"] : [link.away ? "Reconnecting…" : "Connecting…"];
-    return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ") + added];
+    const state = link.connection && !link.away ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [link.away ? "Reconnecting…" : "Connecting…"];
+    return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ")];
   }
   const trouble = troubles.get(placeOf(computer));
-  if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}${added}`];
-  const when = added || !lastUsedAt ? addedAt(computer) : `Last used ${timeLabel(lastUsedAt)}`;
+  if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}`];
+  const when = lastUsedAt ? `Last used ${timeLabel(lastUsedAt)}` : !hasTwin(computer) && addedAt(computer);
   // A computer with an earlier gwt does not say what it runs on, and cannot
   // tell from here what waits. Silence must not look like nothing does.
   return ["", [SYSTEMS[os], computers.some(({ quiet }) => quiet) && "Not checked", when].filter(Boolean).join(" · ")];
@@ -304,7 +305,9 @@ const together = new Together({
   end,
   failed: (link, error) => takeNote(link.computer, error),
   changed: showStates,
-  computers: () => (computers ?? []).filter(computer => computer.quiet && !isOver(computer)),
+  // GitHub shuts out who asks again and again with a key it does not know, so
+  // that one waits for the person.
+  computers: () => (computers ?? []).filter(computer => computer.quiet && !isOver(computer) && troubles.get(placeOf(computer))?.kind !== "key"),
   // Another window in front is no reason to begin anew at a computer.
   restMs: atDesk ? 10 * 60_000 : undefined,
 });
@@ -368,13 +371,14 @@ function drawComputers() {
   const boxes = [];
   const rows = sortedOf(computers).map(computer => {
     const name = nameOf(computer);
-    const state = element("small");
+    const state = element("small", { className: "now" });
     const open = element(
       "button",
       { type: "button", className: "open" },
       element("span", { className: "mark", ariaHidden: "true" }, drawing("computer")),
       element("b", {}, name),
       ...(computer.projectName ? [element("span", {}, computer.projectName)] : []),
+      ...(hasTwin(computer) ? [element("small", {}, addedAt(computer))] : []),
       state,
     );
     open.onclick = () => choose(computer);
@@ -385,15 +389,20 @@ function drawComputers() {
     drawn.set(placeOf(computer), { computer, state, box });
     return element("li", {}, open, edit);
   });
+  const add = element("button", { type: "button", className: "add" }, "Add a computer");
+  add.onclick = askToScan;
+  // What is pressed to choose a computer comes first and keeps its place. The
+  // questions, which come later and by themselves, only push what is below them.
   put(
     element(
       "main",
       { className: "computers" },
-      element("section", { className: "waits", hidden: true }, element("h2", {}, "Needs you"), ...boxes),
       element("h1", { tabIndex: -1 }, "Your computers"),
       element("ul", {}, ...rows),
+      add,
+      element("section", { className: "waits", hidden: true }, element("h2", {}, "Needs you"), ...boxes),
     ),
-    [["Add a computer", askToScan]],
+    [],
   );
   showStates();
 }
@@ -420,7 +429,8 @@ function showStates() {
   let any = false;
   for (const [place, { computer, state, box }] of drawn) {
     const [className, words] = stateOf(nowOf(computer));
-    if (state.className !== className) state.className = className;
+    state.classList.toggle("trouble", className === "trouble");
+    state.classList.toggle("ended", className === "ended");
     if (state.textContent !== words) state.textContent = words;
     const link = together.get(place);
     const project = link?.project;
@@ -431,6 +441,8 @@ function showStates() {
     }
     const waits = Boolean(project?.waiting || project?.view?.problem);
     if (box.hidden === waits) {
+      // One that begins to wait comes after those the person already reads.
+      if (waits) box.parentNode.append(box);
       box.hidden = !waits;
       moved();
     }
@@ -624,14 +636,15 @@ function showNumber(code) {
     mark: "…",
     title: `Allow this ${HERE} on ${THERE}`,
     text: [
-      `gwt on ${THERE} now shows this ${HERE}. Allow it only if both show the same number.`,
-      `If you need this ${HERE} for that, leave this page and come back once you have allowed it.`,
+      element("b", { className: "number", ariaLabel: `Number ${[...code].join(" ")}` }, `${code.slice(0, 3)} ${code.slice(3)}`),
+      `Two steps are left, both on ${THERE}.`,
     ],
-    checks: [
-      ["done", "Code", "Read"],
-      ["done", There, "Answered"],
-      ["now", "Number on both screens", `${code.slice(0, 3)} ${code.slice(3)}`],
+    steps: [
+      "If gwt there shows the same number, press Allow.",
+      "gwt then opens one more window. Press Allow this phone in it. If you do not see it, look on the other screens or press gwt in the taskbar.",
     ],
+    heading: `If you need this ${HERE} for that`,
+    tips: ["Leave this page, and come back once you have allowed it."],
     actions: [["Cancel", askToScan, true]],
   });
 }
@@ -661,7 +674,7 @@ async function comeBack(asked) {
     } catch (error) {
       if (control.signal.aborted) return;
       failure = error;
-      if (["ended", "invalid"].includes(error?.kind)) break;
+      if (["ended", "key", "invalid"].includes(error?.kind)) break;
       if (!turn.signal.aborted) await new Promise(resolve => setTimeout(resolve, 1_000));
     } finally {
       document.removeEventListener("visibilitychange", again);
@@ -670,7 +683,7 @@ async function comeBack(asked) {
   } while (Date.now() < asked.until * 1000);
   // Only GitHub's or the computer's own word ends it. Otherwise the person may
   // have allowed this phone, and it tries again when they ask.
-  if (!["ended", "invalid"].includes(failure?.kind)) return explain(failure);
+  if (!["ended", "key", "invalid"].includes(failure?.kind)) return explain(failure);
   await forgetAsked().catch(() => {});
   explain(failure.kind === "invalid" ? failure : new LinkFailure("declined"), true);
 }
@@ -816,7 +829,7 @@ async function resume(tries = RETRY_MS) {
       if (control.signal.aborted) return;
       failure = error;
       // Trying again cannot change these.
-      if (["ended", "computer", "invalid"].includes(error.kind)) break;
+      if (["ended", "key", "computer", "invalid"].includes(error.kind)) break;
     }
   }
   explain(failure);
@@ -885,7 +898,7 @@ function linkTo(computer) {
         link.view.resize();
         return link.view.focus();
       }
-      link.view.show(window);
+      link.view.pick(window);
       link.view.use();
       link.view.focus();
     },
@@ -1052,6 +1065,13 @@ const FAILURES = {
     tips: [`Show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`, `Update gwt on ${THERE}`],
     scan: true,
   },
+  // The record stays: only the computer's own word ends it, and GitHub's
+  // answer does not say who took the key back.
+  key: {
+    title: name => `GitHub no longer accepts this ${HERE}’s key for ${name}`,
+    text: `${There} may have turned off this ${HERE}, or GitHub took the key back together with another one. Nothing else changed on this ${HERE}.`,
+    tips: [`If it stays like this, show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`],
+  },
   page: {
     title: `gwt could not open on this ${HERE}`,
     text: `This is a problem with this page, not with ${THERE}.`,
@@ -1082,7 +1102,7 @@ function explain(error, pairing = false) {
   // Only a check that failed may say that the computer cannot be trusted.
   const known = FAILURES[error?.kind] ?? FAILURES.page;
   // GitHub refusing a code just read means that the code is no longer good.
-  const failure = pairing && error?.kind === "ended" ? FAILURES.expired : known;
+  const failure = pairing && ["ended", "key"].includes(error?.kind) ? FAILURES.expired : known;
   const computer = remembered;
   if (computer && failure !== FAILURES.expired) {
     takeNote(computer, error);

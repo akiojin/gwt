@@ -252,6 +252,41 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   later.screen.dispose();
 });
 
+// mobile-remote-access FR-034, AC-049
+test("a window without a screen gives its place to a terminal that has one, or says why", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const words = ({ screen }) => screen.view.querySelector(".blank")?.textContent;
+  const late = () => t.mock.timers.tick(2_000);
+  const one = open();
+  one.screen.receive(project());
+  assert.match(words(one), /No terminal is open in this project.*Open one in gwt/);
+
+  // Only the PM's window is there, and the PM does not run.
+  one.screen.receive(project("pm"));
+  assert.equal(words(one), undefined, "it may still come");
+  one.screen.receive(snapshot("pm", "\x1b[?25h\x1b[m\x1b[H\x1b[J"));
+  late();
+  assert.match(words(one), /Window pm has nothing to show/);
+
+  // The person opens a terminal on the computer.
+  one.screen.receive(project("new", "pm"));
+  one.screen.receive(snapshot("new", "$ "));
+  late();
+  assert.equal(one.screen.shown, "new");
+  assert.equal(one.screen.terminal.text, "$ ");
+  assert.equal(words(one), undefined);
+
+  // What they choose themselves stays, and shows once it runs.
+  one.screen.pick("pm");
+  one.screen.receive(output("new", "more"));
+  late();
+  assert.equal(one.screen.shown, "pm");
+  assert.match(words(one), /Window pm has nothing to show/);
+  one.screen.receive(output("pm", "Hello"));
+  assert.equal(words(one), undefined);
+  one.screen.dispose();
+});
+
 test("a terminal nobody chose here keeps its size", async () => {
   const { screen, sizes, turn } = open();
   screen.receive(project("a", "b"));

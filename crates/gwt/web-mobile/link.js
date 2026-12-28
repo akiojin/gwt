@@ -165,8 +165,11 @@ class Mailbox {
       if (init.signal?.aborted) throw error;
       throw new LinkFailure(globalThis.navigator?.onLine === false ? "offline" : "github");
     }
-    // GitHub answers so once the PC withdrew this phone's access.
-    if ([401, 404, 410].includes(response.status)) throw new LinkFailure("ended");
+    // GitHub does not know the key any more. The PC may have withdrawn it, or
+    // GitHub took it back together with another one of the same person.
+    if (response.status === 401) throw new LinkFailure("key");
+    // GitHub answers so once the PC withdrew this phone's place there.
+    if ([404, 410].includes(response.status)) throw new LinkFailure("ended");
     if (!response.ok && response.status !== 304) throw new LinkFailure("github");
     return response;
   }

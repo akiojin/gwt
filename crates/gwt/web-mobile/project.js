@@ -40,6 +40,8 @@ export function pmNote(pm, now) {
 
 const MAX_FRAME_BYTES = 16 * 1024;
 const ANSWER_MS = 30_000;
+/// The marks a PM writes for a name or a weight, as the PC's screens show them.
+const MARKS = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
 const refusal = message => Object.assign(new Error(message), { refused: true });
 
 /// The asks on their way to the PC. Each settles once: by the PC's own word, or
@@ -108,6 +110,7 @@ export class ProjectScreen {
     this.busy = new Set();
     this.composing = false;
     this.missed = false;
+    this.seen = [];
     this.build();
     // Until the PC sends the rest, and with a PC that never does.
     this.open("terminal");
@@ -226,6 +229,8 @@ export class ProjectScreen {
   /// Beside other computers only what waits now is shown.
   briefly(is) {
     this.brief = is;
+    this.unfolded = false;
+    this.seen = [];
     if (this.view) this.drawQuestions();
   }
 
@@ -249,7 +254,7 @@ export class ProjectScreen {
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
-        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), text),
+        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(text) : [text])),
         ...(time ? [element("time", { dateTime: at }, time)] : []),
       );
     });
@@ -258,6 +263,18 @@ export class ProjectScreen {
     this.pm.textContent = note;
     this.pm.hidden = !note;
     this.send.disabled = this.busy.has("message") || view.pm.state === "stopped";
+  }
+
+  /// What the PM or an agent wrote, with its `names` and **weights** drawn. All
+  /// of it stays text: nothing in it can become a part of the page.
+  written(text) {
+    const parts = [];
+    let end = 0;
+    for (const { 0: whole, 1: name, 2: weight, index } of text.matchAll(MARKS)) {
+      parts.push(text.slice(end, index), name === undefined ? this.element("b", {}, weight) : this.element("code", {}, name));
+      end = index + whole.length;
+    }
+    return [...parts, text.slice(end)].filter(part => part !== "");
   }
 
   empty(title, text) {
@@ -316,7 +333,8 @@ export class ProjectScreen {
     for (const words of view.problem ? [] : [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
     }
-    const shown = view.questions.filter(({ later }) => !this.brief || !later);
+    const all = this.inTurn(view.questions.filter(({ later }) => !this.brief || !later));
+    const shown = this.brief && !this.unfolded ? all.slice(0, 1) : all;
     const order = JSON.stringify(shown.map(({ id }) => id));
     if (this.order !== undefined && this.order !== order) moved();
     this.order = order;
@@ -330,6 +348,7 @@ export class ProjectScreen {
     const cards = shown.map(question => this.card(question));
     if (view.problem) cards.unshift(element("p", { className: "note bad" }, "Some questions could not be read, so this list may be incomplete."));
     else if (!cards.length) cards.push(this.empty("Nothing needs you", "When the PM or an agent needs your decision, it appears here."));
+    if (shown.length < all.length) cards.push(this.rest(all.length - shown.length));
     const first = !this.questions.childElementCount;
     this.questions.replaceChildren(...cards);
     if (!first && heights() !== before) moved();
@@ -339,13 +358,33 @@ export class ProjectScreen {
     field?.setSelectionRange(focus.start, focus.end);
   }
 
+  /// Beside other computers a question keeps its place: one that comes later
+  /// stands after those the person already saw, whatever the PC puts first.
+  inTurn(questions) {
+    if (!this.brief) return questions;
+    const place = ({ id }) => (this.seen.indexOf(id) + 1) || Infinity;
+    const sorted = [...questions].sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)));
+    this.seen = sorted.map(({ id }) => id);
+    return sorted;
+  }
+
+  /// The questions after the first one, until the person asks for them.
+  rest(count) {
+    const button = this.element("button", { type: "button", className: "rest" }, `Show ${count} more`);
+    button.onclick = () => {
+      this.unfolded = true;
+      this.drawQuestions();
+    };
+    return button;
+  }
+
   card({ id, question, why, issue, at, options, later, on_computer: onComputer }) {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
-    const body = [element("h2", {}, question), element("small", {}, about)];
-    if (why) body.push(element("p", {}, why));
+    const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
+    if (why) body.push(element("p", {}, ...this.written(why)));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
     if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
     else {
@@ -357,9 +396,9 @@ export class ProjectScreen {
       const choices = options.map(({ label, effect, recommended }, option) =>
         button(
           [
-            element("b", {}, label),
+            element("b", {}, ...this.written(label)),
             ...(recommended ? [element("span", { className: "pill" }, "Recommended")] : []),
-            ...(effect ? [element("small", {}, effect)] : []),
+            ...(effect ? [element("small", {}, ...this.written(effect))] : []),
           ],
           () => this.run(id, { ask: "choose", question: id, option }),
           "choice",

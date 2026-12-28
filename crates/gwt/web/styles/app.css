@@ -3994,40 +3994,37 @@ summary.profile-group-title:focus-visible {
 .notification-settings__error {
   color: var(--color-state-blocked);
 }
-/* The offer takes its own line; the surfaces keep the rest of the area. */
-.surface-area:has(> .react-island > .notification-offer) {
-  display: flex;
-  flex-direction: column;
-}
-.surface-area:has(> .react-island > .notification-offer) > .split-surfaces {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+/* The offer comes by itself, so it stands with the cards in the corner and
+   moves nothing that is about to be pressed (notification-toast-center FR-029).
+   Cards that come later stand above it. */
+.operator-notice-stack > .react-island {
+  display: contents;
 }
 .notification-offer {
+  order: 1;
+  width: min(360px, 100%);
   display: flex;
   flex-wrap: wrap;
-  flex: none;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid var(--color-border);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+  pointer-events: auto;
   color: var(--color-text);
   background: var(--color-surface-elevated);
   font-family: var(--font-body);
   font-size: var(--type-caption);
 }
 .notification-offer > span {
-  flex: 1;
+  flex: 1 1 calc(100% - var(--space-8));
   min-width: 0;
 }
+.notification-offer button {
+  flex: 1;
+}
 @media (max-width: 600px) {
-  .notification-offer > span {
-    flex-basis: calc(100% - var(--space-8));
-  }
-  .notification-offer button {
-    flex: 1;
-  }
   .notification-settings button,
   .notification-settings__switch,
   .notification-settings__times input,

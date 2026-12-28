@@ -3,6 +3,7 @@
 // used on the PC, or that a PC cannot size, is drawn at its own size and scrolls.
 
 import { Terminal } from "./vendor/xterm.mjs";
+import { THERE } from "./device.js";
 import { fromBase64 } from "./link.js";
 import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
 import { createTerminalInputCommitGate } from "./terminal-input-commit.js";
@@ -17,6 +18,8 @@ const DESK_FONT = 13;
 const SMALLEST_GRID = { cols: 20, rows: 6 };
 /// A turn of the phone or a keyboard on its way changes the page many times.
 const SETTLE_MS = 200;
+/// How long a terminal may stay without a screen before the page says so.
+const EMPTY_MS = 1_500;
 /// The windows of a project that are terminals. The others hold gwt's own
 /// screens, of which a phone gets nothing but the name.
 const TERMINALS = ["shell", "claude", "codex", "agent"];
@@ -43,6 +46,10 @@ function leaveQuestions({ parser }) {
 const FOCUS = ["\x1b[I", "\x1b[O"];
 
 const same = (a, b) => Boolean(a && b) && a.cols === b.cols && a.rows === b.rows;
+/// Whether these bytes of a terminal show nothing: gwt also sends the screen of
+/// a program that never wrote anything.
+const isBlank = bytes =>
+  bytes.length < 256 && !new TextDecoder().decode(bytes).replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])/g, "").trim();
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
 
 export class TerminalScreen {
@@ -73,7 +80,7 @@ export class TerminalScreen {
     /// For the head of the page, which names the computer and the project.
     this.choose = element("select", { ariaLabel: "Terminal" });
     this.choose.onchange = () => {
-      this.show(this.choose.value);
+      this.pick(this.choose.value);
       this.use();
     };
     this.view = element("div", { className: "terminal-view" });
@@ -125,6 +132,7 @@ export class TerminalScreen {
       if (came.has(id)) continue;
       pane.parts = [pane.grid];
       pane.size = 0;
+      pane.seen = false;
       if (id === this.shown) this.draw();
     }
   }
@@ -240,13 +248,19 @@ export class TerminalScreen {
       this.sized(event.id, pane, { cols: event.cols, rows: event.rows });
     } else if (event.kind === "terminal_snapshot") {
       pane.parts = [pane.grid, fromBase64(event.data_base64)];
+      pane.seen = !isBlank(pane.parts[1]);
       pane.size = 0;
       if (event.id === this.shown) this.drawSoon();
+      else if (this.shown && !this.picked && this.isEmpty(this.shown)) this.look();
     } else if (event.kind === "terminal_output") {
       const bytes = fromBase64(event.data_base64);
       pane.parts.push(bytes);
       pane.size += bytes.length;
-      if (event.id === this.shown) this.terminal?.write(bytes, () => this.follow());
+      pane.seen ||= !isBlank(bytes);
+      if (event.id === this.shown) {
+        if (pane.seen) this.note();
+        this.terminal?.write(bytes, () => this.follow());
+      } else if (this.shown && !this.picked && this.isEmpty(this.shown)) this.look();
       // Rather ask for a new snapshot than keep output without end.
       if (pane.size > KEPT_BYTES) {
         pane.parts = [pane.grid];
@@ -284,7 +298,7 @@ export class TerminalScreen {
 
   paneOf(id) {
     let pane = this.content.get(id);
-    if (!pane) this.content.set(id, (pane = { grid: DEFAULT_GRID, sized: false, parts: [DEFAULT_GRID], size: 0 }));
+    if (!pane) this.content.set(id, (pane = { grid: DEFAULT_GRID, sized: false, parts: [DEFAULT_GRID], size: 0, seen: false }));
     return pane;
   }
 
@@ -305,8 +319,39 @@ export class TerminalScreen {
     // Nobody chose the one that takes the place of a closed one.
     if (this.shown || !known.has(this.kept.terminal)) this.leave();
     const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
+    this.picked = false;
     this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
-    if (!latest) this.view.textContent = "No terminal is open in this project.";
+    if (!latest) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+  }
+
+  /// The person's own choice. It stays, also while it has nothing to show.
+  pick(id) {
+    this.picked = true;
+    this.show(id);
+  }
+
+  isEmpty(id) {
+    return !this.paneOf(id).seen;
+  }
+
+  /// A window of a program that does not run has a name and no screen, and
+  /// looks like a terminal that is broken. Unless the person chose it, one that
+  /// has something to show takes its place, also one that is opened later.
+  look() {
+    clearTimeout(this.looking);
+    this.looking = setTimeout(() => {
+      if (!this.shown || !this.isEmpty(this.shown)) return;
+      const other = !this.picked && [...this.panes].sort((a, b) => b.z_index - a.z_index).find(({ id }) => !this.isEmpty(id));
+      if (other) return this.show(other.id);
+      const pane = this.panes.find(({ id }) => id === this.shown);
+      this.note(`${pane ? titleOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
+    }, EMPTY_MS);
+  }
+
+  /// Words in the place of a screen, or none.
+  note(words) {
+    this.view.querySelector(".blank")?.remove();
+    if (words) this.view.append(this.element("p", { className: "blank", role: "status" }, words));
   }
 
   show(id) {
@@ -368,6 +413,7 @@ export class TerminalScreen {
     if (this.atDesk) this.listen(this.terminal);
     if (typing) this.focus();
     for (const part of parts) this.apply(part);
+    if (this.isEmpty(this.shown)) this.look();
     this.fitSoon();
   }
 
@@ -420,6 +466,7 @@ export class TerminalScreen {
 
   dispose() {
     clearTimeout(this.settling);
+    clearTimeout(this.looking);
     globalThis.removeEventListener("resize", this.fit);
     this.terminal?.dispose();
     this.terminal = null;

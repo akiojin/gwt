@@ -166,6 +166,40 @@ test("an answer outlives a list that could not be read", () => {
   assert.equal(screen.kept.answers.size, 0, "a whole list without the question ends it");
 });
 
+test("names and weights the PM marks are drawn, and nothing it writes becomes a part of the page", () => {
+  const text = "Run `gwt <b>` in **the shell**.\n`open, 2 * 3 ** 4";
+  const { screen } = open({ view: view({
+    messages: [{ id: "m1", pm: true, text, at: at(9) }, { id: "m2", pm: false, text: "Keep `this`", at: at(10) }],
+    questions: [question({ question: "Use `main`?", why: "`main` is **older**." })],
+  }) });
+  const [said, mine] = screen.log.querySelectorAll(".words");
+  assert.equal(said.textContent, "PM: Run gwt <b> in the shell.\n`open, 2 * 3 ** 4");
+  assert.deepEqual([...said.querySelectorAll("code, b")].map(node => node.textContent), ["gwt <b>", "the shell"]);
+  assert.equal(mine.textContent, "You: Keep `this`", "the person's own words stay as they typed them");
+  assert.deepEqual([...screen.questions.querySelectorAll(".card code")].map(node => node.textContent), ["main", "main"]);
+});
+
+// mobile-remote-access FR-045, AC-049
+test("beside other computers the first question stands alone and keeps its place", () => {
+  const { screen } = open();
+  const cards = () => [...screen.questions.querySelectorAll(".card h2")].map(node => node.textContent);
+  const [one, two, three] = ["1", "2", "3"].map(id => question({ id, question: `Question ${id}` }));
+  screen.briefly(true);
+  screen.receive(view({ questions: [one, two] }));
+  assert.deepEqual(cards(), ["Question 1"]);
+  screen.receive(view({ questions: [three, one, two] }));
+  assert.deepEqual(cards(), ["Question 1"], "a new one does not come under the finger");
+  const rest = () => screen.questions.querySelector(".rest");
+  assert.equal(rest().textContent, "Show 2 more");
+  rest().onclick();
+  assert.deepEqual(cards(), ["Question 1", "Question 2", "Question 3"]);
+  assert.equal(rest(), null);
+  screen.receive(view({ questions: [three, two] }));
+  assert.deepEqual(cards(), ["Question 2", "Question 3"]);
+  screen.briefly(false);
+  assert.deepEqual(cards(), ["Question 3", "Question 2"], "on its own screen the computer's order counts");
+});
+
 test("a message that waits for the PM stays in the talk and says so", () => {
   const messages = [...view().messages, { id: "h1", pm: false, text: "Look at the footer", at: at(11), waits: true }];
   const { screen } = open({ view: view({ messages }) });
@@ -291,6 +325,8 @@ test("beside other computers an answer stays with its own, whatever moves meanwh
   second.briefly(true);
   second.receive(view({ questions: [typed(), typed({ id: "q2", question: "Which color?" }), typed({ id: "q3", later: true })] }));
   assert.equal(second.waiting, 2);
+  assert.equal(second.questions.querySelectorAll(".card").length, 1, "one at a time");
+  second.questions.querySelector(".rest").onclick();
   assert.equal(second.questions.querySelectorAll(".card").length, 2, "what was put off is not shown here");
 
   // Both computers have a question named q1, and the person writes at one.
