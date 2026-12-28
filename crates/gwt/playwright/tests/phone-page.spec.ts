@@ -11,6 +11,8 @@ const SHARED: Record<string, string> = {
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
+  "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
+  "terminal-input-commit.js": "web/terminal-input-commit.js",
 };
 const TYPES: Record<string, string> = { ".mjs": "text/javascript", ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 
@@ -47,7 +49,14 @@ const VIEW = {
   ],
 };
 
-async function serve(page: Page, script = "") {
+/// The browser of the tests has a mouse, and the page then takes it for a
+/// computer. Here it is a phone, unless a test says otherwise.
+async function serve(page: Page, script = "", atDesk = false) {
+  await page.addInitScript(atDesk => {
+    const real = matchMedia.bind(window);
+    window.matchMedia = query => (query.includes("pointer: fine")
+      ? ({ matches: atDesk, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList) : real(query));
+  }, atDesk);
   await page.route(`${ORIGIN}/**`, async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const file = path.join(CRATE, SHARED[name] ?? `web-mobile/${name}`);
@@ -96,8 +105,8 @@ test("the first screen uses a phone whose clock is on the right", async ({ page 
 });
 
 /// The page with a computer it knows and that lets it in at once.
-async function serveKnown(page: Page) {
-  await serve(page, '<script type="module" src="page.js"></script>');
+async function serveKnown(page: Page, atDesk = false) {
+  await serve(page, '<script type="module" src="page.js"></script>', atDesk);
   const script = (body: string) => ({ contentType: "text/javascript", body });
   await page.route(`${ORIGIN}/store.js`, route => route.fulfill(script(`
     const nothing = async () => {};
@@ -534,4 +543,43 @@ test("a phone chooses between several computers, and nothing of one shows in ano
   await page.reload();
   await expect(rows).toHaveCount(4);
   await expect(page.getByRole("button", { name: /^6th/ })).toHaveCount(0);
+});
+
+// mobile-remote-access FR-044, AC-044
+test("in a browser on another computer the person types into the terminal", async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "userAgentData", { value: { platform: "Windows" } });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text: string) => void copied.push(text) } });
+    Object.assign(window, { copied });
+  });
+  await serveKnown(page, true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${ORIGIN}/`);
+  const rows = page.locator(".xterm-rows");
+  await expect(rows).toContainText("ready for you");
+  await expect(page.getByRole("textbox", { name: "Text to send" })).toBeHidden();
+  const typed = () => page.evaluate(() =>
+    (window as any).phone.sent.filter((frame: any) => frame.type === "terminal_input").map((frame: any) => frame.data).join(""));
+  // The text itself takes no press.
+  const terminal = page.locator(".xterm-screen");
+  await terminal.click();
+  await page.keyboard.type("ls");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+C");
+  await expect.poll(typed).toBe("ls\r\x03");
+  // Selected text is copied, and the program goes on.
+  await terminal.dblclick({ position: { x: 12, y: 6 } });
+  await page.keyboard.press("Control+C");
+  await expect.poll(() => page.evaluate(() => (window as any).copied)).toEqual(["ready"]);
+  expect(await typed()).toBe("ls\r\x03");
+  await page.keyboard.press("Control+C");
+  await expect.poll(typed).toBe("ls\r\x03\x03");
+  // gwt on the computer answers what a program asks its terminal.
+  await page.evaluate(() => (window as any).phone.receive({ kind: "terminal_output", id: "w1", data_base64: btoa("\x1b[c\x1b[6n\x1b]11;?\x07 asked") }));
+  await expect(rows).toContainText("asked");
+  expect(await typed()).toBe("ls\r\x03\x03");
+  const shot = info.outputPath("computer-terminal-1280.png");
+  await page.screenshot({ path: shot });
+  await info.attach("computer-terminal-1280", { path: shot, contentType: "image/png" });
 });

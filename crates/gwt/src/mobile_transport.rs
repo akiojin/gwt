@@ -182,6 +182,8 @@ struct SnapshotChunk<'a> {
 struct Computer<'a> {
     kind: &'static str,
     name: &'a str,
+    /// `macos`, `windows` or `linux`.
+    os: &'static str,
 }
 
 #[derive(Serialize)]
@@ -725,6 +727,7 @@ impl MobileReadPump {
         let frame = Computer {
             kind: "computer",
             name,
+            os: std::env::consts::OS,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {

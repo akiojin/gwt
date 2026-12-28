@@ -11,12 +11,14 @@ const here = realpathSync(path.dirname(fileURLToPath(import.meta.url)));
 const root = path.resolve(here, "../../..");
 // At the address that never changes; `index.html` names the folder of the rest.
 const FIXED = { "manifest.webmanifest": path.join(here, "manifest.webmanifest"), "icon.png": path.join(root, "assets/icons/icon.png") };
-const OWN = ["page.css", "page.js", "link.js", "store.js", "camera.js", "terminal.js", "project.js", "project.css"];
+const OWN = ["page.css", "page.js", "link.js", "store.js", "camera.js", "device.js", "terminal.js", "project.js", "project.css"];
 const SHARED = {
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),
   "vendor/xterm.mjs": path.join(here, "../web/vendor/xterm/xterm.mjs"),
   "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
+  "terminal-copy-shortcut.js": path.join(here, "../web/terminal-copy-shortcut.js"),
+  "terminal-input-commit.js": path.join(here, "../web/terminal-input-commit.js"),
   "vendor/xterm.css": path.join(here, "../web/vendor/xterm/xterm.css"),
   "vendor/tokens.css": path.join(here, "../web/styles/tokens.css"),
 };

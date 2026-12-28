@@ -3,6 +3,8 @@
 // PC sends one `mobile_project` view and carries out every ask. This only draws
 // it and never decides what may be asked.
 
+import { THERE } from "./device.js";
+
 const TABS = [
   ["pm", "PM"],
   ["questions", "Needs you"],
@@ -18,7 +20,7 @@ const TASKS = {
   idle: ["Ready", "○"],
 };
 /// The words for a send whose answer never came. It is never sent again by itself.
-const UNSURE = "The connection ended before your computer confirmed this. Check before you send it again.";
+const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
 
 /// A time as the phone writes it: the hour today, the day before that.
 export function timeLabel(iso, now = new Date()) {
@@ -30,7 +32,7 @@ export function timeLabel(iso, now = new Date()) {
 }
 
 export function pmNote(pm, now) {
-  if (pm.state === "stopped") return "The PM is not running. Start it on your computer.";
+  if (pm.state === "stopped") return `The PM is not running. Start it on ${THERE}.`;
   if (pm.state !== "limit") return "";
   const until = timeLabel(pm.until, now);
   return `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`;
@@ -50,7 +52,7 @@ export class Asks {
   ask(ask) {
     const frame = { type: "project_ask", id: ++this.last, ask };
     if (new TextEncoder().encode(JSON.stringify(frame)).length > MAX_FRAME_BYTES) {
-      return Promise.reject(refusal("This is too long to send from a phone."));
+      return Promise.reject(refusal("This is too long to send from here."));
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.settle(frame.id, new Error("no answer")), this.waitMs);
@@ -92,8 +94,8 @@ export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
   /// back to the person's computers.
-  constructor(element, { ask, openTerminal, leave, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, leave, kept, now });
+  constructor(element, { ask, openTerminal, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, openTerminal, leave, atDesk, kept, now });
     this.view = null;
     this.busy = new Set();
     this.composing = false;
@@ -101,6 +103,18 @@ export class ProjectScreen {
     this.build();
     // Until the PC sends the rest, and with a PC that never does.
     this.open("terminal");
+  }
+
+  /// As in gwt on the computer: with a keyboard at hand Enter sends and Shift
+  /// with Enter starts a new line. On a phone Enter starts the new line. A key
+  /// that belongs to a conversion, as of Japanese, is not the page's.
+  sendsOnEnter(field, form) {
+    field.onkeydown = event => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      if (!this.atDesk && !event.metaKey && !event.ctrlKey) return;
+      event.preventDefault();
+      form.requestSubmit();
+    };
   }
 
   build() {
@@ -116,6 +130,7 @@ export class ProjectScreen {
       event.preventDefault();
       this.tell();
     };
+    this.sendsOnEnter(this.message, form);
     this.questions = element("div", { className: "list" });
     this.questions.addEventListener("compositionstart", () => (this.composing = true));
     this.questions.addEventListener("compositionend", () => {
@@ -298,7 +313,7 @@ export class ProjectScreen {
     const body = [element("h2", {}, question), element("small", {}, about)];
     if (why) body.push(element("p", {}, why));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer) body.push(element("p", { className: "note" }, "Answer this one on your computer."));
+    if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
@@ -348,6 +363,7 @@ export class ProjectScreen {
       const text = field.value;
       if (text.trim()) this.run(id, { ask: "answer", question: id, text });
     };
+    this.sendsOnEnter(field, form);
     return form;
   }
 

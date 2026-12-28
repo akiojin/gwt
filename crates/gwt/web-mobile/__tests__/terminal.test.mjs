@@ -23,6 +23,23 @@ await writeFile(
     write(bytes, done) { this.text += Buffer.from(bytes).toString(); done?.(); }
     resize(cols, rows) { Object.assign(this, { cols, rows }); this.sizes.push([cols, rows, this.text]); }
     dispose() { this.disposed = true; }
+    textarea = globalThis.document.createElement("textarea");
+    asked = [];
+    parser = {
+      registerCsiHandler: ({ prefix = "", intermediates = "", final }, take) => this.asked.push([prefix + intermediates + final, take([])]),
+      registerDcsHandler: ({ intermediates, final }, take) => this.asked.push(["DCS " + intermediates + final, take([])]),
+      registerOscHandler: (code, take) => this.asked.push(["OSC " + code, take("?"), take("rgb:00/00/00")]),
+    };
+    onData(typed) { this.typed = typed; }
+    attachCustomKeyEventHandler(press) { this.press = press; }
+    selection = "";
+    hasSelection() { return Boolean(this.selection); }
+    getSelection() { return this.selection; }
+    clearSelection() { this.selection = ""; }
+    buffer = { active: { baseY: 0, viewportY: 0 } };
+    onSelectionChange(done) { this.selected = done; }
+    onScroll(done) { this.scrolled = done; }
+    focus() { this.focused = true; }
   }`,
 );
 const { TerminalScreen } = await import(pathToFileURL(path.join(target, "terminal.js")));
@@ -41,7 +58,7 @@ const project = (...ids) => ({
   },
 });
 
-function open(kept = keptWords()) {
+function open(kept = keptWords(), atDesk = false) {
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.addEventListener = globalThis.removeEventListener = () => {};
@@ -62,7 +79,7 @@ function open(kept = keptWords()) {
   const sent = [], sizes = [];
   const connection = { resyncs: 0, resync: () => connection.resyncs++, input: (...typed) => sent.push(typed),
     size: (id, { cols, rows }) => sizes.push([id, cols, rows]) };
-  const screen = new TerminalScreen(document.body, connection, element, kept);
+  const screen = new TerminalScreen(document.body, connection, element, kept, atDesk);
   // What a phone measures: how many columns and rows its screen has room for.
   let room = [45, 30];
   Object.defineProperty(screen.view, "offsetWidth", { value: 45, configurable: true });
@@ -260,4 +277,115 @@ test("a computer that cannot size a terminal leaves it as it is", async () => {
   assert.equal(sizes.length, 1, "it is asked once");
   assert.equal(screen.terminal.cols, 120);
   screen.dispose();
+});
+
+// mobile-remote-access FR-044, AC-044
+test("at a computer the person types into the terminal itself", () => {
+  const { screen, connection, sent } = open(keptWords(), true);
+  screen.receive(project("a"));
+  screen.receive(snapshot("a", "$ "));
+  const { terminal } = screen;
+  assert.equal(terminal.options.disableStdin, false);
+  assert.equal(document.querySelector("footer").hidden, true, "a line to type in is for a phone");
+  terminal.typed("ls\r");
+  terminal.typed("\x1b[I");
+  assert.deepEqual(sent, [["a", "ls\r"]], "whether this window is in front is not the program's matter");
+  // gwt on the computer answers what a program asks its terminal.
+  assert.deepEqual(terminal.asked.map(([ask]) => ask), ["c", ">c", "n", "?n", "t", "$p", "?$p", "DCS $q", "OSC 4", "OSC 10", "OSC 11", "OSC 12"]);
+  assert.ok(terminal.asked.every(([, taken, setting]) => taken === true && !setting));
+  screen.away = true;
+  terminal.typed("rm");
+  assert.equal(sent.length, 1, "nothing typed while the computer is away arrives later");
+  screen.away = false;
+  screen.follows(connection);
+  assert.equal(open().screen.atDesk, false);
+});
+
+test("the copy keys are those of the computer the person sits at", async t => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => Object.defineProperty(globalThis, "navigator", before));
+  const press = async (platform, keys, selection = "", refuse = false) => {
+    const copied = [];
+    const writeText = async text => (refuse ? Promise.reject(new Error("refused")) : copied.push(text));
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform, clipboard: { writeText } } });
+    const { screen } = open(keptWords(), true);
+    screen.receive(project("a"));
+    const { terminal } = screen;
+    terminal.selection = selection;
+    const event = { type: "keydown", key: keys.at(-1), ctrlKey: keys.includes("Ctrl"), metaKey: keys.includes("Cmd"), shiftKey: keys.includes("Shift"), altKey: false, preventDefault() {} };
+    // What the terminal does not get, the program does not get either.
+    const toProgram = terminal.press(event);
+    await new Promise(resolve => setTimeout(resolve));
+    return { toProgram, copied, selection: terminal.selection };
+  };
+  const windows = "Win32", mac = "MacIntel", linux = "Linux x86_64";
+  assert.deepEqual(await press(windows, ["Ctrl", "c"], "text"), { toProgram: false, copied: ["text"], selection: "" });
+  assert.deepEqual(await press(windows, ["Ctrl", "c"]), { toProgram: true, copied: [], selection: "" }, "it stops the program");
+  assert.deepEqual(await press(windows, ["Ctrl", "c"], "text", true), { toProgram: false, copied: [], selection: "text" }, "the next try copies too");
+  assert.deepEqual(await press(mac, ["Ctrl", "c"], "text"), { toProgram: true, copied: [], selection: "text" }, "it stops the program on a Mac");
+  assert.deepEqual((await press(mac, ["Cmd", "c"], "text")).copied, [], "the browser itself copies");
+  assert.equal((await press(linux, ["Ctrl", "c"], "text")).toProgram, true);
+  assert.deepEqual((await press(linux, ["Ctrl", "Shift", "C"], "text")).copied, ["text"]);
+  for (const platform of [windows, linux]) assert.equal((await press(platform, ["Ctrl", "v"])).toProgram, false, "the browser pastes from here");
+  assert.equal((await press(mac, ["Ctrl", "v"])).toProgram, true);
+});
+
+// The computer sends a terminal's whole screen again whenever much was written.
+test("a new screen waits while the person converts, selects or reads back", async () => {
+  const later = () => new Promise(resolve => setTimeout(resolve, 5));
+  const uses = {
+    convert: [
+      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionstart")),
+      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionend")),
+    ],
+    select: [terminal => (terminal.selection = "text"), terminal => (terminal.clearSelection(), terminal.selected())],
+    "read back": [
+      terminal => (terminal.buffer.active = { baseY: 90, viewportY: 20 }),
+      terminal => ((terminal.buffer.active.viewportY = 90), terminal.scrolled()),
+    ],
+  };
+  for (const [name, [begin, end]] of Object.entries(uses)) {
+    const { screen, connection } = open(keptWords(), true);
+    screen.receive(project("a", "b"));
+    screen.show("a");
+    screen.receive(snapshot("a", "one"));
+    const { terminal } = screen;
+    begin(terminal);
+    screen.receive(snapshot("a", "one two"));
+    screen.receive(output("a", " three"));
+    assert.equal(screen.terminal, terminal, `${name}: the terminal stays`);
+    assert.ok(terminal.text.endsWith(" three"), "and goes on");
+    end(terminal);
+    await later();
+    assert.notEqual(screen.terminal, terminal, `${name}: done`);
+    assert.equal(screen.terminal.text, "one two three");
+    const drawn = screen.terminal;
+    end(drawn);
+    await later();
+    assert.equal(screen.terminal, drawn, "it is drawn once");
+
+    // What was there before the connection was lost may be old.
+    begin(screen.terminal);
+    screen.follows(connection);
+    screen.receive(snapshot("a", "after"));
+    assert.equal(screen.terminal.text, "after", `${name}: a new connection does not wait`);
+
+    begin(screen.terminal);
+    screen.receive(snapshot("a", "latest"));
+    screen.show("b");
+    screen.show("a");
+    assert.equal(screen.terminal.text, "latest", `${name}: another terminal ends it`);
+
+    // Too much was written meanwhile: the screen that waited is dropped, and
+    // the terminal stays full until the next one comes.
+    const full = screen.terminal;
+    begin(full);
+    screen.receive(snapshot("a", "waits"));
+    screen.receive(output("a", "o".repeat(600 * 1024)));
+    end(full);
+    await later();
+    assert.equal(screen.terminal, full, `${name}: nothing to draw yet`);
+    screen.receive(snapshot("a", "next"));
+    assert.equal(screen.terminal.text, "next");
+  }
 });

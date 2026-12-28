@@ -475,6 +475,8 @@ and gwt runs none for you:
   need neither.
 - With several PCs or projects, the phone reads one QR code for each, once. After
   that you switch between them in its list, **Your computers**.
+- A browser on another PC can open the same page. There you paste the code instead
+  of scanning it. Only add a PC to a browser that nobody else uses.
 - The phone shows the one project it is connected to: the talk with its PM, the
   questions that need you, the tasks and the terminals. Questions that let gwt
   act or publish something are answered on the PC.
