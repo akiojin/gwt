@@ -412,6 +412,8 @@ impl DaemonSupervisor {
         if self.update_in_progress() {
             return Err("Project owner is preparing for a GWT update".into());
         }
+        // This GUI has the project open, so nobody has quit it.
+        crate::project_runtime::quit_note::QuitNote::in_home(&gwt_home, &scope.repo_hash).clear();
         let child_endpoint = child_endpoint_for_project(&children, &endpoint_path);
         let started_child_pid = reap_finished_child(&mut children, &child_endpoint);
 

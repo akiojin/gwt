@@ -52,6 +52,8 @@ enum SubscriptionKind {
 pub struct DaemonSubscriber {
     stop_flag: Arc<AtomicBool>,
     quit_requested: Arc<AtomicBool>,
+    /// The Quit also ends an owner that cannot hear it yet.
+    leaves_quit_note: Arc<AtomicBool>,
     shutdown: Arc<Notify>,
     join_handle: Option<thread::JoinHandle<()>>,
 }
@@ -146,6 +148,7 @@ impl DaemonSubscriber {
         Self {
             stop_flag,
             quit_requested: Arc::new(AtomicBool::new(false)),
+            leaves_quit_note: Arc::default(),
             shutdown,
             join_handle: Some(join_handle),
         }
@@ -164,6 +167,12 @@ impl DaemonSubscriber {
     pub fn request_quit(&self) {
         self.quit_requested.store(true, Ordering::SeqCst);
         self.signal_stop();
+    }
+
+    /// Tell the coming Quit to an owner that is still starting, too. Not for an
+    /// update: its next GWT goes on with that owner's agents.
+    pub fn leave_quit_note(&self) {
+        self.leaves_quit_note.store(true, Ordering::SeqCst);
     }
 
     fn signal_stop(&self) {
@@ -984,6 +993,34 @@ mod project_owner_tests {
         exercise_explicit_quit(QuitCheckpoint::PendingEndpoint);
     }
 
+    /// runtime-daemon AC-084: an owner that is still starting hears no Quit.
+    #[test]
+    fn a_quit_that_reaches_no_owner_leaves_a_note_unless_it_is_an_update() {
+        for noted in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let key = "0123456789abcdef";
+            let (asked, answered) = std::sync::mpsc::channel();
+            let subscriber = DaemonSubscriber::spawn_project_owner_with_resolver(
+                key.to_string(),
+                move || {
+                    let _ = asked.send(());
+                    Err("the daemon is still starting".to_string())
+                },
+                |_, _, _| {},
+                |_, _, _| {},
+            );
+            gwt_core::test_support::recv_event(&answered, "owner discovery");
+            if noted {
+                subscriber.leave_quit_note();
+            }
+            subscriber.request_quit();
+            subscriber.stop();
+            let note = crate::project_runtime::quit_note::QuitNote::of(key);
+            assert_eq!(note.is_for_this_process(), noted);
+        }
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum QuitCheckpoint {
         Connected,
@@ -1411,6 +1448,9 @@ impl DaemonSubscriber {
         let shutdown = Arc::new(Notify::new());
         let stop = stop_flag.clone();
         let quit = quit_requested.clone();
+        let leaves_quit_note = Arc::new(AtomicBool::new(false));
+        let leaves_note = leaves_quit_note.clone();
+        let quit_note = crate::project_runtime::quit_note::QuitNote::of(&project_key);
         let stop_notify = shutdown.clone();
         let on_health: Arc<OwnerHealthCallback> = Arc::new(on_health);
         let on_event: Arc<OwnerEventCallback> = Arc::new(on_event);
@@ -1549,6 +1589,13 @@ impl DaemonSubscriber {
                 backoff = (backoff * 2).min(RETRY_BACKOFF_MAX);
             }
             if quit.load(Ordering::SeqCst) && !quit_delivered {
+                // An owner that is still starting hears nothing within this
+                // budget. It finds the note as soon as it looks (FR-059).
+                if leaves_note.load(Ordering::SeqCst) {
+                    if let Err(error) = quit_note.leave() {
+                        tracing::warn!(%error, "the owner that is starting is not told that GWT quit");
+                    }
+                }
                 // Quit may win before the subscriber attaches. Resolve only an
                 // existing owner; never ensure, spawn, scan, or kill a daemon.
                 // A pending ensure may publish during this same bounded budget.
@@ -1580,6 +1627,7 @@ impl DaemonSubscriber {
         Self {
             stop_flag,
             quit_requested,
+            leaves_quit_note,
             shutdown,
             join_handle: Some(join_handle),
         }

@@ -523,6 +523,16 @@ fn start_daemon<E: CliEnv>(
             Ok(0)
         }
         DaemonBootstrapAction::Spawn { endpoint_path } => {
+            if startup_intent == gwt_core::daemon::DaemonStartIntent::GuiManaged {
+                use crate::project_runtime::quit_note::{agents_wait, QuitNote};
+
+                let quit = QuitNote::of(&scope.repo_hash);
+                if quit.is_for_this_process() && !agents_wait(&scope.repo_hash) {
+                    out.push_str("gwt quit before this daemon started\n");
+                    return Ok(0);
+                }
+                quit.watch(&scope.repo_hash);
+            }
             // A standalone daemon can be the first writer after an upgrade.
             // Complete the cutover before publishing its endpoint.
             crate::agent_registry::prepare_agent_storage()

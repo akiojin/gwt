@@ -2381,6 +2381,12 @@ impl BoardDaemonSubscriberRegistry {
         }
     }
 
+    fn leave_quit_notes(&self) {
+        for (_, subscriber) in self.owner_subscribers.values() {
+            subscriber.leave_quit_note();
+        }
+    }
+
     fn request_quit(&self) {
         // Notify every project before joining any subscriber or synchronous
         // cleanup. One stalled project must not hide Quit from the others.
@@ -12834,6 +12840,14 @@ fn main() -> std::io::Result<()> {
         }
         if matches!(&event, Event::UserEvent(UserEvent::QuitApp { .. })) {
             app.daemon_supervisor.shutdown();
+            if !matches!(
+                &event,
+                Event::UserEvent(UserEvent::QuitApp {
+                    reason: GuiShutdownReason::ApplyUpdate { .. }
+                })
+            ) {
+                board_daemon_subscribers.leave_quit_notes();
+            }
             board_daemon_subscribers.request_quit();
         } else {
             clients.dispatch(app.reconcile_project_view_connections(&clients));
