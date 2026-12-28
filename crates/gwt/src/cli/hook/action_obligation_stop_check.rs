@@ -437,6 +437,20 @@ mod tests {
             panic!("work that changes something is owed");
         };
         assert!(reason.contains("[implementation]"), "{reason}");
+
+        // Neither what the agent says at the end, nor what it read, nor a later
+        // word of the user takes that away.
+        for input in [
+            serde_json::json!({ "last_assistant_message": "読むだけです。ファイルは変更していません。" }),
+            serde_json::json!({ "tool_response": { "stdout": "読むだけです。ファイルは変更しないでください。" } }),
+        ] {
+            let output = handle_with_input(dir.path(), &input.to_string(), Some("sess-1"));
+            assert!(matches!(output, HookOutput::StopBlock { .. }), "{output:?}");
+        }
+        assert!(matches!(
+            say("読むだけです。残りの一覧を作って"),
+            HookOutput::StopBlock { .. }
+        ));
     }
 
     /// Issue #5790: the PM cannot settle execution obligations, including

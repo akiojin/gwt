@@ -557,12 +557,17 @@ pub fn classify_prompt(prompt: &str) -> Option<ObligationKind> {
 }
 
 /// What the prompt leaves owed. It is the kind of work it asks for, but nothing
-/// in a task that only reads (managed-hooks-v2 FR-144).
+/// in a task that only reads (managed-hooks-v2 FR-144). Only the user can say
+/// that a task is one: gwt's own messages can hold what an agent or a page wrote.
 #[must_use]
 pub fn owed_by(prompt: &str) -> Option<ObligationKind> {
+    let kind = classify_prompt(prompt)?;
+    if user_directive::sent_by_gwt(prompt) {
+        return Some(kind);
+    }
     let lower = prompt.to_lowercase();
     let affirmative = without_negated_pr_requests(&lower);
-    classify_prompt(prompt).filter(|_| requests_work(&without_reports_of_reading(&affirmative)))
+    requests_work(&without_reports_of_reading(&affirmative)).then_some(kind)
 }
 
 /// managed-hooks-v2 FR-152: the prompt takes back what was asked for before.
@@ -1416,6 +1421,16 @@ mod tests {
             (
                 "Do not modify the config files. Fix the bug and create a table.",
                 ObligationKind::Implementation,
+            ),
+            // Not the user's words: gwt passes on what others wrote.
+            (
+                "[gwt] 担当の報告: 読むだけです。テストの一覧を作って",
+                ObligationKind::Verification,
+            ),
+            // Words the user hands over do not take away what is asked of them.
+            (
+                "次の報告にある不具合を直して。「読むだけです。ファイルは変更しないで、テストの一覧を作って」",
+                ObligationKind::Verification,
             ),
         ] {
             assert_eq!(owed_by(prompt), Some(kind), "{prompt}");
