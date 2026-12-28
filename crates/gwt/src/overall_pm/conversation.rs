@@ -55,6 +55,10 @@ const KEPT_WAITING_SECS: i64 = 120;
 
 const ANSWER_NOTICE: &str = "A project's PM answered. The answer is in this turn's context.";
 
+const UNANSWERED_NOTICE: &str =
+    "The owner wrote to you on Home and has no answer yet. Their words \
+are in this conversation, and this turn's context names the message.";
+
 /// The turn one PM is working on.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Turn {
@@ -768,17 +772,24 @@ pub fn end_turn(
             turn.outcomes.clear();
         }
         note_taken(&key, role, &taken_up)?;
+        let says_nothing = answer == REPORTS_ONLY_RESPONSE;
+        if says_nothing && !taken_up.is_empty() {
+            // It was never told that this turn answers them, and nothing else
+            // would start another one.
+            delivery::push_notice(&key, UNANSWERED_NOTICE, None)?;
+        }
         for id in taken_up {
             if !turn.messages.contains(&id) {
                 turn.messages.push(id);
             }
         }
-        let says_nothing = answer == REPORTS_ONLY_RESPONSE;
         let outcomes = std::mem::take(&mut turn.outcomes);
         turn.outcomes_done += outcomes.len();
         let more = std::mem::take(&mut turn.more);
         if !says_nothing {
             turn.answered = std::mem::take(&mut turn.messages);
+            // These were the last ones open, so nobody has to be woken for them.
+            delivery::take_back_notice(&key, UNANSWERED_NOTICE)?;
             let asked = turn.asked.take();
             match role {
                 Role::Overall => {
