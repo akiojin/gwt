@@ -223,6 +223,18 @@ pub(super) fn push_notice(to: &str, text: &str, takes_back: Option<&str>) -> io:
     })
 }
 
+/// What this notice asks for was done before it was handed out. The caller
+/// holds the conversation lock.
+pub(super) fn take_back_notice(to: &str, text: &str) -> io::Result<()> {
+    change(|queue| {
+        queue.retain(|delivery| {
+            delivery.to != to
+                || delivery.handed_at.is_some()
+                || !matches!(&delivery.content, Content::Notice { text: other, .. } if other == text)
+        });
+    })
+}
+
 /// What has not been handed to its PM yet, in the order it should.
 pub fn waiting() -> io::Result<Vec<Delivery>> {
     Ok(in_order(read()?))

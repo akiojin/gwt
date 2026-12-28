@@ -13,6 +13,7 @@ const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.st
 // What goes wrong around the agents, written by the driver:
 // {"limit": "3:05pm", "until": <ms>}, {"signedOut": true}. Read before each model answer.
 // {"unheard": "Stop"}: what this hook tells does not reach gwt, as on a machine that is too busy.
+// {"crowded": "UserPromptSubmit"}: another gwt has the PMs' record for the first second of this hook.
 const weather = () => {
   try { const now = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")); return now.until <= Date.now() ? {} : now; } catch { return {}; }
 };
@@ -84,12 +85,14 @@ function hooksFor(event, subject) {
 }
 async function hook(event, more = {}, subject) {
   const input = JSON.stringify({ session_id: session, transcript_path: file, cwd, permission_mode: "bypassPermissions", hook_event_name: event, ...more });
-  const outcome = { context: [], block: null }, unheard = weather().unheard === event;
+  const outcome = { context: [], block: null }, now = weather(), unheard = now.unheard === event, crowded = now.crowded === event;
+  if (crowded) await holdTheRecord();
+  const began = Date.now();
   await Promise.all(hooksFor(event, subject).map(async entry => {
     const { code, stdout, stderr } = await run(entry.args ? entry.command : "/bin/sh", entry.args ?? ["-c", entry.command], input, (entry.timeout ?? 60) * 1000, { CLAUDE_PROJECT_DIR: cwd, ...(unheard ? { GWT_HOOK_FORWARD_URL: "http://127.0.0.1:9/internal/hook-live" } : {}) });
     let answer = {}; try { answer = stdout.trim().startsWith("{") ? JSON.parse(stdout) : { text: stdout.trim() }; } catch { answer = { text: stdout.trim() }; }
     const own = answer.hookSpecificOutput ?? {};
-    log("hooks.jsonl", { at: new Date().toISOString(), session, event, subject, code, ...(unheard ? { unheard } : {}), ...(stderr.trim() ? { stderr: stderr.slice(0, 1500) } : {}), ...(stdout.trim() ? { stdout: stdout.slice(0, 6000) } : {}) });
+    log("hooks.jsonl", { at: new Date().toISOString(), session, event, subject, code, ms: Date.now() - began, ...(unheard ? { unheard } : {}), ...(crowded ? { crowded } : {}), ...(stderr.trim() ? { stderr: stderr.slice(0, 1500) } : {}), ...(stdout.trim() ? { stdout: stdout.slice(0, 6000) } : {}) });
     if (code === 2) outcome.block = stderr.trim() || "blocked";
     if (answer.decision === "block") outcome.block = answer.reason ?? "blocked";
     if (own.permissionDecision === "deny") outcome.block = own.permissionDecisionReason ?? "denied";
@@ -99,6 +102,10 @@ async function hook(event, more = {}, subject) {
     if (said) outcome.context.push(said);
   }));
   return outcome;
+}
+function holdTheRecord() {
+  const holder = spawn("flock", [path.join(HOME, ".gwt/machine-state/overall-pm/conversation.lock"), "sh", "-c", "echo held; sleep 1"], { stdio: ["ignore", "pipe", "inherit"] });
+  return new Promise((resolve, reject) => { holder.once("error", reject); holder.stdout.once("data", resolve); });
 }
 function run(command, args, input, timeout, extra = {}) {
   return new Promise(resolve => {

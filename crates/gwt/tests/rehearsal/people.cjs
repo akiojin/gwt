@@ -117,6 +117,9 @@ async function overall(api, text) {
 async function turnOf(api, text, told) {
   if (text.trim() === "$gwt-pm") { await api.gwtd("pm.projects"); api.say("[gwt] Reports only"); return; }
   const { projects } = await api.gwtd("pm.projects");
+  // gwt wakes it for words it took up without knowing whose they were.
+  if (!/^\[gwt/.test(text)) api.words = text;
+  else if (/has no answer yet/.test(text)) text = api.words;
   if (/^This turn answers owner message/m.test(told) && !/^\[gwt/.test(text)) {
     const named = projects.filter(project => new RegExp(`\\b${project.name}\\b`).test(text)), every = /\bevery project\b/.test(text);
     if (!named.length && !every) {

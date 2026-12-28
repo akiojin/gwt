@@ -4,7 +4,11 @@
 
 use std::{io, path::Path};
 
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{
+    deadline_budget::DeadlineBudget,
+    operation_deadline::{self, ScopedOperationDeadline},
+    timestamp::UtcTimestamp,
+};
 use serde_json::Value;
 
 use super::{pm_reporting::registered_pm_session, IntentBoundaryEvent};
@@ -12,6 +16,12 @@ use crate::{
     overall_pm::{self, conversation, Role},
     pm_conversation::{PmConversationMessage, PmConversationRole},
 };
+
+/// How long the start of a turn may wait for the record. The other steps of the
+/// hook share a much shorter time, and on a busy machine they leave none. A turn
+/// that is not noted down answers no message, and the owner waits for nothing.
+const TURN_RECORD_BUDGET: DeadlineBudget =
+    DeadlineBudget::new("PM_TURN_RECORD", std::time::Duration::from_secs(5));
 
 /// The caller's session and which PM it is.
 fn pm_of(worktree: &Path, session: Option<&str>) -> io::Result<Option<(String, Role)>> {
@@ -29,6 +39,9 @@ pub(super) fn context(
     worktree: &Path,
     session: Option<&str>,
 ) -> Option<String> {
+    let _own_time = (event == IntentBoundaryEvent::UserPromptSubmit).then(|| {
+        ScopedOperationDeadline::enter_own(operation_deadline::now() + TURN_RECORD_BUDGET.resolve())
+    });
     let read = || -> io::Result<Option<String>> {
         let Some((session, role)) = pm_of(worktree, session)? else {
             return Ok(None);
