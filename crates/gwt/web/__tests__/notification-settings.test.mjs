@@ -91,7 +91,7 @@ test("AC-036: every row explains itself, quiet hours show their times, and a cha
   page.click(".notification-settings__toggle");
   await new Promise(resolve => setImmediate(resolve)); // React commits the press in its own task
   const rows = [...page.document.querySelectorAll(".notification-settings__row")];
-  assert.deepEqual(rows.map(row => row.querySelector("b").textContent), ["Needs answer", "Completed", "Info", "Sound", "Quiet hours"]);
+  assert.deepEqual(rows.map(row => row.querySelector("b").textContent), ["Needs you", "Finished", "Info", "Sound", "Quiet hours"]);
   for (const row of rows) assert.ok(row.querySelector("small").textContent.length > 10);
   assert.deepEqual([...rows[4].querySelectorAll("input[type=time]")].map(input => input.getAttribute("value")), ["22:00", "07:00"]);
   const report = rows[1].querySelector("input");

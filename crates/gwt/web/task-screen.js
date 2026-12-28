@@ -13,14 +13,17 @@ const inWords = (state, group) => ({ state, stateLabel: TASK_GROUPS[group].label
 function stateOf(task) {
   const { sessions, failure } = task, working = sessions.filter(session => session.running);
   if (task.number === null) return null;
-  if (task.finished && !working.length) return task.ownChecks ? inWords("waiting", "needs") : inWords("done", "done");
-  if (task.question || failure?.held || task.ownChecks || task.asked === "waiting") return inWords("waiting", "needs");
+  // The window of an agent stays open after the merge, and holds no work.
+  if (task.finished && working.every(session => session.state === "idle")) return task.ownChecks ? inWords("waiting", "needs") : inWords("done", "done");
+  if (task.question || task.ownChecks || task.asked === "waiting") return inWords("waiting", "needs");
   // Only what the person answers needs them: at a usage limit gwt goes on by itself.
   if (working.some(session => session.state === "waiting")) {
     if (task.asked === null) return inWords("waiting", "needs");
     if (task.asked === "paused") return inWords("stopped", "stopped");
     if (task.asked === "error" && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("error", "error");
   }
+  // gwt gave it up. Until a question is there, the Project Manager looks at it.
+  if (failure?.held && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("stopped", "stopped");
   if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
   if (failure) return inWords("error", "error");
   if (task.stop?.state === "stopped") return { state: "stopped", stateLabel: "Stopped" };
@@ -39,8 +42,9 @@ function stateOf(task) {
 // `onGo` opens one of the screens a waiting reason names (`startWaitHelp`).
 // `onReport` opens the report about gwt with the reason of a task's failure.
 // `onStartOnHost` starts a task once without the project's container.
+// `onFinished` reads the record of finished tasks, once for each task shown.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onOpenFact, onAskPm, onGo, onGithubRetry, onReport, onStartOnHost, onBack, upload = uploadAttachmentFile }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onOpenFact, onAskPm, onGo, onGithubRetry, onReport, onStartOnHost, onBack, onFinished = () => {}, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -63,7 +67,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme, openFact: onOpenFact,
     moveInQueue, goTo: onGo, retryGithub: onGithubRetry, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
-  let drafted = null;
+  let drafted = null, recordsRead = null;
   // What was put on record about the task on the screen, read when it is shown
   // and again after the project's messages changed, one read at a time.
   // An agent that runs answers whoever called it first, then goes on.
@@ -227,6 +231,8 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     const found = withTokens(taskFor(number, { title, loneWindow }), number !== null && used.number === number ? used : null);
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;
+    // When it finished, and with which pull request, is on record.
+    if (found.finished && !found.finishedAt && recordsRead !== number) { recordsRead = number; onFinished(); }
     drawn = number ?? loneWindow;
     const task = { ...withQueue(found), githubStop: read().githubStop ?? null, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list,
       // The one just given stands at the end, where it can be taken back.

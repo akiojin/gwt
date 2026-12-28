@@ -19,8 +19,8 @@ const COPY = {
   loading: "Loading settings…",
   open: "Choose what notifies you",
   rows: {
-    decision: ["Needs answer", "When a question waits for you."],
-    report: ["Completed", "When an agent finishes its work."],
+    decision: ["Needs you", "When a question waits for you."],
+    report: ["Finished", "When an agent finishes its work."],
     info: ["Info", "When an agent fails or is interrupted, and other news."],
     sound: ["Sound", "Plays only for a question that waits for you."],
   },

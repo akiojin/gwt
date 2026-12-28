@@ -39,8 +39,8 @@ const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 // value and never infers one. A notice without a category is information.
 export const NOTIFICATION_CATEGORIES = Object.freeze(["decision", "report", "info"]);
 export const CATEGORY_LABEL = Object.freeze({
-  decision: "Needs answer",
-  report: "Completed",
+  decision: "Needs you",
+  report: "Finished",
   info: "Info",
 });
 

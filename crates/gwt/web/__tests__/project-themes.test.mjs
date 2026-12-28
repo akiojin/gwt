@@ -95,7 +95,7 @@ test("the tasks of the open theme say what the Tasks list says, and follow it", 
   const row = number => page.document.querySelector(`[data-theme-issue="${number}"]`);
   assert.equal(row(8).querySelector(".task-row__state").textContent, "Running");
   assert.equal(row(8).querySelector(".task-mark").getAttribute("data-state"), "running");
-  assert.match(row(9).textContent, /Completed/);
+  assert.match(row(9).textContent, /Finished/);
   assert.match(row(12).textContent, /Open/);
 
   states = { 8: { mark: "waiting", help: "It waits for a person.", state: "Needs you", reason: "Waiting for approval", failed: false } };
@@ -245,7 +245,7 @@ test("the description and the conditions are edited, and a refusal keeps the tex
   await page.reply({ kind: "themes", request_id: 1, view: view([described, theme(20)]) });
   page.themes.openTheme(20);
   await settle();
-  assert.match(page.document.querySelector("[data-theme-conditions]").textContent, /Every task under it is completed/);
+  assert.match(page.document.querySelector("[data-theme-conditions]").textContent, /Every task under it is finished/);
   page.themes.openTheme(7);
   await settle();
   assert.match(page.document.querySelector("[data-theme-conditions]").textContent, /It works/);
@@ -422,9 +422,9 @@ test("a theme says how many of its tasks were completed today", async () => {
   await page.reply({ kind: "themes", request_id: 1, view: view([{ ...theme(7, 5, 3), issues_completed_today: 2 }, theme(20)]) });
   page.themes.openTheme(7);
   await settle();
-  assert.match(page.text(), /5 tasks under it · 3 completed, 2 of them today · 2 left/);
+  assert.match(page.text(), /5 tasks under it · 3 finished, 2 of them today · 2 left/);
   page.themes.openTheme(20);
   await settle();
-  assert.match(page.text(), /2 tasks under it · 1 completed · 1 left/);
+  assert.match(page.text(), /2 tasks under it · 1 finished · 1 left/);
   page.themes.dispose();
 });

@@ -167,7 +167,8 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
         tasks,
         [
             (42, "Issue 42", "waiting", Some("a::second")),
-            (43, "Issue 43", "waiting", None),
+            // The Project Manager looks at one that gwt gave up first.
+            (43, "Issue 43", "paused", None),
             (44, "Issue 44", "error", None),
             (46, "Issue 46", "waiting", None),
         ]
@@ -304,6 +305,8 @@ fn only_what_waits_for_the_person_needs_them() {
         ])
     );
 
+    assert_eq!(list["projects"][0]["limit"], serde_json::Value::Null);
+
     let count = |runtime: &mut AppRuntime, scan, tasks: &[u64]| {
         let tasks = [(root.clone(), tasks.iter().copied().collect())].into();
         let events = runtime.waiting_decisions_counted(scan, Default::default(), tasks);
@@ -397,6 +400,60 @@ fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
     let context = runtime.project_context("a").unwrap();
     let row = runtime.project_autonomy_view(&context).unwrap();
     assert_eq!(row.queued_tasks, Some(4), "#45 started");
+}
+
+/// decision-queue FR-019: the window of its agent stays open.
+#[test]
+fn a_task_that_gwt_gave_up_is_stuck_although_its_agent_is_still_open() {
+    for (status, expected) in [
+        (WindowProcessStatus::Idle, "paused"),
+        (WindowProcessStatus::Stopped, "paused"),
+        (WindowProcessStatus::Running, "running"),
+    ] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let mut runtime = aggregate_test_runtime(temp.path());
+        let root = runtime.tabs[0].project_root.clone();
+        let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+        let mut window = sample_window("given-up", WindowPreset::Agent, status);
+        window.linked_issue_number = Some(42);
+        persisted.windows = vec![window];
+        runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+        let given_up = pm_wake_inbox_item(42, gwt::MonitorInboxState::NeedsHuman);
+        runtime.replace_knowledge_monitor_snapshot(&root, &[given_up]);
+        let list = change(&mut runtime).unwrap();
+        assert_eq!(list["tasks"][0]["state"], expected, "{list}");
+    }
+}
+
+/// project-list-screen FR-016.
+#[test]
+fn a_project_whose_agents_all_wait_for_a_limit_says_until_when() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = [("late", 41), ("early", 42), ("unknown", 43)]
+        .map(|(id, number)| {
+            let mut window = sample_window(id, WindowPreset::Agent, WindowProcessStatus::Waiting);
+            window.linked_issue_number = Some(number);
+            window
+        })
+        .into();
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    for (id, until) in [
+        ("late", "resumes after 2026-12-27T09:00:00Z"),
+        ("early", "resumes after 2026-12-27T08:17:00Z"),
+        ("unknown", "reset time unknown"),
+    ] {
+        let detail = format!("claude usage limit reached \u{2014} {until}");
+        runtime.window_details.insert(format!("a::{id}"), detail);
+    }
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(
+        list["projects"][0]["limit"],
+        serde_json::json!({ "returns_at": "2026-12-27T08:17:00Z" })
+    );
 }
 
 /// project-list-screen FR-010: gwt starts no more than the number of this

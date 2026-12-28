@@ -50,7 +50,7 @@ const START_WAIT_HELP = {
   auto_start_stopped: { ...go("tasks", "Turn it on in Tasks"), here: { run: true } }, queued_under_other_name: go("tasks", "Open Tasks"),
   settings_missing: go("accounts", "Open Tools and accounts"), tool_sign_in: go("accounts", "Open Tools and accounts"),
   usage_limit: go("accounts", "Open Tools and accounts"), member_unavailable: go("accounts", "Open Tools and accounts"),
-  github_sign_in: go("github", "Sign in to GitHub"), slots_full: go("limit", "Change how many run at once"),
+  github_sign_in: go("github", "Sign in to GitHub"), slots_full: go("limit", "Change Tasks at once"),
 };
 export function startWaitHelp({ code, link, detail, blocked_by: numbers = [] }) {
   // No screen here can repair the file.

@@ -402,7 +402,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   function showView(next) {
     const before = placed, keepKeyboard = keepKeyboardOnScreen(doc);
-    said.update(state => state.needs ? { ...state, needs: "" } : state);
+    // "Opened …" was read once another screen is chosen.
+    said.update(state => state.needs || state.opened && next !== view ? { ...state, needs: "", opened: null } : state);
     placed = view = HUB_VIEWS.includes(next) ? next : "home";
     markView();
     drawOffline();
@@ -445,7 +446,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       note?.said ? ["said", note.said] : null,
       note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
       note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
-        : note.waiting > 0 ? ["waiting", `${note.waiting} waiting for you`] : null : null,
+        : note.waiting > 0 ? ["waiting", `${note.waiting} ${note.waiting === 1 ? "needs" : "need"} you`] : null : null,
       Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
       queued > 0 ? ["queued", `${queued} queued`] : null,
     ].filter(Boolean);
@@ -477,7 +478,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const setRunning = (key, ...how) => projectAutonomyOperation({ onForceStopResult: showError,
     send: (running, force_stop, automatic, now) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
   })(...how);
-  mountIsland("hub-notices", noticesView, { store: said, onDismissError: () => showError("") });
+  mountIsland("hub-notices", noticesView, { store: said, onDismissError: () => showError(""), onOpen: () => said.update(state => ({ ...state, opened: null })) });
   mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
     setRunning,
     // How many tasks run at once is one of gwt's settings.

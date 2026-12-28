@@ -185,7 +185,7 @@ function HowWorkRuns({ active, project, base, state, pmPaused, pmStatus, reports
           {...explainedProps({ key: "settings-monitor-autonomous",
             text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
       </SettingsRow>
-      <SettingsRow title="At the same time" help={projectCapacityNote(status)} data-project-capacity="">
+      <SettingsRow title="Tasks at once" help={projectCapacityNote(status)} data-project-capacity="">
         <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
       </SettingsRow>
       {status?.delivery_limits ? <DeliveryLimits limits={status.delivery_limits} actions={actions} /> : null}

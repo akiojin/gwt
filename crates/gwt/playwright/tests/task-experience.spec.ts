@@ -97,7 +97,7 @@ test.describe('T-022 PM view retirement (isolated checkout)', () => {
       await expect(decision).toHaveCount(1);
       await decision.getByRole('button', { name: 'Keep the current layout', exact: true }).click();
       await expect(decision).toHaveCount(0);
-      await expect(page.locator('[data-home-waitjump]')).toHaveText('No decisions waiting');
+      await expect(page.locator('[data-home-waitjump]')).toHaveText('No decision needs you');
       const answered = gwtdCall('decision.list', { include_closed: true }).decisions
         .find((row: { id: string }) => row.id === first.id);
       expect(answered.answer.text).toBe('1. Keep the current layout');

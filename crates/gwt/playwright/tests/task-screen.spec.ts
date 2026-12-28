@@ -267,7 +267,7 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(waits).toHaveCount(0);
       await photo(page, info, "task-stuck");
       await row({ state: "needs_human", error_message: "autonomous attempts exhausted (3/3): The tool ended with code 1." });
-      const held = screen.getByRole("alert").filter({ hasText: "Waiting for you" });
+      const held = screen.getByRole("alert").filter({ hasText: "It cannot go on by itself" });
       await expect(held).toContainText("The tool ended with code 1.");
       await expect(waits.or(stuck)).toHaveCount(0);
       // What is left of it, and that no other task waits for it.
@@ -541,7 +541,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       const screen = await openProject(page, "?issue=8231");
       await expect(mark(page)).toHaveText("Running");
       await page.evaluate(() => (window as any).__taskScreenMerged());
-      await expect(mark(page)).toHaveText("Done");
+      await expect(mark(page)).toHaveText("Finished");
       await photo(page, info, "task-done");
       await emit(page, { kind: "issue_monitor_inbox", items: [{ state: "agent_failed", error_message: "The tool ended with code 1.", issue: issue(8231, "Split the output panel into tabs") }] });
       await expect(mark(page)).toHaveText("Error");

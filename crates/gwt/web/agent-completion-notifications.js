@@ -80,7 +80,7 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
   else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.";
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
     message: source === "needs_human"
-      ? "A decision is needed. Work is waiting for your input. Open the issue to review it."
+      ? "gwt stopped work on it and does not start it again by itself. The Project Manager looks at it. Open the task to see why."
       : problem,
     details: raw, stalled };
 }

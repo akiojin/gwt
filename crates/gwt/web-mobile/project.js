@@ -10,10 +10,10 @@ const TABS = [
   ["terminal", "Terminal"],
 ];
 const TASKS = {
-  waiting: ["Waiting for you", "–"],
+  waiting: ["Needs you", "–"],
   error: ["Problem", "×"],
   running: ["Working", "●"],
-  paused: ["Paused", "‖"],
+  paused: ["Stuck", "‖"],
   stopped: ["Stopped", "‖"],
   idle: ["Ready", "○"],
 };

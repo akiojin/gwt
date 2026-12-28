@@ -240,7 +240,7 @@ function Failure({ failure, actions }) {
     ["Other tasks", failure.others], ["Still there", failure.kept]].filter(([, value]) => value);
   return (
     <section className="task-talk__failure" role="alert" data-task-failure="">
-      <h2>{failure.held ? "Waiting for you" : failure.stopped ? "Stopped part-way" : "Could not start"}</h2>
+      <h2>{failure.held ? "It cannot go on by itself" : failure.stopped ? "Stopped part-way" : "Could not start"}</h2>
       <p>{failure.reason}</p>
       {failure.detail ? <p className="task-talk__quiet">{failure.detail}</p> : null}
       {facts.length ? <dl className="monitor-facts">{facts.map(([label, value]) => (
@@ -364,8 +364,8 @@ function StopState({ stop, actions }) {
 
 function Question({ question, actions }) {
   return (
-    <section className="task-talk__question" data-question={question.id} aria-label="Waiting for your answer">
-      <h2>Waiting for your answer</h2>
+    <section className="task-talk__question" data-question={question.id} aria-label="Needs your answer">
+      <h2>Needs your answer</h2>
       <p className="task-talk__plain">{question.question}</p>
       <Answer key={question.id} card={question} busy={question.busy} onAsk={actions.askPmAbout ? () => actions.askPmAbout(question) : null} actions={actions} />
     </section>
@@ -461,7 +461,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number]);
   useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
@@ -492,7 +492,12 @@ function Conversation({ view, actions, askToStop }) {
       {view.stuck ? <section className="task-talk__waits" role="status" aria-label="Why it is stuck" data-stuck={view.stuck.kind ?? ""}>
         <h2>Stuck</h2>{view.stuck.label ? <p><b>{view.stuck.label}</b></p> : null}{view.stuck.reason ? <p className="task-talk__plain">{view.stuck.reason}</p> : null}</section> : null}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
-      {view.finishedAt ? <p className="task-talk__ended" data-finished-at=""><TaskMark state="done" /><span><b>Finished</b> at {view.finishedAt}</span></p> : null}
+      {view.finishedAt || view.result ? <div className="task-talk__ended" data-finished-at=""><TaskMark state="done" /><div>
+        <p><b>Finished</b>{view.finishedAt ? ` at ${view.finishedAt}` : ""}</p>
+        {view.result?.text ? <p data-result="">{view.result.text}</p> : null}
+        {!view.result?.pr ? null : view.result.pr.url ? <p><a href={view.result.pr.url} target="_blank" rel="noopener noreferrer" data-result-pr="">Pull request #{view.result.pr.number}</a></p>
+          : <p>Pull request #{view.result.pr.number}</p>}
+      </div></div> : null}
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}
       {view.question ? <Question question={view.question} actions={actions} /> : null}
@@ -507,8 +512,8 @@ function Terminal({ view, actions, openTerminal }) {
   return (
     <div className="task-talk__terminal">
       {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">gwt cannot read {selected.tool}&apos;s conversation yet, so its terminal is shown as it is.</p> : null}
-      {!view.question ? null : view.tabs.length ? <section className="task-talk__asks" data-question={view.question.id} aria-label="Waiting for your answer">
-        <p><b>Waiting for your answer</b>{view.question.question}</p>
+      {!view.question ? null : view.tabs.length ? <section className="task-talk__asks" data-question={view.question.id} aria-label="Needs your answer">
+        <p><b>Needs your answer</b>{view.question.question}</p>
         <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>Answer in the conversation</button>
       </section> : <Question question={view.question} actions={actions} />}
       {actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">

@@ -236,6 +236,20 @@ function aroundOf(number, sessions, works, inbox, status) {
   return { ...(kept.length ? { kept: starting(`${listed(kept)}.`) } : {}), ...(others ? { others } : {}) };
 }
 
+// What came of a finished task: the title of its pull request, or what its agent
+// said last of the work, and the pull request itself (task-conversation-screen
+// FR-085). gwt's own record of the merge says which one it was; GitHub's page of
+// it stands beside the one of the issue.
+function resultOf(number, sessions, works, item, landed) {
+  const rows = [...sessions.map(({ id }) => workOf(id, works).row), ...works.filter(work => work.linked_issue_numbers?.includes(number))].filter(Boolean);
+  const pr = landed?.pr_number ?? rows.find(row => row.pr_number)?.pr_number ?? null;
+  const row = pr ? rows.find(row => row.pr_number === pr) : rows[0], page = /^(https:\/\/[^\s?#]+)\/issues\/\d+$/.exec(item?.issue?.url ?? "")?.[1];
+  const url = /^https:\/\//.test(row?.pr_url ?? "") ? row.pr_url : page ? `${page}/pull/${pr}` : "";
+  // The words of the issue itself stand above already.
+  const purpose = text(row?.work_summary), words = purpose && purpose !== text(item?.issue?.title) ? purpose : said(row?.progress_summary);
+  return words || pr ? { text: words, pr: pr ? { number: pr, url } : null } : null;
+}
+
 // A task gwt does not start again by itself: why, after how many tries, and
 // whether putting it back is what it needs (scheduler FR-014, FR-068).
 function heldOf(status, number, item, begun) {
@@ -278,7 +292,7 @@ export const OUT_OF_QUEUE = { place: { title: "Not in the queue", position: 0, l
 
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
-export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedAtOf = () => null, askedOf = () => null, toolName, status }) {
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedTaskOf = () => null, askedOf = () => null, toolName, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -361,7 +375,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   // A stop, a failure and a task that was given up say so themselves.
   const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
-    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedAtOf(number)) : "", position, place, ownChecks: item?.own_checks > 0, stop, asked: number === null ? null : askedOf(number),
+    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, asked: number === null ? null : askedOf(number),
     question: null, notes: [] };
 }
 

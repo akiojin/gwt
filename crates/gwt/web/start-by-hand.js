@@ -6,7 +6,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 // the same launch as every other, whose state gwt sends back here.
 const EMPTY_FORM = Object.freeze({ target: "task", issue: null, request: "", tool: "", branch: "", docker: false });
 const NO_CHOICES = Object.freeze({ loading: true, error: "", tools: [], local: [], remote: [], docker: false, dockerFirst: false });
-const NO_ADVISORY = Object.freeze({ loading: false, results: [] });
+const NO_ADVISORY = Object.freeze({ loading: false, searched: false, results: [] });
 const CLOSED = Object.freeze({ open: false,
   // The queued task the sheet was opened for: its own work starts.
   queued: null,
@@ -40,7 +40,7 @@ function startByHandHold(state) {
   const { form, tasks, room, choices } = state;
   if (form.target === "terminal") return "";
   // "Launch now" does not wait for a free place; that is what it is for.
-  if (room && !fromQueue(state) && room.active >= room.max) return `${room.max === 1 ? "One task already runs, and only one runs" : `${room.max} tasks already run, and no more than ${room.max} run`} at once. Start it when one finishes, or change the number in Settings.`;
+  if (room && !fromQueue(state) && room.active >= room.max) return `${room.max === 1 ? "One task already runs, and only one runs" : `${room.max} tasks already run, and no more than ${room.max} run`} at once. Start it when one finishes, or change Tasks at once in Settings.`;
   if (form.target === "task" && !form.issue) return tasks.length ? "Choose a task." : "No task is waiting to start.";
   if (form.target === "one_off" && !form.request.trim()) return "Write what the agent should do.";
   if (placeUnknown(state) && !choices.loading) return "gwt does not know yet where this task runs. Try again.";
@@ -229,7 +229,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     applyAdvisory(event) {
       if (event.id !== START_BY_HAND_ID) return false;
       if (event.request_id !== advisory || !state.read().open) return true;
-      patch({ advisory: { loading: false, results: (event.results || []).slice(0, 5).map(found => ({ kind: SIMILAR_KINDS[found.scope] || "Earlier work",
+      patch({ advisory: { loading: false, searched: true, results: (event.results || []).slice(0, 5).map(found => ({ kind: SIMILAR_KINDS[found.scope] || "Earlier work",
         title: found.title || "", subtitle: found.subtitle || "", opens: similarWork.opens(found), found })) } });
       return true;
     },

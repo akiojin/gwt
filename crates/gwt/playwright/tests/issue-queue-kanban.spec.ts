@@ -910,10 +910,10 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
     ]);
   }, reason);
   await expect(group(page, "active")).toHaveCount(0);
-  await expect(group(page, "needs")).toHaveCount(1);
-  await expect(group(page, "stopped")).toHaveCount(1);
+  await expect(group(page, "needs")).toHaveCount(0);
+  await expect(group(page, "stopped")).toHaveCount(2);
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
-  await expect(stateOf(page, 42)).toHaveText("Needs you");
+  await expect(stateOf(page, 42)).toHaveText("Stuck");
   await expect(row(page, 42).locator('[data-key="reason"]')).toHaveText(reason);
   await openTaskIssue(page.locator(".surface-knowledge"), 42);
   await expect(page.locator(".knowledge-detail-title")).toHaveText("Decision issue 42");
@@ -933,8 +933,8 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(page.locator('.task-run [data-count="running"]')).toHaveText("1");
   await expect(group(page, "active")).toHaveCount(1);
   await expect(inGroup(page, "active", 44)).toHaveCount(1);
-  await expect(group(page, "needs")).toHaveCount(1);
-  await expect(group(page, "stopped")).toHaveCount(1);
+  await expect(group(page, "needs")).toHaveCount(0);
+  await expect(group(page, "stopped")).toHaveCount(2);
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 1 queued · 1 of 2 active");
 });
 
@@ -983,7 +983,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
     fixture.__queueInbox([{ issue: { number: 5, state: "open" }, state: "released" }]);
   });
   await expect(inGroup(page, "done", 5)).toBeVisible();
-  await expect(stateOf(page, 5)).toHaveText("Done");
+  await expect(stateOf(page, 5)).toHaveText("Finished");
   await expect(row(page, 5)).not.toContainText(/Needs (?:human|your attention)|Session cleanup pending|Closed/);
 });
 
@@ -1015,7 +1015,7 @@ test("Issue #4862 failed launches with no window show their reason outside Activ
   await expect(row(page, 42).locator('[data-key="recovery"]')).toHaveText("Another piece of work owns this branch. Check Related Work before starting again.");
   await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("No agent window opened in time. Return the issue to the queue to try again.");
   await expect(row(page, 43).locator('[data-key="reason"]')).toContainText("autonomous launch attempts exhausted (3/3)");
-  await expect(inGroup(page, "needs", 43)).toBeVisible();
+  await expect(inGroup(page, "stopped", 43)).toBeVisible();
   await expect(inGroup(page, "active", 43)).toHaveCount(0);
   // Issue #6689: a recovered timeout is queued even while its backoff reason
   // remains observable; the previous Agent failed badge must disappear.
@@ -1027,7 +1027,7 @@ test("Issue #4862 failed launches with no window show their reason outside Activ
   await expect(row(page, 43)).not.toContainText("Agent failed");
   await page.evaluate(() => (window as any).__queueInbox([{ issue: { number: 43 }, state: "needs_human",
     error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: successor work-43-next is duplicated; use workspace.close" }]));
-  await expect(inGroup(page, "needs", 43)).toBeVisible();
+  await expect(inGroup(page, "stopped", 43)).toBeVisible();
   await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("Fix the cause, then return the issue to the queue.");
 });
 
@@ -1171,7 +1171,7 @@ test("a task says what came of a queue change and leads to what removes each rea
   const help = detail.locator(".issue-place__help");
   await expect(help.getByRole("switch", { name: "Run automatically" })).toBeVisible();
   await expect(help.getByRole("button", { name: "Open Tools and accounts" })).toBeVisible();
-  await expect(help.getByRole("button", { name: "Change how many run at once" })).toBeVisible();
+  await expect(help.getByRole("button", { name: "Change Tasks at once" })).toBeVisible();
   await page.evaluate(() => (window as any).__queueEvent({ kind: "issue_monitor_queue_result", operation: "push", issue_numbers: [3], error: "not added.",
     held: [{ issue_number: 3, machine: "studio", until: "2026-12-26T15:00:00Z", working: false }] }));
   await expect(detail.locator(".issue-queue-feedback")).toHaveText("Not added. Issue #3 is in the queue of studio.");
@@ -1452,7 +1452,7 @@ test("the Tasks screen shows every open task under its theme and fits every widt
   await expect(page.locator("[data-issue-list-filter]")).toHaveText(["All 12", "Active 4", "Queued 2", "Not queued 6", "Finished"]);
   await expect(page.locator('.task-run [data-count="done-today"]')).toHaveText("2");
   await expect(page.locator('[data-role="run-note"]')).toHaveText("Tasks start in the PM's order as places open.");
-  await expect(stateOf(page, 11)).toHaveText("Needs you");
+  await expect(stateOf(page, 11)).toHaveText("Stuck");
   await expect(reasonOf(page, 11)).toHaveText("Which format should the export use?");
   await page.mouse.move(1590, 1090);
   for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
@@ -1585,7 +1585,7 @@ test("an issue is renamed, commented on and closed from its detail at every widt
 
   await detail.getByRole("button", { name: "Close issue", exact: true }).click();
   await expect(detail.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
-  await detail.getByRole("button", { name: "Close as done" }).click();
+  await detail.getByRole("button", { name: "Close as finished" }).click();
   await expect(detail.getByRole("alert")).toContainText("acceptance criteria are not all confirmed");
   for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
     await page.setViewportSize({ width, height });

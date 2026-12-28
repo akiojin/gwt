@@ -638,7 +638,7 @@ test.describe("Home conversation with the Project Manager", () => {
       await page.screenshot({ path: testInfo.outputPath(`needs-you-own-words-${width}.png`) });
       await card.getByRole("button", { name: "Send answer", exact: true }).click();
       await expect(cards).toHaveCount(2);
-      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting · 1 agent waiting in its terminal · 1 merged task to check");
+      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions need you · 1 agent waiting in its terminal · 1 merged task to check");
       expect(await page.evaluate(() => (window as any).__homeSent.map((message: any) => [message.kind, message.project_key, message.answer])))
         .toEqual([["home_answer_decision", beta.project_key, "Fix it, then ask me before the import"]]);
       expect(errors).toEqual([]);
@@ -659,12 +659,12 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(topics.nth(2)).toContainText("Save and push the unsaved changes?");
     await expect(topics.nth(2)).toBeInViewport();
     await expect(topics.nth(0).locator(".gwt-home__meta")).toContainText("Alpha");
-    await expect(topics.nth(0).locator(".gwt-home__meta")).toContainText("Decision waiting");
+    await expect(topics.nth(0).locator(".gwt-home__meta")).toContainText("Needs you");
     await expect(topics.nth(0)).toContainText("I recommend: Approve and start. Nothing else changes by waiting.");
     // The head and the composer stay put while the timeline scrolls.
     await expect(home.locator(".gwt-home__head")).toBeInViewport();
     await expect(home.locator(".gwt-home__composer")).toBeInViewport();
-    await expect(home.locator("[data-home-waitjump]")).toHaveText("3 decisions waiting");
+    await expect(home.locator("[data-home-waitjump]")).toHaveText("3 decisions need you");
     await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("3");
     await expect(page.locator('[data-destination="home"]')).toHaveAttribute("aria-current", "page");
     // Nothing about a project beyond its name is on Home.
@@ -719,7 +719,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(answered).toContainText("Fix the mapping and continue the import?");
     await expect(answered).toContainText("Answered: Fix and continue");
     await expect(answered.getByRole("button", { name: /Take back the answer/ })).toBeVisible();
-    await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
+    await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions need you");
     await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("2");
 
     // A free-form reply goes through the one composer, to the topic it names.
@@ -740,7 +740,7 @@ test.describe("Home conversation with the Project Manager", () => {
     // and the header shows the same count (AC-4).
     await topics.nth(0).getByRole("button", { name: "Decide later" }).click();
     await expect(topics.nth(0).getByRole("status")).toHaveText("Kept waiting. Nothing was decided.");
-    await expect(home.locator("[data-home-waitjump]")).toHaveText("1 decision waiting");
+    await expect(home.locator("[data-home-waitjump]")).toHaveText("1 decision needs you");
     await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("1");
     const deferred = await page.evaluate(() => (window as any).__homeSent);
     expect(deferred).toHaveLength(3);
@@ -887,7 +887,7 @@ test.describe("Home conversation with the Project Manager", () => {
     });
     const home = page.locator("[data-home]");
     await expect(home.locator(".gwt-home__timeline > [data-home-topic]")).toHaveCount(1);
-    await expect(home.locator(".gwt-home__meta").filter({ hasText: "Decision waiting" })).toContainText("Project 8");
+    await expect(home.locator(".gwt-home__meta").filter({ hasText: "Needs you" })).toContainText("Project 8");
     await expect(home.locator("a[href^='/p/']")).toHaveCount(0);
     await expect(home.locator("[data-home-project] option")).toHaveCount(21);
     // No sideways scroll at phone width (design item 247).

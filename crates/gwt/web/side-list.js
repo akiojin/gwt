@@ -1,3 +1,4 @@
+import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
@@ -8,7 +9,7 @@ import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from ".
 // derives the rows that `SideLists` in `AppChrome.jsx` draws.
 
 // The most pressing first. `waiting` is only what the person answers or does;
-// gwt goes on with a `paused` one by itself. The states after it are folded.
+// gwt goes on with a `paused` one by itself, or the PM looks at it. The states after it are folded.
 const STATES = Object.freeze({
   waiting: "Needs you", error: "Error", running: "Running", paused: "Stuck", stopped: "Stopped", idle: "Idle",
 });
@@ -89,7 +90,8 @@ function projectRow(project, waiting, current, icon, errors) {
     // What keeps the project itself from working, and its tasks with an error,
     // for the list of projects (project-list-screen FR-012).
     trouble: project.disconnected || project.pm_error ? note : "", errors: project.disconnected ? 0 : errors,
-    mark, note, running: project.running, places: project.places || 0, needs, needsLabel: needs ? `${needs} waiting for you` : "",
+    limit: project.limit && !project.disconnected ? `At the usage limit.${project.limit.returns_at ? ` It goes on ${formatClockTime(project.limit.returns_at).text}.` : ""}` : "",
+    mark, note, running: project.running, places: project.places || 0, needs, needsLabel: needs ? `${needs} ${needs === 1 ? "needs" : "need"} you` : "",
     current: project.project_key === current,
   };
 }

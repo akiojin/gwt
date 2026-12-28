@@ -147,7 +147,7 @@ test("this project starts, stops and works without asking, and never writes a ca
   show(body);
   const project = panel(body, "issues"), [control] = controls;
   assert.match(project.textContent, /^PlaceFolder of this project\/projects\/A.*How work runs/);
-  assert.deepEqual(rowTitles(project).slice(0, 5), ["Folder of this project", "Project Manager", "Run automatically", "Work without asking", "At the same time"]);
+  assert.deepEqual(rowTitles(project).slice(0, 5), ["Folder of this project", "Project Manager", "Run automatically", "Work without asking", "Tasks at once"]);
   assert.ok(project.contains(control.element));
   assert.equal(control.projectTitle(), "Project A");
   assert.equal(control.switchLabel, "Run automatically");

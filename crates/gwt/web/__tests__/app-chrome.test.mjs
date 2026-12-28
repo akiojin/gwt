@@ -198,7 +198,7 @@ test("the PM entry says what the PM of all projects is doing", async () => {
     chrome.receive({ kind: "side_list", full: false, projects: [], tasks: [], removed: [], pm });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(state().textContent, label);
-    assert.equal(item("pm").getAttribute("aria-label"), `Project Manager: 2 waiting for you. ${label}`);
+    assert.equal(item("pm").getAttribute("aria-label"), `Project Manager: 2 need you. ${label}`);
   }
 });
 
@@ -241,7 +241,7 @@ test("a project's tabs mark its screen, and More names the screen it leads to", 
   await settle();
   assert.equal(item("needs").getAttribute("aria-current"), "page");
   assert.equal(item("needs").querySelector(".app-head__count").textContent, "3");
-  assert.equal(item("needs").getAttribute("aria-label"), "Needs you: 3 waiting for you");
+  assert.equal(item("needs").getAttribute("aria-label"), "Needs you: 3 need you");
   assert.equal(more.textContent, "More");
   chrome.setActiveSurface("branches");
   await settle();
@@ -344,8 +344,8 @@ test("the phone's Projects tab counts every waiting decision", () => {
   assert.equal(pm.querySelector(".app-head__label").textContent, "PM");
   assert.equal(count().textContent, "3");
   assert.equal(count().hidden, false);
-  assert.equal(item("tab-projects").getAttribute("aria-label"), "Projects: 3 waiting for you");
-  assert.equal(pm.getAttribute("aria-label"), "Project Manager: 3 waiting for you");
+  assert.equal(item("tab-projects").getAttribute("aria-label"), "Projects: 3 need you");
+  assert.equal(pm.getAttribute("aria-label"), "Project Manager: 3 need you");
   chrome.setPm({ decisions: null, decisionsAtLeast: 2 });
   assert.equal(count().textContent, "2+", "the readable part is a minimum");
   chrome.setPm({ decisions: null });
@@ -396,7 +396,7 @@ test("the header says what the PM of this project does, and a press opens its se
   };
   assert.equal(now("running"), "PM running");
   assert.equal(now("limit"), "PM at its limit");
-  assert.equal(now("waiting"), "PM waits for you");
+  assert.equal(now("waiting"), "PM needs you");
   assert.equal(now("stopped"), "PM not running");
   assert.equal(now("stopped", { pm_error: true }), "PM stopped with an error");
   button().click();
