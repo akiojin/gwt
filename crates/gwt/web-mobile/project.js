@@ -81,18 +81,20 @@ export class Asks {
 /// screen's size, and which one. It outlives a lost connection.
 export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map(), terminal: null, fits: false, size: null, lines: new Map() });
 
-/// What was typed for this project of this computer, or nothing yet: a new
-/// pairing can lead to another project of the same computer.
+/// What was typed for this project of this computer, or nothing yet. Each of
+/// the person's computers and projects has its own in `kept`.
 export function wordsFor(kept, { hostId, project }) {
   const place = JSON.stringify([hostId, project]);
-  return kept?.place === place ? kept : { place, words: keptWords() };
+  if (!kept.has(place)) kept.set(place, keptWords());
+  return kept.get(place);
 }
 
 export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
-  /// with an error whose `refused` says that the PC did not do it.
-  constructor(element, { ask, openTerminal, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, kept, now });
+  /// with an error whose `refused` says that the PC did not do it. `leave` goes
+  /// back to the person's computers.
+  constructor(element, { ask, openTerminal, leave, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, openTerminal, leave, kept, now });
     this.view = null;
     this.busy = new Set();
     this.composing = false;
@@ -138,11 +140,18 @@ export class ProjectScreen {
       tab.onclick = () => this.show(key);
       return { key, tab, count };
     });
+    // Whose work this is stays in sight on every screen.
+    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: "Your computers" }, "‹");
+    this.back.onclick = () => this.leave?.();
     this.title = element("h1", { className: "session-title" }, "gwt");
-    this.head = element("header", { className: "session-head" }, this.title);
+    this.head = element("header", { className: "session-head" }, this.back, this.title);
     this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
     this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
     this.note("message", this.kept.notes.get("message"));
+  }
+
+  named(computer, project) {
+    this.title.replaceChildren(computer, ...(project ? [this.element("small", {}, project)] : []));
   }
 
   /// The person's own choice, which outlives the connection.
@@ -153,8 +162,7 @@ export class ProjectScreen {
   }
 
   open(key) {
-    // The terminals have a head of their own.
-    this.head.hidden = key === "terminal";
+    this.node.dataset.screen = key;
     for (const [name, pane] of Object.entries(this.panes)) pane.hidden = name !== key;
     for (const { key: name, tab } of this.tabs) {
       if (name === key) tab.setAttribute("aria-current", "page");
