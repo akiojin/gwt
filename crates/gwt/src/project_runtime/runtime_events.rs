@@ -489,7 +489,15 @@ pub struct RuntimePolicyState {
     pub sign_in_notice: Option<SignInNotice>,
     pub recoverable_error: bool,
     pub last_heartbeat: Option<gwt_core::timestamp::UtcTimestamp>,
+    /// When to look whether an agent that is shown as working, and whose hooks
+    /// are quiet, ended its turn without the owner having heard of it.
+    pub untold_state_due: Option<std::time::Instant>,
 }
+
+/// How long the hooks of a working agent may be quiet until its owner looks
+/// for a state they could not tell. A tool or a thought often takes longer, so
+/// this is only how often a small file is read.
+pub(crate) const UNTOLD_STATE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long an answered request to sign in again may stay on the screen until
 /// it counts as asked again.
