@@ -177,7 +177,7 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
     evaluate_input(&event, input, &root)
 }
 
-pub(super) fn evaluate_input(
+pub(crate) fn evaluate_input(
     event: &HookEvent,
     input: &str,
     root: &Path,

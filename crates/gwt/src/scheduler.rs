@@ -7937,6 +7937,10 @@ pub struct AutonomousReviewDispatchHold {
     pub reason: String,
     /// RFC3339 of the first refusal of this continuous hold.
     pub since: String,
+    /// The maker has nothing left to do before the review: it waits for a
+    /// place, a tool or the next try, and for no change of the work itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maker_waits: bool,
 }
 
 /// Issue #4117: how long a dispatched review window may stay unobserved on
@@ -8167,6 +8171,18 @@ impl AutonomousIssueRecord {
             && self.reviewed_sha.is_some())
         .then_some(self.last_failure_message.as_deref())
         .flatten()
+    }
+
+    /// Its maker does nothing until a review has started and ended
+    /// (work-slots FR-014).
+    pub(crate) fn waits_for_review(&self) -> bool {
+        match self.phase {
+            AutonomousPhase::Reviewing => self.review_passed.is_none(),
+            AutonomousPhase::Idle | AutonomousPhase::Implementing => {
+                (self.review_dispatch_hold.as_ref()).is_some_and(|hold| hold.maker_waits)
+            }
+            _ => false,
+        }
     }
 
     /// Its agent still changes the work, or answers a review.
@@ -13978,10 +13994,7 @@ impl SchedulerState {
         if capacity.memory_critical && capacity.is_fresh() {
             return 0;
         }
-        let working_elsewhere = capacity
-            .other_live_agents
-            .saturating_sub(capacity.other_pm_agents)
-            .saturating_add(capacity.own_untracked_workers);
+        let working_elsewhere = capacity.workers_outside();
         // work-slots FR-004 to FR-006: one number for this computer, less what
         // the other projects do, and less still while the computer is busy.
         if let Some((policy, count)) = self
@@ -21578,7 +21591,7 @@ impl SchedulerState {
             return false;
         }
         let max_active = self.effective_max_active_agents();
-        if max_active == 0 {
+        if max_active == 0 && !(review_dispatch && self.review_may_exceed_limit(issue_number)) {
             return false;
         }
         let reserved = if review_dispatch {
@@ -21722,6 +21735,7 @@ impl SchedulerState {
         now: &str,
         merged_evidence: bool,
     ) -> Option<AutonomousReviewDispatchHold> {
+        let mut maker_waits = false;
         let reason = if let Some(reason) = self.review_dispatch_exclusion_reason(issue_number) {
             reason
         } else if let Some(drain) = self.update_drain() {
@@ -21744,6 +21758,7 @@ impl SchedulerState {
             .then(|| self.review_retry_hold_reason(issue_number, pr_number, head_sha, now))
             .flatten()
         {
+            maker_waits = self.review_is_tried_again(issue_number);
             reason
         } else if let Some(window) = self
             .review_windows
@@ -21773,6 +21788,7 @@ impl SchedulerState {
                 window.window_id
             )
         } else if let Some(reason) = self.review_limit_wait(issue_number, pr_number, now) {
+            maker_waits = true;
             reason
         } else {
             let max_active = self.effective_max_active_agents();
@@ -21780,6 +21796,7 @@ impl SchedulerState {
             if occupied < max_active || self.review_may_exceed_limit(issue_number) {
                 return None;
             }
+            maker_waits = true;
             format!(
                 "max_active reached ({occupied}/{max_active}: {} implementation launches + {} review windows)",
                 self.active_count(),
@@ -21792,7 +21809,11 @@ impl SchedulerState {
             .and_then(|record| record.review_dispatch_hold.as_ref())
             .map(|hold| hold.since.clone())
             .unwrap_or_else(|| now.to_string());
-        Some(AutonomousReviewDispatchHold { reason, since })
+        Some(AutonomousReviewDispatchHold {
+            reason,
+            since,
+            maker_waits,
+        })
     }
 
     /// FR-105: a review waits while every tool it may use is at its limit, so
@@ -21827,6 +21848,20 @@ impl SchedulerState {
         Some(format!(
             "independent review for PR #{pr_number} waits to start: every tool it may use is at its limit; {until}"
         ))
+    }
+
+    /// Whether the same head gets another review by itself, later. After a
+    /// FAIL verdict or the last try it does not: the maker has to go on first.
+    fn review_is_tried_again(&self, issue_number: u64) -> bool {
+        self.autonomous_records
+            .get(&issue_number)
+            .is_some_and(|record| {
+                record.gate_remediation_reason().is_none()
+                    && record.review_attempts.as_ref().is_some_and(|attempts| {
+                        !attempts.verdict_failed
+                            && attempts.count < self.autonomous_tuning.max_attempts
+                    })
+            })
     }
 
     /// Issue #4815 AC-1/AC-2: the review ladder's own refusal. `head_sha` is
@@ -22037,6 +22072,7 @@ impl SchedulerState {
             AutonomousReviewDispatchHold {
                 reason: hold_reason,
                 since,
+                maker_waits: self.review_is_tried_again(issue_number),
             },
         );
         if failed && count >= max {
@@ -22127,6 +22163,7 @@ impl SchedulerState {
             AutonomousReviewDispatchHold {
             reason: "Issues cannot start this merged evidence review: another review runs, this head already passed, or this evidence revision was already used".into(),
             since: now.to_string(),
+            maker_waits: false,
         }
         };
         // The PM asked for this one review, so it does not wait for unattended
@@ -22228,7 +22265,7 @@ impl SchedulerState {
                     .iter()
                     .any(|dispatch| dispatch.issue_number == issue)
         };
-        self.effective_max_active_agents() > 0
+        self.takes_work_at_all()
             && self.active_issue_numbers().contains(&issue_number)
             && self
                 .review_windows
@@ -22239,6 +22276,25 @@ impl SchedulerState {
                     && window.issue_number != Some(issue_number)
                     && idle_window_is_alive(window.status)
             })
+    }
+
+    /// Whether one more review can be asked of this computer. While its load
+    /// lowers the number, processes that count but do no task, such as the
+    /// Project Managers, can use up what the load leaves this project. The
+    /// computer still works then, and the start itself is decided at the
+    /// machine-wide check (work-slots FR-014).
+    fn takes_work_at_all(&self) -> bool {
+        if self.effective_max_active_agents() > 0 {
+            return true;
+        }
+        let capacity = &self.agent_capacity;
+        self.roster_machine_policy.as_ref().is_some_and(|policy| {
+            policy.lowers_when_busy()
+                && policy
+                    .worker_count
+                    .is_some_and(|count| count > capacity.workers_outside())
+        }) && !(capacity.memory_critical && capacity.is_fresh())
+            && capacity.measured_budget().is_some_and(|budget| budget > 0)
     }
 
     /// The queued review that starts above the limit now, if one may.
@@ -22394,6 +22450,7 @@ impl SchedulerState {
                     dispatch.pr_number
                 ),
                 since,
+                maker_waits: true,
             },
         );
         self.review_start_retries.insert(issue_number, retry_at);
@@ -25070,6 +25127,7 @@ impl SchedulerState {
                 AutonomousReviewDispatchHold {
                     reason,
                     since: now.to_string(),
+                    maker_waits: false,
                 },
             );
         }
@@ -25111,7 +25169,14 @@ impl SchedulerState {
                 .autonomous_record(issue_number)
                 .and_then(|record| record.review_dispatch_hold.as_ref())
                 .map_or_else(|| now.to_string(), |hold| hold.since.clone());
-            self.hold_review_dispatch(issue_number, AutonomousReviewDispatchHold { reason, since });
+            self.hold_review_dispatch(
+                issue_number,
+                AutonomousReviewDispatchHold {
+                    reason,
+                    since,
+                    maker_waits: true,
+                },
+            );
         }
         self.pending_review_dispatches = due;
         let available = self.remaining_materialization_slots();
@@ -67949,6 +68014,150 @@ mod tests {
         assert!(monitor
             .dispatch_review(review_dispatch_for(41, 411), IDLE_NOW)
             .is_err());
+    }
+
+    /// work-slots FR-014: the load lowers the number, and the Project Managers
+    /// of other projects use up what it leaves. The review is still asked for,
+    /// and only the check at its start decides. A number that a person set
+    /// alone, or a computer that is running out of memory, asks for none.
+    #[test]
+    fn a_review_is_asked_for_when_the_load_leaves_this_project_nothing() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let full = AgentCapacity {
+            measurement_complete: true,
+            observed_at: Some(now),
+            expires_at: Some(now + 3600),
+            machine_budget: Some(4),
+            recommended_worker_limit: 0,
+            other_live_agents: 4,
+            other_pm_agents: 4,
+            own_pm_agents: 1,
+            ..AgentCapacity::default()
+        };
+        let asks = |auto: bool, count: usize, capacity: AgentCapacity| {
+            let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+            monitor.agent_roster = Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": 1,
+                    "revision": 1,
+                    "members": [],
+                }))
+                .unwrap(),
+            );
+            monitor.apply_machine_policy(&crate::machine_agent_settings::Policy {
+                mode: if auto {
+                    SchedulerMaxActiveMode::Auto
+                } else {
+                    SchedulerMaxActiveMode::Manual
+                },
+                manual_limit: (!auto).then_some(count),
+                last_change: None,
+                worker_count: Some(count),
+            });
+            monitor.set_agent_capacity(capacity);
+            assert_eq!(monitor.effective_max_active_agents(), 0);
+            let asked = monitor
+                .dispatch_review(review_dispatch_for(41, 410), IDLE_NOW)
+                .is_ok();
+            assert_eq!(monitor.has_capacity_for_monitor_spawn(41, true), asked);
+            assert_eq!(
+                monitor.take_pending_review_dispatches().len(),
+                asked as usize
+            );
+            assert!(!monitor.has_capacity_for_monitor_spawn(42, false));
+            asked
+        };
+        assert!(asks(true, 3, full.clone()));
+        let unmeasured = AgentCapacity {
+            measurement_complete: false,
+            machine_budget: None,
+            constraints: vec![crate::agent_capacity::CapacityConstraint {
+                resource: "cpu".into(),
+                capacity: Some(4),
+                binding: false,
+                reason: String::new(),
+            }],
+            ..full.clone()
+        };
+        assert!(asks(true, 3, unmeasured));
+        for (auto, count, capacity) in [
+            (
+                true,
+                3,
+                AgentCapacity {
+                    memory_critical: true,
+                    ..full.clone()
+                },
+            ),
+            (
+                true,
+                3,
+                AgentCapacity {
+                    machine_budget: Some(0),
+                    ..full.clone()
+                },
+            ),
+            // The tasks of other projects hold every place of the number.
+            (
+                true,
+                3,
+                AgentCapacity {
+                    other_live_agents: 7,
+                    ..full.clone()
+                },
+            ),
+            (
+                false,
+                3,
+                AgentCapacity {
+                    other_live_agents: 7,
+                    ..full.clone()
+                },
+            ),
+        ] {
+            assert!(!asks(auto, count, capacity));
+        }
+    }
+
+    /// work-slots FR-014: which makers have nothing to do before a review.
+    #[test]
+    fn a_maker_waits_for_its_review_only_when_the_same_head_gets_one() {
+        let mut monitor =
+            autonomous_launched_cohort(&[(41, "tab-1::impl-41"), (42, "tab-1::impl-42")]);
+        monitor.set_max_active_agents(1);
+        let waits = |monitor: &SchedulerState, issue| {
+            monitor.autonomous_record(issue).unwrap().waits_for_review()
+        };
+        assert!(!waits(&monitor, 41), "it still makes the change");
+        monitor
+            .dispatch_review(review_dispatch_for(41, 410), IDLE_NOW)
+            .unwrap();
+        assert!(waits(&monitor, 41));
+        assert_eq!(monitor.take_pending_review_dispatches().len(), 1);
+        // The place for the one review is taken.
+        assert!(monitor
+            .dispatch_review(review_dispatch_for(42, 420), IDLE_NOW)
+            .is_err());
+        assert!(waits(&monitor, 42));
+        // The start of the review broke: the same head is tried again.
+        monitor
+            .record_review_failure(41, "spawn broke", IDLE_NOW)
+            .unwrap();
+        assert!(waits(&monitor, 41));
+        monitor.set_max_active_agents(3);
+        monitor
+            .dispatch_review(review_dispatch_for(42, 420), IDLE_NOW)
+            .unwrap();
+        monitor.record_review_verdict(42, false);
+        let hold = monitor.review_dispatch_hold(42, 420, Some("sha-420"), IDLE_NOW);
+        assert!(!waits(&monitor, 42) && !hold.is_some_and(|hold| hold.maker_waits));
+        // What an earlier version kept says nothing about it.
+        let old: AutonomousReviewDispatchHold =
+            serde_json::from_str(r#"{"reason":"max_active reached","since":"now"}"#).unwrap();
+        assert!(!old.maker_waits);
     }
 
     #[test]

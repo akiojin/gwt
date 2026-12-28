@@ -51,29 +51,15 @@ test("Codex project Rules forbid only the five approved Git prefixes", () => {
     `prefix_rule(pattern=[${args.map(arg => JSON.stringify(arg)).join(", ")}], decision="forbidden")`));
 });
 
-test("Codex project hook denies direct forms without echoing input or blocking dry runs", () => {
-  const config = read(".codex/config.toml");
-  assert.match(config, /\[\[hooks\.PreToolUse\]\]\s+matcher = "\^Bash\$"\s+\[\[hooks\.PreToolUse\.hooks\]\]\s+type = "command"/);
-  assert.ok(config.includes('node "$(git rev-parse --show-toplevel)/scripts/codex-deny.mjs"'));
-  const invoke = (command, tool_name = "Bash") => {
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL("./codex-deny.mjs", import.meta.url))], {
-      input: JSON.stringify({ tool_name, tool_input: { command } }), encoding: "utf8",
+// Codex asks a person to review such a hook again in every new worktree, so the
+// agent waits. The gwt hook refuses the same forms (hook/direct_bans.rs).
+test("the repository registers no Codex hook of its own", () => {
+  for (const path of [".codex/config.toml", ".codex/hooks.json"]) {
+    const { stdout } = spawnSync("git", ["show", `:${path}`], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8",
     });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout;
-  };
-  // The gwt hook that takes this over is checked with the same examples.
-  const { denied, allowed } = JSON.parse(read("crates/gwt/tests/fixtures/codex_direct_bans.json"));
-  for (const [id, commands] of Object.entries(denied)) {
-    for (const command of commands) {
-      const output = JSON.parse(invoke(command)).hookSpecificOutput;
-      assert.equal(output.hookEventName, "PreToolUse");
-      assert.equal(output.permissionDecision, "deny", command);
-      assert.equal(output.permissionDecisionReason, `gwt DENY-${id} (AGENTS.md)`);
-    }
+    assert.doesNotMatch(stdout, /hooks/, path);
   }
-  for (const command of allowed) assert.equal(invoke(command), "", command);
-  assert.equal(invoke("cat .env", "other"), "");
 });
 
 test("the repository declares every shared ban for the gwt hook", () => {
