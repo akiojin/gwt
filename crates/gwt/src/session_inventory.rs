@@ -289,7 +289,7 @@ fn observe_machine_sessions_with_system_refresh(
 
 fn finish_machine_inventory(
     mut inventory: SessionInventory,
-    attribution: BTreeMap<String, (PathBuf, Option<String>)>,
+    attribution: BTreeMap<String, SavedAttribution>,
     resources: &MachineProcessResources,
 ) -> MachineSessionInventory {
     inventory.uncertainties.retain(|uncertainty| {
@@ -344,24 +344,31 @@ struct MachineProcessResources {
     tokens_are_epoch: bool,
 }
 
-fn candidate_attribution(
-    candidates: &[RuntimeCandidate],
-) -> BTreeMap<String, (PathBuf, Option<String>)> {
+/// What the saved Session says of where it belongs and what it does.
+#[derive(Clone)]
+struct SavedAttribution {
+    project_root: PathBuf,
+    repo_hash: Option<String>,
+    review: bool,
+}
+
+fn candidate_attribution(candidates: &[RuntimeCandidate]) -> BTreeMap<String, SavedAttribution> {
     candidates
         .iter()
         .map(|candidate| {
             (
                 candidate.session.id.clone(),
-                (
-                    normalized(
+                SavedAttribution {
+                    project_root: normalized(
                         candidate
                             .session
                             .project_state_root
                             .as_deref()
                             .unwrap_or(&candidate.session.worktree_path),
                     ),
-                    candidate.session.repo_hash.clone(),
-                ),
+                    repo_hash: candidate.session.repo_hash.clone(),
+                    review: candidate.session.review_dispatch,
+                },
             )
         })
         .collect()
@@ -369,14 +376,18 @@ fn candidate_attribution(
 
 fn machine_inventory(
     mut inventory: SessionInventory,
-    attribution: BTreeMap<String, (PathBuf, Option<String>)>,
+    attribution: BTreeMap<String, SavedAttribution>,
     resources: &MachineProcessResources,
 ) -> MachineSessionInventory {
     let sessions = inventory
         .sessions
         .into_iter()
         .map(|session| {
-            let (project_root, repo_hash) = attribution[&session.session_id].clone();
+            let SavedAttribution {
+                project_root,
+                repo_hash,
+                review: saved_as_review,
+            } = attribution[&session.session_id].clone();
             let scalars_match = session.child_started_at > 0
                 && resources.scalar_identities.get(&session.child_pid)
                     == Some(&session.child_started_at);
@@ -386,7 +397,11 @@ fn machine_inventory(
                 Some(&session.session_id),
             ) {
                 MachineSessionRole::Pm
-            } else if scalars_match && resources.reviews.contains(&session.child_pid) {
+            } else if saved_as_review
+                // The environment of a process cannot be read everywhere, and
+                // a Session of an earlier version may not say it.
+                || (scalars_match && resources.reviews.contains(&session.child_pid))
+            {
                 MachineSessionRole::Review
             } else {
                 MachineSessionRole::Implementation
@@ -2810,6 +2825,7 @@ mod tests {
             ("pm", &pm, 201),
             ("review", &project, 202),
             ("manual", &project, 203),
+            ("saved-review", &project, 204),
         ] {
             save_runtime(&sessions, &project, worktree, id, Some((pid, 20)));
         }
@@ -2817,13 +2833,16 @@ mod tests {
         review.launch_route = gwt_agent::LaunchRoute::Manual;
         review.launch_args = vec![crate::scheduler::SCHEDULER_LAUNCH_PROVENANCE.to_string()];
         review.save(&sessions).unwrap();
+        let mut saved = Session::load(&sessions.join("saved-review.toml")).unwrap();
+        saved.review_dispatch = true;
+        saved.save(&sessions).unwrap();
         let inventory = machine_fixture(
             &sessions,
-            &BTreeMap::from([(201, 20), (202, 20), (203, 20)]),
+            &BTreeMap::from([(201, 20), (202, 20), (203, 20), (204, 20)]),
             &MachineProcessResources {
-                memory: BTreeMap::from([(201, 10), (202, 20), (203, 30)]),
+                memory: BTreeMap::from([(201, 10), (202, 20), (203, 30), (204, 40)]),
                 reviews: BTreeSet::from([202]),
-                scalar_identities: BTreeMap::from([(201, 20), (202, 20), (203, 20)]),
+                scalar_identities: BTreeMap::from([(201, 20), (202, 20), (203, 20), (204, 20)]),
                 ..MachineProcessResources::default()
             },
         );
@@ -2837,6 +2856,11 @@ mod tests {
         };
         assert_eq!(get("pm").role, MachineSessionRole::Pm);
         assert_eq!(get("review").role, MachineSessionRole::Review);
+        assert_eq!(
+            get("saved-review").role,
+            MachineSessionRole::Review,
+            "the saved Session says it when the process does not"
+        );
         assert!(
             get("review").monitor_owned,
             "legacy Manual Monitor stamps use the canonical resolver"
