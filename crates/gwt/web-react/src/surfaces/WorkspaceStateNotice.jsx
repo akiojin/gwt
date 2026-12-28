@@ -52,12 +52,14 @@ function RecordRepair({ repair, send }) {
   // An answer that did not work brings the same offer again.
   useEffect(() => setBusy(false), [repair]);
   const keep = side => { if (send({ kind: "repair_project_record", id: repair.id, keep: side }) !== "unavailable") setBusy(true); };
-  const { folders } = repair;
+  const { folders, recorded } = repair;
+  const changed = repair.changed_at ? ` on ${dateAndClock(repair.changed_at)}` : "";
   if (!folders) return (
     <div className="workspace-state-notice" role="alert" data-record-repair="">
       <div>
         <b>gwt's file for this project was changed outside gwt</b>
-        <p>Nothing starts here until you restore it. gwt goes back to what it saved itself. The changed version is kept, and your code is not touched.</p>
+        <p>It was changed{changed}, and nothing starts here until you restore it. gwt goes back to what it saved itself. The changed version is kept beside it, and your code is not touched.</p>
+        {recorded && !recorded.found ? <p>What gwt saved says that the project is in <code>{recorded.path}</code>. Its Git repository is not there any more.</p> : null}
       </div>
       <Press disabled={busy} onClick={() => keep("recorded")}>Restore what gwt saved</Press>
     </div>
@@ -66,9 +68,9 @@ function RecordRepair({ repair, send }) {
     <div className="workspace-state-notice" role="alert" data-record-repair="">
       <div>
         <b>Which folder does this project work in?</b>
-        <p>gwt found two folders for this project, so nothing starts here until you choose. gwt then works in that folder. Nothing in the other one is changed or deleted.</p>
+        <p>gwt found two folders for this project, so nothing starts here until you choose. gwt then works in that folder. Nothing in the other one is changed or deleted, and both versions of gwt's file are kept.</p>
         <ul className="workspace-state-notice__folders">
-          <Folder folder={folders.changed} note="Set outside gwt." busy={busy} onUse={() => keep("changed")} />
+          <Folder folder={folders.changed} note={`Set outside gwt${changed}.`} busy={busy} onUse={() => keep("changed")} />
           <Folder folder={folders.recorded} note="gwt worked here before." busy={busy} onUse={() => keep("recorded")} />
         </ul>
       </div>

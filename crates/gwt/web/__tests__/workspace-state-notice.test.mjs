@@ -76,7 +76,7 @@ test("a record that names two folders asks which one, and an answer that failed 
   await show(repair);
   const [banner, ...others] = document.querySelectorAll("[role=alert]");
   assert.equal(others.length, 0, "the two notices never share one place");
-  assert.match(banner.textContent, /Which folder does this project work in\?.*Nothing in the other one is changed or deleted/);
+  assert.match(banner.textContent, /Which folder does this project work in\?.*Nothing in the other one is changed or deleted, and both versions/);
   assert.deepEqual([...banner.querySelectorAll("li")].map(row => row.querySelector("code").textContent + "|" + row.querySelector("span").textContent), [
     "~/Workspace/gwt|Set outside gwt. This project's Git repository is not here now.", "E:\\<b>gwt|gwt worked here before. This project's Git repository is here."]);
   const buttons = () => [...document.querySelectorAll("[role=alert] button")];
@@ -89,7 +89,13 @@ test("a record that names two folders asks which one, and an answer that failed 
   buttons()[0].click();
   assert.deepEqual(sent.at(-1), { kind: "repair_project_record", id: "offer-1", keep: "changed" });
 
-  await show({ id: "offer-2" });
+  await show({ ...repair, changed_at: new Date(2026, 11, 13, 3, 35).toISOString() });
+  assert.match(document.querySelector("[role=alert] li span").textContent, /^Set outside gwt on Dec 13, (2026, )?03:35\./);
+
+  await show({ id: "offer-2", recorded: { path: "E:\\gwt", found: false } });
+  assert.match(document.querySelector("[role=alert]").textContent, /the project is in E:\\gwt\. Its Git repository is not there any more/);
+  await show({ id: "offer-2", recorded: { path: "E:\\gwt", found: true } });
+  assert.doesNotMatch(document.querySelector("[role=alert]").textContent, /not there any more/);
   assert.match(document.querySelector("[role=alert]").textContent, /changed outside gwt.*changed version is kept/);
   buttons()[0].click();
   assert.deepEqual(sent.at(-1), { kind: "repair_project_record", id: "offer-2", keep: "recorded" });

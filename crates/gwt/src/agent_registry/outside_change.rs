@@ -21,6 +21,12 @@ pub struct RecordRepairView {
     /// person says which one it is. `None` offers gwt's own record alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders: Option<RecordFolders>,
+    /// Where gwt's own record has the project, when that is the only offer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<RecordFolder>,
+    /// When the copy was last written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<String>,
 }
 
 /// The project's folder in gwt's own record, and in the changed copy.
@@ -83,7 +89,8 @@ fn moves_between(from: &str, to: &str) -> Vec<Move> {
         let (Some(from_end), Some(to_end)) = (parent(from), parent(to)) else {
             break;
         };
-        if from[from_end + 1..] != to[to_end + 1..] {
+        let any_case = is_on_a_drive(from) && is_on_a_drive(to);
+        if without_name(&from[from_end + 1..], &to[to_end + 1..], any_case) != Some("") {
             break;
         }
         (from, to) = (&from[..from_end], &to[..to_end]);
@@ -91,30 +98,106 @@ fn moves_between(from: &str, to: &str) -> Vec<Move> {
     moves
 }
 
-impl Move {
-    /// `text` with this place renamed wherever it is named as a whole folder.
-    fn apply(&self, text: &str) -> String {
-        let mut moved = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(at) = rest.find(&self.from) {
-            let (before, found) = rest.split_at(at);
-            let after = &found[self.from.len()..];
-            moved.push_str(before);
-            let mut next = after.chars();
-            let same_name_goes_on = match next.next() {
-                Some('.') => next.next().is_some_and(char::is_alphanumeric),
-                Some(character) => character.is_alphanumeric() || matches!(character, '-' | '_'),
-                None => false,
-            };
-            moved.push_str(if same_name_goes_on {
-                &self.from
-            } else {
-                &self.to
-            });
-            rest = after;
+/// A folder's names, however the text around it separates them: a record holds
+/// `E:\gwt`, `E:/gwt`, and `E:\\gwt` inside a quoted text. A drive letter says
+/// that the case of the names does not matter.
+struct Place<'a> {
+    names: Vec<&'a str>,
+    any_case: bool,
+}
+
+impl<'a> Place<'a> {
+    fn new(path: &'a str) -> Self {
+        let mut names: Vec<_> = path.split(is_separator).collect();
+        let mut first = true;
+        // The empty name in front is the root of a path without a drive.
+        names.retain(|name| std::mem::take(&mut first) || !name.is_empty());
+        Self {
+            any_case: is_on_a_drive(path),
+            names,
         }
-        moved.push_str(rest);
-        moved
+    }
+
+    /// How much of `text` names this folder, when it starts with it.
+    fn at_start(&self, text: &str) -> Option<usize> {
+        let mut rest = text;
+        for (at, name) in self.names.iter().enumerate() {
+            if at > 0 {
+                let after = rest.trim_start_matches(is_separator);
+                if after.len() == rest.len() {
+                    return None;
+                }
+                rest = after;
+            }
+            rest = without_name(rest, name, self.any_case)?;
+        }
+        Some(text.len() - rest.len())
+    }
+}
+
+fn is_on_a_drive(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':')
+}
+
+/// `text` after `name`, when it starts with it.
+fn without_name<'a>(text: &'a str, name: &str, any_case: bool) -> Option<&'a str> {
+    if !any_case {
+        return text.strip_prefix(name);
+    }
+    let mut rest = text.chars();
+    for expected in name.chars() {
+        let found = rest.next()?;
+        if found != expected && !found.to_lowercase().eq(expected.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
+/// A longer name goes on here, so what stands before it is another folder.
+fn name_goes_on(text: &str) -> bool {
+    let mut next = text.chars();
+    match next.next() {
+        Some('.') => next.next().is_some_and(char::is_alphanumeric),
+        Some(character) => character.is_alphanumeric() || matches!(character, '-' | '_'),
+        None => false,
+    }
+}
+
+impl Move {
+    /// `copy` is `committed` with this folder renamed wherever it is named,
+    /// and with nothing else changed.
+    fn explains(&self, committed: &str, copy: &str) -> bool {
+        let (from, to) = (Place::new(&self.from), Place::new(&self.to));
+        // Where the folder is named, it may also have been left as it was.
+        let mut left = vec![(committed, copy)];
+        while let Some((mut committed, mut copy)) = left.pop() {
+            loop {
+                let named = from
+                    .at_start(committed)
+                    .filter(|length| !name_goes_on(&committed[*length..]))
+                    .zip(to.at_start(copy));
+                let (Some(expected), Some(found)) = (committed.chars().next(), copy.chars().next())
+                else {
+                    if committed.len() == copy.len() {
+                        return true;
+                    }
+                    break;
+                };
+                if let Some((from, to)) = named {
+                    if expected == found {
+                        left.push((&committed[expected.len_utf8()..], &copy[found.len_utf8()..]));
+                    }
+                    (committed, copy) = (&committed[from..], &copy[to..]);
+                } else if expected == found {
+                    (committed, copy) =
+                        (&committed[expected.len_utf8()..], &copy[found.len_utf8()..]);
+                } else {
+                    break;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -158,7 +241,7 @@ fn move_between(committed: &str, copy: &str) -> Option<Move> {
         .find(|moved| {
             texts
                 .iter()
-                .all(|(committed, copy)| moved.apply(committed) == *copy)
+                .all(|(committed, copy)| moved.explains(committed, copy))
         })
 }
 
@@ -188,6 +271,22 @@ fn folders(key: &str, moved: &Move) -> RecordFolders {
         }
     }
     folders.expect("a move names two places")
+}
+
+/// The folder the committed generation named last as the project's.
+fn recorded_place(source: &Source) -> Option<String> {
+    fn last_in(value: &Value) -> Option<&str> {
+        match value {
+            Value::Object(fields) => fields
+                .get("project_state_root")
+                .and_then(Value::as_str)
+                .or_else(|| fields.values().filter_map(last_in).next_back()),
+            Value::Array(values) => values.iter().filter_map(last_in).next_back(),
+            _ => None,
+        }
+    }
+    let committed: Value = serde_json::from_str(&source.after_json).ok()?;
+    last_in(&committed).map(str::to_owned)
 }
 
 /// Both files of one project's copy, and what they hash to.
@@ -225,6 +324,15 @@ impl Copy {
         (self.floor.as_deref() == Some(mirror))
             .then(|| move_between(&source.after_json, mirror))
             .flatten()
+    }
+
+    fn changed_at(&self) -> Option<String> {
+        let written = fs::metadata(&self.path)
+            .and_then(|file| file.modified())
+            .ok()?;
+        let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+        gwt_core::timestamp::UtcTimestamp::from_unix_seconds(since.as_secs() as i64)
+            .map(|at| at.to_rfc3339())
     }
 
     fn id(&self, source: &Source) -> String {
@@ -294,7 +402,14 @@ pub(crate) fn follow_moved_project(key: &str) -> io::Result<bool> {
     if folders.recorded.found || !folders.changed.found {
         return Ok(false);
     }
-    repair_record(key, &copy.id(&source), RecordSide::Changed)?;
+    if let Err(error) = repair_record(key, &copy.id(&source), RecordSide::Changed) {
+        // The window and a daemon start at once: another one may just have
+        // followed it too.
+        return match refused_copy(key)? {
+            None => Ok(true),
+            Some(_) => Err(error),
+        };
+    }
     tracing::info!(
         target: "gwt::storage",
         project = key,
@@ -315,9 +430,21 @@ pub(crate) fn follow_moved_project_at(path: &Path) {
 
 /// What a person can repair, when gwt refuses this project's record.
 pub fn record_repair(key: &str) -> io::Result<Option<RecordRepairView>> {
-    Ok(refused_copy(key)?.map(|(source, copy)| RecordRepairView {
-        id: copy.id(&source),
-        folders: copy.moved(&source).map(|moved| folders(key, &moved)),
+    Ok(refused_copy(key)?.map(|(source, copy)| {
+        let folders = copy.moved(&source).map(|moved| folders(key, &moved));
+        let recorded = match folders {
+            Some(_) => None,
+            None => recorded_place(&source).map(|path| RecordFolder {
+                found: holds_project(key, &path),
+                path,
+            }),
+        };
+        RecordRepairView {
+            id: copy.id(&source),
+            folders,
+            recorded,
+            changed_at: copy.changed_at(),
+        }
     }))
 }
 

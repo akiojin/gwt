@@ -20362,19 +20362,29 @@ function RecordRepair({ repair, send }) {
   const keep = (side) => {
     if (send({ kind: "repair_project_record", id: repair.id, keep: side }) !== "unavailable") setBusy(true);
   };
-  const { folders } = repair;
+  const { folders, recorded } = repair;
+  const changed = repair.changed_at ? ` on ${(0, import_time_format.dateAndClock)(repair.changed_at)}` : "";
   if (!folders) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", "data-record-repair": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt's file for this project was changed outside gwt" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Nothing starts here until you restore it. gwt goes back to what it saved itself. The changed version is kept, and your code is not touched." })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        "It was changed",
+        changed,
+        ", and nothing starts here until you restore it. gwt goes back to what it saved itself. The changed version is kept beside it, and your code is not touched."
+      ] }),
+      recorded && !recorded.found ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        "What gwt saved says that the project is in ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: recorded.path }),
+        ". Its Git repository is not there any more."
+      ] }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, onClick: () => keep("recorded"), children: "Restore what gwt saved" })
   ] });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-state-notice", role: "alert", "data-record-repair": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "Which folder does this project work in?" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "gwt found two folders for this project, so nothing starts here until you choose. gwt then works in that folder. Nothing in the other one is changed or deleted." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "gwt found two folders for this project, so nothing starts here until you choose. gwt then works in that folder. Nothing in the other one is changed or deleted, and both versions of gwt's file are kept." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "workspace-state-notice__folders", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.changed, note: "Set outside gwt.", busy, onUse: () => keep("changed") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.changed, note: `Set outside gwt${changed}.`, busy, onUse: () => keep("changed") }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.recorded, note: "gwt worked here before.", busy, onUse: () => keep("recorded") })
     ] })
   ] }) });

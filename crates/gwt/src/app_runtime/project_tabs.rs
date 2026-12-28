@@ -1049,6 +1049,10 @@ impl AppRuntime {
         if !overall_pm {
             self.remember_prepared_recent_project(&prepared);
         }
+        // The person opened it, maybe after putting right what kept it from
+        // running.
+        self.daemon_supervisor
+            .resume_starts(&prepared.target.project_root);
         let existing_tab_id =
             self.project_tab_incarnations
                 .iter()

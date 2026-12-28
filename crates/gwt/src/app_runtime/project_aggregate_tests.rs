@@ -1518,6 +1518,8 @@ fn a_repaired_record_takes_the_project_to_the_chosen_folder() {
         record_repair: Some(gwt::agent_registry::RecordRepairView {
             id: "offer".into(),
             folders: None,
+            recorded: None,
+            changed_at: None,
         }),
         recovery_id: None,
         project_key: context.project_key.to_string(),

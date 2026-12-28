@@ -313,6 +313,15 @@ fn a_copy_that_says_anything_else_is_never_taken_over_unasked() {
     // gwt's own record comes back, and the changed copy stays beside it.
     let offer = record_repair(&fixture.key).unwrap().unwrap();
     assert_eq!(offer.folders, None);
+    assert_eq!(
+        offer.recorded,
+        Some(RecordFolder {
+            path: fixture.place("old").display().to_string(),
+            found: false,
+        }),
+        "the person sees that gwt's own record names a place without it"
+    );
+    assert!(offer.changed_at.is_some());
     assert!(repair_record(&fixture.key, &offer.id, RecordSide::Changed).is_err());
     repair_record(&fixture.key, &offer.id, RecordSide::Recorded).unwrap();
     assert_eq!(fs::read_to_string(&fixture.path).unwrap(), committed);
@@ -344,4 +353,108 @@ fn only_one_move_of_whole_folders_explains_a_difference() {
         move_between(r#"{"n":1,"at":"/a"}"#, r#"{"n":2,"at":"/b"}"#),
         None
     );
+}
+
+/// What the records of a Windows computer held after its folders were moved.
+#[test]
+fn a_move_is_seen_however_a_text_separates_the_folders() {
+    let record = |texts: &[&str]| serde_json::json!({ "texts": texts }).to_string();
+    let root = (r"E:\gwt", r"E:\Workspace\gwt");
+    let explained = |before: &str, after: &str| {
+        move_between(&record(&[root.0, before]), &record(&[root.1, after]))
+    };
+    for (before, after) in [
+        ("E:/gwt/work/a", "E:/Workspace/gwt/work/a"),
+        (r"E:/gwt/work\a", r"E:/Workspace/gwt/work\a"),
+        (r"E:\gwt/work/a", r"E:\Workspace\gwt/work/a"),
+        (r"\\?\E:\gwt\work", r"\\?\E:\Workspace\gwt\work"),
+        // A quoted text, and one that is quoted again.
+        (
+            r#"{"cwd":"E:\\gwt\\work"}"#,
+            r#"{"cwd":"E:\\Workspace\\gwt\\work"}"#,
+        ),
+        (r"E:\\\\gwt\\\\work", r"E:\\\\Workspace\\\\gwt\\\\work"),
+        // Windows does not tell these apart.
+        (r"e:\GWT\work", r"E:\Workspace\gwt\work"),
+        // One place among others, a neighbour, and one that was left.
+        (
+            r"cd E:/gwt && cp E:\gwt\日本 語.txt E:\gwt-app",
+            r"cd E:/Workspace/gwt && cp E:\Workspace\gwt\日本 語.txt E:\gwt-app",
+        ),
+        (r"E:\gwt\a and E:/gwt/b", r"E:\Workspace\gwt\a and E:/gwt/b"),
+    ] {
+        assert!(explained(before, after).is_some(), "{before}");
+        // Anything else that differs there is no move.
+        assert_eq!(
+            explained(&format!("{before} 1"), &format!("{after} 2")),
+            None
+        );
+        assert_eq!(explained(before, &format!("{after}x")), None);
+    }
+    for (before, after) in [
+        (r"E:\gwt-app", r"E:\Workspace\gwt-app"),
+        (r"F:\gwt\a", r"E:\Workspace\gwt\a"),
+        (r"E:\gwt\a", r"E:\Workspace\GWT2\a"),
+        (r"E:gwt\a", r"E:\Workspace\gwt\a"),
+    ] {
+        assert_eq!(explained(before, after), None, "{before}");
+    }
+
+    // Without a drive the case tells two folders apart, and a new place may
+    // start with the old one.
+    let moved = |before: &[&str], after: &[&str]| move_between(&record(before), &record(after));
+    assert!(moved(&["/a/x", "/A/x"], &["/b/x", "/b/x"]).is_none());
+    assert!(moved(&["/a", "/a/b/c and /a"], &["/a/b", "/a/b/c and /a/b"]).is_some());
+}
+
+/// The record of a computer that wrote its places in both ways.
+#[test]
+fn a_record_that_names_its_folder_in_two_ways_follows_it() {
+    let fixture = Fixture::new();
+    let old = fixture.place("old");
+    let screen = format!(
+        "PS {0}> type \"{1}\"",
+        old.display(),
+        old.display().to_string().replace(['/', '\\'], "\\\\")
+    );
+    crate::try_mutate_scheduler_prefs(&fixture.path, |prefs| {
+        prefs.monitor_runtime_stop_requests[0].window_id = screen.clone();
+        Ok(())
+    })
+    .unwrap();
+    let doubled = |place: PathBuf| {
+        // As JSON holds a `\\` of the text itself.
+        place.display().to_string().replace(['/', '\\'], "\\\\\\\\")
+    };
+    fixture.move_folder();
+    fixture.edit_copy(|copy| {
+        copy.replace(&doubled(old.clone()), &doubled(fixture.place("new/place")))
+    });
+    let row = &status(Some(&fixture.key)).unwrap().projects[0];
+    assert_eq!(
+        row.recovery_action,
+        Some(RegistryReconcileAction::AdoptMovedMirror)
+    );
+    ensure_active_for_owner(&fixture.place("new/place")).unwrap();
+    assert_eq!(fixture.queue(), [300, 100, 200]);
+}
+
+#[test]
+fn the_window_and_the_daemons_may_follow_a_moved_project_at_once() {
+    let fixture = Fixture::new();
+    fixture.move_folder();
+    let place = fixture.place("new/place");
+    let home = fixture.dir.path().join("home");
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let _home = ScopedGwtHome::set(&home);
+                start.wait();
+                ensure_active_for_owner(&place).unwrap();
+            });
+        }
+    });
+    assert_eq!(fixture.kept_beside().len(), 1, "it is put right once");
+    assert_eq!(fixture.queue(), [300, 100, 200]);
 }
