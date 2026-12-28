@@ -184,6 +184,8 @@ struct Computer<'a> {
     name: &'a str,
     /// `macos`, `windows` or `linux`.
     os: &'static str,
+    /// It understands `terminals`, so a page can ask for the view alone.
+    quiet: bool,
 }
 
 #[derive(Serialize)]
@@ -543,6 +545,8 @@ pub struct MobileReadPump {
     asks: HashMap<u64, Instant>,
     /// An ask came to its end, so the view is probably old.
     asked: bool,
+    /// The page shows no terminal, so nothing of one is sent.
+    quiet: bool,
     /// The panes of the newest projection and the size last sent for each.
     sized: HashMap<String, Option<(u16, u16)>>,
     next_snapshot: u64,
@@ -563,6 +567,7 @@ impl MobileReadPump {
             sent_view: None,
             asks: HashMap::new(),
             asked: false,
+            quiet: false,
             sized: HashMap::new(),
             next_snapshot: 0,
             repair_panes: Vec::new(),
@@ -622,6 +627,10 @@ impl MobileReadPump {
                     ..
                 }) => (payload, source_project, repair_panes),
             };
+            if self.quiet {
+                self.take_outcome(&payload);
+                continue;
+            }
             for pane in repair_panes {
                 if allows_pane(&pane) && !self.repair_panes.contains(&pane) {
                     self.repair_panes.push(pane);
@@ -728,6 +737,7 @@ impl MobileReadPump {
             kind: "computer",
             name,
             os: std::env::consts::OS,
+            quiet: true,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {
@@ -773,6 +783,18 @@ impl MobileReadPump {
         self.push_outcome(id, error.as_deref());
         self.asked = true;
         true
+    }
+
+    /// Whether the page shows the terminals from now on. One that shows them
+    /// again starts anew, so it needs every size and screen.
+    fn show_terminals(&mut self, on: bool) {
+        self.quiet = !on;
+        self.projection = None;
+        self.sent_projection = None;
+        self.outdated = false;
+        self.sized.clear();
+        self.repair_panes.clear();
+        self.grids.retain(|delivery| delivery.pane_ids.is_empty());
     }
 
     /// Queue the size of every projected pane whose size changed.
@@ -847,6 +869,10 @@ pub enum MobileCommand {
     SnapshotResync,
     /// The phone's page shows the project's talk, questions and tasks.
     ProjectOpen,
+    /// The page shows the terminals, or something else for now.
+    Terminals {
+        on: bool,
+    },
     ProjectAsk {
         id: u64,
         ask: MobileAsk,
@@ -878,6 +904,9 @@ pub struct InvalidMobileCommand;
 enum WireCommand {
     SnapshotResync {},
     ProjectOpen {},
+    Terminals {
+        on: bool,
+    },
     ProjectAsk {
         id: u64,
         ask: MobileAsk,
@@ -916,6 +945,7 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
     match serde_json::from_slice(frame).map_err(|_| InvalidMobileCommand)? {
         WireCommand::SnapshotResync {} => Ok(MobileCommand::SnapshotResync),
         WireCommand::ProjectOpen {} => Ok(MobileCommand::ProjectOpen),
+        WireCommand::Terminals { on } => Ok(MobileCommand::Terminals { on }),
         WireCommand::ProjectAsk { id, ask } => Ok(MobileCommand::ProjectAsk { id, ask }),
         WireCommand::TerminalInput {
             window,
@@ -953,6 +983,8 @@ pub enum MobileInbound {
     SnapshotResync,
     /// Send the Project's talk, questions and tasks from now on.
     ProjectOpen,
+    /// Send the terminals from now on, or not.
+    Terminals { on: bool },
     /// Hand to the runtime, which repeats the authorization check.
     ProjectAsk(Box<MobileAskRequest>),
     /// Queue for the Host input path. Its sequence is consumed only by the
@@ -1005,6 +1037,7 @@ pub fn admit_command(
             Ok(client.while_current(project, || match command {
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
                 MobileCommand::ProjectOpen => Some(MobileInbound::ProjectOpen),
+                MobileCommand::Terminals { on } => Some(MobileInbound::Terminals { on }),
                 MobileCommand::ProjectAsk { id, ask } => {
                     Some(MobileInbound::ProjectAsk(Box::new(MobileAskRequest {
                         access: MobileAccess {
@@ -1065,6 +1098,10 @@ const INPUT_OVERHEAD_BYTES: usize = 256;
 
 /// How often a phone that shows its project gets the changes.
 const VIEW_INTERVAL: Duration = Duration::from_secs(3);
+/// The same while it shows several computers and none of their terminals.
+const QUIET_VIEW_INTERVAL: Duration = Duration::from_secs(10);
+/// How long the terminals wait for the page to say whether it shows them.
+const FIRST_WORD: Duration = Duration::from_millis(500);
 const MAX_WAITING_ASKS: usize = 8;
 /// An ask without an outcome by then has none to wait for.
 const ASK_LIFETIME: Duration = Duration::from_secs(60);
@@ -1659,7 +1696,8 @@ async fn run_session(
     let mut pump = MobileReadPump::new(project.clone());
     let mut datagram = vec![0; DATAGRAM_BYTES];
     let (tabs, mut projected) = mpsc::channel(1);
-    let mut resync = true;
+    let mut resync = false;
+    let mut first_word = Some(Instant::now() + FIRST_WORD);
     let mut with_screens = false;
     let mut resynced_at = None;
     let mut renewal: Option<(String, Instant)> = None;
@@ -1693,7 +1731,11 @@ async fn run_session(
                 Err(end) => return end,
             }
         }
-        if let Ok(tab) = projected.try_recv() {
+        if first_word.is_some_and(|until| until <= Instant::now()) {
+            first_word = None;
+            resync = !pump.quiet;
+        }
+        if let Some(tab) = projected.try_recv().ok().filter(|_| !pump.quiet) {
             resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
         }
         pump.push_grids(|pane| hub.pane_grid(project, pane));
@@ -1715,7 +1757,12 @@ async fn run_session(
                 reply: tabs.clone(),
             });
         }
-        let old = viewed_at.is_none_or(|at: Instant| at.elapsed() >= VIEW_INTERVAL);
+        let every = if pump.quiet {
+            QUIET_VIEW_INTERVAL
+        } else {
+            VIEW_INTERVAL
+        };
+        let old = viewed_at.is_none_or(|at: Instant| at.elapsed() >= every);
         if project_open && view.is_none() && (old || std::mem::take(&mut pump.asked)) {
             viewed_at = Some(Instant::now());
             let (reply, received) = mpsc::channel(1);
@@ -1775,7 +1822,14 @@ async fn run_session(
                             }
                         }
                         Ok(MobileInbound::SnapshotResync) => resync = true,
+                        Ok(MobileInbound::Terminals { on }) => {
+                            pump.show_terminals(on);
+                            first_word = None;
+                            resync = on;
+                        }
                         Ok(MobileInbound::ProjectOpen) => {
+                            // A page that shows terminals starts with this.
+                            first_word = first_word.map(|_| Instant::now());
                             if !std::mem::replace(&mut project_open, true) {
                                 pump.push_computer(&crate::process::current_hostname());
                             }
@@ -1812,6 +1866,7 @@ async fn run_session(
             }
         };
         let deadline = deadline.min(Instant::now() + AUTHORIZATION_RECHECK);
+        let deadline = first_word.map_or(deadline, |until| deadline.min(until));
 
         tokio::select! {
             Ok(place) = places.clone().acquire_owned(), if !waiting.is_empty() => {
@@ -1852,7 +1907,9 @@ async fn run_session(
             }
             _ = queue.wait_ready() => {}
             Some(tab) = projected.recv() => {
-                resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
+                if !pump.quiet {
+                    resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
+                }
             }
             received = async { view.as_mut().expect("a view is awaited").recv().await }, if view.is_some() => {
                 view = None;

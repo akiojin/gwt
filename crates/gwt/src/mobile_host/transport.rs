@@ -1732,7 +1732,7 @@ mod tests {
         let name = crate::process::current_hostname();
         assert_eq!(
             next().await,
-            json!({"kind": "computer", "name": name, "os": std::env::consts::OS})
+            json!({"kind": "computer", "name": name, "os": std::env::consts::OS, "quiet": true})
         );
         let Some(MobileProjectRequest::View {
             project: asked,
@@ -1892,6 +1892,72 @@ mod tests {
         assert_eq!(windows().await, 2);
         // The new window has a screen of its own to send.
         assert!(asked.recv().await.unwrap().screens);
+
+        stop.send(true).unwrap();
+        driver.await.unwrap();
+    }
+
+    // mobile-remote-access FR-045, AC-045
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_that_shows_no_terminal_gets_nothing_of_one_until_it_does() {
+        use serde_json::{json, Value};
+
+        use crate::{
+            mobile_transport::drive_peer, project_transport::OutboundEvent, protocol::BackendEvent,
+        };
+
+        let mut live = live_session().await;
+        let (hub, project) = (live.hub.clone(), live.project.clone());
+        let (resyncs, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            live.session,
+            hub.clone(),
+            |_| panic!("no input was sent"),
+            move |request| {
+                let _ = resyncs.send(request);
+            },
+            |_| {},
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&hub).await;
+        let write = |frame: Value| {
+            live.browser
+                .send(BrowserCommand::Write(frame.to_string()))
+                .unwrap()
+        };
+        let output = |data: &str| {
+            hub.dispatch(vec![OutboundEvent::project(
+                project.clone(),
+                BackendEvent::TerminalOutput {
+                    id: LIVE_PANE.into(),
+                    data_base64: data.into(),
+                },
+            )])
+        };
+        let mut next = async || loop {
+            match live.browser_events.recv().await {
+                Some(BrowserEvent::Data(data)) => {
+                    break serde_json::from_slice::<Value>(&data).unwrap()
+                }
+                Some(BrowserEvent::Open) => {}
+                None => panic!("the session ended"),
+            }
+        };
+
+        write(json!({"type": "terminals", "on": false}));
+        write(json!({"type": "project_open"}));
+        assert_eq!(next().await["kind"], "computer");
+        output("aGlkZGVu");
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        assert!(asked.try_recv().is_err(), "no screen was asked for");
+
+        write(json!({"type": "terminals", "on": true}));
+        assert!(asked.recv().await.unwrap().screens);
+        output("c2hvd24=");
+        assert_eq!(next().await["data_base64"], "c2hvd24=");
 
         stop.send(true).unwrap();
         driver.await.unwrap();

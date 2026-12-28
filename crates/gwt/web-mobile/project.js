@@ -72,6 +72,7 @@ export class Asks {
     clearTimeout(waiting.timer);
     if (error) waiting.reject(error);
     else waiting.resolve();
+    if (!this.waiting.size) this.onIdle?.();
   }
 
   end() {
@@ -89,6 +90,13 @@ export function wordsFor(kept, place) {
   if (!kept.has(place)) kept.set(place, keptWords());
   return kept.get(place);
 }
+
+/// The questions on the screen moved. A press meant for what stood there before
+/// must not answer another one, which came to its place under the finger.
+const MOVED_MS = 700;
+let movedAt = -Infinity;
+export const moved = () => (movedAt = performance.now());
+export const justMoved = () => performance.now() - movedAt < MOVED_MS;
 
 export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
@@ -132,6 +140,11 @@ export class ProjectScreen {
     };
     this.sendsOnEnter(this.message, form);
     this.questions = element("div", { className: "list" });
+    this.questions.addEventListener("click", event => {
+      if (!justMoved() || !event.target.closest("button")) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
     this.questions.addEventListener("compositionstart", () => (this.composing = true));
     this.questions.addEventListener("compositionend", () => {
       this.composing = false;
@@ -197,12 +210,23 @@ export class ProjectScreen {
     this.drawQuestions();
     this.drawTasks();
     const { count } = this.tabs[1];
-    const waiting = view.questions.filter(question => !question.later).length;
+    const { waiting } = this;
     count.hidden = !waiting;
     count.textContent = waiting > 99 ? "99+" : String(waiting);
     if (!first) return;
     this.nav.hidden = false;
     this.open(this.kept.tab);
+  }
+
+  /// How many questions wait for the person now.
+  get waiting() {
+    return this.view?.questions.filter(question => !question.later).length ?? 0;
+  }
+
+  /// Beside other computers only what waits now is shown.
+  briefly(is) {
+    this.brief = is;
+    if (this.view) this.drawQuestions();
   }
 
   /// What the computer said before is not true any more, and it says nothing
@@ -292,13 +316,23 @@ export class ProjectScreen {
     for (const words of view.problem ? [] : [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
     }
-    // Keep the caret where the person is writing.
+    const shown = view.questions.filter(({ later }) => !this.brief || !later);
+    const order = JSON.stringify(shown.map(({ id }) => id));
+    if (this.order !== undefined && this.order !== order) moved();
+    this.order = order;
+    // Keep the caret where the person is writing. Another computer's questions
+    // can have the same names, and stand on the same screen.
     const written = document.activeElement;
-    const focus = written?.dataset?.question && { id: written.dataset.question, start: written.selectionStart, end: written.selectionEnd };
-    const cards = view.questions.map(question => this.card(question));
+    const focus = this.questions.contains(written) && written.dataset?.question && { id: written.dataset.question, start: written.selectionStart, end: written.selectionEnd };
+    // A refusal or a longer text moves what stands below it.
+    const heights = () => [...this.questions.children].map(({ offsetHeight }) => offsetHeight).join();
+    const before = heights();
+    const cards = shown.map(question => this.card(question));
     if (view.problem) cards.unshift(element("p", { className: "note bad" }, "Some questions could not be read, so this list may be incomplete."));
     else if (!cards.length) cards.push(this.empty("Nothing needs you", "When the PM or an agent needs your decision, it appears here."));
+    const first = !this.questions.childElementCount;
     this.questions.replaceChildren(...cards);
+    if (!first && heights() !== before) moved();
     if (!focus) return;
     const field = [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === focus.id);
     field?.focus({ preventScroll: true });
