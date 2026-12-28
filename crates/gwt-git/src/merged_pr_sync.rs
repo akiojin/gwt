@@ -217,6 +217,15 @@ pub fn sync_merged_pr_deliveries_for_monitor(repo_path: &Path) -> Result<MergedP
     .map(|outcome| outcome.deliveries)
 }
 
+/// The same, with no use of a kept answer.
+pub(crate) fn resync_merged_pr_deliveries_for_monitor(
+    repo_path: &Path,
+) -> Result<MergedPrDeliveries> {
+    let store_path = store_path_for_repo_path(repo_path);
+    let run = crate::pr_status::reread_list_command_with_observed_at;
+    sync_with_observed_at(&store_path, repo_path, run).map(|outcome| outcome.deliveries)
+}
+
 /// Injectable core of [`sync_merged_pr_deliveries`].
 pub(crate) fn sync_with<F>(
     store_path: &Path,

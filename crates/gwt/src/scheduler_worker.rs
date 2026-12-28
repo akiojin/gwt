@@ -2950,6 +2950,36 @@ pub(crate) fn working_set_queue_version(prefs: &crate::SchedulerPrefs) -> String
     )
 }
 
+/// Why the launch evidence of an Issue could not be read.
+#[derive(Debug)]
+pub(crate) enum LaunchEvidenceError {
+    /// A list has this pull request as open and GitHub now says otherwise, or
+    /// the other way round.
+    Conflict(u64),
+    Unread(String),
+}
+
+impl std::fmt::Display for LaunchEvidenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict(pr) => write!(f, "conflicting lifecycle for PR #{pr}"),
+            Self::Unread(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl From<String> for LaunchEvidenceError {
+    fn from(reason: String) -> Self {
+        Self::Unread(reason)
+    }
+}
+
+impl From<&str> for LaunchEvidenceError {
+    fn from(reason: &str) -> Self {
+        Self::Unread(reason.to_owned())
+    }
+}
+
 /// The reader owns all external observations. Never turn a missing timeline,
 /// unreadable assignment or inconsistent PR state into permission to launch.
 pub(crate) fn read_launch_evidence(
@@ -2959,7 +2989,7 @@ pub(crate) fn read_launch_evidence(
     prs: &[crate::cli::LinkedPrSummary],
     prefs: &crate::SchedulerPrefs,
     branches: &gwt_git::pr_status::OpenPrInventory,
-) -> Result<crate::issue_cache::MonitorLaunchEvidence, String> {
+) -> Result<crate::issue_cache::MonitorLaunchEvidence, LaunchEvidenceError> {
     let number = snapshot.number.0;
     let is_open = snapshot.state == IssueState::Open;
     let issue = if gwt_github::body::is_spec_body(&snapshot.body) {
@@ -3036,7 +3066,7 @@ pub(crate) fn read_launch_evidence(
                 .iter()
                 .any(|p| p.number == *pr && p.state.eq_ignore_ascii_case("OPEN") != is_open)
         {
-            return Err(format!("conflicting lifecycle for PR #{pr}"));
+            return Err(LaunchEvidenceError::Conflict(*pr));
         }
         readbacks.insert(*pr, lifecycle);
     }

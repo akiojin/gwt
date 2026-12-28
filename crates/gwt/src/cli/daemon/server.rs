@@ -15482,6 +15482,35 @@ if [ "$GWT_FAKE_GH_MODE" = "working_set_recovery" ]; then
   esac
   exit 0
 fi
+if [ "$GWT_FAKE_GH_MODE" = "merged_after_list" ]; then
+  # Pull request 90 of Issue 44. `list` is what the lists of GitHub say of it,
+  # and `view` what its own page says.
+  printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
+  list=$(cat "$GWT_FAKE_GH_STATES/list")
+  view=$(cat "$GWT_FAKE_GH_STATES/view")
+  case "$1 $2" in
+    "issue view")
+      printf '%s\n' '{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"},{"name":"gwt-queued"}],"state":"OPEN","updatedAt":"2026-12-16T09:00:00Z","author":{"login":"author"},"comments":[]}'
+      ;;
+    "api graphql")
+      printf '%s\n' '{"data":{"repository":{"i44":{"timelineItems":{"nodes":[{"__typename":"CrossReferencedEvent","willCloseTarget":true,"source":{"__typename":"PullRequest","number":90,"title":"the work","state":"'"$list"'","url":"u90","body":"Closes #44"}}],"pageInfo":{"hasNextPage":false}}}}}}'
+      ;;
+    "pr view")
+      printf '%s\n' '{"number":90,"title":"the work","url":"u90","state":"'"$view"'","isDraft":false,"headRefName":"work/issue-44","baseRefName":"develop","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"autoMergeRequest":null}'
+      ;;
+    "api repos/"*"/pulls?state=open"*)
+      [ "$list" = BROKEN ] && exit 1
+      if [ "$list" = OPEN ]; then
+        printf '%s\n' '[{"number":90,"head":{"ref":"work/issue-44","sha":"abc"}}]'
+      else
+        printf '[]\n'
+      fi
+      ;;
+    "api repos/"*) printf '[]\n' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 if [ "$GWT_FAKE_GH_MODE" = "working_set" ]; then
   # Issue #8651: the working-set reader reads queued Issues by number.
   printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
@@ -22459,6 +22488,132 @@ exit 0
                 .count(),
             2
         );
+    }
+
+    /// AC-058: a merge between two reads made the kept list of open pull
+    /// requests disagree with the pull request, and the person was told that
+    /// something failed. Lists that disagree when read afresh are a failure.
+    #[test]
+    fn a_pull_request_merged_after_the_lists_were_read_is_no_failure() {
+        use crate::issue_cache as cache;
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let gh = write_fake_gh_issue_list(temp.path());
+        let _path = prepend_fake_gh_to_path(&gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "merged_after_list");
+        let _states = ScopedEnvOverride::set("GWT_FAKE_GH_STATES", temp.path());
+        let calls = temp.path().join("calls");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let github_says = |list: &str, view: &str| {
+            fs::write(temp.path().join("list"), list).unwrap();
+            fs::write(temp.path().join("view"), view).unwrap();
+        };
+        let lists_read = || {
+            let calls = fs::read_to_string(&calls).unwrap();
+            ["open", "closed"].map(|state| calls.matches(&format!("pulls?state={state}")).count())
+        };
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs = scheduled_scheduler_prefs(
+            crate::SchedulerPrefs {
+                autonomous_mode: false,
+                ..Default::default()
+            },
+            &[44],
+        );
+        let root = cache::issue_cache_root_for_repo_path(&repo).unwrap();
+        cache::seed_launch_snapshot(&root, &prefs);
+        let load = || cache::load_monitor_working_set(&root, "example/repo").unwrap();
+        let forget_evidence = |with_links: bool| {
+            let mut set = load();
+            set.cursor = Some(cache::MonitorWorkingSetCursor {
+                through: "2026-12-16T10:00:00Z".into(),
+                numbers_at_through: Default::default(),
+            });
+            let head = set.rows.get_mut(&44).unwrap();
+            head.updated_at = "2026-12-16T09:00:00Z".into();
+            head.evidence.launch = None;
+            match &mut head.evidence.linked_prs {
+                Some(linked) if !with_links => linked.for_revision = head.updated_at.clone(),
+                linked => *linked = None,
+            }
+            cache::publish_test_set(&root, &mut set);
+        };
+        let targets = cache::MonitorWorkingSetTargets {
+            queue: vec![44],
+            head: vec![44],
+            active: vec![],
+        };
+        let failures = || {
+            let pass = cache::refresh_monitor_working_set(
+                &repo,
+                &root,
+                "example/repo",
+                &prefs,
+                &targets,
+                &mut |_| {},
+            );
+            pass.unwrap().failures
+        };
+        let read = || {
+            let evidence = load().rows[&44].evidence.clone();
+            let linked = evidence.linked_prs.unwrap().value[0].state.clone();
+            evidence
+                .launch
+                .map(|launch| (linked, launch.value.hold.is_some()))
+        };
+
+        github_says("OPEN", "OPEN");
+        forget_evidence(true);
+        assert_eq!(failures(), [""; 0]);
+        assert_eq!(lists_read(), [1, 1]);
+        assert_eq!(read(), Some(("OPEN".into(), true)));
+
+        // Merged. Once the linked pull requests are from before it as well,
+        // and once only the kept list of the open ones is.
+        github_says("MERGED", "MERGED");
+        forget_evidence(false);
+        assert_eq!(failures(), [""; 0]);
+        assert_eq!(lists_read(), [2, 2], "the kept lists are read again");
+        assert_eq!(read(), Some(("MERGED".into(), false)));
+        let keep_as_open = || {
+            github_says("OPEN", "OPEN");
+            gwt_git::pr_status::reread_open_pr_inventory_for_monitor(&repo).unwrap();
+        };
+        keep_as_open();
+        github_says("MERGED", "MERGED");
+        forget_evidence(true);
+        assert_eq!(failures(), [""; 0]);
+        assert_eq!(lists_read(), [4, 3]);
+        assert_eq!(read(), Some(("MERGED".into(), false)));
+
+        // The lists cannot be read again.
+        keep_as_open();
+        github_says("BROKEN", "MERGED");
+        forget_evidence(false);
+        let failed = failures();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("pulls open inventory"), "{failed:?}");
+        assert!(load().rows[&44].evidence.launch.is_none());
+
+        // GitHub's own answers disagree: nothing starts, and it is told.
+        github_says("OPEN", "MERGED");
+        forget_evidence(true);
+        assert_eq!(
+            failures(),
+            ["launch evidence #44: conflicting lifecycle for PR #90"]
+        );
+        assert!(load().rows[&44].evidence.launch.is_none());
+        let before = lists_read();
+        assert_eq!(failures().len(), 1, "it is told as long as it lasts");
+        assert!(lists_read()[0] - before[0] <= 1);
     }
 
     /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the
