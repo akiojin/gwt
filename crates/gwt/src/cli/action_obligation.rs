@@ -449,41 +449,60 @@ fn without_negated_verification(lower: &str) -> std::borrow::Cow<'_, str> {
     NEGATED.replace_all(lower, " ")
 }
 
+/// Drop the orders to leave things as they are, so that "do not modify any
+/// files" never reads as an order to modify them.
+fn without_negated_changes(text: &str) -> std::borrow::Cow<'_, str> {
+    static NEGATED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?-u:\b)(?:do\s+not|don't|don’t|never)\s+(?:(?:change|modify|edit|write|commit|push|add|remove|delete)(?:\s+to)?(?:,\s*(?:or\s+)?|\s+or\s+|\s+))+",
+        )
+        .expect("valid negated change pattern")
+    });
+    NEGATED.replace_all(text, " ")
+}
+
 /// In a task the user calls read-only, drop what only tells of it: the name to
 /// register for the work, and the table or report to answer with. They are not
 /// a product, so nothing is owed for them. The words are the user's, never the
 /// agent's, and one other word that asks for work leaves the prompt as it is.
+///
+/// Only a sentence that says it of the whole work counts. "Leave the code as it
+/// is", "the other files stay" and "the code is only to be read" set a limit
+/// beside something that is made.
 fn without_reports_of_reading(lower: &str) -> std::borrow::Cow<'_, str> {
     static READ_ONLY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"(?x)
-            読むだけ(?:です|で(?:よい|いい|[、。\s]|$)|[。\n]|$)
+            (?:^|[。\n])\s*(?:(?:この)?(?:仕事|作業|タスク|頼み|依頼)は|今回は)?\s*
+            読むだけ(?:です|でよい|でいい|でお願いします)?\s*(?:[。\n]|$)
             |
-            (?:ファイル|コード|何も|なにも)[^。\n]{0,20}?(?:
-                (?:変更|編集)(?:(?:、|や|・)[^。\n]{0,60}?)?(?:は|も|を)?
-                    (?:しないで|しなくて|せず|しないこと|しない(?:[。\n]|$)) |
-                (?:変え|書き換え)(?:ないで|ず|ないこと|ない(?:[。\n]|$))
-            )
-            |
-            (?-u:\b)read[\s-]only(?:\s*(?:[:.,;\n]|$)|\s+(?:task|work|review|investigation)(?-u:\b))
-            |
-            (?-u:\b)(?:(?:do\s+not|don't|don’t|never)\s+(?:change|modify|edit)|
-                without\s+(?:changing|modifying|editing))
-            \s+(?:(?:any|the)\s+)?(?:files?|code|anything)(?-u:\b)
+            (?:^|[.\n])\s*(?:this\s+is\s+(?:a\s+)?)?read[\s-]only
+            (?:\s+(?:task|work|review|investigation))?\s*(?:[:.,\n]|$)
             ",
         )
         .expect("valid read-only pattern")
     });
     // Work that `requests_work` or the kind may not name, but a report does not
-    // stand in for either.
+    // stand in for either, and a report that is written to a place.
     static OTHER_WORK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"(?x)
             (?:検証し|実行し|テストし|走らせ|回し|流し|変更し|編集し|変え|書き換え|置き換え|
-               削除し|消し|移し|足し|入れ|リファクタリング?し)て
+               削除し|消し|移し|足し|入れ|リファクタリング?し|ビルドし|コミットし|
+               プッシュし|pushし|書い|テストを通し)て
+            |
+            (?:検証|実行|テスト)(?:を|も)?\s*(?:した|して|お願い|おねがい|頼|たの)
+            |
+            テスト[^。\n]{0,8}(?:通る|通っ|落ち)[^。\n]{0,8}(?:確かめ|確認|見)
+            |
+            (?:ファイル|フォルダ|画面|ページ|リポジトリ|docs|readme|\.[a-z]{2,4})[^。、\nご]{0,8}に
             |
             (?-u:\b)(?:run|execute|verify|test|change|modify|edit|write|add|remove|delete|
-               refactor|move|replace|rename)\s
+               refactor|move|replace|rename|build|commit|push)\s
+            |
+            (?-u:\b)(?:tests?|checks?)\s+(?:all\s+)?pass
+            |
+            (?-u:\b)(?:table|list|report|summary)(?-u:\b)[^.\n]{0,30}\s(?:in|to|into|under)\s
             ",
         )
         .expect("valid other work pattern")
@@ -505,7 +524,9 @@ fn without_reports_of_reading(lower: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(lower);
     }
     let rest = READ_ONLY.replace_all(lower, " ");
-    if OTHER_WORK.is_match(&without_negated_verification(&rest)) {
+    if OTHER_WORK.is_match(&without_negated_changes(&without_negated_verification(
+        &rest,
+    ))) {
         return std::borrow::Cow::Borrowed(lower);
     }
     REPORT.replace_all(lower, "$named ")
@@ -1366,12 +1387,36 @@ mod tests {
         for prompt in [
             // The work is to read. The only verb gwt found was the name to register.
             "【specs】の仕様を、今のコードとテストと読み比べてください。読むだけです。ファイルの変更、コミット、push、GitHubへの書き込みはしないでください。作業名を求められたら「仕様と実装の照合（読むだけ）」で登録してください。",
-            "仕様とテストを読み比べて、結果の表を作ってください。読むだけで、コードは変えないでください",
-            "テストの抜けを調べて、一覧を作成してください。ファイルは変更しないでください",
+            "仕様とテストを読み比べて、結果の表を作ってください。読むだけです。コードは変えないでください",
+            "今回は読むだけです。テストの抜けを調べて、仕様ごとに一覧を作成してください",
             "Read-only: compare the specs with the tests and create a table of the gaps.",
-            "Compare the tests with the spec and create a report. Do not modify any files.",
+            "This is a read-only task. Compare the tests with the spec and create a report. Do not modify or commit any files.",
         ] {
             assert_eq!(owed_by(prompt), None, "{prompt}");
+        }
+        // A limit beside something that is made, or that is checked, in the many
+        // ways to say it: as owed as without that limit.
+        for prompt in [
+            "docs/commands.md に、コマンドの一覧を作ってください。ほかのファイルは変更しないでください",
+            "設定の画面に、使ったモデルの一覧を作って。他のファイルは変更しないで",
+            "コードは変更しないで、README にコマンドの一覧を作って",
+            "コードは読むだけです。README にコマンドの一覧を作って",
+            "既存のコードは読むだけで、一覧を作って",
+            "読むだけです。docs/commands.md に一覧を作って",
+            "読むだけです。テストを全部実行した結果の表を作って",
+            "読むだけです。一覧を作って、検証もして",
+            "読むだけです。一覧を作って。検証をお願いします",
+            "読むだけです。一覧を作って。テストを通して",
+            "読むだけです。一覧を作って、コミットしてpushして",
+            "読むだけです。表を作って、ファイルに書いてください",
+            "Create a task list without changing anything else.",
+            "Create the users table. Don't change any files in migrations/.",
+            "The config is read-only. Create a list of the models.",
+            "Read-only: make sure the tests pass and create a report.",
+            "Read-only: create a report in the docs folder.",
+        ] {
+            assert!(classify_prompt(prompt).is_some(), "{prompt}");
+            assert_eq!(owed_by(prompt), classify_prompt(prompt), "{prompt}");
         }
         // It is still an order: a paused agent goes on with it.
         assert!(user_directive::goes_on(
