@@ -14,7 +14,9 @@ use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{checkout, StatusChanges, WorkScanInputs};
+use super::{
+    checkout, file_fingerprint, user_config_home, user_home, StatusChanges, WorkScanInputs,
+};
 
 const FILE_NAME: &str = "worktree-status.json";
 const SCHEMA_VERSION: u32 = 1;
@@ -39,7 +41,7 @@ pub(in crate::app_runtime) struct WorktreeStatusCache {
     /// When an agent last did something in each worktree. Read once in a scan,
     /// and only for an answer that no watch vouches for.
     activity: Option<Option<HashMap<PathBuf, UtcTimestamp>>>,
-    packed: PackedBranches,
+    repositories: Repositories,
     /// `WorkScanInputs::settings_digest` in this scan.
     settings: Option<String>,
     /// Whether no watch covers one of the answers since `begin_scan`, or an old
@@ -79,9 +81,10 @@ struct KeptFile {
     worktrees: BTreeMap<PathBuf, KeptVerdict>,
 }
 
-/// What a commit, a checkout, a staged file or a new entry at the top leaves
-/// behind, without asking Git. An edit further down leaves nothing here: the
-/// watch reports it, and an agent that makes one is active.
+/// What a commit, a checkout, a staged file, or an entry that came to the top or
+/// went from it leaves behind, without asking Git. An edit of a file that was
+/// there leaves nothing here: the watch reports it, and an agent that makes one
+/// is active.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Evidence {
     head: String,
@@ -90,6 +93,9 @@ struct Evidence {
     index: Option<FileMark>,
     config: Option<FileMark>,
     folder: FileMark,
+    /// The settings at their usual places. `KeptVerdict::settings` has all of
+    /// them, but only while the watch runs and Git answers.
+    usual_settings: String,
 }
 
 /// Like `FileVersion`, in a form that a file can hold.
@@ -135,7 +141,7 @@ impl FileMark {
 
 impl Evidence {
     /// The canonical worktree and what it shows now.
-    fn of(worktree: &Path, packed: &mut PackedBranches) -> Option<(PathBuf, Self)> {
+    fn of(worktree: &Path, repositories: &mut Repositories) -> Option<(PathBuf, Self)> {
         let (worktree, git_dir) = checkout(worktree)?;
         let common = match fs::read_to_string(git_dir.join("commondir")) {
             Ok(common) => git_dir.join(common.trim()),
@@ -144,7 +150,7 @@ impl Evidence {
         };
         let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
         let tip = match head.trim().strip_prefix("ref:").map(str::trim) {
-            Some(reference) => Some(packed.tip(&common, reference)?),
+            Some(reference) => Some(repositories.tip(&common, reference)?),
             None => None,
         };
         let evidence = Self {
@@ -152,18 +158,47 @@ impl Evidence {
             index: FileMark::if_any(&git_dir.join("index"))?,
             config: FileMark::if_any(&git_dir.join("config.worktree"))?,
             folder: FileMark::of(&worktree)?,
+            usual_settings: repositories.usual_settings(&common),
             head,
         };
         Some((worktree, evidence))
     }
 }
 
-/// The branches of `packed-refs`, read once in a scan: a busy repository has
-/// thousands, and most finished branches are only there.
+/// What the worktrees of a repository share, by its common Git directory and
+/// read once in a scan.
 #[derive(Default)]
-struct PackedBranches(HashMap<PathBuf, Option<HashMap<String, String>>>);
+struct Repositories {
+    /// The branches of `packed-refs`: a busy repository has thousands, and most
+    /// finished branches are only there.
+    packed: HashMap<PathBuf, Option<HashMap<String, String>>>,
+    usual_settings: HashMap<PathBuf, String>,
+}
 
-impl PackedBranches {
+impl Repositories {
+    fn usual_settings(&mut self, common: &Path) -> String {
+        let read = || {
+            let own = ["config", "info/exclude", "info/attributes"].map(|name| common.join(name));
+            let home = user_home().map(|home| home.join(".gitconfig"));
+            let config = user_config_home().map(|config| {
+                ["config", "ignore", "attributes"].map(|name| config.join("git").join(name))
+            });
+            let mut digest = Sha256::new();
+            for file in own
+                .into_iter()
+                .chain(home)
+                .chain(config.into_iter().flatten())
+            {
+                let content = file_fingerprint(&file);
+                digest.update([u8::from(content.is_some())]);
+                digest.update(content.unwrap_or_default());
+            }
+            format!("{:x}", digest.finalize())
+        };
+        let known = self.usual_settings.entry(common.to_path_buf());
+        known.or_insert_with(read).clone()
+    }
+
     /// What `reference` points to. `None` when it cannot be told; a branch
     /// without a commit points to nothing.
     fn tip(&mut self, common: &Path, reference: &str) -> Option<String> {
@@ -172,7 +207,7 @@ impl PackedBranches {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
         }
-        let branches = self.0.entry(common.to_path_buf()).or_insert_with(|| {
+        let branches = self.packed.entry(common.to_path_buf()).or_insert_with(|| {
             let packed = match fs::read_to_string(common.join("packed-refs")) {
                 Ok(packed) => packed,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -224,7 +259,7 @@ impl WorktreeStatusCache {
         self.settings = inputs.settings_digest();
         self.renewals_left = RENEWALS_PER_SCAN;
         self.activity = None;
-        self.packed = PackedBranches::default();
+        self.repositories = Repositories::default();
         let file = gwt_core::paths::gwt_project_dir_for_repo_path(project).join(FILE_NAME);
         if self.file.as_ref() != Some(&file) {
             self.verdicts = load(&file);
@@ -309,7 +344,7 @@ impl WorktreeStatusCache {
             self.reused += 1;
             return Ok(dirty);
         }
-        let Some((worktree, evidence)) = Evidence::of(worktree, &mut self.packed) else {
+        let Some((worktree, evidence)) = Evidence::of(worktree, &mut self.repositories) else {
             self.unsettled = true;
             self.asked += 1;
             return measure();
@@ -318,7 +353,10 @@ impl WorktreeStatusCache {
         self.unsettled |= watched.is_none();
         let reusable = !in_use
             && self.verdicts.get(&worktree).is_some_and(|known| {
-                known.kept.evidence == evidence
+                // What ran there may have gone on after the question, and not
+                // every process leaves a record of its work.
+                !known.in_use
+                    && known.kept.evidence == evidence
                     && (settings.is_none() || known.kept.settings == settings)
                     && !known.surely_moved(inputs, &worktree)
             })
@@ -550,10 +588,31 @@ mod tests {
         cache.save();
         assert_eq!(start(), [4], "it was at work when gwt stopped");
 
+        // A setting for all of them, though nothing watched or asked Git.
+        fs::create_dir(git.join("info")).unwrap();
+        fs::write(git.join("info/exclude"), "*.log\n").unwrap();
+        assert_eq!(start().len(), 5);
+        assert!(start().is_empty());
+
         // What cannot be read is no answer, and what was not there is none.
         let kept = gwt_core::paths::gwt_project_dir_for_repo_path(&fixture.repo).join(FILE_NAME);
         fs::write(kept, "{").unwrap();
         assert_eq!(start().len(), 5);
+    }
+
+    /// A shell leaves no record of its work, and it may have gone on.
+    #[test]
+    fn an_answer_from_while_something_ran_there_ends_with_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let fixture = fixture(temp.path(), 1);
+        let nothing_watched = WorkScanInputs::default();
+        let mut cache = WorktreeStatusCache::default();
+        cache.begin_scan(&nothing_watched, &fixture.repo);
+        let at_work = cache.dirty(&nothing_watched, &fixture.worktrees[0], true, || Ok(true));
+        assert!(at_work.unwrap());
+        assert_eq!(fixture.scan(&mut cache, &nothing_watched), [0]);
+        assert!(fixture.scan(&mut cache, &nothing_watched).is_empty());
     }
 
     #[test]

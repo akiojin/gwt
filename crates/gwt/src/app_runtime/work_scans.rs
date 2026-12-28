@@ -191,12 +191,24 @@ impl WorkScanInputs {
         let own = roots.common.join("worktrees");
         let worktrees: HashSet<_> = roots.worktrees.iter().map(PathBuf::as_path).collect();
         let external = self.external.as_ref()?;
+        let place_of = |path: &'_ Path| -> Option<PathBuf> {
+            let mut above = path.ancestors();
+            let worktree = above.find(|folder| worktrees.contains(folder))?;
+            let place = path.strip_prefix(worktree).ok()?;
+            (!path.starts_with(&roots.common)).then(|| place.to_path_buf())
+        };
+        // A relative name in the settings is a file of its own in each worktree.
+        // One that is named in a single worktree counts for all of them.
+        let mut places: HashMap<PathBuf, usize> = HashMap::new();
+        for place in external.files.iter().filter_map(|(path, _)| place_of(path)) {
+            *places.entry(place).or_default() += 1;
+        }
+        let of_each = |place| worktrees.len() > 1 && places[&place] >= worktrees.len();
         let mut shared: Vec<_> = external.files.iter().collect();
         shared.retain(|(path, _)| {
             let name = path.file_name();
             let told = name.is_some_and(|name| name == "HEAD" || name == "packed-refs");
-            let inside = path.ancestors().any(|folder| worktrees.contains(folder));
-            !told && !path.starts_with(&own) && (!inside || path.starts_with(&roots.common))
+            !told && !path.starts_with(&own) && !place_of(path).is_some_and(of_each)
         });
         shared.sort();
         let mut digest = Sha256::new();
@@ -507,12 +519,7 @@ impl ExternalGitInputs {
         if !global_locations_known {
             return Err("this Git does not tell where its global settings are");
         }
-        let home = gwt_core::env::var_os("HOME").or_else(|| gwt_core::env::var_os("USERPROFILE"));
-        if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| home.map(|home| PathBuf::from(home).join(".config")))
-        {
+        if let Some(config_home) = user_config_home() {
             paths.insert(config_home.join("git/ignore"));
         }
         // Branch-name includeIf rules and newly created worktree configs can
@@ -573,6 +580,19 @@ impl ExternalGitInputs {
                 .iter()
                 .all(|(path, previous)| file_fingerprint(path) == *previous)
     }
+}
+
+fn user_home() -> Option<PathBuf> {
+    let home = gwt_core::env::var_os("HOME").or_else(|| gwt_core::env::var_os("USERPROFILE"));
+    home.map(PathBuf::from)
+}
+
+/// Where a person's programs keep their settings.
+fn user_config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| user_home().map(|home| home.join(".config")))
 }
 
 type FileFingerprint = (PathBuf, Option<[u8; 32]>);
@@ -1573,6 +1593,21 @@ mod tests {
             scan(&inputs).len()
         };
         assert_eq!((settings(1), settings(1), settings(2)), (2, 0, 2));
+        // A file in one worktree that the settings name for all of them, and a
+        // name that is another file in each.
+        for (named, asked) in [(&worktrees[..1], 2), (&worktrees[..], 0)] {
+            let mut settings = |content| {
+                let file = |worktree: &PathBuf| (worktree.join("ignored"), Some([content; 32]));
+                inputs.external = Some(ExternalGitInputs {
+                    contexts: Vec::new(),
+                    environment: Vec::new(),
+                    files: named.iter().map(file).collect(),
+                });
+                scan(&inputs).len()
+            };
+            settings(3);
+            assert_eq!((settings(3), settings(4)), (0, asked), "{named:?}");
+        }
     }
 
     /// FSEvents asks to look a folder through when much changed in it at once,
