@@ -1,5 +1,10 @@
 use crate::term::BufWrite as _;
 
+/// The text of joined cells. A cell only ever holds whole characters.
+pub(crate) fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("cells hold whole characters")
+}
+
 #[derive(Clone, Debug)]
 pub struct Row {
     cells: Vec<crate::Cell>,
@@ -140,13 +145,27 @@ impl Row {
         width: u16,
         wrapping: bool,
     ) {
-        let mut prev_was_wide = false;
+        let mut bytes = std::mem::take(contents).into_bytes();
+        self.write_content_bytes(&mut bytes, start, width, wrapping);
+        *contents = text(bytes);
+    }
 
-        let mut prev_col = start;
+    /// [`write_contents`](Self::write_contents) without checking the text of
+    /// each cell by itself, which was a large part of the work. (gwt addition)
+    pub(crate) fn write_content_bytes(
+        &self,
+        contents: &mut Vec<u8>,
+        start: u16,
+        width: u16,
+        wrapping: bool,
+    ) {
+        let start = usize::from(start);
+        let mut next_col = start;
+        let mut prev_was_wide = false;
         for (col, cell) in self
             .cells()
             .enumerate()
-            .skip(usize::from(start))
+            .skip(start)
             .take(usize::from(width))
         {
             if prev_was_wide {
@@ -155,20 +174,21 @@ impl Row {
             }
             prev_was_wide = cell.is_wide();
 
-            // we limit the number of cols to a u16 (see Size)
-            let col: u16 = col.try_into().unwrap();
-            if cell.has_contents() {
-                for _ in 0..(col - prev_col) {
-                    contents.push(' ');
+            let cell_contents = cell.content_bytes();
+            if !cell_contents.is_empty() {
+                if next_col < col {
+                    contents.resize(contents.len() + (col - next_col), b' ');
                 }
-                prev_col += col - prev_col;
-
-                contents.push_str(cell.contents());
-                prev_col += if cell.is_wide() { 2 } else { 1 };
+                if let [byte] = cell_contents {
+                    contents.push(*byte);
+                } else {
+                    contents.extend_from_slice(cell_contents);
+                }
+                next_col = col + if cell.is_wide() { 2 } else { 1 };
             }
         }
-        if prev_col == start && wrapping {
-            contents.push('\n');
+        if next_col == start && wrapping {
+            contents.push(b'\n');
         }
     }
 
@@ -280,8 +300,7 @@ impl Row {
                     }
 
                     prev_pos.col += if cell.is_wide() { 2 } else { 1 };
-                    let cell_contents = cell.contents();
-                    contents.extend(cell_contents.as_bytes());
+                    contents.extend_from_slice(cell.content_bytes());
                 } else if erase.is_none() {
                     erase = Some((pos.col, attrs));
                 }

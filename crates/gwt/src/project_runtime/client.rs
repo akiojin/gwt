@@ -247,6 +247,10 @@ impl ProjectRuntimeClient {
                 .parse()
                 .expect("static output wire header"),
         );
+        request.headers_mut().insert(
+            super::output_wire::OUTPUT_WIRE_PANES_HEADER,
+            super::output_wire::OUTPUT_WIRE_PANES.into(),
+        );
         if gui_presence {
             // A non-security label groups this GUI process's subscriber and
             // background leases without relying on a launched Agent Session.

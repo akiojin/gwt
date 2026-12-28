@@ -78,6 +78,18 @@ fn selected_row_is_choice<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) ->
         .is_some_and(|body| matches!(body.trim_start().as_bytes(), [b'0'..=b'9', b'.', ..]))
 }
 
+/// Whether `data` holds the end of a `❯`, whose first bytes may have come in the
+/// read before. Other characters end in the same byte, `ク` and `╯` among them,
+/// and each would cost a look at the whole screen.
+fn may_draw_choice_mark(data: &[u8]) -> bool {
+    let [first, second, last] = [0xe2, 0x9d, 0xaf];
+    data.iter().enumerate().any(|(index, &byte)| {
+        byte == last
+            && (index < 1 || data[index - 1] == second)
+            && (index < 2 || data[index - 2] == first)
+    })
+}
+
 /// Whether Claude Code waits for a choice that can spend usage credits, such
 /// as its consent to run a model on them (Issue #9052). The official text is
 /// not fixed, so any numbered choice on a screen that names credits counts: a
@@ -698,9 +710,9 @@ impl Pane {
                         .is_some_and(|tail| tail.chars().all(|c| c == ' ' || c == '/'))
                 }),
         );
-        // A choice opens only by drawing `❯`, whose last byte is 0xAF. The rest
-        // of its screen may arrive later, so keep reading while one is open.
-        if self.choice_open || data.contains(&0xaf) {
+        // A choice opens only by drawing `❯`. The rest of its screen may arrive
+        // later, so keep reading while one is open.
+        if self.choice_open || may_draw_choice_mark(data) {
             let screen = self.parser.screen().contents();
             self.choice_open = selected_row_is_choice(screen.lines());
             self.pty
@@ -1426,6 +1438,78 @@ mod tests {
         pane.process_bytes("\x1b[2J\x1b[HKept the current model\r\n❯ ".as_bytes());
         assert!(pty.reserve_input_transaction().is_ok());
         let _ = pane.kill();
+    }
+
+    /// The mark of a choice can arrive in any pieces, and other characters end
+    /// in its last byte.
+    #[test]
+    fn a_choice_mark_is_told_from_other_characters_in_any_pieces() {
+        let mark = "❯".as_bytes();
+        for cut in 0..mark.len() {
+            assert!(may_draw_choice_mark(&mark[cut..]), "from byte {cut}");
+        }
+        assert!(may_draw_choice_mark("text ❯ 1. Yes".as_bytes()));
+        for other in ["ブロック", "╭──╮\n╰──╯", "plain", ""] {
+            assert!(!may_draw_choice_mark(other.as_bytes()), "{other}");
+        }
+    }
+
+    /// The screen is read as joined bytes. It must stay what its cells say,
+    /// whatever is wide, combined, wrapped or cut.
+    #[test]
+    fn a_screen_reads_as_the_text_of_its_cells() {
+        let pieces = [
+            "plain ",
+            "日本語",
+            "e\u{301}",
+            "❯",
+            "\r\n",
+            "\r",
+            "\x1b[2C",
+            "\x1b[A",
+            "\x1b[K",
+            "\x1b[31m",
+            "\x1b[m",
+            "\x1b[1P",
+            "😀",
+            "\x1b[H",
+            "\t",
+            "ｶﾞ",
+            "\x1b[2@",
+        ];
+        let mut parser = vt100::Parser::new(6, 11, 0);
+        let mut pick = 7usize;
+        for step in 0..4_000 {
+            pick = (pick * 1_103 + 12_345) % 65_521;
+            parser.process(pieces[pick % pieces.len()].as_bytes());
+            let screen = parser.screen();
+            let (mut text, mut wrapping) = (String::new(), false);
+            for row in 0..6 {
+                let (mut next, mut col) = (0, 0);
+                while col < 11 {
+                    let cell = screen.cell(row, col).unwrap();
+                    let width = if cell.is_wide() { 2 } else { 1 };
+                    if cell.has_contents() {
+                        text.extend(std::iter::repeat_n(' ', usize::from(col - next)));
+                        text.push_str(cell.contents());
+                        next = col + width;
+                    }
+                    col += width;
+                }
+                if next == 0 && wrapping {
+                    text.push('\n');
+                }
+                wrapping = screen.row_wrapped(row);
+                if !wrapping {
+                    text.push('\n');
+                }
+            }
+            assert_eq!(
+                screen.contents(),
+                text.trim_end_matches('\n'),
+                "step {step}"
+            );
+        }
     }
 
     #[test]

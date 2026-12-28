@@ -261,13 +261,22 @@ fn upgrade_event_socket(
     presence: Option<GuiPresenceLease>,
     project_key: String,
 ) -> Response {
-    let compact_output = headers
-        .get(super::output_wire::OUTPUT_WIRE_HEADER)
-        .is_some_and(|value| value == super::output_wire::OUTPUT_WIRE_VERSION);
+    use super::output_wire::{
+        OutputCodec, OUTPUT_WIRE_HEADER, OUTPUT_WIRE_PANES_HEADER, OUTPUT_WIRE_VERSION,
+    };
+    let output = headers
+        .get(OUTPUT_WIRE_HEADER)
+        .filter(|value| *value == OUTPUT_WIRE_VERSION)
+        .map(|_| {
+            let panes = headers
+                .get(OUTPUT_WIRE_PANES_HEADER)
+                .and_then(|panes| panes.to_str().ok()?.parse().ok());
+            OutputCodec::for_panes(panes.unwrap_or(1))
+        });
     websocket
         .on_upgrade(move |socket| async move {
             let mut presence = presence;
-            let detach = event_socket(socket, receiver, project_key, compact_output).await;
+            let detach = event_socket(socket, receiver, project_key, output).await;
             if let Some(presence) = presence.as_mut() {
                 presence.detach = detach;
             }
@@ -279,11 +288,10 @@ async fn event_socket(
     socket: WebSocket,
     mut receiver: tokio::sync::broadcast::Receiver<OwnerEvent>,
     project_key: String,
-    compact_output: bool,
+    mut output: Option<super::output_wire::OutputCodec>,
 ) -> GuiDetach {
     use futures_util::{SinkExt, StreamExt};
     let (mut writer, mut reader) = socket.split();
-    let mut output = super::output_wire::OutputCodec::default();
     loop {
         tokio::select! {
             message = reader.next() => match message {
@@ -309,10 +317,11 @@ async fn event_socket(
                     },
                     Err(_) => return GuiDetach::Lost,
                 };
-                let payload = if compact_output && matches!(&event, OwnerEvent::Output { .. }) {
-                    Message::Binary(output.encode(event).expect("owner output event").into())
-                } else {
-                    Message::Text(serde_json::to_string(&event).expect("private event serializes").into())
+                let payload = match &mut output {
+                    Some(output) if matches!(&event, OwnerEvent::Output { .. }) => {
+                        Message::Binary(output.encode(event).expect("owner output event").into())
+                    }
+                    _ => Message::Text(serde_json::to_string(&event).expect("private event serializes").into()),
                 };
                 let send = writer.send(payload);
                 futures_util::pin_mut!(send);
@@ -516,7 +525,7 @@ mod tests {
                         websocket.on_upgrade(move |socket| async move {
                             left.wait_for(|gone| *gone).await.unwrap();
                             let detach =
-                                event_socket(socket, receiver, "fixture".into(), false).await;
+                                event_socket(socket, receiver, "fixture".into(), None).await;
                             told.send(detach).unwrap();
                         })
                     }
