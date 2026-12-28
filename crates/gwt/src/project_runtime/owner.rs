@@ -12223,6 +12223,14 @@ impl OwnerState {
                 let path =
                     gwt_agent::runtime_state_path(&gwt_core::paths::gwt_sessions_dir(), &session);
                 let told = crate::daemon_runtime::tell_untold_state(&path, |mut event| {
+                    // It is shown as working already. Said again now, that
+                    // would take back what its screen has shown since: a
+                    // permission it asks for, or an error it stopped at.
+                    if crate::window_state::runtime_hook_window_state(&event)
+                        == Some(WindowProcessStatus::Running)
+                    {
+                        return;
+                    }
                     // As for a hook that comes in: the folder it names can be
                     // the PM's own or one in a container.
                     event.project_root = Some(root);
@@ -17095,16 +17103,18 @@ mod tests {
     /// it again, and the agent must not look busy for good.
     #[tokio::test]
     async fn an_ended_turn_that_no_hook_could_tell_is_picked_up() {
-        use crate::WindowState::{Idle, Running};
+        use crate::WindowState::{Idle, Running, Waiting};
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
-        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.agent_id = gwt_agent::AgentId::ClaudeCode;
         let (mut state, receiver, handle) = owner_fixture(root.path());
         let id = "pane".to_string();
         state
             .install_pane(id.clone(), 1, pane, Arc::new(AtomicBool::new(true)))
             .unwrap();
-        let active = active_fixture(root.path(), &snapshot);
+        let mut active = active_fixture(root.path(), &snapshot);
+        active.agent_id = "claude".into();
         let current = state.runtimes[&id].current.clone();
         state.runtimes.get_mut(&id).unwrap().agent = Some(AgentRuntimeRecord {
             feedback: None,
@@ -17169,28 +17179,66 @@ mod tests {
             .join(std::process::id().to_string())
             .join(format!("{}.json", snapshot.id));
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        std::fs::write(
-            &record,
-            serde_json::to_vec(&json!({
-                "health": {
-                    "consecutive_failures": 2,
-                    "last_failure_at": null,
-                    "last_error": "hook live event transport timed out",
-                    "last_success_at": null,
-                    "pending_runtime_state": true,
-                },
-                "pending": crate::RuntimeHookEvent {
-                    // A Project Manager works in a folder of its own.
-                    project_root: Some("/pm/runtime".into()),
-                    ..event("Stop", "Idle")
-                },
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        state.look_for_untold_states(began + look + look / 2);
+        let leave = |event: crate::RuntimeHookEvent| {
+            std::fs::write(
+                &record,
+                serde_json::to_vec(&json!({
+                    "health": {
+                        "consecutive_failures": 2,
+                        "last_failure_at": null,
+                        "last_error": "hook live event transport timed out",
+                        "last_success_at": null,
+                        "pending_runtime_state": true,
+                    },
+                    "pending": event,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+
+        // The last hook that told of work was not heard either. It is older
+        // than what stopped the agent since, and that stands on the screen.
+        let mut began = began;
+        let mut lost = Vec::new();
+        for screen in [
+            "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Claude what to do differently\n\nEnter to confirm · Esc to cancel",
+            "● Please run /login · API Error: 401 OAuth token has expired.",
+        ] {
+            state.handle_transport_event(TransportEvent::RuntimeHook(event(
+                "PostToolUse",
+                "Running",
+            )));
+            assert_eq!(shown(&state), Running);
+            state.look_for_untold_states(began);
+            leave(event("PreToolUse", "Running"));
+            state.observe_owner_screen_policy(
+                &id,
+                gwt_core::timestamp::UtcTimestamp::now(),
+                began,
+                Some(screen.into()),
+            );
+            assert_eq!(shown(&state), Waiting, "{screen}");
+            let why = state.runtimes[&id].detail.clone();
+            began += look;
+            state.look_for_untold_states(began);
+            if let Some(OwnerMessage::Transport(told)) = found() {
+                state.handle_transport_event(told);
+            }
+            if (shown(&state), &state.runtimes[&id].detail) != (Waiting, &why) {
+                lost.push(screen);
+            }
+        }
+        assert!(lost.is_empty(), "no longer seen to wait: {lost:?}");
+
+        leave(crate::RuntimeHookEvent {
+            // A Project Manager works in a folder of its own.
+            project_root: Some("/pm/runtime".into()),
+            ..event("Stop", "Idle")
+        });
+        state.look_for_untold_states(began + look / 2);
         assert!(found().is_none(), "it does not look all the time");
-        state.look_for_untold_states(began + look * 2);
+        state.look_for_untold_states(began + look);
         let Some(OwnerMessage::Transport(told)) = found() else {
             panic!("the ended turn is picked up");
         };
