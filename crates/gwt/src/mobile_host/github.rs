@@ -41,6 +41,8 @@ pub enum GitHubError {
     Unauthorized,
     #[error("GitHub no longer has the connection repository or its mailbox")]
     NotFound,
+    #[error("This computer's GitHub account cannot see the repository your phones use; sign in to GitHub with the account that has it")]
+    OtherAccount,
     #[error("GitHub asked gwt to wait {0} seconds")]
     Limited(u64),
     #[error("GitHub refused the request (HTTP {0}, {1})")]
@@ -61,7 +63,7 @@ impl GitHubError {
     pub(super) fn ends_the_round(self) -> bool {
         matches!(
             self,
-            Self::Unreachable | Self::Unauthorized | Self::Limited(_)
+            Self::Unreachable | Self::Unauthorized | Self::OtherAccount | Self::Limited(_)
         )
     }
 }

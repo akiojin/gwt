@@ -223,20 +223,22 @@ test("removes the keys of all phones after a second press, also when only a rest
   for (const view of [{ devices: [device] }, { link: { keys_resting: 1 } }, { enabled: false, link: { keys_resting: 1 } }]) {
     const screen = setUp(state(view));
     await screen.open();
-    assert.match(screen.container.textContent, /Lost a phone\?.*Its key still works at GitHub/);
+    assert.match(screen.container.textContent, view.devices ? /Its key, or one from a code that somebody saw, still works/ : /No phone is allowed here now, but a key still works/);
     assert.doesNotMatch(screen.container.textContent, /still withdrawing/);
     await screen.press("Remove all keys");
     assert.equal(screen.asked.length, 1);
     assert.match(screen.container.textContent, /each phone needs a new code on each of your computers/);
+    screen.answer(state({ enabled: false, stopped: { unsaved: "removed_keys", cause: "No space left on device" } }));
     await screen.press("Remove all keys");
     assert.deepEqual(screen.asked.at(-1), { action: "remove_keys" });
+    assert.match(screen.container.textContent, /Their keys still work at GitHub\..*press “Remove all keys” once more/);
   }
 });
 
 test("shows a key still to withdraw although no phone was ever allowed", async () => {
   const screen = setUp(state({ enabled: false, link: { revocations_left: 1, keys_left: 1 } }));
   await screen.open();
-  assert.match(screen.container.textContent, /still withdrawing its key/);
+  assert.match(screen.container.textContent, /still withdrawing its key.*needs this computer’s own GitHub account/);
 });
 
 test("shows gwt's reason and keeps the last state when something fails", async () => {

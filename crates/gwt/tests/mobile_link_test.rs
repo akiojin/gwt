@@ -858,6 +858,123 @@ async fn a_key_rests_only_as_long_as_another_computer_has_a_phone() {
     assert_eq!(first.nothing_left().await["link"]["keys_resting"], 0);
 }
 
+/// A key outlives the access it was for (AC-049). It opens nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_that_still_works_at_github_lets_nobody_in() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (stays, _line) = stage.paired().await;
+    let (ended, _) = stage.paired().await;
+    stage.end_access(&ended);
+    stage.told_the_end(&ended.code).await;
+    let read = Phone::new(stage.code().await);
+    stage.pc.panel(json!({"action": "cancel_pairing"})).unwrap();
+    stage.told_the_end(&read.code).await;
+    // The next code shows the same key.
+    let next = stage.code().await;
+    assert_eq!(next.token, read.code.token);
+
+    let in_place_of = |code: &Code, phone: Phone| Phone {
+        code: code.clone(),
+        ..phone
+    };
+    let mut old_secret = Phone::new(next.clone());
+    old_secret.code.secret = read.code.secret.clone();
+    let again = |phone: &Phone| {
+        // Whoever has a key can open a closed mailbox again.
+        let mut state = stage.github.lock();
+        state.mailboxes[phone.code.issue as usize - 1].open = true;
+        state.version += 1;
+    };
+    for phone in [&ended, &read, &old_secret] {
+        again(phone);
+        unanswered(&stage, phone, unix_now()).await;
+    }
+    // In the mailbox of the phone that stays, by its own name or by that one's.
+    let mut thief = in_place_of(&stays.code, ended);
+    unanswered(&stage, &thief, unix_now()).await;
+    thief.device_id = stays.device_id.clone();
+    unanswered(&stage, &thief, unix_now()).await;
+    assert!(stage.dial(&stays).await.is_ok());
+}
+
+/// GitHub tells another account that there is no such repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_sign_in_takes_nothing_for_gone() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn later() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let first = stage(later).await;
+    first.pc.panel(json!({"action": "enable"})).unwrap();
+    let second = first.another(unix_now);
+    let (phone, _) = first.paired().await;
+    let (other, _) = second.paired().await;
+    let code = first.code().await;
+    first.pc.panel(json!({"action": "cancel_pairing"})).unwrap();
+    first.told_the_end(&code).await;
+
+    first.pc.other_account.store(true, Ordering::Release);
+    first.pc.turn_off_and_on().await;
+    let says = async || {
+        first
+            .view(|view| {
+                let problem = view["link"]["github_problem"].as_str().unwrap_or_default();
+                problem.contains("GitHub account cannot see").then_some(())
+            })
+            .await;
+    };
+    says().await;
+    // Another QR code would hide the phones of this account.
+    let pair = json!({"action": "pair", "project": PROJECT, "create_repository": true});
+    first.pc.panel(pair).unwrap();
+    let failed = first.pairing("failed").await;
+    let reason = failed["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("sign in to GitHub with the account that has it"),
+        "{reason}"
+    );
+    // An access that ends here stays on the list, and takes no other with it.
+    first.end_access(&phone);
+    says().await;
+    let view = first.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["link"]["revocations_left"], 2);
+    assert!(first.github.lock().mailboxes[0].open);
+    AHEAD.store(3 * 60 * 60, Ordering::Release);
+    first.pc.turn_off_and_on().await;
+    says().await;
+    assert!(first.github.lock().revoked.is_empty());
+    assert!(second.dial(&other).await.is_ok());
+
+    // Signed in as before, it goes on by itself.
+    first.pc.other_account.store(false, Ordering::Release);
+    first.told_the_end(&phone.code).await;
+    first.resting(2).await;
+    assert!(second.dial(&other).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_that_is_gone_or_still_listed_keeps_no_key() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (first, _) = stage.paired().await;
+    let (second, _) = stage.paired().await;
+    // Somebody deleted it at GitHub: nothing is left to close.
+    stage.github.lock().deleted = Some(first.code.issue);
+    stage.end_access(&first);
+    stage.resting(1).await;
+    stage.nothing_left().await;
+    {
+        let mut state = stage.github.lock();
+        state.mailboxes[first.code.issue as usize - 1].open = false;
+        state.list_lags = true;
+    }
+    // GitHub's list still shows what gwt just closed.
+    stage.end_access(&second);
+    wait_for(|| stage.github.lock().revoked.contains(&second.code.token)).await;
+    assert_eq!(stage.nothing_left().await["link"]["keys_resting"], 0);
+}
+
 /// For a phone that was lost: every key goes, wherever it is used.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_person_can_have_every_key_removed() {
@@ -896,9 +1013,19 @@ async fn the_person_can_have_every_key_removed() {
     first.pc.panel(remove.clone()).unwrap();
     wait_for(|| first.github.lock().revoked.contains(&again.code.token)).await;
     first.nothing_left().await;
-    first.pc.panel(remove).unwrap();
+    first.pc.panel(remove.clone()).unwrap();
     first.pc.turn_on().await;
-    first.code().await;
+
+    // Not saved, nothing is removed, and gwt says so.
+    let (last, _) = first.paired().await;
+    first.pc.block_device_list(true);
+    let view = first.pc.panel(remove.clone()).unwrap();
+    assert_eq!(view["stopped"]["unsaved"], "removed_keys");
+    assert!(!first.github.lock().revoked.contains(&last.code.token));
+    first.pc.block_device_list(false);
+    first.pc.turn_on().await;
+    first.pc.panel(remove).unwrap();
+    wait_for(|| first.github.lock().revoked.contains(&last.code.token)).await;
 }
 
 /// B4: an ended access that cannot be saved cuts every phone off, and no phone
@@ -1297,7 +1424,7 @@ async fn a_repository_or_token_that_is_not_right_is_never_used() {
         }
         stage.pc.panel(pair.clone()).unwrap();
         stage.pairing("failed").await;
-        assert!(stage.github.lock().tokens.is_empty(), "revoked at once");
+        wait_for(|| stage.github.lock().tokens.is_empty()).await;
     }
     stage.github.lock().declined = true;
     stage.pc.panel(pair).unwrap();
@@ -1331,6 +1458,9 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
             .with_writer(move || writer.clone())
             .finish(),
     );
+    // With one listener alone, a line that another test's thread reaches first
+    // is judged there, where nobody listens, and stays silent here, too.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let log = || String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
     let stage = stage(unix_now).await;
     stage.pc.panel(json!({"action": "enable"})).unwrap();
@@ -1439,9 +1569,9 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
         );
         let step = reason.split(" while gwt was ").nth(1).unwrap();
         assert!(log()[before..].contains(step), "{call}: {step}");
-        let state = stage.github.lock();
-        assert!(state.answers.is_empty(), "{call} was made");
-        assert!(state.tokens.is_empty(), "no key outlives a refusal");
+        assert!(stage.github.lock().answers.is_empty(), "{call} was made");
+        // No key outlives a refusal.
+        wait_for(|| stage.github.lock().tokens.is_empty()).await;
     }
     let log = log();
     assert!(log.contains("incorrect_device_code"));

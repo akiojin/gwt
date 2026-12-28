@@ -9,7 +9,7 @@ use super::{
     github::MobileApp,
     handshake::{PairingDesk, WaitingPhone},
     link::{Link, LinkSetup, LinkStatus, Pairing, Presence},
-    DeviceSummary, MobileHost, Stopped,
+    DeviceSummary, MobileHost, Stopped, UnsavedChange,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
@@ -218,16 +218,13 @@ impl MobileHost {
                 continue;
             }
             self.end_access(&device.device_id, context)?;
-            if self.stopped().is_some() {
-                break;
+            // It says that the keys are still there, and to ask again.
+            if let Some(stopped) = &mut self.stopped {
+                stopped.unsaved = UnsavedChange::RemovedKeys;
+                return Ok(());
             }
         }
-        let removed = link.remove_all_keys();
-        // What stopped gwt is shown instead.
-        if self.stopped().is_none() {
-            removed.map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        link.remove_all_keys().map_err(|error| error.to_string())
     }
 
     fn end_access(&mut self, device_id: &str, context: &PanelContext<'_>) -> Result<(), String> {

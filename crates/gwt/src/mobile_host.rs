@@ -95,6 +95,8 @@ pub struct Stopped {
 pub enum UnsavedChange {
     EndedAccess,
     AllowedPhone,
+    /// Not every access could be ended, so that no key was removed.
+    RemovedKeys,
 }
 
 /// PC-only snapshot. This flag does not authorize any operation.

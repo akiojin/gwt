@@ -101,6 +101,12 @@ function Pairing({ pairing, page, qr, held, now, actions }) {
 const UNSAVED = {
   ended_access: "gwt could not save that you ended a phone’s access, so it cut off every phone.",
   allowed_phone: "gwt could not save the phone you allowed, so it cut off every phone.",
+  removed_keys: "gwt could not save that every phone’s access ended, so it cut off every phone. Their keys still work at GitHub.",
+};
+const STOPPED = {
+  ended_access: "Stopped. When you turn it on again, gwt first saves that the access ended. If you quit gwt before that, the phone is allowed again.",
+  allowed_phone: "Stopped. Turn it on again and add the phone once more.",
+  removed_keys: "Stopped. Turn it on again and press “Remove all keys” once more. Until then, phones may be allowed again.",
 };
 
 /// gwt turned itself off, because a restart would go back to the saved phones.
@@ -110,9 +116,7 @@ function Stopped({ stopped: { unsaved, cause }, actions }) {
       <p>{UNSAVED[unsaved]}</p>
       <p>{cause}</p>
     </div>
-    <Row title="Connect from your phone" help={unsaved === "ended_access"
-      ? "Stopped. When you turn it on again, gwt first saves that the access ended. If you quit gwt before that, the phone is allowed again."
-      : "Stopped. Turn it on again and add the phone once more."}>
+    <Row title="Connect from your phone" help={STOPPED[unsaved]}>
       <Press primary onClick={actions.turnOn}>Turn on again</Press>
     </Row>
   </>;
@@ -136,7 +140,8 @@ function Withdrawals({ link, enabled, now }) {
   const next = enabled
     ? until ? `, and goes on at ${until}, when GitHub lets it.` : " and tries again by itself."
     : until ? `. Open this again after ${until}, when GitHub lets gwt go on.` : " and tries again each time you open this.";
-  return <Help>Access that ended here lets nobody in. {left}{next}</Help>;
+  // Turned off, gwt has no place to say what a look at GitHub ran into.
+  return <Help>Access that ended here lets nobody in. {left}{next}{!enabled && " It needs this computer’s own GitHub account for that."}</Help>;
 }
 
 /// GitHub takes the keys of all the person's phones back together, or none. So
@@ -144,7 +149,8 @@ function Withdrawals({ link, enabled, now }) {
 function Keys({ allowed, link, actions }) {
   if (!allowed && !link.keys_resting) return null;
   return <Guarded title="Lost a phone?"
-    help="Ending its access keeps it out of this computer. Its key still works at GitHub while you use other phones, so whoever has it could see your computers’ internet addresses and disturb connections."
+    help={`${allowed ? "Ending its access keeps it out of this computer. Its key, or one from a code that somebody saw, still works at GitHub while another phone may need its own."
+      : "No phone is allowed here now, but a key still works at GitHub, because another computer has a phone or an old connection there."} Whoever has such a key could see your computers’ internet addresses, disturb connections and use up your GitHub allowance.`}
     question="Remove the keys of all your phones? This computer cuts every phone off, and each phone needs a new code on each of your computers. On the others, also end the lost phone’s access."
     label="Remove all keys" keep="Keep" onConfirm={actions.removeKeys} />;
 }

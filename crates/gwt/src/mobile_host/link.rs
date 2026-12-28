@@ -357,6 +357,9 @@ pub struct Link {
     /// Shared by every QR code that is being prepared. It may use a key that
     /// would be withdrawn otherwise.
     preparing: Arc<()>,
+    /// Mailboxes closed since gwt started. GitHub's list may still show them
+    /// for a moment, and they are nobody else's.
+    closed: Mutex<HashSet<u64>>,
     authorization: Arc<RwLock<MobileAuthorization>>,
     desk: PairingDesk,
     pairing: Mutex<Pairing>,
@@ -537,6 +540,7 @@ impl Link {
             key_notes: Mutex::new(key_notes),
             held: Mutex::default(),
             preparing: Arc::default(),
+            closed: Mutex::default(),
             authorization: authorization.clone(),
             desk: PairingDesk::default(),
             pairing: Mutex::default(),
@@ -1057,15 +1061,64 @@ impl Link {
         };
         let open = match github.open_mailboxes(&repository).await {
             Ok(open) => open,
-            Err(GitHubError::NotFound) => Vec::new(),
+            Err(GitHubError::NotFound) => {
+                // The repository is there, but not what gwt asked for.
+                if self.sees_repository(github, &repository).await? {
+                    return Err(GitHubError::NotFound);
+                }
+                Vec::new()
+            }
             Err(error) => return Err(error),
         };
-        let own: HashSet<u64> = locked(&self.stored)
+        let mut own: HashSet<u64> = locked(&self.stored)
             .withdrawn
             .iter()
             .map(|entry| entry.slot.issue)
             .collect();
+        own.extend(locked(&self.closed).iter());
         Ok(open.iter().any(|issue| !own.contains(issue)))
+    }
+
+    /// What "not found" means: true if only a part of the repository is gone,
+    /// false if all of it is. GitHub answers so also when this computer's
+    /// sign-in is another account's. Then other computers still use the
+    /// repository, and nothing may be taken for gone.
+    async fn sees_repository(
+        &self,
+        github: &GitHub,
+        repository: &LinkRepository,
+    ) -> Result<bool, GitHubError> {
+        if github.find_repository().await?.as_ref() == Some(repository) {
+            return Ok(true);
+        }
+        self.refuse_other_account(github, repository).await?;
+        Ok(false)
+    }
+
+    /// Refuse if a phone's key still reaches the repository that this
+    /// computer's sign-in does not see.
+    async fn refuse_other_account(
+        &self,
+        github: &GitHub,
+        repository: &LinkRepository,
+    ) -> Result<(), GitHubError> {
+        let keys: Vec<Token> = {
+            let stored = locked(&self.stored);
+            let phones = stored.phones.iter().map(|phone| phone.token.clone());
+            let ended = stored.withdrawn.iter().filter_map(|one| one.token.clone());
+            phones.chain(ended).collect()
+        };
+        for key in keys {
+            match github.check_reach(&key.0, repository).await {
+                Ok(()) => return Err(GitHubError::OtherAccount),
+                // Not a key of the repository, or of nothing any more.
+                Err(
+                    GitHubError::Unauthorized | GitHubError::NotFound | GitHubError::TokenTooBroad,
+                ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     /// Take back the keys that ended, once no phone of any computer is left.
@@ -1168,7 +1221,10 @@ impl Link {
                 let ended = encode_ended(&self.key, &self.binding, one.slot.issue)
                     .map_err(|_| GitHubError::Invalid)?;
                 match github.close_slot(repository, one.slot, &ended).await {
-                    Ok(()) | Err(GitHubError::NotFound) => {}
+                    Ok(()) => {}
+                    Err(GitHubError::NotFound) => {
+                        self.sees_repository(github, repository).await?;
+                    }
                     Err(error) if error.ends_the_round() => return Err(error),
                     Err(error) => {
                         problem = problem.and(Err(error));
@@ -1176,6 +1232,7 @@ impl Link {
                     }
                 }
             }
+            locked(&self.closed).insert(one.slot.issue);
             self.mailbox_is_closed(one.slot);
         }
         problem
@@ -1460,6 +1517,7 @@ impl From<PairingError> for PairingFailure {
             // These say what to do or what happened without the step.
             GitHubError::ForeignRepository
             | GitHubError::TokenTooBroad
+            | GitHubError::OtherAccount
             | GitHubError::NotApproved => stopped.error.to_string(),
             _ => stopped.to_string(),
         })
@@ -1630,7 +1688,11 @@ impl Runner {
             return Ok(());
         }
         self.checked = None;
-        match github.find_repository().await? {
+        let found = github.find_repository().await?;
+        if found.as_ref() != Some(repository) {
+            self.link.refuse_other_account(github, repository).await?;
+        }
+        match found {
             Some(found) if found == *repository => self.checked = Some(Instant::now()),
             Some(_) => return Err(GitHubError::ForeignRepository),
             None => return Err(GitHubError::NotFound),
@@ -2080,11 +2142,19 @@ async fn prepare(
         .await
         .ok_or(GitHubError::Unauthorized)
         .map_err(at(PairingStep::Repository))?;
-    let repository = match github
+    let found = github
         .find_repository()
         .await
-        .map_err(at(PairingStep::Repository))?
-    {
+        .map_err(at(PairingStep::Repository))?;
+    // Phones here use the repository of another account: another one in its
+    // place would hide them, and the phones of other computers.
+    let known = locked(&link.stored).repository.clone();
+    if let Some(known) = known.filter(|known| found.as_ref() != Some(known)) {
+        link.refuse_other_account(&github, &known)
+            .await
+            .map_err(at(PairingStep::Repository))?;
+    }
+    let repository = match found {
         Some(found) => found,
         None if create_repository => github
             .create_repository()
