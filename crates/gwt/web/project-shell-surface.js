@@ -92,7 +92,7 @@ export function createProjectShellSurface({
         renderMigrationModalView({
           modalEl: migrationModal,
           dialogEl: migrationDialog,
-          state: { migrationModal: migrationModalState },
+          state: { migrationModal: { ...migrationModalState, projectRoot: shownPath(migrationModalState.projectRoot) } },
           // "restore" and "keep" are for a change that stopped half way (FR-065).
           onMigrate: recover => {
             if (!migrationModalState.tabId) return;
@@ -120,7 +120,7 @@ export function createProjectShellSurface({
               open: true,
               stage: "confirm",
               tabId: event.tab_id,
-              projectRoot: shownPath(event.project_root),
+              projectRoot: event.project_root || "",
               branch: event.branch || null,
               hasDirty: Boolean(event.has_dirty),
               lockedWorktrees: event.locked_worktrees || [],
