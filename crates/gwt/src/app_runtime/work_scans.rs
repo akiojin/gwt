@@ -690,7 +690,12 @@ fn discover_config_inputs(contexts: &[PathBuf], paths: &mut BTreeSet<PathBuf>) -
     let mut asked = HashSet::new();
     while let Some(file) = waiting.pop() {
         // Rules that name each other by ever longer paths are the same files.
-        let known = dunce::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        // One file under two names is not: its relative names start elsewhere.
+        let folder = file
+            .parent()
+            .and_then(|folder| dunce::canonicalize(folder).ok());
+        let known = folder.zip(file.file_name());
+        let known = known.map_or_else(|| file.clone(), |(folder, name)| folder.join(name));
         if !asked.insert(known) || !fs::read(&file).is_ok_and(|text| names_a_file(&text)) {
             continue;
         }
@@ -840,12 +845,12 @@ fn status_settings(config: &[u8]) -> Vec<u8> {
     let (mut unrelated, mut continued, mut address) = (false, false, false);
     for line in config.split_inclusive(|byte| *byte == b'\n') {
         let text = line.trim_ascii();
-        if !continued && text.starts_with(b"[") {
-            unrelated = is_unrelated_section(text);
+        // Behind a backslash it may be a section or the rest of a value.
+        if text.starts_with(b"[") {
+            unrelated = !continued && is_unrelated_section(text);
         }
-        if !continued {
-            address = text.len() > 3 && text[..3].eq_ignore_ascii_case(b"url");
-        }
+        address =
+            (continued && address) || (text.len() > 3 && text[..3].eq_ignore_ascii_case(b"url"));
         continued = text.ends_with(b"\\");
         if !unrelated || address {
             kept.extend_from_slice(line);
@@ -1510,6 +1515,15 @@ mod tests {
         ] {
             assert_eq!(status_settings(unclear), unclear);
         }
+        // An escaped backslash continues nothing, so that is a section.
+        for before in [
+            "[safe]\n\tdirectory = C:\\\\work\\\\\n",
+            "[remote \"a\"]\n\turl = C:\\\\a\\\\\n",
+        ] {
+            let section = "[core]\n\tautocrlf = input\n";
+            let kept = status_settings(format!("{before}{section}").as_bytes());
+            assert!(kept.ends_with(section.as_bytes()), "{before}");
+        }
         // A folder that is trusted, or another name for the person.
         let personal = b"[safe]\n\tdirectory = /a\n[User]\n\tname = b\n[core]\n\tautocrlf = input\n[url \"a\"]\n\tinsteadOf = b\n";
         assert_eq!(status_settings(personal), b"[core]\n\tautocrlf = input\n");
@@ -1807,6 +1821,24 @@ mod tests {
         for path in [ignore, git_dir.join("later"), git_dir.join("deeper")] {
             assert!(known.contains(&path), "{path:?}");
         }
+        // One file by two names: what it names is beside each of them.
+        #[cfg(unix)]
+        {
+            fs::write(git_dir.join("shared"), "[include]\n\tpath = beside\n").unwrap();
+            for folder in ["one", "two"] {
+                let folder = git_dir.join(folder);
+                fs::create_dir(&folder).unwrap();
+                std::os::unix::fs::symlink("../shared", folder.join("rules")).unwrap();
+                let condition = format!("includeIf.onbranch:{}.path", folder.display());
+                let rules = folder.join("rules");
+                git(&["config", &condition, rules.to_str().unwrap()], &repo);
+            }
+            assert!(inputs.observe(&repo, &worktrees).is_some());
+            let files = &inputs.external.as_ref().unwrap().files;
+            for path in ["one/beside", "two/beside"].map(|name| git_dir.join(name)) {
+                assert!(files.iter().any(|(known, _)| *known == path), "{path:?}");
+            }
+        }
         // Two rules that never apply name the file they are in, each by a path
         // that is longer than the one it was read by.
         for folder in ["a", "b"] {
@@ -1818,7 +1850,7 @@ mod tests {
         let before = gwt_core::process::thread_git_spawn_count();
         assert!(inputs.observe(&repo, &worktrees).is_some());
         let asked = gwt_core::process::thread_git_spawn_count() - before;
-        assert!(asked <= 12, "{asked}");
+        assert!(asked <= 20, "{asked}");
         // A new branch writes the settings again and is no reason to ask.
         let answers = |inputs: &WorkScanInputs| inputs.status_changes().everywhere;
         let before = answers(&inputs);
