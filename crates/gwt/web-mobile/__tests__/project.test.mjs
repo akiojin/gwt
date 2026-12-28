@@ -314,4 +314,19 @@ test("beside other computers an answer stays with its own, whatever moves meanwh
   assert.equal(press(), false);
   now += 500;
   assert.equal(press(), true);
+
+  // The same questions, but the first one takes more room now.
+  let height = 100;
+  Object.defineProperty(document.defaultView.HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => height });
+  const same = view({ questions: [typed({ id: "q2", question: "Which color?" })] });
+  second.receive(same);
+  now += 800;
+  second.receive(same);
+  assert.equal(press(), true, "nothing moved");
+  second.questions.replaceChildren = function (...cards) {
+    height = 130;
+    return Object.getPrototypeOf(this).replaceChildren.apply(this, cards);
+  };
+  second.receive(same);
+  assert.equal(press(), false);
 });

@@ -285,7 +285,7 @@ function stateOf(computer) {
   const { lastUsedAt, os } = computer;
   const link = together.get(placeOf(computer));
   if (link) {
-    const state = link.connection && !link.away ? ["Connected", needYou(link.project.waiting)] : [link.away ? "Reconnecting…" : "Connecting…"];
+    const state = link.connection && !link.away ? ["Connected", link.project.view ? needYou(link.project.waiting) : "Checking…"] : [link.away ? "Reconnecting…" : "Connecting…"];
     return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ") + added];
   }
   const trouble = troubles.get(placeOf(computer));
@@ -355,6 +355,8 @@ const sortedOf = list => [...list].sort((a, b) => looks(a).localeCompare(looks(b
 /// in place, so that a change at one computer moves nothing that is typed or
 /// pressed at another.
 let drawn = new Map();
+/// One that gets higher or lower, for whatever reason, moves the ones below.
+const heights = globalThis.ResizeObserver && new ResizeObserver(moved);
 
 function choose(computer) {
   use(nowOf(computer));
@@ -408,6 +410,7 @@ function boxOf(computer) {
   const old = element("p", { className: "note", role: "status" }, "Reconnecting. This may be old.");
   const box = element("section", { hidden: true, ariaLabel: fullNameOf(computer) }, open, old);
   guard(box, () => !together.get(place) || together.get(place).away, ".from");
+  heights?.observe(box);
   return box;
 }
 
@@ -432,7 +435,11 @@ function showStates() {
       moved();
     }
     box.classList.toggle("away", Boolean(link?.away));
-    box.querySelector(".note").hidden = !link?.away;
+    const old = box.querySelector(".note");
+    if (old.hidden === Boolean(link?.away)) {
+      old.hidden = !link?.away;
+      moved();
+    }
     any ||= waits;
   }
   root.querySelector(".waits").hidden = !any;
@@ -1059,6 +1066,8 @@ const FAILURES = {
 
 /// Keep why this computer could not be reached.
 function takeNote(computer, error) {
+  // It was added again meanwhile, and this is about what was there before.
+  if (nowOf(computer).deviceId !== computer.deviceId) return;
   if (error?.kind === "ended") {
     // Only this one: the others know nothing of it.
     keep(endedOf(nowOf(computer)));

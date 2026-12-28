@@ -164,3 +164,30 @@ test("a computer that does not answer is asked less and less often while the per
   await pass(2_000);
   assert.equal(tries.length, 3, "nobody looks");
 });
+
+test("many computers that do not answer are each left alone longer and longer", async t => {
+  const pass = clock(t);
+  const { together, tries, names } = open(Array.from({ length: 10 }, (_, day) => computer(`pc${day}`, day)));
+  together.look();
+  let answered = 0;
+  const refuse = async () => {
+    for (; answered < tries.length; await settle()) tries[answered++].refuse();
+  };
+  for (let second = 0; second < 3_600; second += 20) {
+    await refuse();
+    await pass(20);
+  }
+  const each = names().filter(name => name === "pc0").length;
+  assert.ok(each >= 5 && each <= 7, `${each} times in an hour`);
+  assert.ok(tries.length <= 70, `${tries.length} in all`);
+
+  await refuse();
+  await pass(61);
+  await refuse();
+  together.rest();
+  await pass(61);
+  const before = tries.length;
+  together.look();
+  await refuse();
+  assert.equal(tries.length, before + 10, "looking again is a reason to ask again");
+});

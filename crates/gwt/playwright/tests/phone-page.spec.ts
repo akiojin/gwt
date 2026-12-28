@@ -611,6 +611,7 @@ test("what waits on every computer is answered in the list, each at its own", as
             show: () => host.receive({ kind: "mobile_project", ...VIEW, questions: host.questions }),
             asks: () => host.sent.filter(({ type }) => type === "project_ask"),
             lose: () => connection.close(),
+            get peer() { return peer; },
           });
           const answer = {
             terminals: ({ on }) => on && [
@@ -681,6 +682,17 @@ test("what waits on every computer is answered in the list, each at its own", as
   await expect(field).toHaveValue("Yes, at night");
   await field.evaluate(field => (field as HTMLTextAreaElement).form!.querySelector("button")!.click());
   expect(await at("7th", "host.asks().length"), "the questions had just moved").toBe(1);
+
+  // A line that comes at one moves the buttons of the one below.
+  await still();
+  const turn = (host: string, state: string) => at(host, `(host.peer.connectionState = "${state}", host.peer.dispatchEvent(new Event("connectionstatechange")))`);
+  const later = of("7th").getByRole("button", { name: "Decide later" });
+  const [before, asked] = [(await later.boundingBox())!.y, await at("7th", "host.asks().length")];
+  await turn("6th", "disconnected");
+  await later.evaluate(button => (button as HTMLButtonElement).click());
+  expect((await later.boundingBox())!.y).not.toBe(before);
+  expect(await at("7th", "host.asks().length"), "it had just moved").toBe(asked);
+  await turn("6th", "connected");
 
   // One is lost while an answer is on its way.
   await still();

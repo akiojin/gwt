@@ -324,10 +324,15 @@ export class ProjectScreen {
     // can have the same names, and stand on the same screen.
     const written = document.activeElement;
     const focus = this.questions.contains(written) && written.dataset?.question && { id: written.dataset.question, start: written.selectionStart, end: written.selectionEnd };
+    // A refusal or a longer text moves what stands below it.
+    const heights = () => [...this.questions.children].map(({ offsetHeight }) => offsetHeight).join();
+    const before = heights();
     const cards = shown.map(question => this.card(question));
     if (view.problem) cards.unshift(element("p", { className: "note bad" }, "Some questions could not be read, so this list may be incomplete."));
     else if (!cards.length) cards.push(this.empty("Nothing needs you", "When the PM or an agent needs your decision, it appears here."));
+    const first = !this.questions.childElementCount;
     this.questions.replaceChildren(...cards);
+    if (!first && heights() !== before) moved();
     if (!focus) return;
     const field = [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === focus.id);
     field?.focus({ preventScroll: true });

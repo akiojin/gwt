@@ -29,6 +29,7 @@ export class Together {
     this.links = new Map();
     this.pauses = new Map();
     this.failures = new Map();
+    this.later = new Map();
     this.looked = false;
   }
 
@@ -39,6 +40,8 @@ export class Together {
   /// The person looks at the list.
   look() {
     clearTimeout(this.resting);
+    // The person may have woken a computer up before they looked again.
+    if (!this.looked) for (const waits of [this.failures, this.later]) waits.clear();
     this.looked = true;
     this.fill();
   }
@@ -53,11 +56,9 @@ export class Together {
     this.resting.unref?.();
   }
 
-  /// Connect those that can be, or `only` this one.
-  fill(only) {
+  fill() {
     if (!this.looked) return;
     const free = this.computers()
-      .filter(computer => !only || placeOf(computer) === only)
       .filter(computer => !this.links.has(placeOf(computer)) && !this.isPaused(placeOf(computer)))
       .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0));
     for (const computer of free.slice(0, Math.max(0, MOST - this.links.size))) this.open(this.link(computer));
@@ -68,7 +69,7 @@ export class Together {
   }
 
   isPaused(place) {
-    return (this.pauses.get(place) ?? 0) > Date.now();
+    return Math.max(this.pauses.get(place) ?? 0, this.later.get(place) ?? 0) > Date.now();
   }
 
   async open(link) {
@@ -99,7 +100,8 @@ export class Together {
       this.pause(place);
       const times = Math.min(2 ** (this.failures.get(place) ?? 0), LONGEST);
       this.failures.set(place, (this.failures.get(place) ?? 0) + 1);
-      setTimeout(() => this.fill(place), this.pauseMs * times + 1).unref?.();
+      this.later.set(place, Date.now() + this.pauseMs * times);
+      setTimeout(() => this.fill(), this.pauseMs * times).unref?.();
       this.failed(link, error);
       this.fill();
     }

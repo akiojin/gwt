@@ -1826,7 +1826,6 @@ async fn run_session(
                             pump.show_terminals(on);
                             first_word = None;
                             resync = on;
-                            resynced_at = None;
                         }
                         Ok(MobileInbound::ProjectOpen) => {
                             // A page that shows terminals starts with this.
