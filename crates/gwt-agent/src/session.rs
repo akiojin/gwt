@@ -3529,17 +3529,20 @@ fn hook_event_status(event: &str) -> Option<AgentStatus> {
 /// compares the file's stamp again, so a write by any process is read.
 #[derive(Default)]
 struct LoadedSessions {
-    recent: LoadedFiles,
-    /// The generation before, whose used files move on to `recent`. Forgetting
-    /// all of them at the limit parsed every file on each round once a host
-    /// had a few more than that.
-    earlier: LoadedFiles,
+    files: std::collections::HashMap<PathBuf, LoadedSession>,
+    /// Counts the uses, so that the files used last are known.
+    uses: u64,
 }
 
-type LoadedFiles = std::collections::HashMap<PathBuf, (FileVersion, Session)>;
+struct LoadedSession {
+    stamp: FileVersion,
+    session: Session,
+    used: u64,
+}
 
-/// Files of one generation.
-const LOADED_SESSIONS: usize = 1024;
+/// At the limit only the half that was used longest ago is forgotten. Forgetting
+/// all of them parsed every file on each round once a host had a few more.
+const LOADED_SESSIONS: usize = 2048;
 
 fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
     static LOADED: std::sync::LazyLock<std::sync::Mutex<LoadedSessions>> =
@@ -3551,25 +3554,27 @@ fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
 
 impl LoadedSessions {
     fn get(&mut self, path: &Path, stamp: &FileVersion) -> Option<Session> {
-        if let Some((path, known)) = self.earlier.remove_entry(path) {
-            self.keep(path, known);
-        }
-        self.recent
-            .get(path)
-            .filter(|(known, _)| known == stamp)
-            .map(|(_, session)| session.clone())
+        self.uses += 1;
+        let known = self.files.get_mut(path)?;
+        known.used = self.uses;
+        (known.stamp == *stamp).then(|| known.session.clone())
     }
 
     fn insert(&mut self, path: &Path, stamp: FileVersion, session: Session) {
-        self.earlier.remove(path);
-        self.keep(path.to_path_buf(), (stamp, session));
-    }
-
-    fn keep(&mut self, path: PathBuf, loaded: (FileVersion, Session)) {
-        if self.recent.len() >= LOADED_SESSIONS && !self.recent.contains_key(&path) {
-            self.earlier = std::mem::take(&mut self.recent);
+        if self.files.len() >= LOADED_SESSIONS && !self.files.contains_key(path) {
+            let mut uses: Vec<_> = self.files.values().map(|known| known.used).collect();
+            let (_, middle, _) = uses.select_nth_unstable(LOADED_SESSIONS / 2);
+            let middle = *middle;
+            self.files.retain(|_, known| known.used >= middle);
         }
-        self.recent.insert(path, loaded);
+        self.uses += 1;
+        let used = self.uses;
+        let loaded = LoadedSession {
+            stamp,
+            session,
+            used,
+        };
+        self.files.insert(path.to_path_buf(), loaded);
     }
 }
 
@@ -3630,7 +3635,7 @@ mod tests {
         assert!(Session::load(&path).is_err());
     }
 
-    /// One file more than a generation holds parsed all of them on each round.
+    /// With more files than were kept, each round parsed all of them.
     #[test]
     fn a_round_over_many_session_files_keeps_them_parsed() {
         let mut loaded = LoadedSessions::default();
@@ -3640,22 +3645,29 @@ mod tests {
         let stamp = FileVersion::read(&file).unwrap();
         let session = Session::new("/tmp/wt", "main", AgentId::Codex);
         let path = |index: usize| PathBuf::from(format!("{index}.toml"));
-        for index in 0..=LOADED_SESSIONS {
+        for index in 0..LOADED_SESSIONS {
             loaded.insert(&path(index), stamp.clone(), session.clone());
         }
         for _ in 0..2 {
-            for index in 0..=LOADED_SESSIONS {
+            for index in 0..LOADED_SESSIONS {
                 assert!(loaded.get(&path(index), &stamp).is_some(), "{index}");
             }
         }
         std::fs::write(&file, "changed").unwrap();
         let changed = FileVersion::read(&file).unwrap();
         assert!(loaded.get(&path(0), &changed).is_none());
+        // One more forgets files that were not used lately, and no others.
+        assert!(loaded.get(&path(1), &stamp).is_some());
+        let one_more = path(LOADED_SESSIONS);
+        loaded.insert(&one_more, stamp.clone(), session.clone());
+        for index in [1, LOADED_SESSIONS - 1, LOADED_SESSIONS] {
+            assert!(loaded.get(&path(index), &stamp).is_some(), "{index}");
+        }
+        assert!(loaded.get(&path(2), &stamp).is_none());
         for index in 0..3 * LOADED_SESSIONS {
             loaded.insert(&path(index), stamp.clone(), session.clone());
         }
-        let kept = loaded.recent.len() + loaded.earlier.len();
-        assert!(kept <= 2 * LOADED_SESSIONS);
+        assert!(loaded.files.len() <= LOADED_SESSIONS);
     }
 
     #[test]

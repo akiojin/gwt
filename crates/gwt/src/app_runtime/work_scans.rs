@@ -437,8 +437,9 @@ impl WorkScanInputs {
                 .map_or_else(|_| Vec::new(), |event| roots.lost(event));
             let about = event.as_ref().ok();
             let about = about.map(|event| (event.need_rescan(), event.paths.first().cloned()));
+            // Whoever reads the new revision finds what changed with it.
+            let mut changes = changes.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(scopes) = record_change(event, &roots, &revision, &healthy) {
-                let mut changes = changes.lock().unwrap_or_else(PoisonError::into_inner);
                 if scopes.contains(&StatusScope::Everywhere) {
                     changes.reason = Some(match about {
                         Some((true, path)) => format!("the system dropped changes in {path:?}"),
@@ -688,7 +689,9 @@ fn discover_config_inputs(contexts: &[PathBuf], paths: &mut BTreeSet<PathBuf>) -
     add_config_inputs(&output, repository, contexts, paths, &mut waiting)?;
     let mut asked = HashSet::new();
     while let Some(file) = waiting.pop() {
-        if !asked.insert(file.clone()) || !fs::read(&file).is_ok_and(|text| names_a_file(&text)) {
+        // Rules that name each other by ever longer paths are the same files.
+        let known = dunce::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        if !asked.insert(known) || !fs::read(&file).is_ok_and(|text| names_a_file(&text)) {
             continue;
         }
         // Git stops at a file that it cannot parse, in each worktree that uses
@@ -830,17 +833,21 @@ const NO_STATUS_INPUT: [&str; 14] = [
 ];
 
 /// A Git configuration without the sections in [`NO_STATUS_INPUT`]. What is not
-/// certain to be such a section is kept.
+/// certain to be such a section is kept, and so is the address of a remote,
+/// which an `includeIf "hasconfig:remote.*.url:…"` can ask for.
 fn status_settings(config: &[u8]) -> Vec<u8> {
     let mut kept = Vec::with_capacity(config.len());
-    let (mut unrelated, mut continued) = (false, false);
+    let (mut unrelated, mut continued, mut address) = (false, false, false);
     for line in config.split_inclusive(|byte| *byte == b'\n') {
         let text = line.trim_ascii();
         if !continued && text.starts_with(b"[") {
             unrelated = is_unrelated_section(text);
         }
+        if !continued {
+            address = text.len() > 3 && text[..3].eq_ignore_ascii_case(b"url");
+        }
         continued = text.ends_with(b"\\");
-        if !unrelated {
+        if !unrelated || address {
             kept.extend_from_slice(line);
         }
     }
@@ -1506,6 +1513,9 @@ mod tests {
         // A folder that is trusted, or another name for the person.
         let personal = b"[safe]\n\tdirectory = /a\n[User]\n\tname = b\n[core]\n\tautocrlf = input\n[url \"a\"]\n\tinsteadOf = b\n";
         assert_eq!(status_settings(personal), b"[core]\n\tautocrlf = input\n");
+        // A condition on the address of a remote holds or not by this line.
+        let remote = b"[remote \"a\"]\n\tfetch = +a:b\n\turl = https://a\\\n/b\n\tprune = true\n";
+        assert_eq!(status_settings(remote), b"\turl = https://a\\\n/b\n");
         let packed = b"# pack-refs with: peeled fully-peeled sorted \naa refs/heads/one\nbb refs/remotes/origin/one\n^cc\ndd refs/tags/v1\n";
         assert_eq!(local_packed_branches(packed), b"aa refs/heads/one\n");
     }
@@ -1797,6 +1807,18 @@ mod tests {
         for path in [ignore, git_dir.join("later"), git_dir.join("deeper")] {
             assert!(known.contains(&path), "{path:?}");
         }
+        // Two rules that never apply name the file they are in, each by a path
+        // that is longer than the one it was read by.
+        for folder in ["a", "b"] {
+            fs::create_dir(repo.join(".git").join(folder)).unwrap();
+        }
+        let rules = "[includeIf \"onbranch:never\"]\n\tpath = a/../loop\n\tpath = b/../loop\n";
+        fs::write(repo.join(".git/loop"), rules).unwrap();
+        git(&["config", "includeIf.onbranch:never.path", "loop"], &repo);
+        let before = gwt_core::process::thread_git_spawn_count();
+        assert!(inputs.observe(&repo, &worktrees).is_some());
+        let asked = gwt_core::process::thread_git_spawn_count() - before;
+        assert!(asked <= 12, "{asked}");
         // A new branch writes the settings again and is no reason to ask.
         let answers = |inputs: &WorkScanInputs| inputs.status_changes().everywhere;
         let before = answers(&inputs);
