@@ -456,7 +456,7 @@ test("a phone chooses between several computers, and nothing of one shows in ano
         export async function connect({ hostId, project, deviceId }) {
           (window.asked ??= []).push(deviceId);
           if (hostId === "windows") throw new LinkFailure("computer");
-          const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() { (window.closed ??= []).push(deviceId); } });
+          const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() { (window.ended ??= []).push(deviceId); } });
           const channel = { readyState: "open", send() {}, close() {} };
           const frames = [
             { kind: "workspace_state", workspace: { tabs: [{ title: project, workspace: { windows: [{ id: "w1", title: "Shell", preset: "shell", z_index: 1 }] } }] } },
@@ -517,7 +517,7 @@ test("a phone chooses between several computers, and nothing of one shows in ano
   await page.getByRole("textbox", { name: "Text to send" }).fill("for 6th only");
   await page.getByRole("button", { name: "Your computers" }).click();
   await expect(rows).toHaveCount(5);
-  expect(await page.evaluate(() => (window as any).closed), "nothing stays connected behind the list").toEqual(["6th gwt"]);
+  expect(await page.evaluate(() => (window as any).ended), "nothing stays connected behind the list").toEqual(["6th gwt"]);
 
   await page.getByRole("button", { name: /^7th gwt/ }).click();
   await expect(page.locator(".xterm-rows")).toContainText("screen of 7th gwt");
