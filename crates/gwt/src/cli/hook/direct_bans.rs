@@ -79,8 +79,6 @@ fn direct_ban(command: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    /// The same examples check the helper script this replaces, in
-    /// `scripts/check-deny-rules.test.mjs`.
     #[derive(Deserialize)]
     struct Examples {
         denied: std::collections::BTreeMap<String, Vec<String>>,
