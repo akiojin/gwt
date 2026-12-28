@@ -36,6 +36,9 @@ pub enum HostWebRtcError {
     TooLarge,
 }
 
+/// Longest ICE name of a phone. Browsers use 4 to 8 characters.
+const MAX_ICE_NAME_BYTES: usize = 64;
+
 /// Owns the RTC so callers cannot change its certificate verification policy.
 pub struct HostWebRtcPeer {
     rtc: Rtc,
@@ -44,6 +47,8 @@ pub struct HostWebRtcPeer {
     offered_fingerprint: Fingerprint,
     offered_mid: String,
     remote_candidates: usize,
+    /// When this peer was made, until str0m was told the time once.
+    unstarted: Option<Instant>,
     dtls_connected: bool,
     fell_silent: bool,
     channel_id: Option<ChannelId>,
@@ -78,7 +83,8 @@ impl HostWebRtcPeer {
         if connection_id.is_nil() {
             return Err(HostWebRtcError::ConnectionId);
         }
-        if sdp.len() > MAX_PAYLOAD_BYTES || !has_one_data_channel(sdp) {
+        if sdp.len() > MAX_PAYLOAD_BYTES || !has_one_data_channel(sdp) || !has_short_ice_names(sdp)
+        {
             return Err(HostWebRtcError::Offer);
         }
         let offer = SdpOffer::from_sdp_string(sdp).map_err(|_| HostWebRtcError::Offer)?;
@@ -122,6 +128,7 @@ impl HostWebRtcPeer {
                 offered_fingerprint,
                 offered_mid,
                 remote_candidates,
+                unstarted: Some(now),
                 dtls_connected: false,
                 fell_silent: false,
                 channel_id: None,
@@ -165,11 +172,17 @@ impl HostWebRtcPeer {
         })
     }
 
+    /// The next thing to do. str0m sends no check before it is told the time,
+    /// so the first poll tells it. Behind most routers this PC hears a phone
+    /// only after it sent to that phone itself.
     pub fn poll_output(&mut self) -> Result<Output, HostWebRtcError> {
-        let output = self.rtc.poll_output().map_err(|_| {
-            self.close();
-            HostWebRtcError::Transport
-        })?;
+        let mut output = self.poll()?;
+        if matches!(output, Output::Timeout(_)) {
+            if let Some(now) = self.unstarted.take() {
+                self.handle_input(Input::Timeout(now))?;
+                output = self.poll()?;
+            }
+        }
         match &output {
             Output::Event(Event::Connected) => self.dtls_connected = true,
             Output::Event(Event::ChannelOpen(id, _)) => {
@@ -192,13 +205,24 @@ impl HostWebRtcPeer {
             }
             Output::Event(Event::ChannelClose(id)) if self.channel_id == Some(*id) => self.close(),
             Output::Event(Event::Closed) => self.close(),
-            Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected)) => {
+            // Until the phone was there once, no answer only means that it is
+            // late: the caller's own deadline decides.
+            Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected))
+                if self.dtls_connected =>
+            {
                 self.close();
                 self.fell_silent = true;
             }
             _ => {}
         }
         Ok(output)
+    }
+
+    fn poll(&mut self) -> Result<Output, HostWebRtcError> {
+        self.rtc.poll_output().map_err(|_| {
+            self.close();
+            HostWebRtcError::Transport
+        })
     }
 
     /// False once the connection closed or failed.
@@ -264,6 +288,13 @@ impl HostWebRtcPeer {
     }
 }
 
+/// Wherever the offer names itself: for all of it or for its one media.
+fn has_short_ice_names(sdp: &str) -> bool {
+    sdp.lines()
+        .filter_map(|line| line.strip_prefix("a=ice-ufrag:"))
+        .all(|name| name.len() <= MAX_ICE_NAME_BYTES)
+}
+
 // The SDP parser does not retain the application line's port or format and
 // can ignore a non-SDP suffix. Check that envelope before negotiating.
 fn has_one_data_channel(sdp: &str) -> bool {
@@ -298,7 +329,10 @@ fn sha256_fingerprint(fingerprint: &Fingerprint) -> Option<[u8; 32]> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        net::{IpAddr, SocketAddr},
+        time::{Duration, Instant},
+    };
 
     use str0m::{
         change::SdpAnswer,
@@ -417,6 +451,232 @@ mod tests {
             }
         }
         panic!("the RTC stacks did not reach the end of the observation window");
+    }
+
+    /// A home or office router: it lets a datagram in only from an address that
+    /// something inside sent to, unless a person let the port through.
+    struct Router {
+        outside: IpAddr,
+        /// Whether the port seen outside is the same towards every peer.
+        keeps_port: bool,
+        lets_in: bool,
+        sent: Vec<(SocketAddr, SocketAddr)>,
+    }
+
+    impl Router {
+        fn new(outside: [u8; 4], keeps_port: bool) -> Self {
+            Self {
+                outside: outside.into(),
+                keeps_port,
+                lets_in: false,
+                sent: Vec::new(),
+            }
+        }
+
+        /// The address `peer` sees for a datagram from `inside`.
+        fn sends(&mut self, inside: SocketAddr, peer: SocketAddr) -> SocketAddr {
+            let known = self.sent.iter().position(|(_, to)| *to == peer);
+            let index = known.unwrap_or_else(|| {
+                self.sent.push((inside, peer));
+                self.sent.len() - 1
+            });
+            self.seen_as(index, inside)
+        }
+
+        fn seen_as(&self, index: usize, inside: SocketAddr) -> SocketAddr {
+            let port = match self.keeps_port {
+                true => inside.port(),
+                false => 50_000 + index as u16,
+            };
+            SocketAddr::new(self.outside, port)
+        }
+
+        /// Where inside a datagram from `peer` arrives, if it may enter.
+        fn receives(&self, peer: SocketAddr, to: SocketAddr) -> Option<SocketAddr> {
+            let mut sent = self.sent.iter().enumerate();
+            let answer = sent.find(|(index, (inside, sent_to))| {
+                *sent_to == peer && to == self.seen_as(*index, *inside)
+            });
+            let own = SocketAddr::from(([10, 1, 0, 2], to.port()));
+            answer
+                .map(|(_, (inside, _))| *inside)
+                .or((self.lets_in && to.ip() == self.outside).then_some(own))
+        }
+    }
+
+    const PC: ([u8; 4], u16) = ([10, 1, 0, 2], 40001);
+    const PHONE: ([u8; 4], u16) = ([10, 2, 0, 2], 40000);
+
+    /// A PC and a browser behind their routers, each naming only the address
+    /// seen from outside. A STUN server saw a port of its own on a router that
+    /// changes it.
+    fn behind(pc: &Router, phone: &Router, now: Instant) -> (HostWebRtcPeer, Rtc) {
+        let named = |router: &Router, own: SocketAddr| {
+            let port = if router.keeps_port {
+                own.port()
+            } else {
+                49_999
+            };
+            let outside = SocketAddr::new(router.outside, port);
+            Candidate::server_reflexive(outside, own, "udp").unwrap()
+        };
+        let mut browser = Rtc::new(now);
+        browser.add_local_candidate(Candidate::host(PHONE.into(), "udp").unwrap());
+        browser.add_local_candidate(named(phone, PHONE.into()));
+        let mut changes = browser.sdp_api();
+        changes.add_channel("gwt".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        // The browser hides its own address behind a name; see handshake.rs.
+        let offer: String = offer
+            .to_sdp_string()
+            .split_inclusive("\r\n")
+            .filter(|line| !line.contains("typ host"))
+            .collect();
+        let own = Candidate::host(PC.into(), "udp").unwrap();
+        let candidates = vec![own, named(pc, PC.into())];
+        let (host, answer) = HostWebRtcPeer::accept_offer_at(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer,
+            candidates,
+            now,
+        )
+        .unwrap();
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+        (host, browser)
+    }
+
+    /// Run both real protocol stacks through the routers on a simulated clock,
+    /// as gwt and a browser do: the PC only polls and waits, for 30 seconds,
+    /// and the browser starts later, when it read the answer.
+    fn connects(pc: Router, phone: Router) -> bool {
+        connects_with_a_phone_after(Duration::from_secs(1), pc, phone)
+    }
+
+    fn connects_with_a_phone_after(late: Duration, mut pc: Router, mut phone: Router) -> bool {
+        let start = Instant::now();
+        let (mut host, mut browser) = behind(&pc, &phone, start);
+        let reads_answer = start + late;
+        let (mut now, mut begun) = (start, false);
+        let mut open = [false, false];
+        while now < start + Duration::from_secs(30) {
+            let mut host_next = None;
+            let mut browser_next = (!begun).then_some(reads_answer);
+            // Each packet is delivered at once; the receiver is polled before
+            // it gets another.
+            while host_next.is_none() || browser_next.is_none() {
+                if host_next.is_none() {
+                    match host.poll_output() {
+                        Ok(Output::Transmit(mut packet)) => {
+                            packet.source = pc.sends(PC.into(), packet.destination);
+                            let arrives = phone.receives(packet.source, packet.destination);
+                            if let (true, Some(inside)) = (begun, arrives) {
+                                packet.destination = inside;
+                                browser.handle_input(receive(now, &packet)).unwrap();
+                                browser_next = None;
+                            }
+                        }
+                        Ok(Output::Timeout(next)) => host_next = Some(next),
+                        Ok(Output::Event(event)) => {
+                            open[0] |= matches!(event, Event::ChannelOpen(..))
+                        }
+                        Err(_) => return false,
+                    }
+                } else {
+                    // The browser gives up too when nothing reaches it.
+                    let Ok(output) = browser.poll_output() else {
+                        return false;
+                    };
+                    match output {
+                        Output::Transmit(mut packet) => {
+                            packet.source = phone.sends(PHONE.into(), packet.destination);
+                            let arrives = pc.receives(packet.source, packet.destination);
+                            if let Some(inside) = arrives {
+                                packet.destination = inside;
+                                host.handle_input(receive(now, &packet)).unwrap();
+                                host_next = None;
+                            }
+                        }
+                        Output::Timeout(next) => browser_next = Some(next),
+                        Output::Event(event) => open[1] |= matches!(event, Event::ChannelOpen(..)),
+                    }
+                }
+            }
+            if open == [true, true] {
+                return true;
+            }
+            let (host_next, browser_next) = (host_next.unwrap(), browser_next.unwrap());
+            now = now.max(host_next.min(browser_next));
+            if host_next <= now {
+                let _ = host.handle_input(Input::Timeout(now));
+            }
+            if browser_next <= now {
+                begun = true;
+                if browser.handle_input(Input::Timeout(now)).is_err() {
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn two_routers_that_let_in_only_answers_still_connect_directly() {
+        let (office, home) = ([203, 0, 113, 2], [198, 51, 100, 2]);
+        assert!(connects(Router::new(office, true), Router::new(home, true)));
+    }
+
+    #[test]
+    fn a_router_with_a_port_per_peer_needs_the_pcs_port_let_through() {
+        let (office, home) = ([203, 0, 113, 2], [198, 51, 100, 2]);
+        for (pc_keeps, phone_keeps) in [(true, false), (false, true), (false, false)] {
+            let pc = Router::new(office, pc_keeps);
+            assert!(!connects(pc, Router::new(home, phone_keeps)));
+        }
+        let pc = Router {
+            lets_in: true,
+            ..Router::new(office, true)
+        };
+        assert!(connects(pc, Router::new(home, false)));
+    }
+
+    #[test]
+    fn a_silent_phone_gets_a_few_checks_at_its_own_address_and_no_more() {
+        let start = Instant::now();
+        let pc = Router::new([203, 0, 113, 2], true);
+        let phone = Router::new([198, 51, 100, 2], true);
+        let (mut host, _) = behind(&pc, &phone, start);
+        let (mut now, mut checks, mut last) = (start, 0, start);
+        while host.is_alive() && now < start + Duration::from_secs(60) {
+            match host.poll_output().unwrap() {
+                Output::Transmit(packet) => {
+                    assert_eq!(packet.destination, ([198, 51, 100, 2], 40000).into());
+                    (checks, last) = (checks + 1, now);
+                }
+                Output::Timeout(next) => {
+                    now = now.max(next);
+                    host.handle_input(Input::Timeout(now)).unwrap();
+                }
+                Output::Event(_) => {}
+            }
+        }
+        assert!((1..=10).contains(&checks), "{checks} checks");
+        assert!(last <= start + Duration::from_secs(22));
+        assert!(host.is_alive(), "a late phone still gets in");
+    }
+
+    #[test]
+    fn a_phone_that_reads_the_answer_late_still_gets_in_by_a_port_let_through() {
+        for late in [19, 25, 29] {
+            let pc = Router {
+                lets_in: true,
+                ..Router::new([203, 0, 113, 2], true)
+            };
+            let phone = Router::new([198, 51, 100, 2], true);
+            let late = Duration::from_secs(late);
+            assert!(connects_with_a_phone_after(late, pc, phone), "{late:?}");
+        }
     }
 
     #[test]
@@ -2793,6 +3053,51 @@ mod tests {
             }
             host.close();
             assert!(host.peer_binding().is_none());
+        }
+    }
+
+    #[test]
+    fn an_offer_names_itself_in_at_most_64_bytes() {
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser.add_local_candidate(candidate(40000)).unwrap();
+        let mut changes = browser.sdp_api();
+        changes.add_channel("mobile".to_owned());
+        let offer = changes.apply().unwrap().0.to_sdp_string();
+        let name = offer
+            .lines()
+            .find_map(|line| line.strip_prefix("a=ice-ufrag:"));
+        let name = name.unwrap().to_owned();
+        let given = format!("a=ice-ufrag:{name}\r\n");
+        // A candidate under another name would be left out.
+        let offer = offer.replace(&format!(" ufrag {name}"), "");
+        for (len, fits) in [(4, true), (64, true), (65, false), (600, false)] {
+            let named = format!("a=ice-ufrag:{}\r\n", "n".repeat(len));
+            let for_the_media = offer.replace(&given, &named);
+            let for_all = offer
+                .replace(&given, "")
+                .replace("m=application", &format!("{named}m=application"));
+            for sdp in [for_the_media, for_all] {
+                let id = Uuid::new_v4();
+                let own = candidate(40001);
+                match HostWebRtcPeer::accept_offer(host_identity(), id, &sdp, own, now) {
+                    Ok((mut host, _)) => {
+                        assert!(fits, "{len}");
+                        // Up to the first check, which carries the name.
+                        loop {
+                            match host.poll_output().unwrap() {
+                                Output::Transmit(_) => break,
+                                Output::Timeout(next) => {
+                                    assert!(next < now + Duration::from_secs(30));
+                                    host.handle_input(Input::Timeout(next)).unwrap();
+                                }
+                                Output::Event(_) => {}
+                            }
+                        }
+                    }
+                    Err(error) => assert_eq!((error, fits), (HostWebRtcError::Offer, false)),
+                }
+            }
         }
     }
 

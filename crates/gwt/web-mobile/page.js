@@ -305,7 +305,7 @@ const together = new Together({
   end,
   failed: (link, error) => takeNote(link.computer, error),
   changed: showStates,
-  // GitHub shuts out who asks again and again with a key it does not know, so
+  // GitHub shuts out who asks again and again with a key it does not take, so
   // that one waits for the person.
   computers: () => (computers ?? []).filter(computer => computer.quiet && !isOver(computer) && troubles.get(placeOf(computer))?.kind !== "key"),
   // Another window in front is no reason to begin anew at a computer.
@@ -1068,8 +1068,8 @@ const FAILURES = {
   // The record stays: only the computer's own word ends it, and GitHub's
   // answer does not say who took the key back.
   key: {
-    title: name => `GitHub no longer accepts this ${HERE}’s key for ${name}`,
-    text: `${There} may have turned off this ${HERE}, or GitHub took the key back together with another one. Nothing else changed on this ${HERE}.`,
+    title: name => `GitHub no longer lets this ${HERE} reach ${name}`,
+    text: `${There} may have ended this ${HERE}’s access, or its key was taken back for another reason. Nothing was removed from this ${HERE}.`,
     tips: [`If it stays like this, show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`],
   },
   page: {

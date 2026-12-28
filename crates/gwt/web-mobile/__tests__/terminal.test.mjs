@@ -252,7 +252,7 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   later.screen.dispose();
 });
 
-// mobile-remote-access FR-034, AC-049
+// mobile-remote-access FR-034, AC-050
 test("a window without a screen gives its place to a terminal that has one, or says why", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const words = ({ screen }) => screen.view.querySelector(".blank")?.textContent;

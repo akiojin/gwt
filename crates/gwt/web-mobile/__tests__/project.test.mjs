@@ -179,7 +179,7 @@ test("names and weights the PM marks are drawn, and nothing it writes becomes a 
   assert.deepEqual([...screen.questions.querySelectorAll(".card code")].map(node => node.textContent), ["main", "main"]);
 });
 
-// mobile-remote-access FR-045, AC-049
+// mobile-remote-access FR-045, AC-050
 test("beside other computers the first question stands alone and keeps its place", () => {
   const { screen } = open();
   const cards = () => [...screen.questions.querySelectorAll(".card h2")].map(node => node.textContent);

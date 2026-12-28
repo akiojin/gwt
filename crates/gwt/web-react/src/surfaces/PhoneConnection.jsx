@@ -131,12 +131,22 @@ function Withdrawals({ link, enabled, now }) {
   const until = waitOver(link.withdrawal_wait_until, now);
   const left = link.keys_left > 0
     ? "gwt is still withdrawing its key at GitHub"
-    : "Its key is withdrawn. gwt still has to tidy up at GitHub";
+    : "gwt still has to tidy up at GitHub";
   // Turned off, gwt asks GitHub only while somebody looks at this.
   const next = enabled
     ? until ? `, and goes on at ${until}, when GitHub lets it.` : " and tries again by itself."
     : until ? `. Open this again after ${until}, when GitHub lets gwt go on.` : " and tries again each time you open this.";
   return <Help>Access that ended here lets nobody in. {left}{next}</Help>;
+}
+
+/// GitHub takes the keys of all the person's phones back together, or none. So
+/// a key stays there while another phone needs its own.
+function Keys({ allowed, link, actions }) {
+  if (!allowed && !link.keys_resting) return null;
+  return <Guarded title="Lost a phone?"
+    help="Ending its access keeps it out of this computer. Its key still works at GitHub while you use other phones, so whoever has it could see your computers’ internet addresses and disturb connections."
+    question="Remove the keys of all your phones? This computer cuts every phone off, and each phone needs a new code on each of your computers. On the others, also end the lost phone’s access."
+    label="Remove all keys" keep="Keep" onConfirm={actions.removeKeys} />;
 }
 
 function Phones({ devices, presence, link, enabled = false, now, actions }) {
@@ -148,6 +158,7 @@ function Phones({ devices, presence, link, enabled = false, now, actions }) {
       label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
     {allowed.length === 0 && <Help>None yet.</Help>}
     <Withdrawals link={link} enabled={enabled} now={now} />
+    <Keys allowed={allowed.length} link={link} actions={actions} />
     {link.keys_unconfirmed > 0 && <Row title="Check your phones’ access at GitHub"
       help="GitHub refused to withdraw a key that no phone uses here any more. It may be gone already. To be sure, revoke gwt there; every phone then needs a new code.">
       <Outside href="https://github.com/settings/apps/authorizations">Open on GitHub</Outside>
@@ -216,7 +227,7 @@ export function PhoneConnection({ store, actions }) {
       : !view.enabled ? <><Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
           <Press primary onClick={actions.turnOn}>Turn on</Press>
         </Row>
-        {(view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_unconfirmed > 0) && <Phones devices={view.devices} presence={view.presence} link={view.link} now={now} actions={actions} />}</>
+        {(view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_resting > 0 || view.link.keys_unconfirmed > 0) && <Phones devices={view.devices} presence={view.presence} link={view.link} now={now} actions={actions} />}</>
       : <Connections view={view} qr={qr} now={now} actions={actions} />}
   </div>;
 }

@@ -23,7 +23,9 @@ const CHANNEL_LABEL = "gwt";
 const HEX32 = /^[0-9a-f]{64}$/;
 
 /// `kind` is what the screen explains to the person:
-/// offline, github, ended, computer, direct, expired, declined, invalid.
+/// offline, github, key, ended, computer, direct, expired, declined, invalid.
+/// Only the PC's own signed word makes it `ended`: every key of the person's
+/// reaches every mailbox, so what GitHub says may be somebody else's doing.
 /// `away` is for the page alone: the connection broke while the person was
 /// deciding, and they may still allow this phone.
 export class LinkFailure extends Error {
@@ -165,11 +167,8 @@ class Mailbox {
       if (init.signal?.aborted) throw error;
       throw new LinkFailure(globalThis.navigator?.onLine === false ? "offline" : "github");
     }
-    // GitHub does not know the key any more. The PC may have withdrawn it, or
-    // GitHub took it back together with another one of the same person.
-    if (response.status === 401) throw new LinkFailure("key");
-    // GitHub answers so once the PC withdrew this phone's place there.
-    if ([404, 410].includes(response.status)) throw new LinkFailure("ended");
+    // GitHub does not take the key any more, or the mailbox is gone.
+    if ([401, 404, 410].includes(response.status)) throw new LinkFailure("key");
     if (!response.ok && response.status !== 304) throw new LinkFailure("github");
     return response;
   }
@@ -291,6 +290,28 @@ const isEpoch = value => typeof value === "string" && value.length > 0;
 const isNonce = value => typeof value === "string" && HEX32.test(value);
 const isTime = value => Number.isSafeInteger(value) && value > 0;
 
+/// Whether the PC whose key was in the QR code signed `words`.
+async function isFromHost({ host_key: hostKey, sig }, words, hostFingerprint) {
+  const bytes = fromBase64(hostKey);
+  if ((await sha256Hex(bytes)) !== hostFingerprint) return false;
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, fromBase64(sig), bytesOf(JSON.stringify(words)));
+}
+
+/// The PC leaves this in the mailbox when it ends the phone's access, or when
+/// a QR code is over. Anybody else's word of it counts for nothing.
+async function throwIfEnded(text, { hostFingerprint, hostId, origin, issue }) {
+  let word;
+  try {
+    word = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (word?.type !== "ended" || word.v !== 1) return;
+  const words = ["gwt-mobile-ended-v1", hostId, origin, issue];
+  if (await isFromHost(word, words, hostFingerprint).catch(() => false)) throw new LinkFailure("ended");
+}
+
 async function verifyAnswer(text, { hostFingerprint, hostId, origin, issue, connectionId, offer }) {
   let answer;
   try {
@@ -303,18 +324,7 @@ async function verifyAnswer(text, { hostFingerprint, hostId, origin, issue, conn
   if (answer.v !== 1 || answer.type !== "answer" || typeof answer.sdp !== "string") {
     throw new LinkFailure("invalid");
   }
-  const hostKey = fromBase64(answer.host_key);
-  if ((await sha256Hex(hostKey)) !== hostFingerprint) {
-    throw new LinkFailure("invalid", "The answer is not from the computer you paired.");
-  }
-  const key = await crypto.subtle.importKey(
-    "raw",
-    hostKey,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["verify"],
-  );
-  const signed = JSON.stringify([
+  const words = [
     "gwt-mobile-answer-v1",
     hostId,
     origin,
@@ -322,14 +332,10 @@ async function verifyAnswer(text, { hostFingerprint, hostId, origin, issue, conn
     connectionId,
     await sha256Hex(offer),
     await sha256Hex(answer.sdp),
-  ]);
-  const genuine = await crypto.subtle.verify(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    fromBase64(answer.sig),
-    bytesOf(signed),
-  );
-  if (!genuine) throw new LinkFailure("invalid", "The answer is not from the computer you paired.");
+  ];
+  if (!(await isFromHost(answer, words, hostFingerprint))) {
+    throw new LinkFailure("invalid", "The answer is not from the computer you paired.");
+  }
   return answer.sdp;
 }
 
@@ -402,26 +408,21 @@ export async function connect(computer, options = {}) {
     const sig = deviceId
       ? await signWith(key.privateKey, message)
       : await sealWith(computer.secret, message);
+    const mine = { hostFingerprint, hostId, origin, issue: mailbox.issue };
     // Learn the current answer first: GitHub then sends only a new one.
-    await box.readAnswer(signal);
+    await throwIfEnded(await box.readAnswer(signal), mine);
     await box.writeOffer(
       { v: 1, type: "offer", connection_id: connectionId, at, device_id: deviceId, sdp: offer, sig },
       signal,
     );
     onStage("finding");
-    const answer = await waitForAnswer(box, signal, text =>
-      verifyAnswer(text, {
-        hostFingerprint,
-        hostId,
-        origin,
-        issue: mailbox.issue,
-        connectionId,
-        offer,
-      }).catch(error => {
+    const answer = await waitForAnswer(box, signal, async text => {
+      await throwIfEnded(text, mine);
+      return verifyAnswer(text, { ...mine, connectionId, offer }).catch(error => {
         // A key or a signature that cannot even be read is no better than a wrong one.
         throw error instanceof LinkFailure ? error : new LinkFailure("invalid");
-      }),
-    );
+      });
+    });
     onStage("answered");
     await peer.setRemoteDescription({ type: "answer", sdp: answer });
     await opened(peer, channel, signal).catch(error => {
