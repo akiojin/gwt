@@ -561,13 +561,15 @@ test("in a browser on another computer the person types into the terminal", asyn
   await expect(page.getByRole("textbox", { name: "Text to send" })).toBeHidden();
   const typed = () => page.evaluate(() =>
     (window as any).phone.sent.filter((frame: any) => frame.type === "terminal_input").map((frame: any) => frame.data).join(""));
-  await rows.click();
+  // The text itself takes no press.
+  const terminal = page.locator(".xterm-screen");
+  await terminal.click();
   await page.keyboard.type("ls");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Control+C");
   await expect.poll(typed).toBe("ls\r\x03");
   // Selected text is copied, and the program goes on.
-  await rows.locator("> div").first().dblclick({ position: { x: 12, y: 6 } });
+  await terminal.dblclick({ position: { x: 12, y: 6 } });
   await page.keyboard.press("Control+C");
   await expect.poll(() => page.evaluate(() => (window as any).copied)).toEqual(["ready"]);
   expect(await typed()).toBe("ls\r\x03");
