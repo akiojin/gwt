@@ -473,6 +473,8 @@ and gwt runs none for you:
 - The first time, the PC shows a QR code, the phone reads it, and you allow
   the phone on the PC. The phone never signs in to GitHub. Later connections
   need neither.
+- With several PCs or projects, the phone reads one QR code for each, once. After
+  that you switch between them in its list, **Your computers**.
 - The phone shows the one project it is connected to: the talk with its PM, the
   questions that need you, the tasks and the terminals. Questions that let gwt
   act or publish something are answered on the PC.

@@ -17,7 +17,7 @@ button.primary { border-color: transparent; background: var(--color-button-bg); 
 button:disabled, button.primary:disabled { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); }
 button.quiet { border-color: transparent; background: none; color: var(--color-link); }
 button.quiet:disabled { border-color: transparent; background: none; }
-:is(button, select, textarea):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+:is(button, select, textarea, input):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 16px/1.4 var(--font-mono); resize: none; }
 
 /* The sides are kept free outside the page, so that a narrow page in a wide window does not lose them twice. */
@@ -68,12 +68,32 @@ body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 .steps li::before { color: var(--color-state-active); font-weight: 700; content: counter(step); counter-increment: step; }
 .tips { display: flex; flex-direction: column; gap: var(--space-1); padding-left: var(--space-5); }
 
+/* The person's computers, one row for each project of each. */
+.computers { flex: 1; overflow-y: auto; padding: var(--space-5); }
+.computers ul { display: flex; flex-direction: column; margin-top: var(--space-4); padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); list-style: none; }
+.computers li { display: flex; align-items: center; }
+.computers li + li { border-top: 1px solid var(--color-border); }
+.computers .open { display: grid; flex: 1; grid-template-columns: 44px 1fr; gap: 0 var(--space-3); align-items: center; min-width: 0; padding: var(--space-3) 0 var(--space-3) var(--space-3); border: 0; background: none; font-weight: 400; text-align: left; }
+.computers .open .mark { grid-row: 1 / span 3; width: 44px; height: 44px; }
+.computers .open > :not(.mark) { grid-column: 2; overflow-wrap: anywhere; }
+.computers b { color: var(--color-text-strong); font-size: 17px; line-height: 1.35; }
+.computers .open > span:not(.mark) { color: var(--color-text); }
+.computers small { color: var(--color-text-muted); font-size: 13px; }
+.computers :is(.trouble, .ended) { color: var(--color-warning); }
+.computers .edit { flex: none; width: 48px; padding: 0; color: var(--color-text-muted); }
+.edit svg { width: 22px; height: 22px; margin: auto; vertical-align: middle; }
+input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 16px/1.4 var(--font-body); }
+
 .camera { display: flex; flex: 1; flex-direction: column; gap: var(--space-4); align-items: center; justify-content: center; padding: var(--space-5); }
 .camera video { width: 100%; max-height: 65dvh; aspect-ratio: 3 / 4; border-radius: var(--radius-lg); background: var(--color-canvas-dark); object-fit: cover; }
 
-.session-head { display: flex; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-3); }
-.session-title { flex: 1; overflow: hidden; min-width: 0; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
-.session-head select { max-width: 55%; min-height: 44px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-size: 16px; }
+.session-head { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) 0; }
+.session-head .back { flex: none; width: 48px; padding: 0; font-size: 28px; font-weight: 400; line-height: 1; }
+.session-title { flex: 1; min-width: 0; font-size: 15px; }
+.session-title, .session-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-title small { display: block; color: var(--color-text-muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.project:not([data-screen="terminal"]) .session-head select { display: none; }
+.session-head select { max-width: 50%; min-height: 44px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-size: 16px; }
 /* xterm names its own box "terminal", so this one has another name. */
 .terminal-view { flex: 1; overflow: auto; min-height: 0; padding: var(--space-2); background: var(--color-canvas-dark); color: var(--color-terminal-text); }
 .terminal-view .xterm { width: max-content; }

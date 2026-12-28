@@ -1,9 +1,12 @@
-// The phone's page (Issue #6476): pair once by the computer's code, then
-// connect by itself whenever it is opened.
+// The phone's page (Issue #6476): pair once by the code of each computer, then
+// connect to one of them whenever it is opened.
 
 import { LinkFailure, connect, createDeviceKey, readPairingCode, returning } from "./link.js";
-import { forgetAsked, forgetComputer, loadAsked, loadComputer, saveAsked, saveComputer } from "./store.js";
+import {
+  addComputer, endComputer, endedOf, forgetAsked, forgetComputer, loadAsked, loadComputers, nameComputer, placeOf, saveAsked, useComputer,
+} from "./store.js";
 import { readPicture, scan } from "./camera.js";
+import { Asks, ProjectScreen, timeLabel, wordsFor } from "./project.js";
 
 const root = document.getElementById("page");
 /// Tries in a row before the person is asked, and the pause before each.
@@ -17,9 +20,14 @@ let session = null;
 // The connected screens. They outlive a connection that comes back at once.
 let shown = null;
 // What the person typed and has not sent, for as long as the page is open.
-let kept = null;
-// The computer this page connected to, once it is known.
+const kept = new Map();
+// Every computer this phone was allowed on, once the storage told them. Each
+// has its own key: nothing of one is ever used for another.
+let computers = null;
+// The one of them the person chose, or `null` while they choose.
 let remembered = null;
+// Why one could not be reached, for as long as the page is open.
+const troubles = new Map();
 // Whether this is the newest page, asked each time gwt is looked at.
 let newest = Promise.resolve();
 
@@ -33,7 +41,8 @@ function element(name, properties = {}, ...children) {
 const DRAWINGS = {
   qr: "M3 3h8v8H3zm2 2v4h4V5zm1 1h2v2H6zM13 3h8v8h-8zm2 2v4h4V5zm1 1h2v2h-2zM3 13h8v8H3zm2 2v4h4v-4zm1 1h2v2H6zM13 13h2v2h-2zM17 13h4v2h-2v2h-2zM15 15h2v2h-2zM13 17h2v4h-2zM19 17h2v2h-2zM17 19h2v2h-2z",
   paste: "M9 2h6v2h4v18H5V4h4zm2 2v2h2V4zM7 6v14h10V6h-2v2H9V6zM9 11h6v2H9zM9 15h4v2H9z",
-  phone: "M6 2h12v20H6zm2 2v14h8V4zM11 19h2v2h-2z",
+  computer: "M4 4h16v12H4zm2 2v8h12V6zM2 18h20v2H2z",
+  edit: "M4 16.5V20h3.5L18 9.5 14.5 6zM16 4.5L17.5 3 21 6.5 19.5 8z",
 };
 
 function drawing(name) {
@@ -81,6 +90,11 @@ function screen({ tone = "", mark, title, text = [], checks = [], tips = [], ste
     );
     body.push(element("ul", { className: "checks" }, ...rows));
   }
+  put(element("main", { className: "message" }, ...body), actions);
+}
+
+/// A whole screen that is not of a computer. `actions` are [label, act, quiet].
+function put(main, actions) {
   const buttons = actions.map(([label, act, quiet]) => {
     const button = element("button", { type: "button", className: quiet ? "quiet" : "primary" }, label);
     button.onclick = act;
@@ -90,7 +104,7 @@ function screen({ tone = "", mark, title, text = [], checks = [], tips = [], ste
   clear();
   root.replaceChildren(
     element("header", { className: "brand" }, "gwt"),
-    element("main", { className: "message" }, ...body),
+    main,
     element("footer", { className: "actions" }, ...buttons),
   );
   root.querySelector("h1").focus({ preventScroll: true });
@@ -132,7 +146,7 @@ function stop() {
   attempt?.abort();
   attempt = null;
   if (session) {
-    session.connection.onEnd = () => {};
+    session.connection.onEnd = session.connection.onEvent = session.connection.onAway = () => {};
     session.connection.close();
     shown?.asks.end();
     session = null;
@@ -182,8 +196,198 @@ function askToInstall() {
   });
 }
 
-function askToScan() {
+const samePlace = (a, b) => placeOf(a) === placeOf(b);
+const sameComputer = (a, b) => a.hostId === b.hostId && a.hostFingerprint === b.hostFingerprint;
+const nameOf = computer => computer?.label || computer?.hostName || "Your computer";
+const fullNameOf = computer => [nameOf(computer), computer.projectName && `(${computer.projectName})`].filter(Boolean).join(" ");
+const isOver = ({ ended, expiresAt }) => Boolean(ended) || Date.now() >= expiresAt * 1000;
+
+/// The computer changed or is new. The list holds each place once.
+function keep(computer) {
+  computers = [...(computers ?? []).filter(other => !samePlace(other, computer)), computer];
+  if (remembered && samePlace(remembered, computer)) remembered = computer;
+  return computer;
+}
+
+/// A reload, such as for a newer page, comes back to the computer in use. The
+/// browser may refuse to keep this.
+function use(computer) {
+  remembered = computer;
+  try {
+    if (computer) sessionStorage.setItem("computer", placeOf(computer));
+    else sessionStorage.removeItem("computer");
+  } catch {}
+}
+
+function inUse() {
+  try {
+    return sessionStorage.getItem("computer");
+  } catch {
+    return null;
+  }
+}
+
+/// Stay on this screen, whatever the person does in other apps meanwhile.
+function hold() {
   stop();
+  attempt = new AbortController();
+}
+
+/// Where the page opens: the one computer it knows, or the choice between them.
+async function begin() {
+  const control = (attempt = new AbortController());
+  let asked;
+  try {
+    asked = await loadAsked();
+    computers ??= await loadComputers();
+  } catch {
+    return control.signal.aborted ? undefined : explain(new LinkFailure("page"));
+  }
+  if (control.signal.aborted) return;
+  if (asked) return comeBack(asked);
+  if (!computers.length) return isApple() && !isInstalled() ? askToInstall() : askToScan();
+  const place = inUse();
+  const chosen = computers.length === 1 ? computers[0] : computers.find(computer => placeOf(computer) === place);
+  if (!chosen) return showComputers();
+  use(chosen);
+  resume();
+}
+
+const PAIRED_MS = 90 * 24 * 60 * 60 * 1_000;
+const TROUBLES = {
+  computer: "Did not answer",
+  direct: "No direct connection",
+  invalid: "Could not be trusted",
+};
+
+/// When the person added it, which tells computers of one name apart.
+const addedAt = ({ expiresAt }) => `Added ${timeLabel(expiresAt * 1000 - PAIRED_MS)}`;
+const hasTwin = computer => computers.some(other => nameOf(other) === nameOf(computer) && !sameComputer(other, computer));
+
+/// One line about a computer, and the mark before it.
+function stateOf(computer) {
+  const added = hasTwin(computer) ? ` · ${addedAt(computer)}` : "";
+  if (isOver(computer)) return ["ended", `Access has ended. Scan a new code.${added}`];
+  const trouble = troubles.get(placeOf(computer));
+  if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}${added}`];
+  const { lastUsedAt } = computer;
+  return ["", added || !lastUsedAt ? addedAt(computer) : `Last used ${timeLabel(lastUsedAt)}`];
+}
+
+/// Every computer of this phone. Only one is connected at a time, and none
+/// while the person chooses: what is on the screen is what is connected.
+function showComputers() {
+  stop();
+  use(null);
+  drawComputers();
+  const list = root.querySelector("main");
+  const before = JSON.stringify(computers);
+  // Another tab may have added or removed one. Without an answer of the
+  // storage the list stays as it is.
+  loadComputers().then(stored => {
+    if (root.querySelector("main") !== list || JSON.stringify(computers) !== before) return;
+    const same = JSON.stringify(sortedOf(stored)) === JSON.stringify(sortedOf(computers));
+    computers = stored;
+    if (!stored.length) askToScan();
+    else if (!same) drawComputers();
+  }, () => {});
+}
+
+const looks = computer => `${nameOf(computer)}\n${computer.projectName ?? ""}\n${placeOf(computer)}`;
+const sortedOf = list => [...list].sort((a, b) => looks(a).localeCompare(looks(b), undefined, { numeric: true }));
+
+function drawComputers() {
+  const rows = sortedOf(computers).map(computer => {
+    const name = nameOf(computer);
+    const [state, words] = stateOf(computer);
+    const open = element(
+      "button",
+      { type: "button", className: "open" },
+      element("span", { className: "mark", ariaHidden: "true" }, drawing("computer")),
+      element("b", {}, name),
+      ...(computer.projectName ? [element("span", {}, computer.projectName)] : []),
+      element("small", { className: state }, words),
+    );
+    open.onclick = () => {
+      use(computer);
+      resume();
+    };
+    const edit = element("button", { type: "button", className: "edit quiet", ariaLabel: `Edit ${fullNameOf(computer)}` }, drawing("edit"));
+    edit.onclick = () => editComputer(computer);
+    return element("li", {}, open, edit);
+  });
+  put(
+    element("main", { className: "computers" }, element("h1", { tabIndex: -1 }, "Your computers"), element("ul", {}, ...rows)),
+    [["Add a computer", askToScan]],
+  );
+}
+
+function editComputer(computer) {
+  hold();
+  const name = nameOf(computer);
+  const field = element("input", { type: "text", ariaLabel: "Name", value: name, maxLength: 64, autocomplete: "off", spellcheck: false });
+  const save = () => {
+    const written = field.value.trim();
+    // The name is the computer's, whichever of its projects it was given at.
+    for (const each of computers.filter(other => sameComputer(other, computer))) {
+      const label = written && written !== each.hostName ? written : undefined;
+      nameComputer(keep({ ...each, label }), label).catch(() => {});
+    }
+    showComputers();
+  };
+  field.onkeydown = event => event.key === "Enter" && !event.isComposing && save();
+  screen({
+    mark: "computer",
+    title: `Name of ${name}`,
+    text: "Only this phone uses this name. Nothing changes on the computer.",
+    actions: [
+      ["Save", save],
+      ["Remove from this phone", () => askToRemove(computer), true],
+      ["Back", showComputers, true],
+    ],
+  });
+  root.querySelector("main").append(field);
+}
+
+function askToRemove(computer) {
+  hold();
+  const { signal } = attempt;
+  screen({
+    tone: "warn",
+    mark: "!",
+    title: `Remove ${fullNameOf(computer)} from this phone?`,
+    text: [
+      "To connect to it again, you scan a new code.",
+      ...(isOver(computer)
+        ? []
+        : ["The computer still lists this phone. To end its access there too, open Settings in gwt on that computer, find Phone connection and choose End access."]),
+    ],
+    actions: [
+      ["Remove", async () => {
+        try {
+          await forgetComputer(computer);
+        } catch {
+          return signal.aborted ? undefined : explain(new LinkFailure("page"));
+        }
+        computers = computers.filter(other => !samePlace(other, computer));
+        kept.delete(placeOf(computer));
+        troubles.delete(placeOf(computer));
+        // The storage can be slow, and the person somewhere else by now.
+        if (signal.aborted) return;
+        if (computers.length) showComputers();
+        else askToScan();
+      }],
+      ["Keep", showComputers, true],
+    ],
+  });
+}
+
+/// The way back to the list, for a screen that could be about another computer.
+const toComputers = () => (computers?.length ? [["Your computers", showComputers, true]] : []);
+
+function askToScan() {
+  hold();
+  use(null);
   forgetAsked().catch(() => {});
   screen({
     mark: "qr",
@@ -192,6 +396,7 @@ function askToScan() {
     actions: [
       ["Scan with the camera", openCamera],
       ["Paste the code instead", openPaste, true],
+      ...toComputers(),
     ],
   });
 }
@@ -228,10 +433,9 @@ async function openCamera() {
 }
 
 function openPaste() {
-  stop();
   // Fetching the code means leaving for another app, and coming back must not
   // start a connection over this screen.
-  attempt = new AbortController();
+  hold();
   const field = element("textarea", {
     rows: 5,
     ariaLabel: "Code from your computer",
@@ -313,9 +517,10 @@ async function comeBack(asked) {
       const computer = returning(asked.computer, asked.deviceId);
       const { connection } = await connect(computer, { signal: turn.signal });
       if (control.signal.aborted) return connection.close();
-      await saveComputer(computer);
+      const paired = keep(await known(computer));
+      await addComputer(paired);
       await forgetAsked().catch(() => {});
-      return await enter(computer, connection);
+      return await enter(paired, connection, control);
     } catch (error) {
       if (control.signal.aborted) return;
       failure = error;
@@ -333,9 +538,18 @@ async function comeBack(asked) {
   explain(failure.kind === "invalid" ? failure : new LinkFailure("declined"), true);
 }
 
+/// A computer that is added again keeps the name the person gave it.
+async function known(computer) {
+  computers ??= await loadComputers().catch(() => null);
+  const { projectName } = computers?.find(other => samePlace(other, computer)) ?? {};
+  const { label } = computers?.find(other => other.label && sameComputer(other, computer)) ?? {};
+  troubles.delete(placeOf(computer));
+  return { ...computer, ...(label && { label }), ...(projectName && { projectName }) };
+}
+
 async function pairWith(text) {
   stop();
-  remembered = null;
+  use(null);
   // `pairs`: a code that works once is being used.
   const control = (attempt = Object.assign(new AbortController(), { pairs: true }));
   let computer;
@@ -368,10 +582,11 @@ async function pairWith(text) {
       signal: control.signal,
       onStage: progress,
     });
-    const paired = { ...computer, deviceId, expiresAt };
-    await saveComputer(paired);
+    const { secret: _spent, ...lasting } = computer;
+    const paired = keep(await known({ ...lasting, deviceId, expiresAt }));
+    await addComputer(paired);
     await forgetAsked().catch(() => {});
-    await enter(paired, connection);
+    await enter(paired, connection, control);
   } catch (error) {
     if (control.signal.aborted) return;
     // Everything but a refusal leaves the person's answer open.
@@ -400,14 +615,16 @@ async function renew() {
   } catch {}
 }
 
-/// Connect to the remembered computer. A press on "Try again" shows at once
-/// that it was taken, and needs no word from the phone's storage: iOS can leave
-/// a page waiting for that after it changed networks.
+/// Connect to the computer the person chose. A press on "Try again" shows at
+/// once that it was taken, and needs no word from the phone's storage: iOS can
+/// leave a page waiting for that after it changed networks.
 ///
 /// The screens of the connection that was lost stay for a moment, as most come
 /// back at once. They go when it takes longer or cannot be.
 async function resume(tries = RETRY_MS) {
   stop();
+  const computer = remembered;
+  if (isOver(computer)) return explain(new LinkFailure("ended"));
   const control = (attempt = new AbortController());
   let step = "finding";
   away(true);
@@ -424,35 +641,20 @@ async function resume(tries = RETRY_MS) {
   control.signal.addEventListener("abort", () => clearTimeout(hold), { once: true });
   const progress = now => {
     step = now;
-    if (held) return;
+    if (held || control.signal.aborted) return;
     screen({
       tone: "run",
       mark: "…",
-      title: `Connecting to ${remembered?.hostName ?? "your computer"}`,
+      title: `Connecting to ${computer.label || computer.hostName || "your computer"}`,
       text: "No code needed. This takes a few seconds.",
       checks: [
         [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
         [step === "finding" ? "next" : "now", "Direct connection", step === "finding" ? "Starts after the answer" : "Connecting"],
       ],
-      actions: [["Cancel", rest, true]],
+      actions: [["Cancel", showComputers, true]],
     });
   };
-  if (remembered) progress("finding");
-  else {
-    let asked;
-    try {
-      asked = await loadAsked();
-      remembered = asked ? null : await loadComputer();
-    } catch {
-      return control.signal.aborted ? undefined : explain(new LinkFailure("page"));
-    }
-    if (control.signal.aborted) return;
-    if (asked) return comeBack(asked);
-    if (!remembered) return isApple() && !isInstalled() ? askToInstall() : askToScan();
-    progress("finding");
-  }
-  const computer = remembered;
-  if (Date.now() >= computer.expiresAt * 1000) return explain(new LinkFailure("ended"));
+  progress("finding");
   await newest;
   if (control.signal.aborted) return;
   let failure;
@@ -462,7 +664,7 @@ async function resume(tries = RETRY_MS) {
       control.signal.throwIfAborted();
       const { connection } = await connect(computer, { signal: control.signal, onStage: progress });
       clearTimeout(hold);
-      return await enter(computer, connection);
+      return await enter(computer, connection, control);
     } catch (error) {
       if (control.signal.aborted) return;
       failure = error;
@@ -473,44 +675,36 @@ async function resume(tries = RETRY_MS) {
   explain(failure);
 }
 
-function rest() {
-  stop();
-  screen({
-    mark: "phone",
-    title: "Not connected",
-    text: "Connect again whenever you like. No code is needed.",
-    actions: [
-      ["Connect", () => resume()],
-      ["Pair with another computer", askToScan, true],
-    ],
-  });
-}
-
 /// Show the project of an open connection. What fails here is this page's own
 /// fault: connecting again would not help, and nothing is wrong with the pairing.
-async function enter(computer, connection) {
+async function enter(computer, connection, control) {
   try {
-    await present(computer, connection);
+    const { TerminalScreen } = await import("./terminal.js");
+    // The person may have chosen another computer meanwhile.
+    if (control.signal.aborted) return connection.close();
+    present(computer, connection, TerminalScreen);
   } catch {
     connection.onEnd = () => {};
     connection.close();
-    explain(new LinkFailure("page"));
+    if (!control.signal.aborted) explain(new LinkFailure("page"));
   }
 }
 
-async function present(computer, connection) {
-  remembered = computer;
-  const [{ TerminalScreen }, { Asks, ProjectScreen, wordsFor }] = await Promise.all([
-    import("./terminal.js"),
-    import("./project.js"),
-  ]);
-  kept = wordsFor(kept, computer);
+function present(computer, connection, TerminalScreen) {
+  use(computer);
+  troubles.delete(placeOf(computer));
+  const words = wordsFor(kept, placeOf(computer));
+  const remember = change => {
+    computer = keep({ ...computer, ...change });
+    useComputer(computer, change).catch(() => {});
+    shown?.project.named(nameOf(computer), [computer.projectName, hasTwin(computer) && addedAt(computer)].filter(Boolean).join(" · "));
+  };
   const asks = new Asks(frame => connection.send(frame));
   if (shown) {
     shown.asks = asks;
     shown.view.follows(connection);
   } else {
-    shown = build(ProjectScreen, TerminalScreen, connection, asks);
+    shown = build(TerminalScreen, connection, asks, words);
   }
   const { project, view } = shown;
   // What is seen is old until all of it came again.
@@ -540,6 +734,7 @@ async function present(computer, connection) {
   };
   session = { connection };
   attempt = null;
+  remember({ lastUsedAt: Date.now() });
   connection.onEvent = event => {
     if (event.kind === "mobile_project") {
       project.receive(event);
@@ -547,14 +742,15 @@ async function present(computer, connection) {
     }
     if (event.kind === "mobile_ask_result") return asks.receive(event);
     if (event.kind === "computer") {
-      if (typeof event.name !== "string" || !event.name || event.name === computer.hostName) return;
-      computer.hostName = event.name.slice(0, 64);
-      return saveComputer(computer).catch(() => {});
+      const hostName = typeof event.name === "string" && event.name.slice(0, 64);
+      if (hostName && hostName !== computer.hostName) remember({ hostName });
+      return;
     }
     view.receive(event);
     arrived(event);
     const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
-    if (title) project.title.textContent = title;
+    const projectName = typeof title === "string" && title.slice(0, 128);
+    if (projectName && projectName !== computer.projectName) remember({ projectName });
   };
   connection.onAway = is => {
     silent = is;
@@ -572,7 +768,7 @@ async function present(computer, connection) {
   drop();
 }
 
-function build(ProjectScreen, TerminalScreen, connection, asks) {
+function build(TerminalScreen, connection, asks, words) {
   const notice = element("p", { className: "notice", role: "status", hidden: true },
     element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
   const project = new ProjectScreen(element, {
@@ -583,19 +779,21 @@ function build(ProjectScreen, TerminalScreen, connection, asks) {
       shown.view.show(window);
       shown.view.use();
     },
-    kept: kept.words,
+    leave: showComputers,
+    kept: words,
   });
   // While the computer is away, only what stays on this phone can be pressed.
   for (const kind of ["click", "submit"]) {
     project.node.addEventListener(kind, event => {
-      if (!shown?.away || event.target.closest(".tabs") || (kind === "click" && !event.target.closest("button"))) return;
+      if (!shown?.away || event.target.closest(".tabs, .back") || (kind === "click" && !event.target.closest("button"))) return;
       event.preventDefault();
       event.stopPropagation();
     }, true);
   }
   project.node.append(notice);
   root.replaceChildren(project.node);
-  const view = new TerminalScreen(project.terminal, connection, element, kept.words);
+  const view = new TerminalScreen(project.terminal, connection, element, words);
+  project.head.append(view.choose);
   return { project, view, asks, notice, away: false };
 }
 
@@ -610,7 +808,7 @@ const FAILURES = {
     tips: ["Check that this phone can open github.com", "Try again in a few minutes"],
   },
   computer: {
-    title: "Your computer did not answer",
+    title: name => `${name} did not answer`,
     text: "GitHub is reachable, but gwt on your computer did not reply.",
     checks: [
       ["done", "This phone", "Online"],
@@ -655,37 +853,40 @@ const FAILURES = {
     tips: ["Open gwt again in a few minutes"],
   },
   ended: {
-    title: "This phone’s access has ended",
+    title: name => (name === "Your computer" ? "This phone’s access has ended" : `This phone’s access to ${name} has ended`),
     text: "It was turned off on your computer, or 90 days have passed. To use it again, scan a new code.",
     scan: true,
   },
 };
 
 function explain(error, pairing = false) {
-  stop();
+  hold();
   // Only a check that failed may say that the computer cannot be trusted.
   const known = FAILURES[error?.kind] ?? FAILURES.page;
   // GitHub refusing a code just read means that the code is no longer good.
   const failure = pairing && error?.kind === "ended" ? FAILURES.expired : known;
-  if (failure === FAILURES.ended) {
-    remembered = null;
-    forgetComputer().catch(() => {});
+  const computer = remembered;
+  if (computer && failure === FAILURES.ended) {
+    // Only this one: the others know nothing of it.
+    keep(endedOf(computer));
+    endComputer(computer).catch(() => {});
+  } else if (computer && TROUBLES[error?.kind]) {
+    troubles.set(placeOf(computer), { kind: error.kind, at: Date.now() });
   }
   const { scan: rescan, ...shown } = failure;
+  if (typeof shown.title === "function") shown.title = shown.title(nameOf(computer));
   if (typeof shown.checks === "function") shown.checks = shown.checks(error.networks);
+  const again = failure !== FAILURES.page && !rescan && !pairing;
   screen({
     tone: "warn",
     mark: "!",
     ...shown,
     actions: failure === FAILURES.page
       ? [["Open again", () => location.reload()]]
-      : rescan || pairing
-        ? [["Scan a code", askToScan]]
-        : [
-            ["Try again", () => resume()],
-            ["Pair with another computer", askToScan, true],
-          ],
+      : [again ? ["Try again", () => (computer ? resume() : begin())] : ["Scan a code", askToScan], ...toComputers()],
   });
+  // Looking at the phone again is a try of its own, unless a code is needed.
+  if (!rescan && !pairing) attempt = null;
 }
 
 const theme = matchMedia("(prefers-color-scheme: dark)");
@@ -702,14 +903,14 @@ if (window.top === window.self) {
     newest = renew();
     // Its last screens stay as long as after any other loss, from now on.
     if (shown) shown.since = Date.now();
+    if (attempt) return;
     // The storage may not answer after the phone changed networks.
-    if (!attempt && remembered) resume();
-    else if (!attempt) {
-      loadComputer().then(computer => computer && resume(), () => {});
-    }
+    if (remembered) resume();
+    else if (!computers || computers.length === 1) begin();
+    else if (root.querySelector(".computers")) showComputers();
   });
   newest = renew();
-  resume();
+  begin();
 } else {
   screen({ tone: "warn", mark: "!", title: "Open gwt by itself", text: "It does not work inside another page." });
 }

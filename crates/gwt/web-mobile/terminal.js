@@ -51,7 +51,7 @@ export class TerminalScreen {
     this.sizes = new Map();
     // The computer is away: what is pressed waits for it.
     this.away = false;
-    this.title = element("h1", { className: "session-title" }, "gwt");
+    /// For the head of the page, which names the computer and the project.
     this.choose = element("select", { ariaLabel: "Terminal" });
     this.choose.onchange = () => {
       this.show(this.choose.value);
@@ -84,7 +84,6 @@ export class TerminalScreen {
       return key;
     });
     root.replaceChildren(
-      element("header", { className: "session-head" }, this.title, this.choose),
       this.view,
       element("footer", { className: "session-foot" }, element("div", { className: "keys" }, ...keys), form),
     );
@@ -225,7 +224,6 @@ export class TerminalScreen {
 
   project(tab) {
     if (!tab) return;
-    this.title.textContent = tab.title;
     this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset));
     const known = new Set(this.panes.map(pane => pane.id));
     for (const id of this.content.keys()) {
