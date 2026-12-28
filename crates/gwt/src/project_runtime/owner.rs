@@ -11676,6 +11676,7 @@ impl OwnerState {
         runtime.policy.start_question_due = None;
         runtime.policy.start_rest_due = None;
         runtime.policy.rests_unheard = false;
+        runtime.policy.untold_state_due = None;
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
@@ -12144,6 +12145,7 @@ impl OwnerState {
                     runtime.policy.approval_settle_at,
                     runtime.policy.start_question_due,
                     runtime.policy.start_rest_due,
+                    runtime.policy.untold_state_due,
                     quota,
                     asked,
                     called_off.then_some(now),
@@ -12193,6 +12195,59 @@ impl OwnerState {
         }
         self.sweep_policy_capacity_resumes(now);
         self.drive_account_switches(wall);
+        self.look_for_untold_states(now);
+    }
+
+    /// hook-forward-bridge FR-012: the news that a turn ended can get lost, and
+    /// no later hook sends it again. Without it the agent would look busy for
+    /// good, and what waits for it to be free would never reach it.
+    fn look_for_untold_states(&mut self, now: std::time::Instant) {
+        for runtime in self.runtimes.values_mut() {
+            let session = runtime
+                .agent
+                .as_ref()
+                .filter(|_| runtime.hook_status == Some(WindowProcessStatus::Running))
+                .map(|agent| agent.active.session_id.clone());
+            let Some(session) = session else {
+                runtime.policy.untold_state_due = None;
+                continue;
+            };
+            let next = now + super::runtime_events::UNTOLD_STATE_LOOK;
+            if now < *runtime.policy.untold_state_due.get_or_insert(next) {
+                continue;
+            }
+            runtime.policy.untold_state_due = Some(next);
+            let sender = self.sender.clone();
+            let root = self.root.to_string_lossy().into_owned();
+            spawn_owner_worker(move || {
+                let path =
+                    gwt_agent::runtime_state_path(&gwt_core::paths::gwt_sessions_dir(), &session);
+                let told = crate::daemon_runtime::tell_untold_state(&path, |mut event| {
+                    // It is shown as working already. Said again now, that
+                    // would take back what its screen has shown since: a
+                    // permission it asks for, or an error it stopped at.
+                    if crate::window_state::runtime_hook_window_state(&event)
+                        == Some(WindowProcessStatus::Running)
+                    {
+                        return;
+                    }
+                    // As for a hook that comes in: the folder it names can be
+                    // the PM's own or one in a container.
+                    event.project_root = Some(root);
+                    tracing::warn!(
+                        session_id = %session,
+                        source_event = event.source_event.as_deref().unwrap_or("unknown"),
+                        occurred_at = %event.occurred_at,
+                        "a hook could not tell this state; it was picked up from its record"
+                    );
+                    let _ =
+                        sender.send(OwnerMessage::Transport(TransportEvent::RuntimeHook(event)));
+                });
+                if let Err(error) = told {
+                    tracing::warn!(%error, session_id = %session, "the record of a hook's news could not be read");
+                }
+            });
+        }
     }
 
     fn observe_owner_screen_policy(
@@ -17038,6 +17093,167 @@ mod tests {
         let failed = crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT;
         hook(&mut state, failed, "Idle");
         assert_eq!(look(&mut state, signed_out), (Waiting, why));
+
+        let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        handle.shutdown().await;
+        actor.join().unwrap();
+    }
+
+    /// The last hook of a turn could not reach the owner. No later one sends
+    /// it again, and the agent must not look busy for good.
+    #[tokio::test]
+    async fn an_ended_turn_that_no_hook_could_tell_is_picked_up() {
+        use crate::WindowState::{Idle, Running, Waiting};
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.agent_id = gwt_agent::AgentId::ClaudeCode;
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        let id = "pane".to_string();
+        state
+            .install_pane(id.clone(), 1, pane, Arc::new(AtomicBool::new(true)))
+            .unwrap();
+        let mut active = active_fixture(root.path(), &snapshot);
+        active.agent_id = "claude".into();
+        let current = state.runtimes[&id].current.clone();
+        state.runtimes.get_mut(&id).unwrap().agent = Some(AgentRuntimeRecord {
+            feedback: None,
+            monitor_owner: None,
+            monitor_terminal_failure: None,
+            monitor_answer_inflight: false,
+            binding_repair_inflight: false,
+            monitor_source: None,
+            monitor_ack_replies: Vec::new(),
+            monitor_adopt_claim: false,
+            monitor_commit_inflight: false,
+            monitor_ready: false,
+            monitor_retry_at: None,
+            monitor_startup_reported: false,
+            monitor_startup_at: None,
+            current,
+            active,
+            snapshot: snapshot.clone(),
+            capability_token: None,
+            issuer: state.issuer.clone(),
+            pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
+            pending_continue: None,
+            purpose_title: None,
+            readiness_deadline: None,
+        });
+        let event = |source: &str, status: &str| crate::RuntimeHookEvent {
+            kind: crate::RuntimeHookEventKind::RuntimeState,
+            source_event: Some(source.into()),
+            gwt_session_id: Some(snapshot.id.clone()),
+            continuation_readiness_nonce: None,
+            native_prompt_id: None,
+            turn_failure: None,
+            agent_session_id: None,
+            project_root: Some(root.path().display().to_string()),
+            branch: None,
+            status: Some(status.into()),
+            tool_name: None,
+            message: None,
+            occurred_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        };
+        let shown = |state: &OwnerState| OwnerState::runtime_status(&state.runtimes[&id]);
+        let look = super::super::runtime_events::UNTOLD_STATE_LOOK;
+        // What the look sends, or `None` when it found nothing.
+        let found = || {
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(1)) // test-hygiene: allow-wall-clock-deadline A look that finds nothing sends nothing; the injected clock decides when it is made.
+                .ok()
+        };
+
+        let running = event("PostToolUse", "Running");
+        state.handle_transport_event(TransportEvent::RuntimeHook(running));
+        assert_eq!(shown(&state), Running);
+        let began = std::time::Instant::now();
+        state.look_for_untold_states(began);
+        state.look_for_untold_states(began + look);
+        assert!(found().is_none(), "a long tool is still at work");
+        assert_eq!(shown(&state), Running);
+
+        let record = gwt_core::paths::gwt_sessions_dir()
+            .join("hook-live")
+            .join(std::process::id().to_string())
+            .join(format!("{}.json", snapshot.id));
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let leave = |event: crate::RuntimeHookEvent| {
+            std::fs::write(
+                &record,
+                serde_json::to_vec(&json!({
+                    "health": {
+                        "consecutive_failures": 2,
+                        "last_failure_at": null,
+                        "last_error": "hook live event transport timed out",
+                        "last_success_at": null,
+                        "pending_runtime_state": true,
+                    },
+                    "pending": event,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+
+        // The last hook that told of work was not heard either. It is older
+        // than what stopped the agent since, and that stands on the screen.
+        let mut began = began;
+        let mut lost = Vec::new();
+        for screen in [
+            "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Claude what to do differently\n\nEnter to confirm · Esc to cancel",
+            "● Please run /login · API Error: 401 OAuth token has expired.",
+        ] {
+            state.handle_transport_event(TransportEvent::RuntimeHook(event(
+                "PostToolUse",
+                "Running",
+            )));
+            assert_eq!(shown(&state), Running);
+            state.look_for_untold_states(began);
+            leave(event("PreToolUse", "Running"));
+            state.observe_owner_screen_policy(
+                &id,
+                gwt_core::timestamp::UtcTimestamp::now(),
+                began,
+                Some(screen.into()),
+            );
+            assert_eq!(shown(&state), Waiting, "{screen}");
+            let why = state.runtimes[&id].detail.clone();
+            began += look;
+            state.look_for_untold_states(began);
+            if let Some(OwnerMessage::Transport(told)) = found() {
+                state.handle_transport_event(told);
+            }
+            if (shown(&state), &state.runtimes[&id].detail) != (Waiting, &why) {
+                lost.push(screen);
+            }
+        }
+        assert!(lost.is_empty(), "no longer seen to wait: {lost:?}");
+
+        leave(crate::RuntimeHookEvent {
+            // A Project Manager works in a folder of its own.
+            project_root: Some("/pm/runtime".into()),
+            ..event("Stop", "Idle")
+        });
+        state.look_for_untold_states(began + look / 2);
+        assert!(found().is_none(), "it does not look all the time");
+        state.look_for_untold_states(began + look);
+        let Some(OwnerMessage::Transport(told)) = found() else {
+            panic!("the ended turn is picked up");
+        };
+        let mut events = handle.subscribe();
+        state.handle_transport_event(told);
+        assert_eq!(shown(&state), Idle);
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, OwnerEvent::Status { status: Idle, .. })),
+            "the app hears that the agent is free"
+        );
+
+        // A free agent has nothing untold, so nobody looks.
+        state.look_for_untold_states(began + look * 9);
+        assert!(state.runtimes[&id].policy.untold_state_due.is_none());
 
         let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
         handle.shutdown().await;

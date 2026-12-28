@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 use super::{RuntimeHookEvent, RuntimeHookEventKind};
@@ -121,6 +122,46 @@ fn deliver_journaled(
     state.health.pending_runtime_state = state.pending.is_some();
     super::profile_hook_live_phase(event, "hook-live/journal-health-save", || state.save(path))?;
     Ok(result)
+}
+
+/// Hand the owner the newest state of this Session that its hooks could not
+/// tell it. A hook gives up long before a busy owner is free again, and the
+/// last one of a turn has none after it that would send the state once more.
+/// While a hook is sending there is nothing to hand over, and none can send a
+/// newer state before `tell` is done with this one.
+pub(crate) fn tell_untold_state(
+    runtime_path: &Path,
+    tell: impl FnOnce(RuntimeHookEvent),
+) -> io::Result<()> {
+    let Some(path) = delivery_path(runtime_path).filter(|path| path.exists()) else {
+        return Ok(());
+    };
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    match FileExt::try_lock_exclusive(&lock) {
+        Ok(()) => {}
+        Err(error) if gwt_core::operation_deadline::is_lock_contended(&error) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let mut state: DeliveryState =
+        serde_json::from_slice(&fs::read(&path)?).map_err(io::Error::other)?;
+    let session = runtime_path.file_stem().and_then(|id| id.to_str());
+    let Some(event) = state
+        .pending
+        .take()
+        .filter(|event| event.gwt_session_id.as_deref() == session)
+    else {
+        return Ok(());
+    };
+    state.observe(&Ok(()));
+    state.health.pending_runtime_state = false;
+    state.save(&path)?;
+    tell(event);
+    Ok(())
 }
 
 impl DeliveryState {
@@ -284,6 +325,52 @@ mod tests {
                 "missing {name}"
             );
         }
+    }
+
+    #[test]
+    fn the_owner_is_handed_the_newest_untold_state_once() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("runtime/123/session-test.json");
+        let handed = || {
+            let mut handed = Vec::new();
+            tell_untold_state(&path, |event| handed.push(event)).unwrap();
+            handed
+        };
+        assert!(handed().is_empty(), "no hook has sent anything yet");
+
+        let running = event(RuntimeHookEventKind::RuntimeState, Some("Running"));
+        deliver(&path, &running, |_| Ok(())).unwrap();
+        assert!(handed().is_empty(), "the owner heard it");
+
+        let mut stop = event(RuntimeHookEventKind::RuntimeState, Some("Idle"));
+        stop.source_event = Some("Stop".into());
+        assert!(deliver(&path, &stop, |_| {
+            assert!(handed().is_empty(), "the hook is still at it");
+            Err("scripted timeout".into())
+        })
+        .is_err());
+        assert_eq!(handed(), vec![stop]);
+        assert!(handed().is_empty());
+        let health = hook_live_delivery_health(&path).unwrap();
+        assert!(!health.pending_runtime_state);
+        assert_eq!(health.consecutive_failures, 0);
+    }
+
+    #[test]
+    fn another_sessions_untold_state_stays_where_it_is() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("runtime/123/session-test.json");
+        let stop = event(RuntimeHookEventKind::RuntimeState, Some("Idle"));
+        assert!(deliver(&path, &stop, |_| Err("scripted timeout".into())).is_err());
+        let journal = delivery_path(&path).unwrap();
+        let other = delivery_path(&home.path().join("runtime/123/other.json")).unwrap();
+        fs::copy(&journal, &other).unwrap();
+        let before = fs::read(&other).unwrap();
+        tell_untold_state(&home.path().join("runtime/123/other.json"), |_| {
+            panic!("this Session did not say it")
+        })
+        .unwrap();
+        assert_eq!(fs::read(&other).unwrap(), before);
     }
 
     #[test]

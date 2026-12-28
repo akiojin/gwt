@@ -7,7 +7,7 @@
 // GWT_REHEARSAL_BIN names the folder of another build.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { open, sleep } from "./rig.mjs";
 
 const ASKED = "Please make it say goodbye as well as hello.", TITLE = "Say goodbye as well as hello";
@@ -36,12 +36,28 @@ async function walk(options, body) {
   } catch (error) {
     const refused = rig.lines("operations.jsonl").filter(row => !row.ok).map(row => `${row.operation}: ${String(row.output).slice(0, 600)}`);
     console.log([...passed, `STOPPED: ${error.message}`, `kept in ${rig.home}`, JSON.stringify(rig.latest("side_list")?.tasks), JSON.stringify(rig.latest("issue_monitor_inbox")?.items.map(({ issue, launch_plan, ...item }) => item)),
-      JSON.stringify(open_notices(rig)), ...rig.lines("mistakes.jsonl").map(row => row.error), ...refused.slice(-5)].join("\n"));
+      JSON.stringify(open_notices(rig)), ...rig.lines("mistakes.jsonl").map(row => row.error), ...refused.slice(-5), ...standing(rig)].join("\n"));
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }
   // A daemon may still write its last lines.
   rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+}
+
+// Who waited for whom when it stopped. The log can be read where the kept home
+// cannot.
+function standing(rig) {
+  const read = (path, otherwise) => { try { return JSON.parse(readFileSync(rig.at(path), "utf8")); } catch { return otherwise; } };
+  const short = (text, most = 100) => String(text ?? "").replace(/\s+/g, " ").slice(0, most), kept = ".gwt/machine-state/overall-pm", untold = ".gwt/sessions/hook-live";
+  const who = new Map(rig.lines("typed.jsonl").map(row => [row.session, row.cwd.slice(-40)])), hooks = Map.groupBy(rig.lines("hooks.jsonl"), row => row.session);
+  const records = existsSync(rig.at(untold)) ? readdirSync(rig.at(untold), { recursive: true }).filter(name => name.endsWith(".json")) : [];
+  return ["--- the last each one was told, and its last hooks",
+    ...[...who].flatMap(([session, cwd]) => [`${session.slice(0, 8)} ${cwd}`, ...rig.lines("typed.jsonl").filter(row => row.session === session).slice(-2).map(row => `  ${row.at} told: ${short(row.text)}`), ...(hooks.get(session) ?? []).slice(-3).map(row => `  ${row.at} ${row.event} ${row.code} ${short(row.stderr)}`)]),
+    "--- what gwt last showed of each window",
+    ...new Map(rig.messages.filter(said => said.kind === "terminal_status").map(said => [said.id, `${new Date(said.received).toISOString()} ${said.id.slice(-24)} ${said.status} ${short(said.detail)}`])).values(),
+    "--- hooks that could not tell gwt", ...records.map(name => [name, read(`${untold}/${name}`, {})]).filter(([, { pending, health }]) => pending || health?.consecutive_failures).map(([name, { pending, health }]) => `${name.slice(-20)} pending=${pending?.source_event} ${short(health?.last_failure_at)} ${short(health?.last_error, 200)}`),
+    "--- the overall PM's chat", ...rig.lines(`${kept}/conversation.jsonl`).slice(-15).map(row => `${row.at} ${row.kind} ${row.author ?? row.project ?? (row.to ?? []).map(to => to.project)} ${short(row.text)}`),
+    "--- what waits to be handed out", ...read(`${kept}/deliveries.json`, []).map(row => `${row.to} ${row.kind} since ${row.at} handed ${row.handed_at ?? "never"} (${row.handouts})`)];
 }
 
 function open_notices(rig) {
@@ -234,6 +250,17 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("both projects are in the chat", async () => { const { messages } = await rig.all(); return ["greeter", "clock"].every(name => messages.some(row => row.author === "pm" && row.text.includes(`From ${name}: ${name}: `))); }, 300_000, 2000);
       assert.equal(new Set(rig.told(HOW)).size, 3, "the overall PM and both others got the person's exact words");
       assert.equal(rig.told(HOW).length, 3, "and each got them once");
+    });
+    // Nothing comes after the end of a turn that would tell it once more, and
+    // the answers wait for a PM that is free.
+    await step("the answers also come when gwt did not hear that the overall PM's turn ended", async () => {
+      const again = "How is every project doing now? Change nothing.", from = (await rig.all()).messages.length;
+      const forwards = () => rig.lines("operations.jsonl").filter(row => row.operation === "pm.forward"), before = forwards().length;
+      rig.weather({ unheard: "Stop" });
+      await rig.tell(again, "");
+      await rig.until("its turn ended unheard", () => { const [own] = forwards().slice(before); return own && rig.lines("hooks.jsonl").some(row => row.session === own.session && row.unheard); }, 60_000);
+      rig.weather({});
+      await rig.until("both projects are in the chat again", async () => { const { messages } = await rig.all(); return ["greeter", "clock"].every(name => messages.slice(from).some(row => row.author === "pm" && row.text.includes(`From ${name}: ${name}: `))); }, 120_000, 2000);
     });
     await step("a question in one project's channel stays there", async () => {
       const asked = "How is this project doing?";
