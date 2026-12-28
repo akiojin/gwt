@@ -20,6 +20,8 @@ const SMALLEST_GRID = { cols: 20, rows: 6 };
 const SETTLE_MS = 200;
 /// How long a terminal may stay without a screen before the page says so.
 const EMPTY_MS = 1_500;
+/// So long a terminal that came by itself takes no key meant for the last one.
+const CAME_MS = 700;
 /// The windows of a project that are terminals. The others hold gwt's own
 /// screens, of which a phone gets nothing but the name.
 const TERMINALS = ["shell", "claude", "codex", "agent"];
@@ -84,7 +86,11 @@ export class TerminalScreen {
       this.use();
     };
     this.view = element("div", { className: "terminal-view" });
-    this.view.onclick = () => this.use();
+    this.view.onclick = () => {
+      if (this.justCame()) return;
+      this.keep();
+      this.use();
+    };
     this.line = element("textarea", {
       rows: 1,
       placeholder: "Type here",
@@ -95,11 +101,16 @@ export class TerminalScreen {
       // Words belong to one terminal, so there are none before it is there.
       readOnly: true,
     });
-    this.line.oninput = () => this.kept.lines.set(this.shown, this.line.value);
+    this.cameAt = -Infinity;
+    this.line.oninput = () => {
+      this.keep();
+      this.kept.lines.set(this.shown, this.line.value);
+    };
     const send = element("button", { className: "primary", type: "submit" }, "Send");
     const form = element("form", { className: "typing" }, this.line, send);
     form.onsubmit = event => {
       event.preventDefault();
+      if (this.justCame()) return;
       this.type(`${this.line.value.replaceAll("\n", "\r")}\r`);
       this.line.value = "";
       this.kept.lines.delete(this.shown);
@@ -144,6 +155,9 @@ export class TerminalScreen {
   type(data) {
     // A key pressed while the computer is away would arrive much later.
     if (!this.shown || this.away) return;
+    // Meant for the screen that was here before this one came by itself.
+    if (this.justCame()) return;
+    this.keep();
     this.use();
     this.connection.input(this.shown, data);
   }
@@ -318,16 +332,27 @@ export class TerminalScreen {
     if (known.has(this.shown)) return;
     // Nobody chose the one that takes the place of a closed one.
     if (this.shown || !known.has(this.kept.terminal)) this.leave();
+    if (this.shown) this.cameAt = performance.now();
     const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
-    this.picked = false;
+    this.picked = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
     this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
     if (!latest) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
   }
 
   /// The person's own choice. It stays, also while it has nothing to show.
   pick(id) {
-    this.picked = true;
     this.show(id);
+    this.keep();
+  }
+
+  justCame() {
+    return performance.now() - this.cameAt < CAME_MS;
+  }
+
+  /// The person writes here or chose it: nothing takes its place by itself.
+  keep() {
+    this.picked = true;
+    this.kept.picked = this.shown;
   }
 
   isEmpty(id) {
@@ -338,11 +363,16 @@ export class TerminalScreen {
   /// looks like a terminal that is broken. Unless the person chose it, one that
   /// has something to show takes its place, also one that is opened later.
   look() {
-    clearTimeout(this.looking);
+    // Another terminal that goes on writing must not put this off for good.
+    if (this.looking) return;
     this.looking = setTimeout(() => {
+      this.looking = null;
       if (!this.shown || !this.isEmpty(this.shown)) return;
       const other = !this.picked && [...this.panes].sort((a, b) => b.z_index - a.z_index).find(({ id }) => !this.isEmpty(id));
-      if (other) return this.show(other.id);
+      if (other) {
+        this.cameAt = performance.now();
+        return this.show(other.id);
+      }
       const pane = this.panes.find(({ id }) => id === this.shown);
       this.note(`${pane ? titleOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
     }, EMPTY_MS);
@@ -359,6 +389,8 @@ export class TerminalScreen {
       this.kept.size = null;
       this.fitted = false;
     }
+    clearTimeout(this.looking);
+    this.looking = null;
     this.shown = id;
     if (id) this.kept.terminal = id;
     this.choose.value = id ?? "";
@@ -467,6 +499,7 @@ export class TerminalScreen {
   dispose() {
     clearTimeout(this.settling);
     clearTimeout(this.looking);
+    this.looking = null;
     globalThis.removeEventListener("resize", this.fit);
     this.terminal?.dispose();
     this.terminal = null;

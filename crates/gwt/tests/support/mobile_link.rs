@@ -91,6 +91,11 @@ pub struct GitHubState {
     pub list_lags: bool,
     /// The person has [`NEW_NAME`] now. The old address leads to the new one.
     pub renamed: bool,
+    /// Somebody else has the person's old name now, and there is nothing of
+    /// the person's under it.
+    pub name_taken: bool,
+    /// A mailbox that somebody moved to another repository.
+    pub transferred: Option<u64>,
     /// A mailbox that somebody deleted at GitHub.
     pub deleted: Option<u64>,
     /// Bumped by every write: the answer to `If-None-Match`.
@@ -188,7 +193,13 @@ async fn admit(
             Some(StatusCode::BAD_GATEWAY)
         } else if limited.is_some() {
             Some(StatusCode::TOO_MANY_REQUESTS)
-        } else if state.renamed && path.starts_with(&format!("/repos/{OWNER}/")) {
+        } else if state.name_taken && path.starts_with(&format!("/repos/{OWNER}/")) {
+            Some(StatusCode::NOT_FOUND)
+        } else if (state.renamed && path.starts_with(&format!("/repos/{OWNER}/")))
+            || state
+                .transferred
+                .is_some_and(|issue| path.ends_with(&format!("/issues/{issue}")))
+        {
             Some(StatusCode::MOVED_PERMANENTLY)
         } else if token.as_deref() == Some(OTHER_TOKEN) {
             // What another account may not see is not there for it.

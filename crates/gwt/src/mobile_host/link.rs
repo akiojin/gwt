@@ -1239,8 +1239,15 @@ impl Link {
                     .map_err(|_| GitHubError::Invalid)?;
                 match github.close_slot(repository, one.slot, &ended).await {
                     Ok(()) => {}
-                    Err(GitHubError::NotFound) => {
-                        self.sees_repository(github, repository).await?;
+                    Err(gone @ (GitHubError::NotFound | GitHubError::Moved)) => {
+                        let there = self.sees_repository(github, repository).await?;
+                        // Asked at the old address: the mailbox may still be
+                        // open at the new one.
+                        if locked(&self.stored).repository.as_ref() != Some(repository)
+                            || (gone == GitHubError::Moved && !there)
+                        {
+                            return Err(GitHubError::Moved);
+                        }
                     }
                     Err(error) if error.ends_the_round() => return Err(error),
                     Err(error) => {

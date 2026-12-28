@@ -30,6 +30,14 @@ fn in_the_middle((width, height): (i32, i32), area: (i32, i32, i32, i32)) -> (i3
     )
 }
 
+/// For a window that answers what the person just pressed: it opens in front of
+/// the others. One that an agent asks for must not come up under the pointer.
+pub(crate) fn confirm_in_front(title: &str, action: &str, prompt: &str) -> Result<bool, String> {
+    #[cfg(all(target_os = "windows", not(test)))]
+    let _in_front = in_front::InFront::soon();
+    confirm_with(title, action, prompt)
+}
+
 /// Windows lets a program that is not in front open its window only behind the
 /// others, and puts it on the main screen: the person saw a flashing taskbar
 /// button at most. This keeps the window above the others, on the screen they
@@ -241,11 +249,9 @@ mod gtk_dialog {
 /// uses GTK directly: rfd's default Linux message backend runs PATH's zenity,
 /// which is not an appropriate authority for an agent-requested approval.
 #[cfg(not(test))]
-pub(crate) fn confirm_with(title: &str, action: &str, prompt: &str) -> Result<bool, String> {
+fn confirm_with(title: &str, action: &str, prompt: &str) -> Result<bool, String> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        #[cfg(target_os = "windows")]
-        let _in_front = in_front::InFront::soon();
         Ok(approved(
             action,
             rfd::MessageDialog::new()
@@ -278,7 +284,7 @@ pub(crate) fn confirm_with(title: &str, action: &str, prompt: &str) -> Result<bo
 }
 
 #[cfg(test)]
-pub(crate) fn confirm_with(_title: &str, _action: &str, _prompt: &str) -> Result<bool, String> {
+fn confirm_with(_title: &str, _action: &str, _prompt: &str) -> Result<bool, String> {
     panic!("tests must inject consent instead of displaying a native dialog")
 }
 

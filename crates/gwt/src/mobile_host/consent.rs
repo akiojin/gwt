@@ -54,7 +54,7 @@ pub fn run_window() -> i32 {
         eprintln!("no phone was named");
         return 2;
     };
-    match crate::provider_reset::native::confirm_with(TITLE, ALLOW, &prompt(&request)) {
+    match crate::provider_reset::native::confirm_in_front(TITLE, ALLOW, &prompt(&request)) {
         Ok(allowed) => {
             println!("{}", if allowed { ALLOWED } else { DECLINED });
             0

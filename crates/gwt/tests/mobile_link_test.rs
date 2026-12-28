@@ -981,6 +981,38 @@ async fn a_new_name_at_github_keeps_the_same_repository() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_at_an_old_address_is_not_taken_for_closed() {
+    let first = stage(unix_now).await;
+    first.pc.panel(json!({"action": "enable"})).unwrap();
+    let second = first.another(unix_now);
+    let (phone, _) = first.paired().await;
+    let (_other, _) = second.paired().await;
+    {
+        let mut state = first.github.lock();
+        state.renamed = true;
+        state.name_taken = true;
+    }
+    first.end_access(&phone);
+    first.told_the_end(&phone.code).await;
+    first.resting(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_that_was_moved_away_holds_up_nothing() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (moved, _) = stage.paired().await;
+    let (stays, _) = stage.paired().await;
+    let (ends, _) = stage.paired().await;
+    stage.github.lock().transferred = Some(moved.code.issue);
+    stage.end_access(&moved);
+    stage.end_access(&ends);
+    stage.told_the_end(&ends.code).await;
+    stage.resting(2).await;
+    assert!(stage.dial(&stays).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mailbox_that_is_gone_or_still_listed_keeps_no_key() {
     let stage = stage(unix_now).await;
     stage.pc.panel(json!({"action": "enable"})).unwrap();
