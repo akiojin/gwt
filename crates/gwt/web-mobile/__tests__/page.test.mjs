@@ -219,7 +219,7 @@ test("the list shows what another tab did", async () => {
 test("computers that look the same can be told apart", async () => {
   const day = 24 * 60 * 60;
   const { rows, press, page } = await phone([
-    entry("1", "gwt", { hostName: "MacBook-Pro", expiresAt: LATER, lastUsedAt: Date.now() }),
+    entry("1", "gwt", { hostName: "MacBook-Pro", os: "macos", expiresAt: LATER, lastUsedAt: Date.now() }),
     entry("2", "gwt", { hostName: "MacBook-Pro", expiresAt: LATER - 3 * day, ended: true }),
     entry("3", "shop", { hostName: "開発用のとても長い名前のコンピューター", lastUsedAt: Date.now() }),
     entry("3", "gwt", { hostName: "開発用のとても長い名前のコンピューター", lastUsedAt: Date.now() }),
@@ -227,6 +227,7 @@ test("computers that look the same can be told apart", async () => {
   const shown = rows().map(row => row.join("|"));
   assert.equal(new Set(shown).size, 4, shown.join("\n"));
   assert.match(shown.find(row => row.includes("ended")), /Added/);
+  assert.deepEqual(shown.filter(row => row.includes("Mac ·")).length, 1, "a computer with an earlier gwt says nothing of its system");
   await press("Edit MacBook-Pro (gwt)");
   page.querySelector("input").value = "Office";
   await press("Save");
@@ -250,4 +251,14 @@ test("removing one takes only it off this phone, and says what stays on the comp
   assert.deepEqual(rows().map(([name]) => name), ["7th"]);
   await open();
   assert.match(page.textContent, /Connecting to 7th/);
+});
+
+// mobile-remote-access FR-044: what the page runs on decides its words.
+test("the computer lists a browser by its name and system", async () => {
+  await phone([]);
+  const { browserName } = await import("../device.js");
+  const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+  assert.equal(browserName(chrome), "Chrome");
+  assert.equal(browserName(`${chrome} Edg/143.0.0.0`), "Edge");
+  assert.equal(browserName("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15"), "Safari");
 });

@@ -4,6 +4,8 @@
 
 import { Terminal } from "./vendor/xterm.mjs";
 import { fromBase64 } from "./link.js";
+import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
+import { createTerminalInputCommitGate } from "./terminal-input-commit.js";
 
 /// The size a new terminal has until the PC's screen shows it. A smaller one
 /// here would push the first lines out of view.
@@ -11,6 +13,7 @@ const DEFAULT_GRID = { cols: 120, rows: 32 };
 const KEPT_BYTES = 512 * 1024;
 /// The letters of a terminal that fits this screen, and the smallest one.
 const FITTED_FONT = 11;
+const DESK_FONT = 13;
 const SMALLEST_GRID = { cols: 20, rows: 6 };
 /// A turn of the phone or a keyboard on its way changes the page many times.
 const SETTLE_MS = 200;
@@ -26,13 +29,29 @@ const KEYS = [
   ["Ctrl C", "\x03"],
 ];
 
+/// A program asks its terminal about itself, and gwt on the computer answers.
+/// A second answer from here would be typed into the program.
+function leaveQuestions({ parser }) {
+  const taken = () => true;
+  const asks = [{ final: "c" }, { prefix: ">", final: "c" }, { final: "n" }, { prefix: "?", final: "n" }, { final: "t" },
+    { intermediates: "$", final: "p" }, { prefix: "?", intermediates: "$", final: "p" }];
+  for (const ask of asks) parser.registerCsiHandler(ask, taken);
+  parser.registerDcsHandler({ intermediates: "$", final: "q" }, taken);
+  for (const color of [4, 10, 11, 12]) parser.registerOscHandler(color, data => data.includes("?"));
+}
+/// Whether the terminal is in front is for the computer's own screen to say.
+const FOCUS = ["\x1b[I", "\x1b[O"];
+
 const same = (a, b) => Boolean(a && b) && a.cols === b.cols && a.rows === b.rows;
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
 
 export class TerminalScreen {
-  /// `kept` holds what is typed and not yet sent, see `keptWords`.
-  constructor(root, connection, element, kept) {
+  /// `kept` holds what is typed and not yet sent, see `keptWords`. With a
+  /// keyboard at hand (`atDesk`) the person types into the terminal itself.
+  constructor(root, connection, element, kept, atDesk = false) {
     this.connection = connection;
+    this.atDesk = atDesk;
+    this.font = atDesk ? DESK_FONT : FITTED_FONT;
     this.element = element;
     this.kept = kept;
     this.panes = [];
@@ -85,7 +104,7 @@ export class TerminalScreen {
     });
     root.replaceChildren(
       this.view,
-      element("footer", { className: "session-foot" }, element("div", { className: "keys" }, ...keys), form),
+      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), form),
     );
     this.fit = () => this.resize();
     globalThis.addEventListener("resize", this.fit);
@@ -108,10 +127,42 @@ export class TerminalScreen {
     }
   }
 
+  focus() {
+    if (this.atDesk) this.terminal?.focus();
+  }
+
   type(data) {
-    if (!this.shown) return;
+    // A key pressed while the computer is away would arrive much later.
+    if (!this.shown || this.away) return;
     this.use();
     this.connection.input(this.shown, data);
+  }
+
+  /// Take what the person types into the terminal, with the copy keys of the
+  /// computer they sit at.
+  listen(terminal) {
+    leaveQuestions(terminal);
+    const gate = createTerminalInputCommitGate();
+    gate.attach(terminal.textarea);
+    terminal.onData(data => {
+      const { forward, data: typed } = gate.accept(data);
+      if (forward && !FOCUS.includes(typed)) this.type(typed);
+    });
+    terminal.attachCustomKeyEventHandler(event => {
+      const { copy, clearSelectionAfterCopy } = classifyTerminalCopyKeyEvent(event, { hasSelection: terminal.hasSelection() });
+      if (copy) {
+        event.preventDefault();
+        if (terminal.hasSelection()) {
+          navigator.clipboard?.writeText(terminal.getSelection()).catch(() => {});
+          if (clearSelectionAfterCopy) terminal.clearSelection();
+        }
+        return false;
+      }
+      // The browser pastes what this computer copied. The key alone would make
+      // the program look at the clipboard of the other one.
+      const mac = /mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+      return mac || !event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== "v";
+    });
   }
 
   /// A person uses the shown terminal on this phone: from now on it has this
@@ -158,7 +209,7 @@ export class TerminalScreen {
     const { offsetWidth, offsetHeight } = this.view;
     if (!offsetWidth || !offsetHeight) return null;
     const probe = this.element("span", { className: "terminal-probe", ariaHidden: "true" }, "W".repeat(50));
-    probe.style.fontSize = `${FITTED_FONT}px`;
+    probe.style.fontSize = `${this.font}px`;
     this.view.append(probe);
     const { width, height } = probe.getBoundingClientRect();
     probe.remove();
@@ -257,6 +308,8 @@ export class TerminalScreen {
   }
 
   draw() {
+    // A terminal that is drawn anew keeps the keyboard.
+    const typing = Boolean(this.terminal?.textarea) && this.terminal.textarea === document.activeElement;
     this.terminal?.dispose();
     this.terminal = null;
     this.view.replaceChildren();
@@ -266,8 +319,11 @@ export class TerminalScreen {
     const style = getComputedStyle(document.documentElement);
     this.terminal = new Terminal({
       ...grid,
-      disableStdin: true,
-      scrollback: 1000,
+      disableStdin: !this.atDesk,
+      cursorBlink: this.atDesk,
+      macOptionClickForcesSelection: true,
+      allowProposedApi: true,
+      scrollback: this.atDesk ? 5000 : 1000,
       fontSize: this.fontSize(grid),
       fontFamily: style.getPropertyValue("--font-mono").trim() || "monospace",
       theme: {
@@ -276,6 +332,8 @@ export class TerminalScreen {
       },
     });
     this.terminal.open(this.view);
+    if (this.atDesk) this.listen(this.terminal);
+    if (typing) this.focus();
     for (const part of parts) this.apply(part);
     this.fitSoon();
   }
@@ -314,7 +372,7 @@ export class TerminalScreen {
   /// The whole width, where letters stay readable that way. A wider terminal
   /// has to scroll in any case, so its letters keep a comfortable size.
   fontSize({ cols, rows }) {
-    if (this.fitted && same(this.kept.size, { cols, rows })) return FITTED_FONT;
+    if (this.fitted && same(this.kept.size, { cols, rows })) return this.font;
     const { paddingLeft, paddingRight } = getComputedStyle(this.view);
     const width = this.view.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
     const whole = Math.floor((width / cols / 0.61) * 2) / 2;

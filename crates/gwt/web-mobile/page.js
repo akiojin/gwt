@@ -1,11 +1,13 @@
 // The phone's page (Issue #6476): pair once by the code of each computer, then
-// connect to one of them whenever it is opened.
+// connect to one of them whenever it is opened. A browser on another computer
+// can open it too.
 
 import { LinkFailure, connect, createDeviceKey, readPairingCode, returning } from "./link.js";
 import {
   addComputer, endComputer, endedOf, forgetAsked, forgetComputer, loadAsked, loadComputers, nameComputer, placeOf, saveAsked, useComputer,
 } from "./store.js";
 import { readPicture, scan } from "./camera.js";
+import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
 import { Asks, ProjectScreen, timeLabel, wordsFor } from "./project.js";
 
 const root = document.getElementById("page");
@@ -63,7 +65,7 @@ function sign(mark) {
 }
 
 /// One message with what to do about it. `actions` are [label, act, quiet].
-function screen({ tone = "", mark, title, text = [], checks = [], tips = [], steps = [], actions = [] }) {
+function screen({ tone = "", mark, title, text = [], checks = [], tips = [], heading = "What to try", steps = [], actions = [] }) {
   const lines = [].concat(text).map(line => element("p", {}, line));
   const body = [
     element("span", { className: `mark ${tone}`, ariaHidden: "true" }, ...sign(mark)),
@@ -75,7 +77,7 @@ function screen({ tone = "", mark, title, text = [], checks = [], tips = [], ste
   }
   // What to do comes before the details, which may need a scroll.
   if (tips.length) {
-    body.push(element("h2", {}, "What to try"));
+    body.push(element("h2", {}, heading));
     body.push(element("ul", { className: "tips" }, ...tips.map(tip => element("li", {}, tip))));
   }
   if (checks.length) {
@@ -173,20 +175,6 @@ function away(is) {
 /// more. That is before the connection ended.
 const heldFor = () => (shown ? HOLD_MS - (Date.now() - shown.since) : 0);
 
-const isApple = () =>
-  /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-const isInstalled = () =>
-  navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
-
-async function phoneName() {
-  if (/iPad/.test(navigator.userAgent)) return "iPad";
-  if (isApple()) return navigator.maxTouchPoints > 1 && !/iPhone/.test(navigator.userAgent) ? "iPad" : "iPhone";
-  const { model } =
-    (await navigator.userAgentData?.getHighEntropyValues?.(["model"]).catch(() => null)) ?? {};
-  return model?.trim() || (/Android/.test(navigator.userAgent) ? "Android phone" : "Phone");
-}
-
 function askToInstall() {
   screen({
     mark: "+",
@@ -198,7 +186,7 @@ function askToInstall() {
 
 const samePlace = (a, b) => placeOf(a) === placeOf(b);
 const sameComputer = (a, b) => a.hostId === b.hostId && a.hostFingerprint === b.hostFingerprint;
-const nameOf = computer => computer?.label || computer?.hostName || "Your computer";
+const nameOf = computer => computer?.label || computer?.hostName || There;
 const fullNameOf = computer => [nameOf(computer), computer.projectName && `(${computer.projectName})`].filter(Boolean).join(" ");
 const isOver = ({ ended, expiresAt }) => Boolean(ended) || Date.now() >= expiresAt * 1000;
 
@@ -253,6 +241,7 @@ async function begin() {
   resume();
 }
 
+const SYSTEMS = { macos: "Mac", windows: "Windows", linux: "Linux" };
 const PAIRED_MS = 90 * 24 * 60 * 60 * 1_000;
 const TROUBLES = {
   computer: "Did not answer",
@@ -267,11 +256,13 @@ const hasTwin = computer => computers.some(other => nameOf(other) === nameOf(com
 /// One line about a computer, and the mark before it.
 function stateOf(computer) {
   const added = hasTwin(computer) ? ` · ${addedAt(computer)}` : "";
-  if (isOver(computer)) return ["ended", `Access has ended. Scan a new code.${added}`];
+  if (isOver(computer)) return ["ended", `Access has ended. Add it again.${added}`];
   const trouble = troubles.get(placeOf(computer));
   if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}${added}`];
-  const { lastUsedAt } = computer;
-  return ["", added || !lastUsedAt ? addedAt(computer) : `Last used ${timeLabel(lastUsedAt)}`];
+  const { lastUsedAt, os } = computer;
+  const when = added || !lastUsedAt ? addedAt(computer) : `Last used ${timeLabel(lastUsedAt)}`;
+  // A computer with an earlier gwt does not say what it runs on.
+  return ["", [SYSTEMS[os], when].filter(Boolean).join(" · ")];
 }
 
 /// Every computer of this phone. Only one is connected at a time, and none
@@ -339,10 +330,10 @@ function editComputer(computer) {
   screen({
     mark: "computer",
     title: `Name of ${name}`,
-    text: "Only this phone uses this name. Nothing changes on the computer.",
+    text: `Only this ${HERE} uses this name. Nothing changes on the computer.`,
     actions: [
       ["Save", save],
-      ["Remove from this phone", () => askToRemove(computer), true],
+      [`Remove from this ${HERE}`, () => askToRemove(computer), true],
       ["Back", showComputers, true],
     ],
   });
@@ -355,12 +346,12 @@ function askToRemove(computer) {
   screen({
     tone: "warn",
     mark: "!",
-    title: `Remove ${fullNameOf(computer)} from this phone?`,
+    title: `Remove ${fullNameOf(computer)} from this ${HERE}?`,
     text: [
-      "To connect to it again, you scan a new code.",
+      "To connect to it again, you need a new code.",
       ...(isOver(computer)
         ? []
-        : ["The computer still lists this phone. To end its access there too, open Settings in gwt on that computer, find Phone connection and choose End access."]),
+        : [`The computer still lists this ${HERE}. To end its access there too, open Settings in gwt on that computer, find Phone connection and choose End access.`]),
     ],
     actions: [
       ["Remove", async () => {
@@ -389,6 +380,19 @@ function askToScan() {
   hold();
   use(null);
   forgetAsked().catch(() => {});
+  if (atDesk) {
+    return screen({
+      mark: "computer",
+      title: "Connect to another computer",
+      text: "In gwt on that computer, open Settings, find Phone connection, choose Show QR code and then Copy code.",
+      tips: [
+        "Only add it to a browser that nobody else uses. Whoever opens this page there can use gwt on that computer.",
+        ...(forgetsSoon() ? ["Safari forgets the computer after 7 days without use. To keep it, first choose File, then Add to Dock, and open gwt from there."] : []),
+      ],
+      heading: "Before you connect",
+      actions: [["Paste the code", openPaste], ["Scan with the camera", openCamera, true], ...toComputers()],
+    });
+  }
   screen({
     mark: "qr",
     title: "Scan the code on your computer",
@@ -422,8 +426,8 @@ async function openCamera() {
       tone: "warn",
       mark: "!",
       title: "The camera is not available",
-      text: "gwt could not use the camera on this phone.",
-      tips: ["Allow the camera for gwt in your phone’s settings", "Then come back and scan again"],
+      text: atDesk ? "gwt could not use a camera in this browser. You can paste the code instead." : "gwt could not use the camera on this phone.",
+      tips: atDesk ? [] : ["Allow the camera for gwt in your phone’s settings", "Then come back and scan again"],
       actions: [
         ["Try again", openCamera],
         ["Paste the code instead", openPaste, true],
@@ -447,7 +451,7 @@ function openPaste() {
   screen({
     mark: "paste",
     title: "Paste the code",
-    text: "On your computer, choose Copy code under the QR code and send it to this phone. It works once, for a few minutes, so do not share it with anyone.",
+    text: `On ${THERE}, choose Copy code under the QR code and send it to this ${HERE === "phone" ? "phone" : "computer"}. It works once, for a few minutes, so do not share it with anyone.`,
     actions: [
       ["Connect", () => field.value.trim() && pairWith(field.value)],
       ["Choose a picture of the code", choosePicture, true],
@@ -485,14 +489,14 @@ function showNumber(code) {
   screen({
     tone: "run",
     mark: "…",
-    title: "Allow this phone on your computer",
+    title: `Allow this ${HERE} on ${THERE}`,
     text: [
-      "gwt on your computer now shows this phone. Allow it only if both show the same number.",
-      "If you need this phone for that, leave this page and come back once you have allowed it.",
+      `gwt on ${THERE} now shows this ${HERE}. Allow it only if both show the same number.`,
+      `If you need this ${HERE} for that, leave this page and come back once you have allowed it.`,
     ],
     checks: [
       ["done", "Code", "Read"],
-      ["done", "Your computer", "Answered"],
+      ["done", There, "Answered"],
       ["now", "Number on both screens", `${code.slice(0, 3)} ${code.slice(3)}`],
     ],
     actions: [["Cancel", askToScan, true]],
@@ -555,7 +559,7 @@ async function pairWith(text) {
   let computer;
   let asked = null;
   try {
-    computer = { ...readPairingCode(text), key: await createDeviceKey(), name: await phoneName() };
+    computer = { ...readPairingCode(text), key: await createDeviceKey(), name: await deviceName() };
     const progress = (step, code, back) => {
       if (control.signal.aborted) return;
       if (step === "approve") {
@@ -568,11 +572,11 @@ async function pairWith(text) {
       screen({
         tone: "run",
         mark: "…",
-        title: "Connecting to your computer",
+        title: `Connecting to ${THERE}`,
         text: "Keep this page open.",
         checks: [
           ["done", "Code", "Read"],
-          [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
+          [step === "finding" ? "now" : "done", There, step === "finding" ? "Waiting for it to answer" : "Answered"],
         ],
         actions: [["Cancel", askToScan, true]],
       });
@@ -645,10 +649,10 @@ async function resume(tries = RETRY_MS) {
     screen({
       tone: "run",
       mark: "…",
-      title: `Connecting to ${computer.label || computer.hostName || "your computer"}`,
+      title: `Connecting to ${computer.label || computer.hostName || THERE}`,
       text: "No code needed. This takes a few seconds.",
       checks: [
-        [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
+        [step === "finding" ? "now" : "done", There, step === "finding" ? "Waiting for it to answer" : "Answered"],
         [step === "finding" ? "next" : "now", "Direct connection", step === "finding" ? "Starts after the answer" : "Connecting"],
       ],
       actions: [["Cancel", showComputers, true]],
@@ -743,7 +747,8 @@ function present(computer, connection, TerminalScreen) {
     if (event.kind === "mobile_ask_result") return asks.receive(event);
     if (event.kind === "computer") {
       const hostName = typeof event.name === "string" && event.name.slice(0, 64);
-      if (hostName && hostName !== computer.hostName) remember({ hostName });
+      const os = Object.hasOwn(SYSTEMS, event.os) ? event.os : undefined;
+      if (hostName && (hostName !== computer.hostName || os !== computer.os)) remember({ hostName, os });
       return;
     }
     view.receive(event);
@@ -775,12 +780,17 @@ function build(TerminalScreen, connection, asks, words) {
     ask: ask => shown.asks.ask(ask),
     openTerminal: window => {
       if (!shown) return;
-      if (!window) return shown.view.resize();
+      if (!window) {
+        shown.view.resize();
+        return shown.view.focus();
+      }
       shown.view.show(window);
       shown.view.use();
+      shown.view.focus();
     },
     leave: showComputers,
     kept: words,
+    atDesk,
   });
   // While the computer is away, only what stays on this phone can be pressed.
   for (const kind of ["click", "submit"]) {
@@ -792,69 +802,71 @@ function build(TerminalScreen, connection, asks, words) {
   }
   project.node.append(notice);
   root.replaceChildren(project.node);
-  const view = new TerminalScreen(project.terminal, connection, element, words);
+  const view = new TerminalScreen(project.terminal, connection, element, words, atDesk);
   project.head.append(view.choose);
   return { project, view, asks, notice, away: false };
 }
 
 const FAILURES = {
   offline: {
-    title: "This phone is offline",
-    text: "Connect to Wi-Fi or mobile data, then try again.",
+    title: `This ${HERE} is offline`,
+    text: atDesk ? "Connect this computer to a network, then try again." : "Connect to Wi-Fi or mobile data, then try again.",
   },
   github: {
     title: "GitHub cannot be reached",
-    text: "This phone and your computer find each other through GitHub. A connection that is already open keeps working.",
-    tips: ["Check that this phone can open github.com", "Try again in a few minutes"],
+    text: `This ${HERE} and ${THERE} find each other through GitHub. A connection that is already open keeps working.`,
+    tips: [`Check that this ${HERE} can open github.com`, "Try again in a few minutes"],
   },
   computer: {
     title: name => `${name} did not answer`,
-    text: "GitHub is reachable, but gwt on your computer did not reply.",
+    text: `GitHub is reachable, but gwt on ${THERE} did not reply.`,
     checks: [
-      ["done", "This phone", "Online"],
-      ["failed", "Your computer", "No answer"],
+      ["done", `This ${HERE}`, "Online"],
+      ["failed", There, "No answer"],
     ],
     tips: [
-      "Check that your computer is on and not asleep",
+      `Check that ${THERE} is on and not asleep`,
       "Check that gwt is running and Phone connection is on",
       "Check that the date and time are set automatically on both",
     ],
   },
   direct: {
     title: "These networks do not allow a direct connection",
-    text: "Your computer answered, but this phone could not reach it. gwt never sends your screen through another place.",
-    tips: ["Use the same Wi-Fi as your computer", "Or switch between Wi-Fi and mobile data"],
+    text: `${There} answered, but this ${HERE} could not reach it. gwt never sends your screen through another place.`,
+    tips: atDesk
+      ? ["Use the same network as that computer", "Or turn off a VPN, if one is on"]
+      : ["Use the same Wi-Fi as your computer", "Or switch between Wi-Fi and mobile data"],
     // Each side's kinds of address, which tell why; never an address itself.
     checks: ({ phone, computer } = {}) => [
-      ["done", "This phone", phone || "Online"],
-      ["done", "Your computer", computer ? `Answered, ${computer}` : "Answered"],
+      ["done", `This ${HERE}`, phone || "Online"],
+      ["done", There, computer ? `Answered, ${computer}` : "Answered"],
       ["failed", "Direct connection", "Blocked"],
     ],
   },
   expired: {
     title: "This code has expired",
-    text: "On your computer, choose New code, then scan it.",
+    text: `On ${THERE}, choose New code, then ${atDesk ? "copy" : "scan"} it.`,
     scan: true,
   },
   declined: {
-    title: "Not allowed on your computer",
-    text: "The phone was declined or the time ran out. To connect, show a new code on your computer and scan it.",
+    title: `Not allowed on ${THERE}`,
+    text: `The ${HERE} was declined or the time ran out. To connect, show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it.`,
     scan: true,
   },
   invalid: {
     title: "gwt could not trust the answer",
     text: "What arrived did not match the computer you paired, so nothing was sent to it.",
-    tips: ["Show a new code on your computer and scan it", "Update gwt on your computer"],
+    tips: [`Show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`, `Update gwt on ${THERE}`],
     scan: true,
   },
   page: {
-    title: "gwt could not open on this phone",
-    text: "This is a problem with this page, not with your computer.",
+    title: `gwt could not open on this ${HERE}`,
+    text: `This is a problem with this page, not with ${THERE}.`,
     tips: ["Open gwt again in a few minutes"],
   },
   ended: {
-    title: name => (name === "Your computer" ? "This phone’s access has ended" : `This phone’s access to ${name} has ended`),
-    text: "It was turned off on your computer, or 90 days have passed. To use it again, scan a new code.",
+    title: name => (name === There ? `This ${HERE}’s access has ended` : `This ${HERE}’s access to ${name} has ended`),
+    text: `It was turned off on ${THERE}, or 90 days have passed. To use it again, ${atDesk ? "copy" : "scan"} a new code.`,
     scan: true,
   },
 };
@@ -883,7 +895,7 @@ function explain(error, pairing = false) {
     ...shown,
     actions: failure === FAILURES.page
       ? [["Open again", () => location.reload()]]
-      : [again ? ["Try again", () => (computer ? resume() : begin())] : ["Scan a code", askToScan], ...toComputers()],
+      : [again ? ["Try again", () => (computer ? resume() : begin())] : [atDesk ? "Use a new code" : "Scan a code", askToScan], ...toComputers()],
   });
   // Looking at the phone again is a try of its own, unless a code is needed.
   if (!rescan && !pairing) attempt = null;

@@ -259,3 +259,22 @@ test("an answer being converted is not touched, and what came meanwhile is drawn
   assert.equal(asked.at(-1).ask.text, "変換");
   assert.equal(screen.questions.querySelector("textarea").readOnly, true);
 });
+
+// mobile-remote-access FR-044, AC-044
+test("Enter sends where a keyboard is at hand, and never in the middle of a conversion", () => {
+  for (const atDesk of [true, false]) {
+    const { screen, asked } = open({ atDesk });
+    const { message } = screen;
+    message.closest("form").requestSubmit = () => screen.tell();
+    message.value = "Go on";
+    const press = (change = {}) => message.onkeydown({ key: "Enter", preventDefault() {}, ...change });
+    press({ shiftKey: true });
+    press({ isComposing: true });
+    press({ keyCode: 229 });
+    assert.equal(asked.length, 0);
+    press();
+    assert.equal(asked.length, atDesk ? 1 : 0);
+    if (!atDesk) press({ ctrlKey: true });
+    assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "Go on" }]);
+  }
+});

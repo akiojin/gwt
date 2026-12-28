@@ -1730,7 +1730,10 @@ mod tests {
 
         write(json!({"type": "project_open"}));
         let name = crate::process::current_hostname();
-        assert_eq!(next().await, json!({"kind": "computer", "name": name}));
+        assert_eq!(
+            next().await,
+            json!({"kind": "computer", "name": name, "os": std::env::consts::OS})
+        );
         let Some(MobileProjectRequest::View {
             project: asked,
             reply,

@@ -112,6 +112,18 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .typing { display: flex; gap: var(--space-2); }
 .typing button { flex: none; }
 
+/* On a computer: a message stands in the middle with its buttons, and the choice of screens above them. */
+@media (min-width: 800px) {
+  #page:has(.message) { justify-content: center; }
+  .message { flex: 0 1 auto; }
+  .computers { flex: 0 1 auto; padding-top: var(--space-8); }
+  .project .tabs { order: -1; justify-content: center; border-top: 0; border-bottom: 1px solid var(--color-border); }
+  .project .tabs button { flex: 0 0 auto; padding: 0 var(--space-5); border-top: 0; border-bottom: 2px solid transparent; }
+  .project .tabs [aria-current] { border-bottom-color: var(--color-state-active); }
+  .project .session-head { order: -2; }
+  .pane:not(:has(.terminal-view)) { max-width: 760px; }
+}
+
 /* A low screen keeps what to do in view. */
 @media (max-height: 720px) {
   .message { gap: var(--space-3); padding: var(--space-4) var(--space-6); }
