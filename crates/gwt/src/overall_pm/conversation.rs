@@ -552,7 +552,9 @@ pub fn peer_message_arrived(message: &gwt_core::pm_peer::PeerMessage) -> io::Res
     let Some(key) = message.to.project_dir.file_name() else {
         return Ok(());
     };
-    if gwt_core::pm_peer::answers_a_reply(message)? {
+    // When that cannot be told, wake: a needless turn is better than an answer
+    // nobody reads.
+    if gwt_core::pm_peer::answers_a_reply(message).unwrap_or(false) {
         return Ok(());
     }
     with_lock(|| {

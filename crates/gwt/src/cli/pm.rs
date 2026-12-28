@@ -2183,11 +2183,11 @@ fn peer_context_with_overall_pm(
     let mut read = Vec::new();
     if !news.is_empty() {
         context.push_str(&format!(
-            "Replies and notices, {} of {}. Use them; do not answer them.\n",
+            "Replies and notices, the newest {} of {}. Use them; do not answer them.\n",
             news.len().min(SHOWN),
             news.len()
         ));
-        for message in news.iter().take(SHOWN) {
+        for message in news.iter().rev().take(SHOWN) {
             add(&mut context, message)?;
             read.push(message.id.clone());
         }
@@ -2399,6 +2399,53 @@ mod tests {
     use super::*;
     use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use std::fs;
+
+    /// Replies nobody was woken for wait for the reader's next turn. They must
+    /// not hide the answer it was woken for.
+    #[test]
+    fn the_newest_reply_is_shown_before_the_ones_that_waited() {
+        use gwt_core::pm_peer::{self, PeerKind, PeerProject, PeerSend};
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let project = |name: &str| PeerProject {
+            project: home.path().join(name).display().to_string(),
+            project_dir: home.path().join("projects").join(name),
+        };
+        let tell = |from: &str, to: &str, kind, text: &str, reply_to| {
+            pm_peer::send(
+                PeerSend {
+                    from: project(from),
+                    to: project(to),
+                    kind,
+                    text: text.into(),
+                    reply_to,
+                    timeout_seconds: 600,
+                    unavailable: None,
+                },
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+            .unwrap()
+            .id
+        };
+        let asked = tell("a", "b", PeerKind::Request, "Is it done?", None);
+        for other in ["c", "d", "e", "f"] {
+            let request = tell(other, "a", PeerKind::Request, "A question", None);
+            let reply = tell("a", other, PeerKind::Reply, "An answer", Some(request));
+            tell(other, "a", PeerKind::Reply, "Thanks", Some(reply));
+        }
+        tell("b", "a", PeerKind::Reply, "It is done.", Some(asked));
+
+        let me = project("a").project_dir;
+        let turn = || peer_context_with_overall_pm(&me, pm_peer::pending(&me).unwrap()).unwrap();
+        let first = turn();
+        assert!(first.contains("It is done."), "{first}");
+        assert_eq!(first.matches("Thanks").count(), 3, "{first}");
+        assert!(
+            turn().contains("Thanks"),
+            "the oldest comes with the next turn"
+        );
+        assert!(pm_peer::pending(&me).unwrap().is_empty());
+    }
 
     /// Issue #9155: a finished Issue counts as finished in the plan's progress,
     /// also when the cache kept only its note.

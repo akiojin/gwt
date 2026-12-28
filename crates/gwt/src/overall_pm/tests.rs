@@ -675,6 +675,37 @@ fn a_reply_to_a_reply_wakes_nobody() {
     assert_eq!(deliver()[0].0, home());
 }
 
+/// An answer whose request can't be looked up at that moment is still heard.
+#[test]
+fn an_answer_wakes_its_reader_when_the_messages_cannot_be_read() {
+    use gwt_core::pm_peer::{PeerKind, PeerMessage, PeerProject};
+    let fixture = Fixture::on(&["a", "b"]);
+    let project = |name: &str| PeerProject {
+        project: fixture.root(name).display().to_string(),
+        project_dir: gwt_core::paths::gwt_projects_dir().join(fixture.key(name)),
+    };
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let answer = PeerMessage {
+        id: "answer".into(),
+        from: project("b"),
+        to: project("a"),
+        kind: PeerKind::Reply,
+        text: "Done.".into(),
+        reply_to: Some("request".into()),
+        created_at: now,
+        expires_at: now,
+        answered_by: None,
+        unavailable: None,
+    };
+    std::fs::write(
+        gwt_core::paths::gwt_home().join("pm-peer-messages.json"),
+        "{",
+    )
+    .unwrap();
+    conversation::peer_message_arrived(&answer).unwrap();
+    assert_eq!(deliver()[0].0, fixture.key("a"));
+}
+
 /// FR-027: a PM that works on and on is told once in a turn who waits for it.
 #[test]
 fn a_busy_pm_is_told_once_in_a_turn_that_something_waits() {
