@@ -229,6 +229,37 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     });
   }));
 
+  // agent-management FR-252. They write to the one settings file of Codex, and
+  // the person marked the fifth project as untrusted there.
+  const OPEN = ["greeter", "clock", "poem", "tally"];
+  test("four Codex agents started by hand at once, and one in a project that is not trusted", () => walk({
+    projects: [...OPEN, "private"], codex: folder => `model = "gpt-6-astra"\n\n[projects."${folder("private")}"]\ntrust_level = "untrusted"\n`,
+  }, async (rig, step) => {
+    const starts = () => rig.lines("codex-starts.jsonl"), of = name => starts().filter(row => row.cwd.startsWith(rig.at(`work/${name}/work/`)));
+    const settings = () => readFileSync(rig.at(".codex/config.toml"), "utf8").split(/^(?=\[)/m);
+    const levels = () => Object.fromEntries(settings().map(part => /^\[projects\."(.*)"\]\s*trust_level = "(\w+)"/.exec(part)).filter(Boolean).map(([, folder, level]) => [folder, level]));
+    await step("each starts in a folder of its own", async () => {
+      for (const page of Object.values(rig.pages)) page.send(JSON.stringify({ kind: "start_by_hand", target: "one_off", request: "Look around.", tool: "codex" }));
+      await rig.until("five agents", () => starts().length >= 5, 120_000);
+      for (const name of [...OPEN, "private"]) assert.equal(of(name).length, 1, name);
+    });
+    await step("only what gwt made for the four is trusted, with its hooks", () => {
+      const made = OPEN.map(name => of(name)[0].cwd);
+      assert.deepEqual(levels(), { [rig.at("work/private")]: "untrusted", ...Object.fromEntries(made.map(folder => [folder, "trusted"])) });
+      assert.match(settings()[0], /^model = "gpt-6-astra"$/m, "what the person wrote stays");
+      for (const folder of made) assert.equal(settings().filter(part => part.startsWith(`[hooks.state."${folder}/.codex/hooks.json:`)).length, 5, `the hooks of ${folder}`);
+    });
+    await step("the four rest at their prompt, and the fifth asks the person", async () => {
+      const keys = Object.keys(rig.pages).toReversed(), names = [...OPEN, "private"]; // The first one is opened last.
+      const shown = name => rig.messages.filter(said => said.kind === "terminal_status" && said.page === keys[names.indexOf(name)] && said.id.endsWith("::agent-2"));
+      await rig.until("the four rest", () => OPEN.every(name => shown(name).at(-1)?.status === "idle"));
+      assert.deepEqual(names.filter(name => shown(name).some(said => said.status === "waiting")), ["private"]);
+      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Codex is waiting for your input."]);
+      rig.pages[keys.at(-1)].send(JSON.stringify({ kind: "terminal_input", id: shown("private")[0].id, data: "\r" }));
+      await rig.until("the fifth goes on", () => shown("private").at(-1).status === "idle");
+    });
+  }));
+
   // The overall PM is off until a person turns it on. With it the person needs
   // one chat for every project, and each project keeps a PM of its own.
   test("with the overall PM: two projects from one chat", () => walk({ projects: ["greeter", "clock"], pace: 12 }, async (rig, step) => {
