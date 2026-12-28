@@ -109,6 +109,8 @@ pub struct WorkEventsIngestSummary {
     /// A rebuild published its loaded sources onto Works state that a
     /// concurrent writer produced while they loaded.
     pub republished_after_conflict: bool,
+    /// The pass published what it had read by its limit; the next one goes on.
+    pub unfinished: bool,
 }
 
 impl WorkEventsIngestSummary {
@@ -267,7 +269,6 @@ thread_local! {
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static MATERIALIZED_LOCAL_SOURCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    #[cfg(unix)]
     static GROUP_HEADER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_BUCKET_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_SHARD_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -821,6 +822,7 @@ pub fn ingest_project_work_events_paths_with_inventory(
             // The condition that demanded the rebuild, not the follow-up's.
             rebuild_trigger: summary.rebuild_trigger.clone(),
             republished_after_conflict: true,
+            unfinished: false,
         };
     }
     record_ingest_perf(&summary, started.elapsed());
@@ -847,7 +849,15 @@ pub fn ingest_project_work_events(
         return complete();
     }
     let started = std::time::Instant::now();
-    let pass = || incremental::ingest(project_root, work_items_path, state_path, inventory);
+    let pass = || {
+        incremental::ingest(
+            project_root,
+            work_items_path,
+            state_path,
+            inventory,
+            incremental::PASS_LIMIT,
+        )
+    };
     let mut outcome = pass();
     if matches!(&outcome, Ok(incremental::Outcome::NeedsRecovery)) {
         // The recovery folds what the sources still hold; the pass after it
@@ -3037,6 +3047,11 @@ const SHARD_DIR_MEMO_SETTLE: std::time::Duration = std::time::Duration::from_sec
 /// worktrees with every digest bucket in use.
 const MAX_MEMOIZED_SHARD_DIRS: usize = 131_072;
 
+/// Shards memoised before the memo is dropped wholesale, about 100 MB of them.
+/// A project of 800 worktrees can hold seven million; the sidecar of each
+/// worktree answers for what the memo let go.
+const MAX_MEMOIZED_SHARDS: usize = 2_000_000;
+
 /// One shard as a full scan of its directory left it: the file name and the
 /// size/mtime behind its `immutable-metadata-v1` fingerprint.
 struct ScannedShard {
@@ -3125,6 +3140,19 @@ struct ShardDirMemo {
     dirs: HashMap<PathBuf, ShardDirScan>,
     /// Shard file names, shared by every worktree that holds the same shard.
     names: HashSet<Arc<std::ffi::OsStr>>,
+    /// Shards in all of `dirs`.
+    shards: usize,
+}
+
+impl ShardDirMemo {
+    fn make_room(&mut self, dir: &Path, shards: usize, max_dirs: usize, max_shards: usize) {
+        if let Some((_, replaced)) = self.dirs.remove(dir) {
+            self.shards -= replaced.len();
+        }
+        if self.dirs.len() >= max_dirs || self.shards + shards > max_shards {
+            *self = Self::default();
+        }
+    }
 }
 
 fn shard_dir_memo() -> std::sync::MutexGuard<'static, ShardDirMemo> {
@@ -3150,10 +3178,13 @@ fn memoize_shard_dir(
     }
     let mut guard = shard_dir_memo();
     let memo = &mut *guard;
-    if memo.dirs.len() >= MAX_MEMOIZED_SHARD_DIRS && !memo.dirs.contains_key(dir) {
-        memo.dirs.clear();
-        memo.names.clear();
-    }
+    memo.make_room(
+        dir,
+        shards.len(),
+        MAX_MEMOIZED_SHARD_DIRS,
+        MAX_MEMOIZED_SHARDS,
+    );
+    memo.shards += shards.len();
     for shard in &mut shards {
         if let Some(shared) = memo.names.get(&shard.name) {
             shard.name = Arc::clone(shared);
@@ -3232,6 +3263,18 @@ fn shard_snapshot_path(dir: &Path, group: &str) -> PathBuf {
     dir.join(format!("{}.json", content_fingerprint(group)))
 }
 
+/// What tells one written sidecar from the next. Windows has no change time to
+/// go by, but a header is only ever a claim that the live stamps must confirm,
+/// so an old one costs a scan and never an event.
+fn group_header_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
+    if cfg!(unix) {
+        return local_payloads::file_identity(metadata);
+    }
+    let (len, modified) = (metadata.len(), metadata.modified().ok()?);
+    let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(Sha256::digest(format!("{len}:{}", modified.as_nanos())).into())
+}
+
 impl ShardBucketSnapshots {
     fn ensure_loaded(&mut self) {
         if self.loaded.is_some() {
@@ -3281,12 +3324,9 @@ impl ShardBucketSnapshots {
         let path = self.path.as_ref()?;
         let file = std::fs::File::open(path).ok()?;
         let identity = || {
-            if !cfg!(unix) {
-                return None;
-            }
             file.metadata()
                 .ok()
-                .and_then(|m| local_payloads::file_identity(&m))
+                .and_then(|metadata| group_header_identity(&metadata))
         };
         let before = identity();
         if let Some(stamp) = before {
@@ -3294,7 +3334,7 @@ impl ShardBucketSnapshots {
                 return Some(self.loaded_group.insert(record.clone()));
             }
         }
-        #[cfg(all(test, unix))]
+        #[cfg(test)]
         GROUP_HEADER_READS.set(GROUP_HEADER_READS.get() + 1);
         let mut bytes = Vec::new();
         (&file).read_to_end(&mut bytes).ok()?;
@@ -3906,7 +3946,7 @@ mod tests {
         let clear_process_memo = || {
             let mut memo = shard_dir_memo();
             for bucket in [first_bucket, second_bucket] {
-                memo.dirs.remove(bucket);
+                memo.make_room(bucket, 0, usize::MAX, usize::MAX);
             }
         };
 
@@ -3924,7 +3964,39 @@ mod tests {
         assert_eq!(stat_count, 0, "the unchanged sibling bucket stays cached");
     }
 
-    #[cfg(unix)]
+    /// The memo of a project with hundreds of worktrees held a descriptor of
+    /// every one of their millions of files.
+    #[test]
+    fn the_shard_memo_lets_go_of_everything_before_it_grows_too_large() {
+        let mut memo = ShardDirMemo::default();
+        let shards = |count: usize| {
+            (0..count)
+                .map(|index| ScannedShard {
+                    name: Arc::from(std::ffi::OsStr::new(&index.to_string())),
+                    len: 1,
+                    modified: std::time::Duration::ZERO,
+                })
+                .collect::<Arc<[_]>>()
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let identity = ShardDirStamp::of(&std::fs::metadata(temp.path()).unwrap())
+            .unwrap()
+            .identity;
+        let mut insert = |dir: &str, count: usize| {
+            memo.make_room(Path::new(dir), count, 3, 10);
+            memo.shards += count;
+            memo.dirs.insert(dir.into(), (identity, shards(count)));
+            (memo.dirs.len(), memo.shards)
+        };
+        assert_eq!(insert("a", 4), (1, 4));
+        assert_eq!(insert("a", 6), (1, 6), "a new scan replaces the old one");
+        assert_eq!(insert("b", 4), (2, 10));
+        assert_eq!(insert("c", 1), (1, 1), "too many shards");
+        assert_eq!(insert("d", 1), (2, 2));
+        assert_eq!(insert("e", 1), (3, 3));
+        assert_eq!(insert("f", 1), (1, 1), "too many directories");
+    }
+
     #[test]
     fn group_record_reuses_only_an_unchanged_sidecar() {
         let temp = tempfile::tempdir().unwrap();
@@ -3953,9 +4025,9 @@ mod tests {
         assert_eq!(read().as_deref(), Some("first"));
         let reads = GROUP_HEADER_READS.get();
         let replacement = temp.path().join("new.json");
-        write(&replacement, "other");
+        write(&replacement, "another");
         std::fs::rename(replacement, &path).unwrap();
-        assert_eq!(read().as_deref(), Some("other"));
+        assert_eq!(read().as_deref(), Some("another"));
         std::fs::write(&path, b"{").unwrap();
         assert!(read().is_none());
         std::fs::remove_file(&path).unwrap();
@@ -4003,8 +4075,8 @@ mod tests {
 
         let clear_process_memo = || {
             let mut memo = shard_dir_memo();
-            memo.dirs.remove(&events_dir);
-            memo.dirs.remove(&bucket);
+            memo.make_room(&events_dir, 0, usize::MAX, usize::MAX);
+            memo.make_room(&bucket, 0, usize::MAX, usize::MAX);
         };
         clear_process_memo();
         WORK_EVENT_BUCKET_DECODES.with(|count| count.set(0));

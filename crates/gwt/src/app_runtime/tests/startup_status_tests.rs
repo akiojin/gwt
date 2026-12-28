@@ -3852,7 +3852,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
     let projection_path = gwt_core::paths::gwt_workspace_projection_path(&project_key);
     let before = worktree_listings_on_this_thread();
 
-    let event = AppRuntime::prepare_work_events_ingest(
+    let (event, unfinished) = AppRuntime::prepare_work_events_ingest(
         repo,
         &work_items_path,
         &state_path,
@@ -3867,6 +3867,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
             ..
         })
     ));
+    assert!(!unfinished);
     assert_eq!(
         worktree_listings_on_this_thread() - before,
         1,
@@ -3892,6 +3893,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
         &projection_path,
         None,
     )
+    .0
     .is_none());
     assert_eq!(worktree_listings_on_this_thread() - before, 1);
     assert_eq!(fs::read(&work_items_path).ok(), work_items);

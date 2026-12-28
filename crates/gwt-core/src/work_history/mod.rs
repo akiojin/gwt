@@ -229,6 +229,11 @@ impl WorkHistory {
         self.contents.get_mut().expect("loaded above")
     }
 
+    /// How many events the corpus holds.
+    pub fn event_count(&mut self) -> Result<usize> {
+        Ok(self.corpus()?.len())
+    }
+
     /// Take in the event of a shard file. The file's name finds it again, so
     /// nothing else is kept. `None`: nobody here can read the event.
     pub fn add_shard(&mut self, line: &str) -> Result<Option<EntryId>> {
@@ -272,6 +277,15 @@ impl WorkHistory {
         };
         let before = self.ledger.sources.insert(name.to_owned(), source);
         self.note_moved(name, before);
+    }
+
+    /// Part of what a source holds: `held` joins what it was known to hold,
+    /// and no revision is current, so the next pass goes on with it.
+    pub fn set_unfinished_source(&mut self, name: &str, place: SourcePlace, mut held: EntrySet) {
+        if let Some(before) = self.ledger.sources.get(name) {
+            held.union(&before.held);
+        }
+        self.set_source(name, "", place, held);
     }
 
     /// The same events, found in another place.
