@@ -17180,11 +17180,12 @@ exit 0
         );
         let mut projected: crate::SchedulerAgentStatus = serde_json::from_value(
             hub.scheduler_status()
+                .map(crate::cli::issue::with_github_budget)
                 .expect("ready daemon exposes agent projection"),
         )
         .expect("deserialize agent projection");
 
-        // The publisher enriches both views with one host-local observation;
+        // Whoever asks gets both views with one host-local observation;
         // durable Monitor state does not own that budget snapshot.
         let budget = projected.github_budget.take().expect("published budget");
         assert_eq!(
@@ -17514,6 +17515,7 @@ exit 0
         );
         let mut projected: crate::SchedulerAgentStatus = serde_json::from_value(
             hub.scheduler_status()
+                .map(crate::cli::issue::with_github_budget)
                 .expect("retry ACK retains the live agent projection"),
         )
         .expect("deserialize retry projection");
