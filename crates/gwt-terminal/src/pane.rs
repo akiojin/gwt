@@ -78,18 +78,6 @@ fn selected_row_is_choice<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) ->
         .is_some_and(|body| matches!(body.trim_start().as_bytes(), [b'0'..=b'9', b'.', ..]))
 }
 
-/// Whether `data` holds the end of a `❯`, whose first bytes may have come in the
-/// read before. Other characters end in the same byte, `ク` and `╯` among them,
-/// and each would cost a look at the whole screen.
-fn may_draw_choice_mark(data: &[u8]) -> bool {
-    let [first, second, last] = [0xe2, 0x9d, 0xaf];
-    data.iter().enumerate().any(|(index, &byte)| {
-        byte == last
-            && (index < 1 || data[index - 1] == second)
-            && (index < 2 || data[index - 2] == first)
-    })
-}
-
 /// Whether Claude Code waits for a choice that can spend usage credits, such
 /// as its consent to run a model on them (Issue #9052). The official text is
 /// not fixed, so any numbered choice on a screen that names credits counts: a
@@ -710,9 +698,11 @@ impl Pane {
                         .is_some_and(|tail| tail.chars().all(|c| c == ' ' || c == '/'))
                 }),
         );
-        // A choice opens only by drawing `❯`. The rest of its screen may arrive
+        // An open choice shows a numbered row. Ask the screen after every read:
+        // a read can end anywhere, also between the mark and its number, so the
+        // bytes of one read do not tell. The rest of the screen may arrive
         // later, so keep reading while one is open.
-        if self.choice_open || may_draw_choice_mark(data) {
+        if self.choice_open || self.parser.screen().has_numbered_row('❯') {
             let screen = self.parser.screen().contents();
             self.choice_open = selected_row_is_choice(screen.lines());
             self.pty
@@ -1440,18 +1430,37 @@ mod tests {
         let _ = pane.kill();
     }
 
-    /// The mark of a choice can arrive in any pieces, and other characters end
-    /// in its last byte.
+    /// A read of the terminal can end anywhere. Wherever it does, and also when
+    /// every byte comes alone, the choice is seen, and it stays seen while other
+    /// rows go on.
     #[test]
-    fn a_choice_mark_is_told_from_other_characters_in_any_pieces() {
-        let mark = "❯".as_bytes();
-        for cut in 0..mark.len() {
-            assert!(may_draw_choice_mark(&mark[cut..]), "from byte {cut}");
+    fn a_usage_credits_choice_is_seen_wherever_its_output_is_cut() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("choice-in-pieces", sleep_command("60"));
+        let pty = pane.shared_pty();
+        for choice in [
+            "1. Yes, continue on usage credits\r\n  2. No",
+            "1. はい。クレジットを使って続ける (usage credits)\r\n  2. いいえ",
+            "1. Yes, continue on usage credits\r\n  2. No\r\n╰────╯",
+        ] {
+            let output = format!(
+                "\x1b[2J\x1b[HUse this model?\r\n\x1b[36m❯\x1b[39m\x1b[1C\x1b[1m{choice}\x1b[m"
+            );
+            let whole = output.as_bytes();
+            let cuts = (1..whole.len()).map(|cut| vec![&whole[..cut], &whole[cut..]]);
+            for pieces in cuts.chain([whole.chunks(1).collect(), whole.chunks(2).collect()]) {
+                pane.process_bytes(b"\x1b[2J\x1b[H> ");
+                assert!(pty.write_machine_input(b"").is_ok(), "nothing is open");
+                for piece in &pieces {
+                    pane.process_bytes(piece);
+                }
+                for second in 0..3 {
+                    assert!(pty.write_machine_input(b"").is_err(), "{pieces:?}");
+                    pane.process_bytes(format!("\x1b[10;1HWorking {second}s").as_bytes());
+                }
+            }
         }
-        assert!(may_draw_choice_mark("text ❯ 1. Yes".as_bytes()));
-        for other in ["ブロック", "╭──╮\n╰──╯", "plain", ""] {
-            assert!(!may_draw_choice_mark(other.as_bytes()), "{other}");
-        }
+        let _ = pane.kill();
     }
 
     /// The screen is read as joined bytes. It must stay what its cells say,
@@ -1460,6 +1469,8 @@ mod tests {
     fn a_screen_reads_as_the_text_of_its_cells() {
         let pieces = [
             "plain ",
+            "1.",
+            " ",
             "日本語",
             "e\u{301}",
             "❯",
@@ -1478,7 +1489,7 @@ mod tests {
             "\x1b[2@",
         ];
         let mut parser = vt100::Parser::new(6, 11, 0);
-        let mut pick = 7usize;
+        let (mut pick, mut choices) = (7usize, 0);
         for step in 0..4_000 {
             pick = (pick * 1_103 + 12_345) % 65_521;
             parser.process(pieces[pick % pieces.len()].as_bytes());
@@ -1509,7 +1520,15 @@ mod tests {
                 text.trim_end_matches('\n'),
                 "step {step}"
             );
+            // The quick look never misses a choice that the text shows.
+            let choice = selected_row_is_choice(text.lines());
+            assert!(
+                !choice || screen.has_numbered_row('❯'),
+                "step {step}: {text}"
+            );
+            choices += usize::from(choice);
         }
+        assert!(choices > 20, "{choices}");
     }
 
     #[test]

@@ -102,6 +102,20 @@ impl Row {
         self.wrapped
     }
 
+    /// Whether the text of this row starts with `mark` and goes on with a
+    /// digit, here or, unseen, in the row it wraps into. (gwt addition)
+    pub(crate) fn is_numbered(&self, mark: char) -> bool {
+        let mut text = self.cells.iter().filter(|cell| {
+            !matches!(cell.content_bytes(), b"" | b" ")
+                && !cell.contents().trim().is_empty()
+        });
+        text.next()
+            .is_some_and(|cell| cell.contents().starts_with(mark))
+            && text.next().map_or(self.wrapped, |cell| {
+                cell.content_bytes()[0].is_ascii_digit()
+            })
+    }
+
     pub(crate) fn snapshot_cells(&self) -> &[crate::Cell] {
         let len = if self.wrapped {
             self.cells.len()

@@ -234,6 +234,10 @@ impl Grid {
         self.scrollback_offset = 0;
     }
 
+    pub(crate) fn has_numbered_row(&self, mark: char) -> bool {
+        self.visible_rows().any(|row| row.is_numbered(mark))
+    }
+
     pub fn write_contents(&self, contents: &mut String) {
         let mut bytes = std::mem::take(contents).into_bytes();
         let mut wrapping = false;

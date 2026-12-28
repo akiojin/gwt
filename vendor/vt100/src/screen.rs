@@ -138,6 +138,14 @@ impl Screen {
         contents
     }
 
+    /// Whether a row starts with `mark` and may go on with a number, as in
+    /// `❯ 1. Yes`. It builds no text, so it can follow every write. (gwt
+    /// addition)
+    #[must_use]
+    pub fn has_numbered_row(&self, mark: char) -> bool {
+        self.grid().has_numbered_row(mark)
+    }
+
     fn write_contents(&self, contents: &mut String) {
         self.grid().write_contents(contents);
     }
