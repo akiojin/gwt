@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 30
+version: 31
 revision: 1
 status: current
 depends_on: []
@@ -369,6 +369,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-255: 2 つの端末が同時に積んだ時は、コメントが後の端末が降りる（自分の claim を解放する）。起動の取り合いでも、先に積んだ端末は、後の端末の queued claim では止まらない。`force` で積む時は、ほかの端末の queued claim を解放してから自分の claim を書く。ほかの端末が実行中（active）の Issue は `force` でも奪わない。人に渡すと申し出た Issue（引き渡し）は、申し出た端末のキューの claim を外してから申し出る。
 - FR-256: 画面から積む時（`issue_monitor_queue_push`）も FR-163 と同じに扱う。ほかの端末が持つ Issue だけを積まずに、残りは積む。積まなかった Issue は、積めた分とは別の答えで返す。`error` にどの端末が持つかの文を、`held` に番号、端末の名前、期限、実行中かどうかを入れる。`force` を付けた同じ依頼で積める。タスクの画面は、どの端末が持つかの文の下に「Add here anyway」を 1 度だけ出し、押すと、キューにあるだけの Issue を `force` で積む。ほかの端末が実行中の Issue は対象にしない（2026-12-26 追記）。確かめるのはラベルの付いた Issue だけとし、GitHub が 10 秒で答えない時は積む。スケジューラーの状態の `queued_elsewhere` に、ほかの端末が持つ Issue を同じ形で出し、FR-166 の件数もこれで数える。自分のキューにもある Issue の始まらない理由は `claimed_elsewhere` とする。
 - FR-257: ほかの端末の予約を読むのは、一覧で `gwt-queued` の付いた Issue だけとし、見回りとは別の裏の仕事で、5 分に 1 回、1 回に 10 件までとする。同じ Issue を読み直すのは、実行中と分かったものは 30 分、キューにあると分かったものは 2 時間（期限が先ならその時）、だれも持たないものは 3 時間、読めなかったものは 30 分たってからとする。読めない間も、起動と投入は止めない。
+- FR-258（ふさがっていた記録で断られた開始、#7007）: 始める途中で、Session の記録か担当の記録を gwt の別の操作が使っていて断られた時は、課題のせいではない。作りかけた分の片付けも同じ理由で断られたら、記録が空くまで間を空けて片付けをやり直し、終わってから失敗を記録する。その課題は、試した回数を使わずに順番に戻り、いつもの待ち時間の後にもう一度始まる。1回の開始が記録を待つ時間は延ばさない。片付けを待っている間も、Quit は待たせない。順番の側が先にその開始をあきらめたら（FR-5140-1）、やり直しもやめる。
 
 ### 起動・立て直しの決定者の一本化（#7007 項目219、2026-12-05 バッチ B11 で統合）
 
@@ -1034,6 +1035,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 - AC-159: Issue #7524 remains the direct execution owner. Verify process RSS parsing/serialization, backend and GUI projection, measured zero/refresh/unavailable rendering, removal of unsupported Works metrics, and actual headed Chromium dark/light with zero console/page errors. Delivery target is develop per PM; main promotion remains Release-owned. Parent SPEC remains open.（補完 2026-12-10：原典 spec コメント 7215201147 175 行、「Issue #7524 — live observation metrics」の「Acceptance:」段落。直前の ID は FR-7524-3。元は ID なし、補完時に付番）
 - AC-160: ほかの端末がキューに入れた Issue を画面から積むと、その Issue だけがキューに入らず、端末の名前が返る。`force` では積め、前の端末の予約が外れる。前の端末は次の更新で降りる。キューから外すと、ほかの端末が積める。電源を切った端末の予約は期限で外れる（FR-254〜FR-256。検証方法：`cargo test -p gwt-github --test issue_auto_claim_test`、`cargo test -p gwt --lib queue_places`、frontend のテスト）。
 - AC-161: 新しい答えがある間は GitHub に尋ねず、1 回に尋ねるのは 10 件までである。GitHub が続けて 2 回答えなければ、その回はそこでやめる（FR-257。検証方法：自動テスト）。
+- AC-162: 開始が記録の取り合いで断られ、片付けも断られても、記録が空いた後、その課題は順番に戻り、試した回数は 0 のまま、次の開始でエージェントが動く。空かない間に Quit しても、gwtd は空くのを待たずに終わる（FR-258。検証方法：自動テスト）。
 
 ## 非機能要件
 
@@ -1095,3 +1097,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v28 r1（2026-12-26、#7007）：意味変更。タスクの行から起動の設定を開く規則（FR-177）が、タスクの内容の「How it runs」に置き換わったことを明記した。
 - v28 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 71 件に、廃止または一部置き換えの印を付けた（AC-001、AC-019、AC-023、AC-026、AC-027、AS-BASE-1、AS-D0707a-14、AS-D0707a-17、AS-D0707b-20、AS-D0707c-22、AS-D0707c-24、AS-D0707c-25、AS-D0707c-26、AS-D0707c-27、AS-D0708-28、AS-D0722a-33、AS-D0722a-34、AS-D0722a-35、AS-D0722a-36、AS-D0722a-37、AS-D0722a-38、AS-D0722a-39、AS-D0722a-40、AS-D0722a-42、AS-D0722a-43、AS-D0722b-44、AS-D0722b-47、AS-D0722b-48、AS-D0722b-49、AS-D0722b-50、AS-D0722b-51、AS-D0722b-52、AS-D0722b-53、AS-D0727-57、AS-D0727-59、AS-3736-73、AS-3747-90、AS-3747-95、AS-3785-114、AS-3785-115、AS-3821a-117、AS-3821a-118、AS-3821a-119、AS-3821a-122、AS-3821b-123、AS-3821b-124、AS-3821b-125、AS-D0910-125、AC-050、AC-051、AC-052、AC-053、AC-055、AC-056、AC-057、AC-058、AC-062、AC-063、AC-064、AC-065、AC-066、AC-067、AC-068、AC-072、AC-073、AC-082、AC-106、AC-110、AC-115、AC-118、AC-150）。文面は変えていない。
 - v29 r1（2026-12-27、#7007）：意味変更。止めたタスクの状態の語を「Held」から、ほかの画面と同じ「Stopped」にした（FR-4862-R5、AC-4862-R5）。止めた後の動きは変えていない。
+- v31 r1（2026-12-28、#7007）：意味変更。別の操作が使っている記録のために断られた開始を、片付けてから順番に戻すようにした（FR-258、AC-162）。

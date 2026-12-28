@@ -1084,6 +1084,13 @@ impl MonitorLaunch {
         ))
     }
 
+    /// Whether the queue still waits for this launch. An unreadable queue
+    /// counts as waiting, because the next read may answer.
+    pub(crate) fn still_owns_delivery(&self) -> bool {
+        self.read_monitor()
+            .map_or(true, |monitor| self.owns_pending_delivery(&monitor))
+    }
+
     fn owns_pending_delivery(&self, monitor: &crate::SchedulerState) -> bool {
         monitor
             .prefs()

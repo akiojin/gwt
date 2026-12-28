@@ -446,6 +446,9 @@ fn newest_modification_age(dir: &Path) -> Option<Duration> {
 /// short enough that a stuck holder surfaces as an explicit retry error
 /// instead of a hang.
 const WRITE_LEASE_WAIT: Duration = Duration::from_secs(2);
+/// Opens every refusal of an owner lease that another gwt writer holds.
+pub(crate) const OWNER_WRITE_LEASE_HELD: &str =
+    "owner write lease is held by another gwt writer for this worktree";
 const WRITE_LEASE_POLL: Duration = Duration::from_millis(25);
 
 #[cfg(test)]
@@ -541,9 +544,11 @@ pub(crate) fn with_write_lease_for_resolved_dir_wait<T>(
                 if now >= deadline {
                     return Err(io::Error::new(
                         ErrorKind::WouldBlock,
-                        "owner write lease is held by another gwt writer for this worktree — \
-                         retry the operation after the concurrent write settles (T-149; \
-                         last-writer-wins interleaving is refused)",
+                        format!(
+                            "{OWNER_WRITE_LEASE_HELD} — \
+                             retry the operation after the concurrent write settles (T-149; \
+                             last-writer-wins interleaving is refused)"
+                        ),
                     ));
                 }
                 std::thread::sleep(WRITE_LEASE_POLL.min(deadline.saturating_duration_since(now)));
