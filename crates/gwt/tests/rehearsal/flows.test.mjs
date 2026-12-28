@@ -246,6 +246,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     await step("only what gwt made for the four is trusted, with its hooks", () => {
       const made = OPEN.map(name => of(name)[0].cwd);
       assert.deepEqual(levels(), { [rig.at("work/private")]: "untrusted", ...Object.fromEntries(made.map(folder => [folder, "trusted"])) });
+      assert.equal(of("private")[0].level, "untrusted", "it asks as in a folder that is not trusted");
       assert.match(settings()[0], /^model = "gpt-6-astra"$/m, "what the person wrote stays");
       for (const folder of made) assert.equal(settings().filter(part => part.startsWith(`[hooks.state."${folder}/.codex/hooks.json:`)).length, 5, `the hooks of ${folder}`);
     });

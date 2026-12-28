@@ -1,6 +1,7 @@
-// A stand-in for the `codex` command, as far as a start goes: it asks whether
-// the folder is to be trusted, as 0.179 does, unless its settings say so. Then
-// it rests at its prompt. It reaches nothing outside this machine.
+// A stand-in for the `codex` command, as far as a start goes: it asks about
+// the folder, as 0.179 does, unless its settings trust it. Then it rests at its
+// prompt. It reaches nothing outside this machine.
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -13,8 +14,12 @@ if (argv[0] === "login") { console.log("Logged in using ChatGPT"); process.exit(
 if (argv.includes("features")) process.exit(0);
 if (["app-server", "exec", "mcp"].includes(argv[0])) { log("codex-refused.jsonl", { argv }); process.exit(2); }
 
-// `[projects."<folder>"]` and the level under it.
-const level = /^trust_level\s*=\s*"(\w+)"/m.exec(fs.readFileSync(settings, "utf8").split(/^(?=\[)/m).find(part => part.startsWith(`[projects.${JSON.stringify(cwd)}]`)) ?? "")?.[1];
+// `[projects."<folder>"]` and the level under it: the folder itself, or else the
+// project whose working tree it is, as Codex looks it up.
+const parts = fs.readFileSync(settings, "utf8").split(/^(?=\[)/m);
+const saved = folder => /^trust_level\s*=\s*"(\w+)"/m.exec(parts.find(part => part.startsWith(`[projects.${JSON.stringify(folder)}]`)) ?? "")?.[1];
+const project = path.dirname(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim());
+const level = saved(cwd) ?? saved(project);
 log("codex-starts.jsonl", { at: new Date().toISOString(), cwd, settings, level: level ?? null, argv });
 const show = text => process.stdout.write(text.replace(/\n/g, "\r\n"));
 const prompt = `\x1b[2J\x1b[H>_ OpenAI Codex (v0.179.0)\n\ndirectory: ${cwd}\n\n› Ask Codex to do anything\n\n  ? for shortcuts\n`;
@@ -24,5 +29,8 @@ process.stdin.on("data", key => {
   if (level !== "trusted" && String(key).includes("\r")) show(prompt);
 });
 for (const signal of ["SIGTERM", "SIGHUP"]) process.once(signal, () => process.exit(0));
-show(level === "trusted" ? prompt
-  : `\n  Folder access\n  ${cwd}\n\n  Trust this folder? Codex can read, edit, and run files here.\n\n› 1. Trust and continue\n  2. Quit\n\n  Press enter to continue\n`);
+// A folder the person marked as untrusted opens without its settings.
+const [says, choice] = level === "untrusted"
+  ? ["Config, hooks, and exec policies from untrusted folders stay disabled.", "Open restricted"]
+  : ["Trust this folder? Codex can read, edit, and run files here.", "Trust and continue"];
+show(level === "trusted" ? prompt : `\n  Folder access\n  ${cwd}\n\n  ${says}\n\n› 1. ${choice}\n  2. Quit\n\n  enter continue · esc quit\n`);
