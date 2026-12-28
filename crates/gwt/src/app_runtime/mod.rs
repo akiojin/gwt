@@ -6435,6 +6435,7 @@ impl AppRuntime {
                 })
             },
         );
+        cache.status.end_scan();
         let watched = successful && cache.status.is_watched();
         if watched && revision.is_some() && revision == cache.inputs.current_revision() {
             cache.snapshot = Some(WorkMergeScanSnapshot::from_event(&event));

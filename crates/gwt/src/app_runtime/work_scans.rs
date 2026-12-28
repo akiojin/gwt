@@ -47,7 +47,7 @@ pub(super) struct WorkScanInputs {
     /// with it every verdict taken under it.
     watchers: Vec<notify::RecommendedWatcher>,
     /// What the watches cover, with everything below.
-    watching: Vec<PathBuf>,
+    watching: Vec<RootStamp>,
     /// `roots` as the callbacks of all watches read them.
     watched: Arc<RwLock<Option<Arc<RootIndex>>>>,
     revision: Arc<AtomicU64>,
@@ -67,6 +67,8 @@ struct StatusChanges {
     heads: HashMap<String, u64>,
     /// Roots that were moved or removed: their watch may have ended.
     lost: BTreeSet<PathBuf>,
+    /// What the newest change that counts `everywhere` was, for the log.
+    reason: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,7 +113,15 @@ pub(super) struct WorktreeStatusCache {
     /// Whether the scan asked about a worktree that nobody watches. No later
     /// scan can tell from the watch that the answer is still the same.
     asked_unwatched: bool,
+    /// How many worktrees the scan asked Git about, and how many it did not.
+    asked: usize,
+    reused: usize,
+    /// `StatusChanges::reason` when the scan began.
+    reason: Option<String>,
 }
+
+/// A scan that asks Git about more worktrees than this says why in the log.
+const MANY_QUESTIONS: usize = 8;
 
 /// How long a verdict counts without a notice. It is long, because a scan looks
 /// at every change it is told of; each worktree has its own, so that they do not
@@ -142,6 +152,7 @@ impl WorktreeStatusCache {
         // Before the measurement, so that a change during it counts as later.
         let Some((worktree, position)) = inputs.status_position(worktree) else {
             self.asked_unwatched = true;
+            self.asked += 1;
             return measure();
         };
         if let Some(known) = self.verdicts.get(&worktree) {
@@ -153,11 +164,13 @@ impl WorktreeStatusCache {
                     known.position,
                 )
             {
+                self.reused += 1;
                 return Ok(known.dirty);
             }
         }
         self.verdicts.remove(&worktree);
         let head = inputs.checked_out_branch(&worktree);
+        self.asked += 1;
         let dirty = measure()?;
         if let Some(head) = head {
             let due = Instant::now().checked_add(verdict_lifetime(&worktree));
@@ -180,9 +193,25 @@ impl WorktreeStatusCache {
         !self.asked_unwatched
     }
 
+    /// Says in the log why this scan cost many Git processes, if it did.
+    pub(super) fn end_scan(&self) {
+        if self.asked <= MANY_QUESTIONS {
+            return;
+        }
+        let reason = match &self.reason {
+            _ if self.asked_unwatched => "nothing watches them",
+            Some(reason) => reason,
+            None => "no earlier answer stands",
+        };
+        let (asked, reused) = (self.asked, self.reused);
+        tracing::info!(asked, reused, reason, "Git was asked about many worktrees");
+    }
+
     /// Forget worktrees that are no longer scanned.
     pub(super) fn begin_scan(&mut self, inputs: &WorkScanInputs) {
         self.asked_unwatched = false;
+        (self.asked, self.reused) = (0, 0);
+        self.reason = inputs.status_changes().reason.take();
         let watched = |worktree: &PathBuf| {
             let roots = inputs.roots.as_ref();
             roots.is_some_and(|roots| roots.worktrees.contains(worktree))
@@ -233,7 +262,9 @@ impl WorkScanInputs {
             }
             self.external = Some(inputs);
             self.revision.fetch_add(1, Ordering::SeqCst);
-            self.status_changes().note(vec![StatusScope::Everywhere]);
+            let mut changes = self.status_changes();
+            changes.note(vec![StatusScope::Everywhere]);
+            changes.reason = Some("a Git setting changed, or was read first".to_owned());
         }
         self.current_revision()
     }
@@ -304,7 +335,7 @@ impl WorkScanInputs {
             };
             self.roots = Some(roots);
             self.watchers = vec![watcher];
-            self.watching = folders.unwrap_or_default();
+            self.watching = stamps_of_folders(folders.unwrap_or_default());
         }
         self.watcher_revision()
     }
@@ -336,6 +367,15 @@ impl WorkScanInputs {
         {
             return false;
         }
+        // The watch of a folder that ended says nothing about another one that
+        // took its place, or that came below it (such as `work/a/b` after
+        // `work/a`), even where the path is the same.
+        let after: HashSet<_> = roots.stamps.iter().map(|stamp| &stamp.path).collect();
+        self.watching.retain(|folder| {
+            !lost.contains(&folder.path)
+                && (after.contains(&folder.path) || !before.contains_key(&folder.path))
+                && RootStamp::capture(folder.path.clone()).as_ref() == Some(folder)
+        });
         // Everything in the common Git directory is watched from the start.
         let added = roots
             .stamps
@@ -344,7 +384,8 @@ impl WorkScanInputs {
             .filter(|path| !before.contains_key(*path) || lost.contains(*path))
             .filter(|path| !path.starts_with(&roots.common))
             .filter(|path| {
-                let covers = |folder: &PathBuf| folder != path && path.starts_with(folder);
+                let covers =
+                    |folder: &RootStamp| folder.path != *path && path.starts_with(&folder.path);
                 !self.watching.iter().any(covers)
             });
         let added = watched_folders(&outermost(added), None);
@@ -365,7 +406,7 @@ impl WorkScanInputs {
                 return false;
             };
             self.watchers.push(watcher);
-            self.watching.extend(added);
+            self.watching.extend(stamps_of_folders(added));
         }
         // It may have been scanned before, with nobody looking since.
         {
@@ -394,8 +435,17 @@ impl WorkScanInputs {
             let lost = event
                 .as_ref()
                 .map_or_else(|_| Vec::new(), |event| roots.lost(event));
+            let about = event.as_ref().ok();
+            let about = about.map(|event| (event.need_rescan(), event.paths.first().cloned()));
             if let Some(scopes) = record_change(event, &roots, &revision, &healthy) {
                 let mut changes = changes.lock().unwrap_or_else(PoisonError::into_inner);
+                if scopes.contains(&StatusScope::Everywhere) {
+                    changes.reason = Some(match about {
+                        Some((true, path)) => format!("the system dropped changes in {path:?}"),
+                        Some((false, path)) => format!("a change that counts for all: {path:?}"),
+                        None => "the watch failed".to_owned(),
+                    });
+                }
                 changes.note(scopes);
                 changes.lost.extend(lost);
             }
@@ -1140,6 +1190,11 @@ impl RootStamp {
     }
 }
 
+/// A folder that cannot be looked at now counts as not watched.
+fn stamps_of_folders(folders: Vec<PathBuf>) -> Vec<RootStamp> {
+    folders.into_iter().filter_map(RootStamp::capture).collect()
+}
+
 fn record_change(
     event: notify::Result<notify::Event>,
     roots: &RootIndex,
@@ -1805,6 +1860,69 @@ mod tests {
         wait_for_change(&inputs, before);
         assert!(scan(&mut inputs, &[&one, &two]).is_empty());
         assert!(inputs.current_revision().is_some());
+    }
+
+    /// Issue #8631: `work/a` was cleaned up, `work/a/b` came, and nobody
+    /// watched it, because the watch of `work/a` seemed to cover it.
+    #[test]
+    fn a_worktree_below_one_that_ended_is_watched() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let work = temp.path().join("work");
+        let checkout = |at: &str, name: &str| {
+            let worktree = work.join(at);
+            let git_dir = repo.join(".git/worktrees").join(name);
+            fs::create_dir_all(&git_dir).unwrap();
+            fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+            fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{name}\n")).unwrap();
+            fs::create_dir_all(worktree.join("src")).unwrap();
+            let pointer = format!("gitdir: {}\n", git_dir.display());
+            fs::write(worktree.join(".git"), pointer).unwrap();
+            dunce::canonicalize(worktree).unwrap()
+        };
+        let mut inputs = WorkScanInputs::default();
+        let mut look = |worktrees: &[&PathBuf]| {
+            let paths: Vec<_> = worktrees.iter().map(|path| (*path).clone()).collect();
+            inputs.observe_roots(&repo, &paths).expect("watch");
+            let watched = worktrees.iter().all(|worktree| {
+                let mut watching = inputs.watching.iter();
+                watching.any(|folder| {
+                    worktree.starts_with(&folder.path)
+                        && RootStamp::capture(folder.path.clone()).as_ref() == Some(folder)
+                })
+            });
+            assert!(watched, "{worktrees:?}");
+            let last = worktrees.last().unwrap();
+            let position = inputs.status_changes().latest;
+            let noticed = |inputs: &WorkScanInputs| {
+                let changes = inputs.status_changes();
+                let change = changes.worktrees.get(*last);
+                change.is_some_and(|change| *change > position)
+            };
+            while !noticed(&inputs) {
+                let before = inputs.current_revision().unwrap();
+                fs::write(last.join("src/edited"), "x").unwrap();
+                wait_for_change(&inputs, before);
+            }
+        };
+        let stays = checkout("stays", "stays");
+        for between in [true, false] {
+            let ended = checkout("a", "ended");
+            look(&[&stays, &ended]);
+            fs::remove_dir_all(&ended).unwrap();
+            if between {
+                look(&[&stays]);
+            }
+            let below = checkout("a/b", "below");
+            look(&[&stays, &below]);
+            // And the same path again.
+            fs::remove_dir_all(&below).unwrap();
+            let below = checkout("a/b", "below");
+            look(&[&stays, &below]);
+            fs::remove_dir_all(work.join("a")).unwrap();
+            look(&[&stays]);
+        }
     }
 
     #[test]
