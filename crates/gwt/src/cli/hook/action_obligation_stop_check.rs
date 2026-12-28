@@ -412,6 +412,33 @@ mod tests {
         );
     }
 
+    /// A task that only reads has nothing to verify, so nothing holds its Stop.
+    /// The same session still owes what it is asked to build afterwards.
+    #[test]
+    fn a_task_that_only_reads_may_stop() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = mk_worktree();
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+        let say = |prompt: &str| {
+            handle_user_prompt_submit(
+                dir.path(),
+                &serde_json::json!({ "prompt": prompt }).to_string(),
+            );
+            handle_with_input(dir.path(), "{}", Some("sess-1"))
+        };
+        assert_eq!(
+            say("仕様を、今のコードとテストと読み比べてください。読むだけです。ファイルの変更はしないでください。作業名を求められたら「仕様と実装の照合」で登録してください。"),
+            HookOutput::Silent
+        );
+        let HookOutput::StopBlock { reason } = say("見つけた抜けを修正して") else {
+            panic!("work that changes something is owed");
+        };
+        assert!(reason.contains("[implementation]"), "{reason}");
+    }
+
     /// Issue #5790: the PM cannot settle execution obligations, including
     /// obligations persisted before its arming exemption was installed.
     #[test]

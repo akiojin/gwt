@@ -449,6 +449,68 @@ fn without_negated_verification(lower: &str) -> std::borrow::Cow<'_, str> {
     NEGATED.replace_all(lower, " ")
 }
 
+/// In a task the user calls read-only, drop what only tells of it: the name to
+/// register for the work, and the table or report to answer with. They are not
+/// a product, so nothing is owed for them. The words are the user's, never the
+/// agent's, and one other word that asks for work leaves the prompt as it is.
+fn without_reports_of_reading(lower: &str) -> std::borrow::Cow<'_, str> {
+    static READ_ONLY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)
+            読むだけ(?:です|で(?:よい|いい|[、。\s]|$)|[。\n]|$)
+            |
+            (?:ファイル|コード|何も|なにも)[^。\n]{0,20}?(?:
+                (?:変更|編集)(?:(?:、|や|・)[^。\n]{0,60}?)?(?:は|も|を)?
+                    (?:しないで|しなくて|せず|しないこと|しない(?:[。\n]|$)) |
+                (?:変え|書き換え)(?:ないで|ず|ないこと|ない(?:[。\n]|$))
+            )
+            |
+            (?-u:\b)read[\s-]only(?:\s*(?:[:.,;\n]|$)|\s+(?:task|work|review|investigation)(?-u:\b))
+            |
+            (?-u:\b)(?:(?:do\s+not|don't|don’t|never)\s+(?:change|modify|edit)|
+                without\s+(?:changing|modifying|editing))
+            \s+(?:(?:any|the)\s+)?(?:files?|code|anything)(?-u:\b)
+            ",
+        )
+        .expect("valid read-only pattern")
+    });
+    // Work that `requests_work` or the kind may not name, but a report does not
+    // stand in for either.
+    static OTHER_WORK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)
+            (?:検証し|実行し|テストし|走らせ|回し|流し|変更し|編集し|変え|書き換え|置き換え|
+               削除し|消し|移し|足し|入れ|リファクタリング?し)て
+            |
+            (?-u:\b)(?:run|execute|verify|test|change|modify|edit|write|add|remove|delete|
+               refactor|move|replace|rename)\s
+            ",
+        )
+        .expect("valid other work pattern")
+    });
+    static REPORT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)
+            (?P<named>(?:作業名|作業の名前|タスク名)[^。\n]{0,80}?)登録して
+            |
+            (?:表|一覧|リスト|報告|報告書|レポート|まとめ)(?:を|も)\s*(?:作成し|作っ)て
+            |
+            (?-u:\b)create\s+(?:(?:a|an|the|one)\s+)?(?:\w+\s+)?(?:table|list|report|summary)(?-u:\b)
+            ",
+        )
+        .expect("valid report pattern")
+    });
+
+    if !READ_ONLY.is_match(lower) {
+        return std::borrow::Cow::Borrowed(lower);
+    }
+    let rest = READ_ONLY.replace_all(lower, " ");
+    if OTHER_WORK.is_match(&without_negated_verification(&rest)) {
+        return std::borrow::Cow::Borrowed(lower);
+    }
+    REPORT.replace_all(lower, "$named ")
+}
+
 /// T-240 core classifier: a prompt arms an obligation only when it carries
 /// an explicit WORK verb (imperative/te-form). Polite forms alone
 /// ("ください", "お願い", "please", "can you") are not sufficient — polite
@@ -492,6 +554,15 @@ pub fn classify_prompt(prompt: &str) -> Option<ObligationKind> {
         return Some(ObligationKind::IssueUpdate);
     }
     Some(ObligationKind::Implementation)
+}
+
+/// What the prompt leaves owed. It is the kind of work it asks for, but nothing
+/// in a task that only reads (managed-hooks-v2 FR-144).
+#[must_use]
+pub fn owed_by(prompt: &str) -> Option<ObligationKind> {
+    let lower = prompt.to_lowercase();
+    let affirmative = without_negated_pr_requests(&lower);
+    classify_prompt(prompt).filter(|_| requests_work(&without_reports_of_reading(&affirmative)))
 }
 
 /// managed-hooks-v2 FR-152: the prompt takes back what was asked for before.
@@ -717,7 +788,8 @@ pub fn paused_since(worktree: &Path, session_id: &str) -> Option<UtcTimestamp> {
 /// because a dropped arming fails OPEN (T-149 review convention).
 pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::Result<bool> {
     let withdrawn = withdrawal(prompt);
-    let base_kind = classify_prompt(withdrawn.unwrap_or(prompt));
+    let asked = withdrawn.unwrap_or(prompt);
+    let base_kind = owed_by(asked);
     let paused = if user_directive::sent_by_gwt(prompt) {
         None
     } else if user_directive::user_directive(prompt) == Some(UserDirective::Pause) {
@@ -730,7 +802,7 @@ pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::
     }
     let apply = || {
         if withdrawn.is_some() {
-            let evidence = if base_kind.is_some() {
+            let evidence = if classify_prompt(asked).is_some() {
                 "superseded: the user asked for something else instead"
             } else {
                 "cancelled: the user took the request back"
@@ -1281,6 +1353,72 @@ mod tests {
                 Some(ObligationKind::Implementation),
                 "{prompt}"
             );
+        }
+    }
+
+    #[test]
+    fn a_task_that_only_reads_owes_no_product() {
+        for prompt in [
+            // The work is to read. The only verb gwt found was the name to register.
+            "【specs/gui】の仕様を、今のコードとテストと読み比べてください。読むだけです。ファイルの変更、コミット、push、GitHubへの書き込みはしないでください。作業名を求められたら「仕様と実装の照合（読むだけ）」で登録してください。",
+            "仕様とテストを読み比べて、結果の表を作ってください。読むだけで、コードは変えないでください",
+            "テストの抜けを調べて、一覧を作成してください。ファイルは変更しないでください",
+            "Read-only: compare the specs with the tests and create a table of the gaps.",
+            "Compare the tests with the spec and create a report. Do not modify any files.",
+        ] {
+            assert_eq!(owed_by(prompt), None, "{prompt}");
+        }
+        // It is still an order: a paused agent goes on with it.
+        assert!(user_directive::goes_on(
+            "仕様を読んで、一覧を作って。読むだけです"
+        ));
+        // Any other work that is asked for is owed as before, whatever is read.
+        for (prompt, kind) in [
+            (
+                "読むだけです。テストを実行して",
+                ObligationKind::Verification,
+            ),
+            ("ファイルは変更せずに検証して", ObligationKind::Verification),
+            (
+                "コードは変更しないで、テストだけ実行して表を作って",
+                ObligationKind::Verification,
+            ),
+            (
+                "仕様は読むだけにして、テストを作って",
+                ObligationKind::Verification,
+            ),
+            (
+                "設定ファイルは変更しないで、バグを修正して",
+                ObligationKind::Implementation,
+            ),
+            ("読むだけの画面を実装して", ObligationKind::Implementation),
+            (
+                "読むだけです。結果を Issue に記録して",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "読むだけです。一覧を作って PR を作成して",
+                ObligationKind::Pr,
+            ),
+            ("テストの表を作って", ObligationKind::Verification),
+            (
+                "ファイルAは変更しないで、Bを書き換えて、一覧を作って",
+                ObligationKind::Implementation,
+            ),
+            (
+                "読むだけです。作業名を決めて、テストを走らせてから登録して",
+                ObligationKind::Verification,
+            ),
+            (
+                "Read-only: run the tests and create a report",
+                ObligationKind::Verification,
+            ),
+            (
+                "Do not modify the config files. Fix the bug and create a table.",
+                ObligationKind::Implementation,
+            ),
+        ] {
+            assert_eq!(owed_by(prompt), Some(kind), "{prompt}");
         }
     }
 
