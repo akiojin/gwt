@@ -31,6 +31,7 @@ const MAX_SEEN: usize = 1024;
 const VERSION: u32 = 1;
 const OFFER_DOMAIN: &str = "gwt-mobile-offer-v1";
 const ANSWER_DOMAIN: &str = "gwt-mobile-answer-v1";
+const ENDED_DOMAIN: &str = "gwt-mobile-ended-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MailboxError {
@@ -83,6 +84,15 @@ struct AnswerBody<'a> {
     connection_id: Uuid,
     host_key: String,
     sdp: &'a str,
+    sig: String,
+}
+
+#[derive(Serialize)]
+struct EndedBody {
+    v: u32,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    host_key: String,
     sig: String,
 }
 
@@ -238,6 +248,27 @@ pub fn encode_answer(
         return Err(MailboxError::Unavailable);
     }
     Ok(body)
+}
+
+/// The last word of this PC in mailbox `slot`, which is never used again: the
+/// phone's access is over. A mailbox that is gone, closed or empty says nothing,
+/// because every key of the person's reaches every mailbox; this only the PC
+/// can sign.
+pub fn encode_ended(key: &HostKey, host: &HostBinding, slot: u64) -> Result<String, MailboxError> {
+    let message = serde_json::to_vec(&(
+        ENDED_DOMAIN,
+        host.host_id(),
+        host.coordinator_origin(),
+        slot,
+    ))
+    .expect("string/integer tuple is serializable");
+    serde_json::to_string(&EndedBody {
+        v: VERSION,
+        kind: "ended",
+        host_key: URL_SAFE_NO_PAD.encode(key.public_key()),
+        sig: URL_SAFE_NO_PAD.encode(key.sign(&message)?),
+    })
+    .map_err(|_| MailboxError::Unavailable)
 }
 
 #[cfg(test)]

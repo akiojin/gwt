@@ -4,7 +4,8 @@
 //! phone rewrites the Issue body, this PC rewrites the Issue's one comment.
 //! This PC uses the GitHub authentication gwt already has. A phone gets its
 //! own token, limited by GitHub to that repository; the PC keeps it only to
-//! revoke it. No error or log here carries a token, a body or a URL.
+//! revoke it, and to show it to the next phone if no phone took it. GitHub ends
+//! every phone's token of the person when one is revoked. No error or log here carries a token, a body or a URL.
 
 use reqwest::{header, Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -40,6 +41,8 @@ pub enum GitHubError {
     Unauthorized,
     #[error("GitHub no longer has the connection repository or its mailbox")]
     NotFound,
+    #[error("This computer's GitHub account cannot see the repository your phones use; sign in to GitHub with the account that has it")]
+    OtherAccount,
     #[error("GitHub asked gwt to wait {0} seconds")]
     Limited(u64),
     #[error("GitHub refused the request (HTTP {0}, {1})")]
@@ -60,7 +63,7 @@ impl GitHubError {
     pub(super) fn ends_the_round(self) -> bool {
         matches!(
             self,
-            Self::Unreachable | Self::Unauthorized | Self::Limited(_)
+            Self::Unreachable | Self::Unauthorized | Self::OtherAccount | Self::Limited(_)
         )
     }
 }
@@ -509,13 +512,17 @@ impl GitHub {
         })
     }
 
-    /// Empty and close a mailbox for good.
+    /// Leave this PC's last word in a mailbox and close it for good.
     pub async fn close_slot(
         &self,
         repository: &LinkRepository,
         slot: Slot,
+        ended: &str,
     ) -> Result<(), GitHubError> {
-        self.write_answer(repository, slot, EMPTY_BODY).await?;
+        match self.write_answer(repository, slot, ended).await {
+            Ok(()) | Err(GitHubError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
         let path = format!("/repos/{}/issues/{}", repository.full_name, slot.issue);
         self.own::<serde::de::IgnoredAny>(
             Method::PATCH,
@@ -543,6 +550,19 @@ impl GitHub {
         )
         .await?;
         Ok(())
+    }
+
+    /// The numbers of the open mailboxes, of whichever computer.
+    pub async fn open_mailboxes(
+        &self,
+        repository: &LinkRepository,
+    ) -> Result<Vec<u64>, GitHubError> {
+        let path = format!(
+            "/repos/{}/issues?state=open&per_page=100",
+            repository.full_name
+        );
+        let issues: Vec<IssueView> = self.own(Method::GET, &path, None).await?;
+        Ok(issues.into_iter().map(|issue| issue.number).collect())
     }
 
     /// Look at every open mailbox. An unchanged answer costs no allowance.
@@ -706,7 +726,7 @@ impl GitHub {
 
     /// GitHub silently ignores a `repository_id` the App cannot reach, so the
     /// token's real reach is read back.
-    async fn check_reach(
+    pub(super) async fn check_reach(
         &self,
         token: &str,
         repository: &LinkRepository,
@@ -733,7 +753,9 @@ impl GitHub {
         reached.then_some(()).ok_or(GitHubError::NotFound)
     }
 
-    /// Revoke a phone's token. GitHub takes this call without a sign-in.
+    /// Revoke a phone's token, and with it every other one that the person's
+    /// phones have for any computer: GitHub ends the App's whole authorization.
+    /// GitHub takes this call without a sign-in.
     pub async fn revoke_token(&self, token: &str) -> Result<(), GitHubError> {
         let request = self
             .api(Method::POST, "/credentials/revoke", None)

@@ -1,7 +1,8 @@
 //! A local GitHub stand-in and a PC whose phone connections use it
 //! (Issue #6476). The stand-in answers only the calls the feature makes and
 //! refuses what GitHub would refuse: an unknown token, a phone's token outside
-//! the connection repository, and anything after a revocation.
+//! the connection repository, and anything after a revocation. As GitHub does,
+//! it ends every phone's token when one is revoked.
 
 use axum::{
     body::Bytes,
@@ -40,6 +41,9 @@ use std::{
 use zeroize::Zeroizing;
 
 pub const PC_TOKEN: &str = "stand-in";
+/// Another account of the person's, which has no repository.
+const OTHER_TOKEN: &str = "stand-in-other";
+const OTHER: &str = "octo-other";
 pub const OWNER: &str = "octo-person";
 pub const PAGE_ORIGIN: &str = "https://phone.gwt.test";
 pub const PROJECT: &str = "0123456789abcdef";
@@ -81,6 +85,10 @@ pub struct GitHubState {
     pub stalled: Option<&'static str>,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
     pub frozen: Option<u64>,
+    /// The list still shows mailboxes that were just closed.
+    pub list_lags: bool,
+    /// A mailbox that somebody deleted at GitHub.
+    pub deleted: Option<u64>,
     /// Bumped by every write: the answer to `If-None-Match`.
     pub version: u64,
     /// `METHOD /path status` of every call.
@@ -99,7 +107,7 @@ impl GitHub {
     pub fn router(&self) -> Router {
         let repo = "/repos/{owner}/{name}";
         Router::new()
-            .route("/user", get(|| async { Json(json!({"login": OWNER})) }))
+            .route("/user", get(login))
             .route("/user/repos", post(create_repository))
             .route(repo, get(read_repository))
             .route(
@@ -176,6 +184,9 @@ async fn admit(
             Some(StatusCode::BAD_GATEWAY)
         } else if limited.is_some() {
             Some(StatusCode::TOO_MANY_REQUESTS)
+        } else if token.as_deref() == Some(OTHER_TOKEN) {
+            // What another account may not see is not there for it.
+            path.starts_with("/repos/").then_some(StatusCode::NOT_FOUND)
         } else if open || token.as_deref() == Some(PC_TOKEN) {
             None
         } else if !phone {
@@ -232,6 +243,11 @@ async fn admit(
     shared(response)
 }
 
+async fn login(headers: HeaderMap) -> Json<Value> {
+    let other = headers[header::AUTHORIZATION] == format!("Bearer {OTHER_TOKEN}").as_str();
+    Json(json!({"login": if other { OTHER } else { OWNER }}))
+}
+
 async fn create_repository(State(github): State<GitHub>, Json(body): Json<Value>) -> Response {
     assert_eq!(body["private"], true, "the repository must be private");
     let view = json!({
@@ -264,7 +280,7 @@ async fn list_issues(State(github): State<GitHub>, headers: HeaderMap) -> Respon
     let open: Vec<_> = state
         .mailboxes
         .iter()
-        .filter(|mailbox| mailbox.open)
+        .filter(|mailbox| mailbox.open || state.list_lags)
         .map(|mailbox| json!({"number": mailbox.number, "body": mailbox.body}))
         .collect();
     ([(header::ETAG, etag)], Json(open)).into_response()
@@ -310,12 +326,15 @@ async fn write_issue(
     if state.frozen == Some(number) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if state.deleted == Some(number) {
+        return StatusCode::GONE.into_response();
+    }
     let mailbox = &mut state.mailboxes[number as usize - 1];
     if let Some(text) = body["body"].as_str() {
         text.clone_into(&mut mailbox.body);
     }
-    if body["state"] == "closed" {
-        mailbox.open = false;
+    if let Some(wanted) = body["state"].as_str() {
+        mailbox.open = wanted == "open";
     }
     state.version += 1;
     Json(json!({"number": number})).into_response()
@@ -378,7 +397,9 @@ async fn revoke(State(github): State<GitHub>, Json(body): Json<Value>) -> Status
     let mut state = github.lock();
     for token in body["credentials"].as_array().unwrap() {
         let token = token.as_str().unwrap().to_owned();
-        state.tokens.retain(|known| *known != token);
+        if state.tokens.contains(&token) {
+            state.tokens.clear();
+        }
         state.revoked.push(token);
     }
     StatusCode::ACCEPTED
@@ -452,6 +473,8 @@ pub struct Pc {
     pub spent: Arc<Mutex<u32>>,
     /// The PC lost its own GitHub sign-in.
     pub signed_out: Arc<AtomicBool>,
+    /// The PC is signed in to GitHub as another account.
+    pub other_account: Arc<AtomicBool>,
     /// While set, key presses wait here as if the terminal did not take them.
     pub held: Arc<Mutex<Option<Vec<Arc<MobileInputRequest>>>>>,
     /// The person's answer in the PC's own window; `None` leaves it open.
@@ -500,6 +523,7 @@ impl Pc {
             github_waits: GitHubWaits::new(now),
             spent: Arc::default(),
             signed_out: Arc::default(),
+            other_account: Arc::default(),
             held,
             window: Arc::new(Mutex::new(Some(Ok(true)))),
             _stop: Arc::new(stop),
@@ -566,14 +590,20 @@ impl Pc {
         let action: PanelAction = serde_json::from_value(action).expect("a panel action");
         let (endpoint, spent) = (self.endpoint.clone(), self.spent.clone());
         let signed_out = self.signed_out.clone();
+        let other_account = self.other_account.clone();
         let waits = self.github_waits.clone();
         let setup = move |app: MobileApp| {
             let (spent, signed_out) = (spent.clone(), signed_out.clone());
+            let other_account = other_account.clone();
             let mut setup = LinkSetup::new(
                 app,
                 Arc::new(move || {
-                    (!signed_out.load(Ordering::Acquire))
-                        .then(|| Zeroizing::new(PC_TOKEN.to_owned()))
+                    let token = if other_account.load(Ordering::Acquire) {
+                        OTHER_TOKEN
+                    } else {
+                        PC_TOKEN
+                    };
+                    (!signed_out.load(Ordering::Acquire)).then(|| Zeroizing::new(token.to_owned()))
                 }),
                 Arc::new(move || *spent.lock().unwrap() += 1),
                 waits.clone(),

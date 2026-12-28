@@ -215,10 +215,30 @@ test("asks to look at GitHub for a key it refused to withdraw, until that is don
   }
 });
 
+test("removes the keys of all phones after a second press, also when only a resting one is left", async () => {
+  const device = { device_id: "d1", name: "iPhone", project: "p", expires_at: soon(), revoked: false };
+  const none = setUp(state());
+  await none.open();
+  assert.doesNotMatch(none.container.textContent, /Lost a phone/);
+  for (const view of [{ devices: [device] }, { link: { keys_resting: 1 } }, { enabled: false, link: { keys_resting: 1 } }]) {
+    const screen = setUp(state(view));
+    await screen.open();
+    assert.match(screen.container.textContent, view.devices ? /Its key, or one from a code that somebody saw, still works/ : /No phone is allowed here now, but a key still works/);
+    assert.doesNotMatch(screen.container.textContent, /still withdrawing/);
+    await screen.press("Remove all keys");
+    assert.equal(screen.asked.length, 1);
+    assert.match(screen.container.textContent, /each phone needs a new code on each of your computers/);
+    screen.answer(state({ enabled: false, stopped: { unsaved: "removed_keys", cause: "No space left on device" } }));
+    await screen.press("Remove all keys");
+    assert.deepEqual(screen.asked.at(-1), { action: "remove_keys" });
+    assert.match(screen.container.textContent, /Their keys still work at GitHub\..*press “Remove all keys” once more/);
+  }
+});
+
 test("shows a key still to withdraw although no phone was ever allowed", async () => {
   const screen = setUp(state({ enabled: false, link: { revocations_left: 1, keys_left: 1 } }));
   await screen.open();
-  assert.match(screen.container.textContent, /still withdrawing its key/);
+  assert.match(screen.container.textContent, /still withdrawing its key.*needs this computer’s own GitHub account/);
 });
 
 test("shows gwt's reason and keeps the last state when something fails", async () => {
@@ -296,7 +316,7 @@ test("says when a code can be shown again, and what is left of an ended access",
   screen.answer(state({ link: { revocations_left: 1, keys_left: 0, withdrawal_wait_until: null } }));
   screen.timers.pop()();
   await screen.settle();
-  assert.match(text(), /Its key is withdrawn\..*tries again by itself/);
+  assert.match(text(), /gwt still has to tidy up at GitHub and tries again by itself/);
 
   // Turned off, nothing goes on until somebody looks again.
   screen.answer(state({ enabled: false, devices: [{ device_id: "a", name: "Phone", project: "p", expires_at: until, revoked: true }],

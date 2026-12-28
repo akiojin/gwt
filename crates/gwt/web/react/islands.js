@@ -12097,7 +12097,13 @@ function Pairing({ pairing, page, qr, held, now, actions }) {
 }
 const UNSAVED = {
   ended_access: "gwt could not save that you ended a phone’s access, so it cut off every phone.",
-  allowed_phone: "gwt could not save the phone you allowed, so it cut off every phone."
+  allowed_phone: "gwt could not save the phone you allowed, so it cut off every phone.",
+  removed_keys: "gwt could not save that every phone’s access ended, so it cut off every phone. Their keys still work at GitHub."
+};
+const STOPPED = {
+  ended_access: "Stopped. When you turn it on again, gwt first saves that the access ended. If you quit gwt before that, the phone is allowed again.",
+  allowed_phone: "Stopped. Turn it on again and add the phone once more.",
+  removed_keys: "Stopped. Turn it on again and press “Remove all keys” once more. Until then, phones may be allowed again."
 };
 function Stopped({ stopped: { unsaved, cause }, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -12105,7 +12111,7 @@ function Stopped({ stopped: { unsaved, cause }, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: UNSAVED[unsaved] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: cause })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: unsaved === "ended_access" ? "Stopped. When you turn it on again, gwt first saves that the access ended. If you quit gwt before that, the phone is allowed again." : "Stopped. Turn it on again and add the phone once more.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on again" }) })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: STOPPED[unsaved], children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on again" }) })
   ] });
 }
 function presenceOf(presence, now) {
@@ -12115,13 +12121,28 @@ function presenceOf(presence, now) {
 function Withdrawals({ link, enabled, now }) {
   if (!link.revocations_left) return null;
   const until = waitOver(link.withdrawal_wait_until, now);
-  const left = link.keys_left > 0 ? "gwt is still withdrawing its key at GitHub" : "Its key is withdrawn. gwt still has to tidy up at GitHub";
+  const left = link.keys_left > 0 ? "gwt is still withdrawing its key at GitHub" : "gwt still has to tidy up at GitHub";
   const next = enabled ? until ? `, and goes on at ${until}, when GitHub lets it.` : " and tries again by itself." : until ? `. Open this again after ${until}, when GitHub lets gwt go on.` : " and tries again each time you open this.";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
     "Access that ended here lets nobody in. ",
     left,
-    next
+    next,
+    !enabled && " It needs this computer’s own GitHub account for that."
   ] });
+}
+function Keys({ allowed, link, actions }) {
+  if (!allowed && !link.keys_resting) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    Guarded,
+    {
+      title: "Lost a phone?",
+      help: `${allowed ? "Ending its access keeps it out of this computer. Its key, or one from a code that somebody saw, still works at GitHub while another phone may need its own." : "No phone is allowed here now, but a key still works at GitHub, because another computer has a phone or an old connection there."} Whoever has such a key could see your computers’ internet addresses, disturb connections and use up your GitHub allowance.`,
+      question: "Remove the keys of all your phones? This computer cuts every phone off, and each phone needs a new code on each of your computers. On the others, also end the lost phone’s access.",
+      label: "Remove all keys",
+      keep: "Keep",
+      onConfirm: actions.removeKeys
+    }
+  );
 }
 function Phones({ devices, presence, link, enabled = false, now, actions }) {
   const allowed = devices.filter((device) => !device.revoked);
@@ -12145,6 +12166,7 @@ function Phones({ devices, presence, link, enabled = false, now, actions }) {
     )),
     allowed.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Withdrawals, { link, enabled, now }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Keys, { allowed: allowed.length, link, actions }),
     link.keys_unconfirmed > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
       import_SettingsRow.SettingsRow,
       {
@@ -12225,7 +12247,7 @@ function PhoneConnection({ store, actions }) {
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: error }),
     !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : view.stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stopped, { stopped: view.stopped, actions }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
-      (view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_unconfirmed > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
+      (view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_resting > 0 || view.link.keys_unconfirmed > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
   ] });
 }
