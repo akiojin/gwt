@@ -11580,6 +11580,15 @@ impl OwnerState {
         }
         if event.source_event.as_deref() == Some(crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT) {
             if let Some(runtime) = self.runtimes.get_mut(&id) {
+                // A hook gives up on an answer that comes late, and tells it
+                // again later. The agent may work again by then.
+                let at = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&event.occurred_at);
+                let policy = &runtime.policy;
+                let known = policy.turn_failure.is_some() && policy.refusal_heard_of >= at;
+                if at.is_some() && (known || policy.state_heard_of > at) {
+                    return;
+                }
+                runtime.policy.refusal_heard_of = at;
                 // A gwtd that names no cause asked for this one only.
                 runtime.policy.quota_refusal_reported = event
                     .turn_failure
@@ -11677,6 +11686,8 @@ impl OwnerState {
         runtime.policy.start_rest_due = None;
         runtime.policy.rests_unheard = false;
         runtime.policy.untold_state_due = None;
+        let at = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&event.occurred_at);
+        runtime.policy.state_heard_of = runtime.policy.state_heard_of.max(at);
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
@@ -12222,26 +12233,31 @@ impl OwnerState {
             spawn_owner_worker(move || {
                 let path =
                     gwt_agent::runtime_state_path(&gwt_core::paths::gwt_sessions_dir(), &session);
-                let told = crate::daemon_runtime::tell_untold_state(&path, |mut event| {
+                let told = crate::daemon_runtime::tell_untold_state(&path, |news| {
                     // It is shown as working already. Said again now, that
                     // would take back what its screen has shown since: a
-                    // permission it asks for, or an error it stopped at.
-                    if crate::window_state::runtime_hook_window_state(&event)
-                        == Some(WindowProcessStatus::Running)
-                    {
-                        return;
+                    // permission it asks for, or an error it stopped at. An
+                    // error that ended its turn has the screen read again.
+                    if let [state] = &news[..] {
+                        if crate::window_state::runtime_hook_window_state(state)
+                            == Some(WindowProcessStatus::Running)
+                        {
+                            return;
+                        }
                     }
-                    // As for a hook that comes in: the folder it names can be
-                    // the PM's own or one in a container.
-                    event.project_root = Some(root);
-                    tracing::warn!(
-                        session_id = %session,
-                        source_event = event.source_event.as_deref().unwrap_or("unknown"),
-                        occurred_at = %event.occurred_at,
-                        "a hook could not tell this state; it was picked up from its record"
-                    );
-                    let _ =
-                        sender.send(OwnerMessage::Transport(TransportEvent::RuntimeHook(event)));
+                    for mut event in news {
+                        // As for a hook that comes in: the folder it names can
+                        // be the PM's own or one in a container.
+                        event.project_root = Some(root.clone());
+                        tracing::warn!(
+                            session_id = %session,
+                            source_event = event.source_event.as_deref().unwrap_or("unknown"),
+                            occurred_at = %event.occurred_at,
+                            "a hook could not tell this; it was picked up from its record"
+                        );
+                        let _ = sender
+                            .send(OwnerMessage::Transport(TransportEvent::RuntimeHook(event)));
+                    }
                 });
                 if let Err(error) = told {
                     tracing::warn!(%error, session_id = %session, "the record of a hook's news could not be read");
@@ -17179,7 +17195,7 @@ mod tests {
             .join(std::process::id().to_string())
             .join(format!("{}.json", snapshot.id));
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        let leave = |event: crate::RuntimeHookEvent| {
+        let leave = |event: crate::RuntimeHookEvent, refused: Option<&crate::RuntimeHookEvent>| {
             std::fs::write(
                 &record,
                 serde_json::to_vec(&json!({
@@ -17191,6 +17207,7 @@ mod tests {
                         "pending_runtime_state": true,
                     },
                     "pending": event,
+                    "refused": refused,
                 }))
                 .unwrap(),
             )
@@ -17211,7 +17228,7 @@ mod tests {
             )));
             assert_eq!(shown(&state), Running);
             state.look_for_untold_states(began);
-            leave(event("PreToolUse", "Running"));
+            leave(event("PreToolUse", "Running"), None);
             state.observe_owner_screen_policy(
                 &id,
                 gwt_core::timestamp::UtcTimestamp::now(),
@@ -17231,11 +17248,45 @@ mod tests {
         }
         assert!(lost.is_empty(), "no longer seen to wait: {lost:?}");
 
-        leave(crate::RuntimeHookEvent {
+        // A turn that an error ended, whose hooks were not heard either.
+        state.handle_transport_event(TransportEvent::RuntimeHook(event("PostToolUse", "Running")));
+        state.look_for_untold_states(began);
+        let worked = event("PreToolUse", "Running");
+        let refused = crate::RuntimeHookEvent {
+            kind: crate::RuntimeHookEventKind::Forward,
+            status: None,
+            turn_failure: Some(Box::new(crate::daemon_runtime::HookTurnFailure {
+                cause: "billing_error".into(),
+                said: Some("Payment required".into()),
+            })),
+            ..event(crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT, "")
+        };
+        leave(worked, Some(&refused));
+        began += look;
+        state.look_for_untold_states(began);
+        for _ in 0..2 {
+            let Some(OwnerMessage::Transport(told)) = found() else {
+                panic!("the error is picked up");
+            };
+            state.handle_transport_event(told);
+        }
+        assert_eq!(shown(&state), Waiting);
+        assert!(state.runtimes[&id]
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Payment required")));
+        began += look;
+        state.look_for_untold_states(began);
+        assert!(found().is_none(), "it is told once");
+        state.handle_transport_event(TransportEvent::RuntimeHook(event("PostToolUse", "Running")));
+        state.look_for_untold_states(began);
+
+        let stop = crate::RuntimeHookEvent {
             // A Project Manager works in a folder of its own.
             project_root: Some("/pm/runtime".into()),
             ..event("Stop", "Idle")
-        });
+        };
+        leave(stop, None);
         state.look_for_untold_states(began + look / 2);
         assert!(found().is_none(), "it does not look all the time");
         state.look_for_untold_states(began + look);
