@@ -3373,6 +3373,11 @@ pub fn fetch_merged_pr_deliveries_for_monitor(repo_path: &Path) -> Result<Merged
     crate::merged_pr_sync::sync_merged_pr_deliveries_for_monitor(repo_path)
 }
 
+/// The same after a pull request turned out to be merged since the kept list.
+pub fn reread_merged_pr_deliveries_for_monitor(repo_path: &Path) -> Result<MergedPrDeliveries> {
+    crate::merged_pr_sync::resync_merged_pr_deliveries_for_monitor(repo_path)
+}
+
 /// One merged head branch as a delivery source: the branch plus, when the
 /// row carried a PR number, its delivery identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3614,12 +3619,29 @@ pub(crate) fn run_cached_list_command_with_observed_at(
     repo_path: &Path,
     args: &[&str],
 ) -> Result<(UtcTimestamp, GhCliOutput)> {
+    let ttl_secs = crate::gh_rest::monitor_list_cache_ttl_secs();
+    run_list_command_kept_for(repo_path, args, ttl_secs)
+}
+
+/// Ask GitHub again whatever is kept, and keep the answer for the others.
+pub(crate) fn reread_list_command_with_observed_at(
+    repo_path: &Path,
+    args: &[&str],
+) -> Result<(UtcTimestamp, GhCliOutput)> {
+    run_list_command_kept_for(repo_path, args, 0)
+}
+
+fn run_list_command_kept_for(
+    repo_path: &Path,
+    args: &[&str],
+    ttl_secs: i64,
+) -> Result<(UtcTimestamp, GhCliOutput)> {
     let cache_dir = monitor_list_cache_dir(repo_path);
     let (observed_at, stdout) = crate::gh_rest::cached_list_response_at_with(
         &cache_dir,
         &args.join(" "),
         UtcTimestamp::now(),
-        crate::gh_rest::monitor_list_cache_ttl_secs(),
+        ttl_secs,
         || {
             let output = run_list_command(repo_path, args).map_err(|error| error.to_string())?;
             if output.success {
@@ -4068,17 +4090,6 @@ pub fn forget_open_pr_list(repo_path: &Path) {
     );
 }
 
-/// A pull request left the open ones after the lists were read, so the next
-/// read of both, the open and the merged one, asks GitHub.
-pub fn forget_pr_lists(repo_path: &Path) {
-    forget_open_pr_list(repo_path);
-    let merged = crate::merged_pr_sync::closed_pulls_endpoint(1);
-    crate::gh_rest::forget_list_response(
-        &monitor_list_cache_dir(repo_path),
-        &["api", &merged].join(" "),
-    );
-}
-
 fn monitor_list_cache_dir(repo_path: &Path) -> std::path::PathBuf {
     gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages")
 }
@@ -4087,6 +4098,13 @@ fn monitor_list_cache_dir(repo_path: &Path) -> std::path::PathBuf {
 /// state, from the same single read.
 pub fn try_fetch_open_pr_inventory_for_monitor(repo_path: &Path) -> Result<OpenPrInventory> {
     try_fetch_open_pr_inventory_with(repo_path, run_cached_list_command)
+}
+
+/// The same after a pull request turned out to have left the kept list.
+pub fn reread_open_pr_inventory_for_monitor(repo_path: &Path) -> Result<OpenPrInventory> {
+    try_fetch_open_pr_inventory_with(repo_path, |repo_path, args| {
+        reread_list_command_with_observed_at(repo_path, args).map(|(_, output)| output)
+    })
 }
 
 fn try_fetch_open_pr_inventory_with<F>(repo_path: &Path, run_gh: F) -> Result<OpenPrInventory>

@@ -15499,6 +15499,7 @@ if [ "$GWT_FAKE_GH_MODE" = "merged_after_list" ]; then
       printf '%s\n' '{"number":90,"title":"the work","url":"u90","state":"'"$view"'","isDraft":false,"headRefName":"work/issue-44","baseRefName":"develop","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"autoMergeRequest":null}'
       ;;
     "api repos/"*"/pulls?state=open"*)
+      [ "$list" = BROKEN ] && exit 1
       if [ "$list" = OPEN ]; then
         printf '%s\n' '[{"number":90,"head":{"ref":"work/issue-44","sha":"abc"}}]'
       else
@@ -22513,7 +22514,7 @@ exit 0
         };
         let lists_read = || {
             let calls = fs::read_to_string(&calls).unwrap();
-            calls.matches("pulls?state=open").count()
+            ["open", "closed"].map(|state| calls.matches(&format!("pulls?state={state}")).count())
         };
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -22572,7 +22573,7 @@ exit 0
         github_says("OPEN", "OPEN");
         forget_evidence(true);
         assert_eq!(failures(), [""; 0]);
-        assert_eq!(lists_read(), 1);
+        assert_eq!(lists_read(), [1, 1]);
         assert_eq!(read(), Some(("OPEN".into(), true)));
 
         // Merged. Once the linked pull requests are from before it as well,
@@ -22580,19 +22581,30 @@ exit 0
         github_says("MERGED", "MERGED");
         forget_evidence(false);
         assert_eq!(failures(), [""; 0]);
-        assert_eq!(lists_read(), 2, "the kept list is read again");
+        assert_eq!(lists_read(), [2, 2], "the kept lists are read again");
         assert_eq!(read(), Some(("MERGED".into(), false)));
-        github_says("OPEN", "OPEN");
-        gwt_git::pr_status::forget_pr_lists(&repo);
-        gwt_git::pr_status::try_fetch_open_pr_inventory_for_monitor(&repo).unwrap();
+        let keep_as_open = || {
+            github_says("OPEN", "OPEN");
+            gwt_git::pr_status::reread_open_pr_inventory_for_monitor(&repo).unwrap();
+        };
+        keep_as_open();
         github_says("MERGED", "MERGED");
         forget_evidence(true);
         assert_eq!(failures(), [""; 0]);
+        assert_eq!(lists_read(), [4, 3]);
         assert_eq!(read(), Some(("MERGED".into(), false)));
+
+        // The lists cannot be read again.
+        keep_as_open();
+        github_says("BROKEN", "MERGED");
+        forget_evidence(false);
+        let failed = failures();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("pulls open inventory"), "{failed:?}");
+        assert!(load().rows[&44].evidence.launch.is_none());
 
         // GitHub's own answers disagree: nothing starts, and it is told.
         github_says("OPEN", "MERGED");
-        gwt_git::pr_status::forget_pr_lists(&repo);
         forget_evidence(true);
         assert_eq!(
             failures(),
@@ -22601,7 +22613,7 @@ exit 0
         assert!(load().rows[&44].evidence.launch.is_none());
         let before = lists_read();
         assert_eq!(failures().len(), 1, "it is told as long as it lasts");
-        assert!(lists_read() - before <= 1);
+        assert!(lists_read()[0] - before[0] <= 1);
     }
 
     /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the

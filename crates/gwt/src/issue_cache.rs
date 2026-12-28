@@ -2411,17 +2411,22 @@ pub fn refresh_monitor_working_set(
             // A pull request was merged, closed or opened after these lists
             // were read, which is no failure. What GitHub says now decides,
             // and a list that still disagrees is one.
-            gwt_git::pr_status::forget_pr_lists(repo_path);
-            merged = None;
-            let branches = gwt_git::pr_status::try_fetch_open_pr_inventory_for_monitor(repo_path);
+            let branches = gwt_git::pr_status::reread_open_pr_inventory_for_monitor(repo_path);
             let prs = crate::scheduler_worker::fetch_linked_prs_for_working_set(
                 repository,
                 std::slice::from_ref(number),
             )
-            .map(|mut linked| linked.remove(number).filter(|prs| is_one_timeline(prs)));
+            .and_then(|mut linked| {
+                let prs = linked.remove(number).ok_or("linked PRs: unobserved")?;
+                is_one_timeline(&prs)
+                    .then_some(prs)
+                    .ok_or_else(|| "linked PRs: conflicting timeline".to_owned())
+            });
             result = match (&branches, prs) {
-                (Ok(branches), Ok(Some(prs))) => {
+                (Ok(branches), Ok(prs)) => {
                     let result = read(&prs, branches);
+                    // An older verdict was reached with the older ones.
+                    row.evidence.launch = None;
                     row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
                         value: prs,
                         fetched_at: now.to_rfc3339_seconds(),
@@ -2431,8 +2436,12 @@ pub fn refresh_monitor_working_set(
                 }
                 (Err(error), _) => Err(error.to_string().into()),
                 (_, Err(error)) => Err(error.into()),
-                (_, Ok(None)) => Err("linked PRs: conflicting timeline".into()),
             };
+            if result.is_ok() {
+                merged = Some(gwt_git::pr_status::reread_merged_pr_deliveries_for_monitor(
+                    repo_path,
+                ));
+            }
             inventory = Some(branches);
         }
         match result {
