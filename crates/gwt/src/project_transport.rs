@@ -4128,6 +4128,7 @@ mod tests {
                         project_key: project.to_string(),
                         title: "Project".into(),
                         project_root: "/project".into(),
+                        place_names: Vec::new(),
                         project_scope: project.to_string(),
                         kind: crate::ProjectKind::Git,
                         workspace: crate::WorkspaceView {

@@ -514,6 +514,12 @@ pub enum FrontendEvent {
         confirmed: bool,
         recovery_id: String,
     },
+    /// The person's answer to [`ProjectOwnerHealthView::record_repair`]: which
+    /// side of the project's record gwt goes on with.
+    RepairProjectRecord {
+        id: String,
+        keep: crate::agent_registry::RecordSide,
+    },
     RefreshOrphanDaemons,
     ReapOrphanDaemon {
         observation_token: String,
@@ -2310,6 +2316,9 @@ pub struct ProjectTabView {
     pub project_key: String,
     pub title: String,
     pub project_root: String,
+    /// How the folders below are written on the screen; their paths are keys.
+    #[serde(default)]
+    pub place_names: Vec<crate::home_path::PlaceName>,
     pub project_scope: String,
     pub kind: ProjectKind,
     pub workspace: WorkspaceView,
@@ -2497,6 +2506,9 @@ pub struct ProjectAutonomyView {
 pub struct ProjectOwnerHealthView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_id: Option<String>,
+    /// gwt refuses this project's record, and a person can put it right.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_repair: Option<crate::agent_registry::RecordRepairView>,
     pub project_key: String,
     pub state: ProjectOwnerHealthState,
     pub detail: Option<String>,
@@ -2857,6 +2869,8 @@ pub enum ProjectFolderState {
     Unreachable,
     /// The system does not let gwt read it.
     NoAccess,
+    /// It is there without the project's Git repository.
+    NoRepository,
     /// It is there, and the project did not open for another reason.
     Failed,
     /// gwt was asked for another project before this one was ready.

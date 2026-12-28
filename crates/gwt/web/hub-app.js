@@ -464,7 +464,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         ? all.filter(item => [projectDisplayName(item), item.path || ""].some(text => text.toLowerCase().includes(needle))) : all;
       return { ...state, search,
         open: { total: catalog.projects.length, rows: found(catalog.projects).map(project => ({ ...entry(project), facts: factsOf(project), autonomy: project.autonomy ?? null,
-          health: project.owner_health ? { state: project.owner_health.state, label: HEALTH_LABELS[project.owner_health.state] || "Connecting",
+          health: project.owner_health ? { state: project.owner_health.state, label: project.owner_health.record_repair ? "Needs you" : HEALTH_LABELS[project.owner_health.state] || "Connecting",
             detail: project.owner_health.detail || "" } : null })) },
         closed: { total: closed.length, rows: found(closed).map(project => ({ ...entry(project), gone: Boolean(project.folder_gone),
           opened: Number.isFinite(Date.parse(project.opened_at)) ? `Last opened ${formatClockTime(project.opened_at).text}` : "" })) },

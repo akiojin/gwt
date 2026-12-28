@@ -62,7 +62,7 @@ pub(crate) struct RecentProjectKeysResolved {
     /// folder that is not there only stands for its path.
     pub(crate) keys: Vec<(PathBuf, gwt_core::repo_hash::ProjectKey, bool)>,
     pub(crate) route: Option<ProjectRouteRequest>,
-    /// The closed projects whose folder was moved or deleted, when they were
+    /// The closed projects that are not at their place any more, when they were
     /// all looked at.
     pub(crate) gone: Option<HashSet<PathBuf>>,
 }
@@ -78,22 +78,24 @@ pub(crate) struct ProjectRouteState {
 }
 
 impl ProjectRouteState {
-    /// Closed projects whose folder is not there keep the address they had.
-    pub(super) fn at_startup(recent: &[gwt::RecentProjectEntry]) -> Self {
+    /// Closed projects that are not at their place keep the address they had.
+    /// `left` are the places a project was found to have left just now.
+    pub(super) fn at_startup(recent: &[gwt::RecentProjectEntry], left: &[PathBuf]) -> Self {
         let recent_keys = recent
             .iter()
-            .filter(|entry| !entry.path.is_dir())
-            .filter_map(|entry| {
-                let key = entry.project_key.as_deref()?;
-                let key = gwt_core::repo_hash::ProjectKey::parse(key).ok()?;
-                Some((entry.path.clone(), key))
-            })
+            .filter(|entry| !entry.path.is_dir() || left.contains(&entry.path))
+            .filter_map(|entry| Some((entry.path.clone(), saved_project_key(entry)?)))
             .collect();
         Self {
             recent_keys,
             ..Self::default()
         }
     }
+}
+
+/// The address a project had when its folder was last read.
+fn saved_project_key(entry: &gwt::RecentProjectEntry) -> Option<gwt_core::repo_hash::ProjectKey> {
+    gwt_core::repo_hash::ProjectKey::parse(entry.project_key.as_deref()?).ok()
 }
 
 impl AppRuntime {
@@ -116,11 +118,11 @@ impl AppRuntime {
         self.project_route.gone.contains(path)
     }
 
-    fn recent_paths_missing_keys(&self) -> Vec<PathBuf> {
+    fn recent_projects_missing_keys(&self) -> Vec<gwt::RecentProjectEntry> {
         self.recent_projects
             .iter()
             .filter(|entry| !self.project_route.recent_keys.contains_key(&entry.path))
-            .map(|entry| entry.path.clone())
+            .cloned()
             .collect()
     }
 
@@ -134,18 +136,22 @@ impl AppRuntime {
     /// Resolve every uncached Recent key off the tao thread. Returns `false`
     /// when nothing needed resolving.
     fn spawn_recent_project_key_resolution(&self, route: Option<ProjectRouteRequest>) -> bool {
-        let paths = self.recent_paths_missing_keys();
-        if paths.is_empty() {
+        let projects = self.recent_projects_missing_keys();
+        if projects.is_empty() {
             return false;
         }
         let proxy = self.proxy.clone();
         self.blocking_tasks.spawn(move || {
-            let keys = paths
+            let keys = projects
                 .into_iter()
-                .map(|path| {
-                    let key = gwt_core::paths::resolve_project_scope(&path).hash;
-                    let read = path.is_dir();
-                    (path, key, read)
+                .map(|project| {
+                    let read = project.path.is_dir()
+                        && !crate::runtime_support::recent_project_left(&project);
+                    let saved = saved_project_key(&project).filter(|_| !read);
+                    let key = saved.unwrap_or_else(|| {
+                        gwt_core::paths::resolve_project_scope(&project.path).hash
+                    });
+                    (project.path, key, read)
                 })
                 .collect();
             proxy.send(UserEvent::RecentProjectKeysResolved(
@@ -163,19 +169,16 @@ impl AppRuntime {
     /// say which folders are not there any more.
     pub(crate) fn ensure_recent_project_keys(&self) {
         self.spawn_recent_project_key_resolution(None);
-        let paths: Vec<_> = self
-            .recent_projects
-            .iter()
-            .map(|entry| entry.path.clone())
-            .collect();
-        if paths.is_empty() {
+        let projects = self.recent_projects.clone();
+        if projects.is_empty() {
             return;
         }
         let proxy = self.proxy.clone();
         self.blocking_tasks.spawn(move || {
-            let gone = paths
+            let gone = projects
                 .into_iter()
-                .filter(|path| crate::runtime_support::recent_project_was_deleted(path))
+                .filter(crate::runtime_support::recent_project_left)
+                .map(|project| project.path)
                 .collect();
             proxy.send(UserEvent::RecentProjectKeysResolved(
                 RecentProjectKeysResolved {
@@ -299,7 +302,7 @@ impl AppRuntime {
                 project_key: key.to_string(),
                 folder: Some(gwt::ProjectFolderView {
                     title,
-                    path: path.display().to_string(),
+                    path: gwt::home_path::shown(path),
                     detail: (state == gwt::ProjectFolderState::Failed).then_some(error),
                     state,
                 }),

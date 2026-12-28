@@ -73,6 +73,9 @@ pub struct GitHubState {
     pub withdrawals_limited: Option<u64>,
     /// The person has not approved the phone at GitHub yet.
     pub undecided: bool,
+    /// Answers given once each instead of the usual one, to the first call
+    /// whose `METHOD /path` starts like this. A string is sent as it is.
+    pub answers: Vec<(&'static str, u16, Value)>,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
     pub frozen: Option<u64>,
     /// Bumped by every write: the answer to `If-None-Match`.
@@ -182,9 +185,25 @@ async fn admit(
             Some(StatusCode::NOT_FOUND)
         }
     };
-    let mut response = match refused {
-        Some(status) => status.into_response(),
-        None => next.run(request).await,
+    let scripted = {
+        let mut state = github.lock();
+        let call = format!("{method} {path}");
+        let at = state
+            .answers
+            .iter()
+            .position(|(start, ..)| call.starts_with(start));
+        at.map(|at| state.answers.remove(at))
+    };
+    let mut response = match (scripted, refused) {
+        (Some((_, status, body)), _) => {
+            let status = StatusCode::from_u16(status).unwrap();
+            match body {
+                Value::String(text) => (status, text).into_response(),
+                body => (status, Json(body)).into_response(),
+            }
+        }
+        (None, Some(status)) => status.into_response(),
+        (None, None) => next.run(request).await,
     };
     if let Some(seconds) = limited {
         response
@@ -626,6 +645,7 @@ fn project_tab() -> ProjectTabView {
         project_key: PROJECT.into(),
         title: "Kitchen garden".into(),
         project_root: "/project".into(),
+        place_names: Vec::new(),
         project_scope: PROJECT.into(),
         kind: ProjectKind::Git,
         workspace: WorkspaceView {

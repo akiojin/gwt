@@ -139,7 +139,7 @@ impl AppRuntime {
             let taken = name
                 .zip(parent.as_ref())
                 .is_some_and(|(name, parent)| !name.is_empty() && parent.join(name).exists());
-            (parent.map(|path| path.display().to_string()), taken)
+            (parent.map(|path| gwt::home_path::shown(&path)), taken)
         };
         let answer = |request_id: String,
                       result: Result<_, String>,

@@ -198,11 +198,7 @@ pub fn projects_folder(
 
 /// The folder a person chose. It may not exist yet: cloning makes it.
 fn chosen_folder(value: &str, home: Option<&Path>) -> Result<PathBuf, MachineSettingsError> {
-    let path = match (value.strip_prefix('~'), home) {
-        (Some(""), Some(home)) => home.to_path_buf(),
-        (Some(rest), Some(home)) if rest.starts_with(['/', '\\']) => home.join(&rest[1..]),
-        _ => PathBuf::from(value),
-    };
+    let path = crate::home_path::expanded(home, value).unwrap_or_else(|| PathBuf::from(value));
     if !path.is_absolute() {
         return Err(MachineSettingsError::FolderNotAbsolute);
     }
@@ -343,14 +339,6 @@ pub fn apply_change(
     .map_err(|error| MachineSettingsError::Storage(error.to_string()))
 }
 
-/// `path` with the home directory written as `~`.
-fn display_path(path: &Path, home: Option<&PathBuf>) -> String {
-    match home.and_then(|home| path.strip_prefix(home).ok()) {
-        Some(rest) => Path::new("~").join(rest).display().to_string(),
-        None => path.display().to_string(),
-    }
-}
-
 /// Save how much runs at once, and have as many places for it.
 fn set_workers(change: &MachineSettingsChange) -> Result<(), MachineSettingsError> {
     if change.worker_count.is_none() && change.lower_when_busy.is_none() {
@@ -417,11 +405,11 @@ fn snapshot(
         registration_notice: store.registration_notice == Some(true),
         overall_pm_notice: crate::overall_pm::notice_waits(),
         earlier_personalities: crate::earlier_agents::personalities().unwrap_or_default(),
-        settings_directory: display_path(directory, home.as_ref()),
+        settings_directory: crate::home_path::shown(directory),
         projects_folder_note: folder
             .as_deref()
             .and_then(|folder| folder_note(folder, home.as_deref())),
-        projects_folder: folder.map(|folder| folder.display().to_string()),
+        projects_folder: folder.map(|folder| crate::home_path::shown(&folder)),
         open_screen: settings.open_screen,
         terminal_shell: settings.terminal.shell,
         terminal_shells: shells,
@@ -878,19 +866,6 @@ mod tests {
         assert_eq!(
             answered(serde_json::json!({"speed": "normal"})),
             (TraitSpeed::Normal, true)
-        );
-    }
-
-    #[test]
-    fn the_settings_directory_is_shown_under_the_home_mark() {
-        let home = PathBuf::from("/home/someone");
-        assert_eq!(
-            display_path(&home.join(".gwt"), Some(&home)),
-            Path::new("~").join(".gwt").display().to_string()
-        );
-        assert_eq!(
-            display_path(Path::new("/srv/gwt"), Some(&home)),
-            Path::new("/srv/gwt").display().to_string()
         );
     }
 }

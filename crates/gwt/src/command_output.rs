@@ -58,13 +58,10 @@ fn repeats_a_record(line: &ProcessLine) -> bool {
 /// The list is about all projects, so a folder below the person's own is told
 /// too, without that folder's name.
 fn shared_place(place: &str) -> String {
-    let home = gwt_core::env::var_os("HOME").or_else(|| gwt_core::env::var_os("USERPROFILE"));
-    let own = home
-        .filter(|home| !home.is_empty())
-        .and_then(|home| Path::new(place).strip_prefix(home).ok());
-    match own {
-        Some(own) => format!("~/{}", shared_text(&own.to_string_lossy())),
-        None => shared_text(place),
+    let shown = crate::home_path::shown(Path::new(place));
+    match shown.strip_prefix("~/") {
+        Some(own) => format!("~/{}", shared_text(own)),
+        None => shared_text(&shown),
     }
 }
 

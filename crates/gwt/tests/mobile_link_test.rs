@@ -17,7 +17,10 @@ use ring::{
 use serde_json::{json, Value};
 use std::{
     net::Ipv4Addr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use str0m::{
@@ -1085,6 +1088,192 @@ async fn a_repository_or_token_that_is_not_right_is_never_used() {
     stage.pc.panel(pair).unwrap();
     stage.pairing("failed").await;
     assert!(stage.github.lock().mailboxes.is_empty());
+}
+
+/// What gwt logs on the thread that listens.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One thread, so that the log of every task is heard.
+#[tokio::test]
+async fn a_refusal_names_its_step_and_githubs_own_word_only() {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let _heard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let log = || String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let pair = json!({"action": "pair", "project": PROJECT, "create_repository": true});
+    const SECRET: &str = "ghu_never-shown https://never.shown.test";
+    let named = |name: &str| json!({"error": name, "error_description": SECRET});
+    let detail = json!({"message": SECRET, "errors": [{"field": SECRET, "code": "invalid"}]});
+    let text = json!({"message": SECRET, "documentation_url": SECRET});
+    let key = "POST /login/oauth/access_token";
+    // Only answers that tell nothing are asked for again, and not forever.
+    for (times, call, status, body, reason) in [
+        (
+            1,
+            "GET /user",
+            400,
+            text.clone(),
+            "(HTTP 400, no reason given) while gwt was looking for the connection repository",
+        ),
+        (
+            1,
+            "POST /user/repos",
+            422,
+            detail.clone(),
+            "(HTTP 422, invalid) while gwt was creating the connection repository",
+        ),
+        (
+            1,
+            "POST /login/device/code",
+            400,
+            named("device_flow_disabled"),
+            "(HTTP 400, device_flow_disabled) while gwt was asking for the approval code",
+        ),
+        (
+            1,
+            "POST /login/device/code",
+            200,
+            named("device_flow_disabled"),
+            "(HTTP 200, device_flow_disabled) while gwt was asking for the approval code",
+        ),
+        (
+            1,
+            "POST /login/device/code",
+            404,
+            text.clone(),
+            "(HTTP 404, no reason given) while gwt was asking for the approval code",
+        ),
+        (
+            1,
+            key,
+            400,
+            named("incorrect_device_code"),
+            "(HTTP 400, incorrect_device_code) while gwt was asking for the phone's key",
+        ),
+        (
+            1,
+            key,
+            200,
+            named("incorrect_device_code"),
+            "(HTTP 200, incorrect_device_code) while gwt was asking for the phone's key",
+        ),
+        (
+            1,
+            key,
+            200,
+            named(SECRET),
+            "(HTTP 200, a reason gwt does not know) while gwt was asking for the phone's key",
+        ),
+        // A name GitHub does not document could hold anything.
+        (
+            4,
+            key,
+            400,
+            named(SECRET),
+            "(HTTP 400, a reason gwt does not know) while gwt was asking for the phone's key",
+        ),
+        (
+            4,
+            key,
+            400,
+            json!(SECRET),
+            "(HTTP 400, not a JSON answer) while gwt was asking for the phone's key",
+        ),
+        (
+            1,
+            "GET /user/installations",
+            400,
+            text.clone(),
+            "(HTTP 400, no reason given) while gwt was checking what the phone's key reaches",
+        ),
+        (
+            1,
+            "POST /repos/",
+            400,
+            text,
+            "(HTTP 400, no reason given) while gwt was opening the phone's mailbox",
+        ),
+    ] {
+        stage.github.lock().answers = vec![(call, status, body); times];
+        stage.pc.panel(pair.clone()).unwrap();
+        let shown = stage.pairing("failed").await;
+        assert_eq!(
+            shown["reason"],
+            format!("GitHub refused the request {reason}"),
+            "{call}"
+        );
+        let step = reason.split(" while gwt was ").nth(1).unwrap();
+        assert!(log().contains(step), "{step}");
+        let state = stage.github.lock();
+        assert!(state.answers.is_empty(), "{call} was made");
+        assert!(state.tokens.is_empty(), "no key outlives a refusal");
+    }
+    let log = log();
+    assert!(log.contains("incorrect_device_code"));
+    for secret in [
+        "ghu_",
+        "never",
+        "http://",
+        "https://",
+        "device-code",
+        "WXYZ",
+    ] {
+        assert!(!log.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn githubs_words_for_not_yet_count_whatever_the_status() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let pair = json!({"action": "pair", "project": PROJECT, "create_repository": true});
+    let key = "POST /login/oauth/access_token";
+    stage.github.lock().answers = vec![
+        (key, 400, json!({"message": "told nothing"})),
+        (key, 502, json!({})),
+        (key, 400, json!({"message": "told nothing"})),
+        (key, 400, json!({"error": "authorization_pending"})),
+        (key, 400, json!({"message": "told nothing"})),
+        (key, 400, json!({"error": "slow_down"})),
+        (key, 400, json!({"error": "authorization_pending"})),
+    ];
+    stage.pc.panel(pair.clone()).unwrap();
+    // Approved after all: the same code goes on to the QR code.
+    stage.pairing("scan").await;
+    assert!(stage.github.lock().answers.is_empty());
+
+    for (status, name) in [
+        (400, "access_denied"),
+        (400, "expired_token"),
+        (200, "token_expired"),
+    ] {
+        stage.github.lock().answers = vec![(key, status, json!({"error": name}))];
+        stage.pc.panel(pair.clone()).unwrap();
+        let shown = stage.pairing("failed").await;
+        assert_eq!(
+            shown["reason"],
+            "the GitHub approval was declined or expired"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

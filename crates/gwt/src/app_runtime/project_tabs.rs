@@ -499,7 +499,7 @@ impl AppRuntime {
                 let selected = BackendEvent::PickerSelected {
                     request_id,
                     purpose: purpose_name,
-                    path: path.display().to_string(),
+                    path: gwt::home_path::shown(&path),
                 };
                 if matches!(purpose, PickerPurpose::Open) {
                     events.extend(self.open_project_path_with_request_events(
@@ -670,7 +670,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client_id = client_id.to_string();
         let url = trimmed_url.to_string();
-        let parent = PathBuf::from(trimmed_parent);
+        let parent = gwt::home_path::read(trimmed_parent);
         let project_key = gwt_core::repo_hash::compute_repo_hash(trimmed_url);
         let projects = self.projects_here();
         let worker_client_id = client_id.clone();
@@ -817,19 +817,31 @@ impl AppRuntime {
         let prepares_overall_pm = request.source == ProjectNavigationSource::OverallPm;
         let explained =
             matches!(request.source, ProjectNavigationSource::Route { .. }).then(|| path.clone());
+        // Its page asked for the project that was in this folder.
+        let expects_repository = explained.is_some()
+            && self
+                .recent_projects
+                .iter()
+                .any(|entry| entry.path == path && entry.kind == gwt::ProjectKind::Git);
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let result = if prepares_overall_pm {
                 gwt::overall_pm::prepare_home()
                     .map_err(|error| error.to_string())
                     .and_then(|home| prepare_project_open(home, sessions_dir))
+            } else if expects_repository && crate::runtime_support::repository_left(&path) {
+                Err("the project's Git repository is not in its folder".to_string())
             } else {
                 choices
                     .save(&path)
                     .and_then(|()| prepare_project_open(path, sessions_dir))
             };
-            let folder = explained
-                .filter(|_| result.is_err())
-                .map(|path| crate::runtime_support::project_folder_state(&path));
+            let folder = explained.filter(|_| result.is_err()).map(|path| {
+                if expects_repository && crate::runtime_support::repository_left(&path) {
+                    gwt::ProjectFolderState::NoRepository
+                } else {
+                    crate::runtime_support::project_folder_state(&path)
+                }
+            });
             proxy.send(UserEvent::ProjectNavigationPrepared(Box::new(
                 ProjectNavigationPrepared {
                     request: request_for_worker,
@@ -1037,6 +1049,10 @@ impl AppRuntime {
         if !overall_pm {
             self.remember_prepared_recent_project(&prepared);
         }
+        // The person opened it, maybe after putting right what kept it from
+        // running.
+        self.daemon_supervisor
+            .resume_starts(&prepared.target.project_root);
         let existing_tab_id =
             self.project_tab_incarnations
                 .iter()
@@ -1198,23 +1214,35 @@ impl AppRuntime {
         } else {
             gwt::project_title_from_path(&prepared.recent_path)
         };
+        self.remember_project_place(
+            &prepared.recent_path,
+            title,
+            prepared.target.kind,
+            &prepared.project_key,
+        );
+    }
+
+    pub(super) fn remember_project_place(
+        &mut self,
+        path: &Path,
+        title: String,
+        kind: gwt::ProjectKind,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+    ) {
         self.recent_projects
-            .retain(|entry| !same_worktree_path(&entry.path, &prepared.recent_path));
+            .retain(|entry| !same_worktree_path(&entry.path, path));
         self.recent_projects.insert(
             0,
             gwt::RecentProjectEntry {
-                path: prepared.recent_path.clone(),
+                path: path.to_path_buf(),
                 title,
-                kind: prepared.target.kind,
-                project_key: Some(prepared.project_key.to_string()),
+                kind,
+                project_key: Some(project_key.to_string()),
                 opened_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
             },
         );
         self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
-        self.remember_recent_project_key(
-            prepared.recent_path.clone(),
-            prepared.project_key.clone(),
-        );
+        self.remember_recent_project_key(path.to_path_buf(), project_key.clone());
     }
 
     pub(crate) fn refresh_project_tab_incarnation(&mut self, tab_id: &str) {

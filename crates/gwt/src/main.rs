@@ -3436,6 +3436,12 @@ enum UserEvent {
         context: app_runtime::ProjectContext,
         branch_worktree_path: PathBuf,
     },
+    /// The project's record is usable again. `folder` holds the repository the
+    /// person chose, when the record names one.
+    ProjectRecordRepaired {
+        context: app_runtime::ProjectContext,
+        folder: Option<PathBuf>,
+    },
     /// SPEC-1934 US-6.6: migration failed; recovery state mirrors the
     /// rollback verdict the executor produced.
     MigrationError {
@@ -6141,6 +6147,7 @@ mod tests {
             project_key: "0123456789abcdef".to_string(),
             title: "Repo".to_string(),
             project_root: "/tmp/repo".to_string(),
+            place_names: Vec::new(),
             project_scope: "0123456789abcdef".to_string(),
             kind: gwt::ProjectKind::Git,
             workspace: gwt::WorkspaceView {
@@ -14068,6 +14075,13 @@ fn main() -> std::io::Result<()> {
                 branch_worktree_path,
             }) => {
                 let events = app.handle_migration_done(&context, &branch_worktree_path);
+                board_projection_watchers.sync(app, proxy.clone());
+                workspace_projection_watchers.sync(app, proxy.clone());
+                board_daemon_subscribers.sync(app, proxy.clone());
+                clients.dispatch(events);
+            }
+            Event::UserEvent(UserEvent::ProjectRecordRepaired { context, folder }) => {
+                let events = app.handle_project_record_repaired(&context, folder);
                 board_projection_watchers.sync(app, proxy.clone());
                 workspace_projection_watchers.sync(app, proxy.clone());
                 board_daemon_subscribers.sync(app, proxy.clone());

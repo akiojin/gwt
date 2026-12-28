@@ -78,6 +78,7 @@ test("initial navigation honors pending choices and containment owners", () => {
     const allProjectWindowIdSet = () => new Set(appState.tabs.flatMap(tab => (tab.workspace?.windows || []).map(window => window.id)));
     const terminalOutputBatcher = { prune: () => [] }, socket = null;
     const removePmWindowState = () => {}, projectExecutionPolicy = { applyStatus() {} };
+    const setPlaceNames = () => {};
     const setVersionState = () => {}, renderProjectPicker = () => {}, renderProjectOnboarding = () => {};
     const document = { getElementById: () => ({}) };
     const activeProjectTab = () => appState.tabs.find(tab => tab.id === appState.active_tab_id);

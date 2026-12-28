@@ -112,6 +112,7 @@ pub fn app_state_view_from_parts(
                         .to_string(),
                     title: tab.title.clone(),
                     project_root: tab.project_root.display().to_string(),
+                    place_names: Vec::new(),
                     project_scope: gwt_core::paths::project_scope_hash(&tab.project_root)
                         .to_string(),
                     kind: tab.kind,
@@ -225,7 +226,8 @@ pub fn set_aside_projects_without_folder(
     let tabs = tabs
         .into_iter()
         .filter(|tab| {
-            if !matches!(tab.project_root.try_exists(), Ok(false)) {
+            let left = tab.kind == gwt::ProjectKind::Git && repository_left(&tab.project_root);
+            if !left && !matches!(tab.project_root.try_exists(), Ok(false)) {
                 return true;
             }
             // The open folder can be a worktree inside the project's own.
@@ -235,7 +237,7 @@ pub fn set_aside_projects_without_folder(
                 .filter(|path| tab.project_root.starts_with(path))
                 .max_by_key(|path| path.components().count());
             match place {
-                Some(place) if recent_project_was_deleted(place) => {
+                Some(place) if recent_project_was_deleted(place) || repository_left(place) => {
                     gone.push(place.clone());
                     false
                 }
@@ -244,6 +246,26 @@ pub fn set_aside_projects_without_folder(
         })
         .collect();
     (tabs, gone)
+}
+
+/// The folder of a Git project is there, and its repository is not: a person
+/// moved the repository out, and something else kept or made the folder again.
+/// Opened as it is, it would be another, empty project without Git.
+pub fn repository_left(path: &Path) -> bool {
+    use gwt_core::repo_hash::{child_bare_repositories, resolve_git_dir};
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    let holds = |place: &Path| resolve_git_dir(place).is_some_and(|git_dir| git_dir.is_dir());
+    !path.ancestors().any(holds)
+        && child_bare_repositories(path).is_empty()
+        && !entries.flatten().any(|entry| holds(&entry.path()))
+}
+
+/// Whether the project in the list is not at its place any more.
+pub fn recent_project_left(project: &gwt::RecentProjectEntry) -> bool {
+    recent_project_was_deleted(&project.path)
+        || (project.kind == gwt::ProjectKind::Git && repository_left(&project.path))
 }
 
 /// Why the folder of a project could not be opened.
@@ -294,12 +316,16 @@ pub fn fallback_project_target(path: PathBuf) -> ProjectOpenTarget {
 }
 
 pub fn resolve_project_target(path: &Path) -> Result<ProjectOpenTarget, String> {
-    let canonical = dunce::canonicalize(path)
-        .map_err(|error| format!("failed to open project {}: {error}", path.display()))?;
+    let canonical = dunce::canonicalize(path).map_err(|error| {
+        format!(
+            "failed to open project {}: {error}",
+            gwt::home_path::shown(path)
+        )
+    })?;
     if !canonical.is_dir() {
         return Err(format!(
             "selected project is not a directory: {}",
-            canonical.display()
+            gwt::home_path::shown(&canonical)
         ));
     }
     let title = gwt::project_title_from_path(&canonical);
@@ -1361,6 +1387,7 @@ mod tests {
         let disk = temp.path().join("work");
         let kept = disk.join("kept");
         std::fs::create_dir_all(kept.join("develop")).expect("kept project");
+        std::fs::create_dir_all(kept.join(".git")).expect("its repository");
         let moved = disk.join("moved");
         let unplugged = temp.path().join("disk/shop");
         let entry = |path: &PathBuf| gwt::RecentProjectEntry {
@@ -1399,6 +1426,72 @@ mod tests {
         // The next start no longer finds it open, so the list drops it.
         let later = super::prune_missing_recent_projects(listed, &[]);
         assert!(!later.iter().any(|entry| entry.path == moved));
+    }
+
+    #[test]
+    fn a_folder_that_was_left_without_its_repository_is_found() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let bare = |place: &std::path::Path| {
+            std::fs::create_dir_all(place.join("objects")).unwrap();
+            std::fs::create_dir_all(place.join("refs")).unwrap();
+            std::fs::write(place.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(place.join("config"), "").unwrap();
+        };
+        let project = temp.path().join("shop");
+        let worktree = project.join("work/one");
+        bare(&project.join("shop.git"));
+        std::fs::create_dir_all(project.join("shop.git/worktrees/one")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                project.join("shop.git/worktrees/one").display()
+            ),
+        )
+        .unwrap();
+        let itself = temp.path().join("itself");
+        bare(&itself);
+        for holds in [&project, &worktree, &worktree.join("src"), &itself] {
+            std::fs::create_dir_all(holds).unwrap();
+            assert!(!super::repository_left(holds), "{}", holds.display());
+        }
+
+        // A person moves the repository out. Something of gwt's stays behind.
+        std::fs::create_dir_all(temp.path().join("new")).unwrap();
+        std::fs::rename(project.join("shop.git"), temp.path().join("new/shop.git")).unwrap();
+        std::fs::create_dir_all(project.join(".gwt")).unwrap();
+        assert!(super::repository_left(&project));
+        assert!(super::repository_left(&worktree));
+        assert!(!super::repository_left(&temp.path().join("not-there")));
+
+        let entry = gwt::RecentProjectEntry {
+            path: project.clone(),
+            title: "shop".to_string(),
+            kind: gwt::ProjectKind::Git,
+            project_key: None,
+            opened_at: None,
+        };
+        let tab = |root: &std::path::Path, kind| gwt::PersistedSessionTabState {
+            id: "shop".to_string(),
+            title: "shop".to_string(),
+            project_root: root.to_path_buf(),
+            kind,
+            migration_pending: false,
+        };
+        for root in [&project, &worktree] {
+            let (open, gone) = super::set_aside_projects_without_folder(
+                vec![tab(root, gwt::ProjectKind::Git)],
+                std::slice::from_ref(&entry),
+            );
+            assert!(open.is_empty(), "it is not opened as an empty project");
+            assert_eq!(gone, std::slice::from_ref(&project));
+        }
+        let folder = tab(&project, gwt::ProjectKind::NonRepo);
+        let (open, _) =
+            super::set_aside_projects_without_folder(vec![folder], std::slice::from_ref(&entry));
+        assert_eq!(open.len(), 1, "a folder never under Git misses nothing");
     }
 
     #[test]

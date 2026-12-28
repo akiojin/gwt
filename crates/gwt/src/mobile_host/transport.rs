@@ -582,6 +582,7 @@ mod tests {
             project_key: project.to_string(),
             title: "Project".repeat(2_000),
             project_root: "/project".into(),
+            place_names: Vec::new(),
             project_scope: project.to_string(),
             kind: ProjectKind::Git,
             workspace: WorkspaceView {
@@ -1836,6 +1837,7 @@ mod tests {
             project_key: project.to_string(),
             title: "Project".into(),
             project_root: "/project".into(),
+            place_names: Vec::new(),
             project_scope: project.to_string(),
             kind: ProjectKind::Git,
             workspace: WorkspaceView {

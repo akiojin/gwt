@@ -29,6 +29,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Below this much of the hourly allowance, gwt's own work goes first.
 const LOW_ALLOWANCE: u64 = 500;
+/// How many answers in a row may tell nothing while the person decides.
+const PASSING_TROUBLES: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GitHubError {
@@ -40,8 +42,8 @@ pub enum GitHubError {
     NotFound,
     #[error("GitHub asked gwt to wait {0} seconds")]
     Limited(u64),
-    #[error("GitHub refused the request (HTTP {0})")]
-    Refused(u16),
+    #[error("GitHub refused the request (HTTP {0}, {1})")]
+    Refused(u16, Reason),
     #[error("GitHub answered in an unexpected form")]
     Invalid,
     #[error("a repository named gwt-mobile-link already exists and is not gwt's private one")]
@@ -60,6 +62,110 @@ impl GitHubError {
             self,
             Self::Unreachable | Self::Unauthorized | Self::Limited(_)
         )
+    }
+}
+
+/// The fixed names GitHub gives a refusal, from its documentation of the
+/// device flow and of the REST API's `errors[].code`, and from RFC 6749. Only
+/// these are ever shown or logged of an answer: other text could hold anything.
+const REFUSAL_NAMES: [&str; 21] = [
+    "access_denied",
+    "authorization_pending",
+    "bad_verification_code",
+    "device_flow_disabled",
+    "expired_token",
+    "incorrect_client_credentials",
+    "incorrect_device_code",
+    "slow_down",
+    "token_expired",
+    "unsupported_grant_type",
+    "unverified_user_email",
+    "invalid_client",
+    "invalid_grant",
+    "invalid_request",
+    "unauthorized_client",
+    "already_exists",
+    "invalid",
+    "missing",
+    "missing_field",
+    "unprocessable",
+    "custom",
+];
+
+/// What an answer that refused a call says of why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Reason {
+    /// One of [`REFUSAL_NAMES`].
+    #[error("{0}")]
+    Named(&'static str),
+    #[error("a reason gwt does not know")]
+    Unknown,
+    #[error("no reason given")]
+    Missing,
+    #[error("not a JSON answer")]
+    NotJson,
+}
+
+impl Reason {
+    fn of_name(name: &str) -> Self {
+        match REFUSAL_NAMES.into_iter().find(|known| *known == name) {
+            Some(name) => Self::Named(name),
+            None if name.is_empty() => Self::Missing,
+            None => Self::Unknown,
+        }
+    }
+
+    fn of_answer(answer: &serde_json::Value) -> Self {
+        let codes = answer["errors"].as_array().into_iter().flatten();
+        let mut reason = Self::Missing;
+        for name in std::iter::once(&answer["error"]).chain(codes.map(|detail| &detail["code"])) {
+            match name {
+                serde_json::Value::Null => {}
+                name => reason = Self::of_name(name.as_str().unwrap_or("not a name")),
+            }
+            if matches!(reason, Self::Named(_)) {
+                break;
+            }
+        }
+        reason
+    }
+}
+
+/// What gwt asks GitHub for before it shows a QR code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingStep {
+    Repository,
+    NewRepository,
+    Code,
+    Key,
+    Reach,
+    Mailbox,
+}
+
+impl std::fmt::Display for PairingStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Repository => "looking for the connection repository",
+            Self::NewRepository => "creating the connection repository",
+            Self::Code => "asking for the approval code",
+            Self::Key => "asking for the phone's key",
+            Self::Reach => "checking what the phone's key reaches",
+            Self::Mailbox => "opening the phone's mailbox",
+        })
+    }
+}
+
+/// Where adding a phone stopped, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{error} while gwt was {step}")]
+pub struct PairingError {
+    pub step: PairingStep,
+    pub error: GitHubError,
+}
+
+impl PairingStep {
+    pub(super) fn failed(self, error: GitHubError) -> PairingError {
+        PairingError { step: self, error }
     }
 }
 
@@ -221,6 +327,14 @@ struct DeviceCodeView {
     interval: u64,
 }
 
+/// GitHub may name a refusal in an answer that says 200, too.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DeviceCodeAnswer {
+    Code(DeviceCodeView),
+    Refused { error: String },
+}
+
 #[derive(Deserialize)]
 struct TokenView {
     access_token: Option<String>,
@@ -295,11 +409,10 @@ impl GitHub {
         request: RequestBuilder,
     ) -> Result<Response, GitHubError> {
         self.waits.left(allowance)?;
-        let answer = request
-            .send()
-            .await
-            .map_err(|_| GitHubError::Unreachable)
-            .and_then(check);
+        let answer = match request.send().await {
+            Ok(response) => check(allowance, response).await,
+            Err(_) => Err(GitHubError::Unreachable),
+        };
         self.waits.note(allowance, answer)
     }
 
@@ -451,7 +564,9 @@ impl GitHub {
             });
         }
         (self.meter)();
-        let response = self.waits.note(Allowance::Person, check(response))?;
+        let response = self
+            .waits
+            .note(Allowance::Person, check(Allowance::Person, response).await)?;
         let etag = response
             .headers()
             .get(header::ETAG)
@@ -478,7 +593,12 @@ impl GitHub {
             .post(format!("{}/login/device/code", self.endpoints.web))
             .header(header::ACCEPT, "application/json")
             .form(&[("client_id", app.client_id.as_str())]);
-        let view: DeviceCodeView = read(self.send(Allowance::Approval, request).await?).await?;
+        let view = match read(self.send(Allowance::Approval, request).await?).await? {
+            DeviceCodeAnswer::Code(view) => view,
+            DeviceCodeAnswer::Refused { error } => {
+                return Err(GitHubError::Refused(200, Reason::of_name(&error)))
+            }
+        };
         // Shown to the person as a link: never anywhere but GitHub.
         let expected = format!("{}/login/device", self.endpoints.web);
         if view.verification_uri != expected {
@@ -501,15 +621,17 @@ impl GitHub {
         approval: DeviceApproval,
         repository: &LinkRepository,
         cancel: &AtomicBool,
-    ) -> Result<Zeroizing<String>, GitHubError> {
+    ) -> Result<Zeroizing<String>, PairingError> {
+        let failed = |error| PairingStep::Key.failed(error);
         let repository_id = repository.id.to_string();
         let mut interval = approval.interval;
+        let mut troubles = 0;
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(approval.expires_in.min(900));
         loop {
             tokio::time::sleep(Duration::from_secs(interval)).await;
             if tokio::time::Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
-                return Err(GitHubError::NotApproved);
+                return Err(failed(GitHubError::NotApproved));
             }
             let request = self
                 .client
@@ -521,13 +643,35 @@ impl GitHub {
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ("repository_id", repository_id.as_str()),
                 ]);
-            let view: TokenView = read(self.send(Allowance::Approval, request).await?).await?;
-            if let Some(token) = view.access_token.map(Zeroizing::new) {
-                let checked = match view.expires_in {
+            let answer = match self.send(Allowance::Approval, request).await {
+                Ok(response) => read::<TokenView>(response).await.map_err(failed)?,
+                // The standard's status for these names is 400, GitHub's
+                // documented one 200: the name counts, not the status.
+                Err(error @ GitHubError::Refused(_, Reason::Named(name))) => {
+                    interval += still_waiting(name, error).map_err(failed)?;
+                    troubles = 0;
+                    continue;
+                }
+                // GitHub said nothing of the approval, which still stands. A
+                // few such answers may pass; more end it.
+                Err(error @ (GitHubError::Unreachable | GitHubError::Refused(400, _)))
+                    if troubles < PASSING_TROUBLES =>
+                {
+                    troubles += 1;
+                    tracing::info!(step = %PairingStep::Key, %error, troubles, "asking GitHub again");
+                    continue;
+                }
+                Err(error) => return Err(failed(error)),
+            };
+            if let Some(token) = answer.access_token.map(Zeroizing::new) {
+                let checked = match answer.expires_in {
                     // The phone cannot renew a token, so an App set up to
                     // expire them would silently stop working in hours.
-                    Some(_) => Err(GitHubError::Invalid),
-                    None => self.check_reach(&token, repository).await,
+                    Some(_) => Err(failed(GitHubError::Invalid)),
+                    None => self
+                        .check_reach(&token, repository)
+                        .await
+                        .map_err(|error| PairingStep::Reach.failed(error)),
                 };
                 if let Err(error) = checked {
                     let _ = self.revoke_token(&token).await;
@@ -535,12 +679,10 @@ impl GitHub {
                 }
                 return Ok(token);
             }
-            match view.error.as_deref() {
-                Some("authorization_pending") => {}
-                Some("slow_down") => interval += 5,
-                Some("access_denied" | "expired_token") => return Err(GitHubError::NotApproved),
-                _ => return Err(GitHubError::Invalid),
-            }
+            let name = answer.error.unwrap_or_default();
+            let refused = GitHubError::Refused(200, Reason::of_name(&name));
+            interval += still_waiting(&name, refused).map_err(failed)?;
+            troubles = 0;
         }
     }
 
@@ -596,10 +738,40 @@ fn own_repository(found: RepositoryView, login: &str) -> Result<LinkRepository, 
     })
 }
 
-fn check(response: Response) -> Result<Response, GitHubError> {
+/// By how much to slow down while the person has not decided yet, or what else
+/// GitHub's name for its answer means.
+fn still_waiting(name: &str, otherwise: GitHubError) -> Result<u64, GitHubError> {
+    match name {
+        "authorization_pending" => Ok(0),
+        "slow_down" => Ok(5),
+        "access_denied" | "expired_token" | "token_expired" => Err(GitHubError::NotApproved),
+        _ => Err(otherwise),
+    }
+}
+
+/// The answer if it is a success. Of a refused one only the status and the
+/// [`Reason`] leave this function.
+async fn check(allowance: Allowance, response: Response) -> Result<Response, GitHubError> {
+    match refusal(&response) {
+        None => return Ok(response),
+        // Neither a sign-in nor the repository takes part in asking for a key.
+        Some(GitHubError::Unauthorized | GitHubError::NotFound)
+            if allowance == Allowance::Approval => {}
+        Some(GitHubError::Refused(..)) => {}
+        Some(error) => return Err(error),
+    }
+    let status = response.status().as_u16();
+    let reason = match read(response).await {
+        Ok(answer) => Reason::of_answer(&answer),
+        Err(_) => Reason::NotJson,
+    };
+    Err(GitHubError::Refused(status, reason))
+}
+
+fn refusal(response: &Response) -> Option<GitHubError> {
     let status = response.status();
     if status.is_success() {
-        return Ok(response);
+        return None;
     }
     let number = |name: &str| {
         response
@@ -612,24 +784,24 @@ fn check(response: Response) -> Result<Response, GitHubError> {
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
     ) {
         if let Some(wait) = number("retry-after") {
-            return Err(GitHubError::Limited(wait.clamp(1, 3600)));
+            return Some(GitHubError::Limited(wait.clamp(1, 3600)));
         }
         if number("x-ratelimit-remaining") == Some(0) {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs());
             let wait = number("x-ratelimit-reset").map_or(60, |reset| reset.saturating_sub(now));
-            return Err(GitHubError::Limited(wait.clamp(1, 3600)));
+            return Some(GitHubError::Limited(wait.clamp(1, 3600)));
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(GitHubError::Limited(60));
+            return Some(GitHubError::Limited(60));
         }
     }
-    Err(match status {
+    Some(match status {
         StatusCode::UNAUTHORIZED => GitHubError::Unauthorized,
         StatusCode::NOT_FOUND | StatusCode::GONE => GitHubError::NotFound,
         status if status.is_server_error() => GitHubError::Unreachable,
-        status => GitHubError::Refused(status.as_u16()),
+        status => GitHubError::Refused(status.as_u16(), Reason::Missing),
     })
 }
 
@@ -646,4 +818,23 @@ async fn read<T: DeserializeOwned>(mut response: Response) -> Result<T, GitHubEr
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| GitHubError::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_not_yet_and_slower_keep_waiting() {
+        let otherwise = GitHubError::Refused(400, Reason::Missing);
+        assert_eq!(still_waiting("authorization_pending", otherwise), Ok(0));
+        assert_eq!(still_waiting("slow_down", otherwise), Ok(5));
+        for ended in ["access_denied", "expired_token", "token_expired"] {
+            let answer = still_waiting(ended, otherwise);
+            assert_eq!(answer, Err(GitHubError::NotApproved), "{ended}");
+        }
+        for refused in ["incorrect_device_code", "", "something else"] {
+            assert_eq!(still_waiting(refused, otherwise), Err(otherwise));
+        }
+    }
 }

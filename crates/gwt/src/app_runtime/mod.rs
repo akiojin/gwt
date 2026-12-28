@@ -5833,7 +5833,7 @@ impl AppRuntime {
             project_navigation_request: 0,
             pending_project_navigation: None,
             project_picker: Default::default(),
-            project_route: project_route::ProjectRouteState::at_startup(&recent_projects),
+            project_route: project_route::ProjectRouteState::at_startup(&recent_projects, &gone),
             recent_projects,
             profile_selections: HashMap::new(),
             profile_config_path: None,
@@ -9746,6 +9746,13 @@ impl AppRuntime {
                         "started the runtime daemon for Issues"
                     );
                 }
+                Ok(gwt::daemon_supervisor::DaemonEnsureOutcome::Paused { left }) => {
+                    tracing::debug!(
+                        left_secs = left.as_secs(),
+                        project_root = %project_root.display(),
+                        "the project's daemon kept ending; the next start waits"
+                    );
+                }
                 Ok(_) => {}
                 Err(error) => tracing::warn!(
                     %error,
@@ -12526,6 +12533,7 @@ impl AppRuntime {
             | FrontendEvent::RetryWorkspaceStateLoad
             | FrontendEvent::RestoreWorkspaceStateCopy { .. }
             | FrontendEvent::RestartWedgedOwner { .. }
+            | FrontendEvent::RepairProjectRecord { .. }
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
@@ -12829,7 +12837,7 @@ impl AppRuntime {
                 base_branch,
                 stopped,
             } => self.open_project_path_with_request_events(
-                PathBuf::from(path),
+                gwt::home_path::read(&path),
                 request_id,
                 project_tabs::OpeningChoices {
                     accounts,
@@ -13440,6 +13448,10 @@ impl AppRuntime {
                 });
                 Vec::new()
             }
+            FrontendEvent::RepairProjectRecord { id, keep } => {
+                self.repair_project_record(context, client_id, id, keep);
+                Vec::new()
+            }
             FrontendEvent::RestoreWorkspaceStateCopy { copy_from } => {
                 crate::spawn_workspace_projection_restore(
                     &self.blocking_tasks,
@@ -13612,7 +13624,7 @@ impl AppRuntime {
                 base_branch,
                 stopped,
             } => self.open_project_path_with_request_events(
-                PathBuf::from(path),
+                gwt::home_path::read(&path),
                 request_id,
                 project_tabs::OpeningChoices {
                     accounts,
@@ -15753,7 +15765,7 @@ impl AppRuntime {
                         project_key: self.project_key_for_tab(&tab.id)?.to_string(),
                         title: tab.title.clone(),
                         kind: tab.kind,
-                        path: tab.project_root.display().to_string(),
+                        path: gwt::home_path::shown(&tab.project_root),
                     })
                 })
                 .collect(),
@@ -15761,7 +15773,7 @@ impl AppRuntime {
                 .recent_projects
                 .iter()
                 .map(|project| gwt::RecentProjectView {
-                    path: project.path.display().to_string(),
+                    path: gwt::home_path::shown(&project.path),
                     title: project.title.clone(),
                     kind: project.kind,
                     opened_at: project.opened_at.clone(),
@@ -15849,6 +15861,7 @@ impl AppRuntime {
                 .to_string(),
             title: tab.title.clone(),
             project_root: tab.project_root.display().to_string(),
+            place_names: gwt::home_path::names(),
             project_scope: self
                 .project_log_scope_for_tab(&tab.id)
                 .map(|scope| scope.as_str().to_string())
