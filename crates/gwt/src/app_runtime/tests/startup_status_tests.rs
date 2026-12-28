@@ -96,6 +96,16 @@ fn policy_owner_turn_failure(
     cause: &str,
     said: &str,
 ) -> gwt::project_runtime::test_support::OwnerRuntimeProbe {
+    policy_owner_tell(owner, pane, &policy_owner_failure_event(pane, cause, said));
+    owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap()
+}
+
+#[cfg(unix)]
+fn policy_owner_failure_event(
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    cause: &str,
+    said: &str,
+) -> gwt::RuntimeHookEvent {
     let session = pane.session.as_ref().unwrap();
     let mut event = runtime_hook_state_for_event("running", "StopFailure", &session.id);
     event.kind = gwt::RuntimeHookEventKind::Forward;
@@ -104,15 +114,21 @@ fn policy_owner_turn_failure(
         cause: cause.into(),
         said: Some(said.into()),
     }));
-    policy_owner_event(owner, pane, event);
-    owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap()
+    policy_owner_event_now(pane, event)
 }
 
 fn policy_owner_event(
     owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
     pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
-    mut event: gwt::RuntimeHookEvent,
+    event: gwt::RuntimeHookEvent,
 ) {
+    policy_owner_tell(owner, pane, &policy_owner_event_now(pane, event));
+}
+
+fn policy_owner_event_now(
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    mut event: gwt::RuntimeHookEvent,
+) -> gwt::RuntimeHookEvent {
     let session = pane.session.as_ref().unwrap();
     event.project_root = session
         .project_state_root
@@ -121,9 +137,17 @@ fn policy_owner_event(
     event.branch = Some(session.branch.clone());
     event.agent_session_id = None;
     event.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    event
+}
+
+fn policy_owner_tell(
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    event: &gwt::RuntimeHookEvent,
+) {
     owner_fixture_block_on(async {
         assert_eq!(
-            pane.runtime_hook(&event).await.unwrap(),
+            pane.runtime_hook(event).await.unwrap(),
             reqwest::StatusCode::NO_CONTENT,
         );
         owner
@@ -362,9 +386,14 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     assert_eq!(probe().status, WindowProcessStatus::Running);
     policy_owner_screen(&owner, &pane, &format!("● {overloaded}\n› "));
     assert!(probe().capacity_resume.unwrap().due.is_none(), "not told");
-    let failed = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
+    let failure = policy_owner_failure_event(&pane, "server_error", overloaded);
+    policy_owner_tell(&owner, &pane, &failure);
+    let failed = probe();
     assert_eq!(failed.status, WindowProcessStatus::Waiting);
     let due = failed.capacity_resume.unwrap().due.expect("one try is due");
+    // Its hook got no answer in time, so the same news comes once more.
+    policy_owner_tell(&owner, &pane, &failure);
+    assert_eq!(probe().capacity_resume.unwrap().due, Some(due));
     assert_eq!(told(), None, "gwt answers it first");
     owner_fixture_block_on(owner.tick_runtime_policy(due)).unwrap();
     let observed = capacity_output_through(&mut output, "verification gates still apply.\r\n");
@@ -377,6 +406,8 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
 
     // It failed again: gwt does not go round in circles.
     policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    policy_owner_tell(&owner, &pane, &failure);
+    assert_eq!(probe().status, WindowProcessStatus::Running, "old news");
     let again = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
     assert_eq!(again.status, WindowProcessStatus::Waiting);
     let resume = again.capacity_resume.unwrap();
@@ -396,6 +427,23 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     assert!(told().unwrap().contains("someone interrupted its turn"));
     policy_owner_screen(&owner, &pane, "› ");
     assert_eq!(probe().status, WindowProcessStatus::Idle);
+
+    let at = |time: &str, event: &gwt::RuntimeHookEvent| {
+        let mut event = event.clone();
+        event.occurred_at = format!("2026-12-29T00:{time}Z");
+        policy_owner_tell(&owner, &pane, &event);
+        probe().status
+    };
+    let session = &pane.session.as_ref().unwrap().id;
+    let works = runtime_hook_state_for_event("running", "PreToolUse", session);
+    let works = policy_owner_event_now(&pane, works);
+    // The clock of the PC was set back. What comes now is news all the same.
+    assert_eq!(at("10:00", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:03", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:04.200", &failure), WindowProcessStatus::Waiting);
+    // It went on within that second, and the same news comes once more.
+    assert_eq!(at("05:04", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:04.200", &failure), WindowProcessStatus::Running);
     super::pane_control_tests::control_close(&owner, &pane);
 }
 
@@ -882,6 +930,7 @@ fn a_turn_the_cli_reports_as_refused_holds_as_soon_as_its_notice_shows() {
             .as_ref()
             .map(|root| root.display().to_string());
         event.agent_session_id = None;
+        event.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         owner_fixture_block_on(async {
             assert_eq!(
                 pane.runtime_hook(&event).await.unwrap(),
