@@ -4068,6 +4068,17 @@ pub fn forget_open_pr_list(repo_path: &Path) {
     );
 }
 
+/// A pull request left the open ones after the lists were read, so the next
+/// read of both, the open and the merged one, asks GitHub.
+pub fn forget_pr_lists(repo_path: &Path) {
+    forget_open_pr_list(repo_path);
+    let merged = crate::merged_pr_sync::closed_pulls_endpoint(1);
+    crate::gh_rest::forget_list_response(
+        &monitor_list_cache_dir(repo_path),
+        &["api", &merged].join(" "),
+    );
+}
+
 fn monitor_list_cache_dir(repo_path: &Path) -> std::path::PathBuf {
     gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages")
 }

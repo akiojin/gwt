@@ -324,7 +324,7 @@ where
     })
 }
 
-fn closed_pulls_endpoint(page: usize) -> String {
+pub(crate) fn closed_pulls_endpoint(page: usize) -> String {
     format!(
         "repos/{{owner}}/{{repo}}/pulls?state=closed&sort=updated&direction=desc&per_page={SYNC_PAGE_SIZE}&page={page}"
     )
