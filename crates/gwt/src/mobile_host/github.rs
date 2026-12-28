@@ -42,10 +42,8 @@ pub enum GitHubError {
     NotFound,
     #[error("GitHub asked gwt to wait {0} seconds")]
     Limited(u64),
-    /// The HTTP status, and GitHub's own name for the reason if it is one of
-    /// [`REFUSAL_NAMES`].
-    #[error("GitHub refused the request (HTTP {0}{comma}{name})", comma = if .1.is_some() { ", " } else { "" }, name = .1.unwrap_or_default())]
-    Refused(u16, Option<&'static str>),
+    #[error("GitHub refused the request (HTTP {0}, {1})")]
+    Refused(u16, Reason),
     #[error("GitHub answered in an unexpected form")]
     Invalid,
     #[error("a repository named gwt-mobile-link already exists and is not gwt's private one")]
@@ -94,8 +92,43 @@ const REFUSAL_NAMES: [&str; 21] = [
     "custom",
 ];
 
-fn refusal_name(name: &str) -> Option<&'static str> {
-    REFUSAL_NAMES.into_iter().find(|known| *known == name)
+/// What an answer that refused a call says of why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Reason {
+    /// One of [`REFUSAL_NAMES`].
+    #[error("{0}")]
+    Named(&'static str),
+    #[error("a reason gwt does not know")]
+    Unknown,
+    #[error("no reason given")]
+    Missing,
+    #[error("not a JSON answer")]
+    NotJson,
+}
+
+impl Reason {
+    fn of_name(name: &str) -> Self {
+        match REFUSAL_NAMES.into_iter().find(|known| *known == name) {
+            Some(name) => Self::Named(name),
+            None if name.is_empty() => Self::Missing,
+            None => Self::Unknown,
+        }
+    }
+
+    fn of_answer(answer: &serde_json::Value) -> Self {
+        let codes = answer["errors"].as_array().into_iter().flatten();
+        let mut reason = Self::Missing;
+        for name in std::iter::once(&answer["error"]).chain(codes.map(|detail| &detail["code"])) {
+            match name {
+                serde_json::Value::Null => {}
+                name => reason = Self::of_name(name.as_str().unwrap_or("not a name")),
+            }
+            if matches!(reason, Self::Named(_)) {
+                break;
+            }
+        }
+        reason
+    }
 }
 
 /// What gwt asks GitHub for before it shows a QR code.
@@ -300,28 +333,6 @@ struct DeviceCodeView {
 enum DeviceCodeAnswer {
     Code(DeviceCodeView),
     Refused { error: String },
-}
-
-#[derive(Default, Deserialize)]
-struct Refusal {
-    error: Option<String>,
-    #[serde(default)]
-    errors: Vec<RefusalDetail>,
-}
-
-#[derive(Deserialize)]
-struct RefusalDetail {
-    code: Option<String>,
-}
-
-impl Refusal {
-    fn name(&self) -> Option<&'static str> {
-        let codes = self.errors.iter().map(|detail| &detail.code);
-        std::iter::once(&self.error)
-            .chain(codes)
-            .flatten()
-            .find_map(|name| refusal_name(name))
-    }
 }
 
 #[derive(Deserialize)]
@@ -584,7 +595,9 @@ impl GitHub {
             .form(&[("client_id", app.client_id.as_str())]);
         let view = match read(self.send(Allowance::Approval, request).await?).await? {
             DeviceCodeAnswer::Code(view) => view,
-            DeviceCodeAnswer::Refused { error } => return Err(refused_with_success(&error)),
+            DeviceCodeAnswer::Refused { error } => {
+                return Err(GitHubError::Refused(200, Reason::of_name(&error)))
+            }
         };
         // Shown to the person as a link: never anywhere but GitHub.
         let expected = format!("{}/login/device", self.endpoints.web);
@@ -634,14 +647,14 @@ impl GitHub {
                 Ok(response) => read::<TokenView>(response).await.map_err(failed)?,
                 // The standard's status for these names is 400, GitHub's
                 // documented one 200: the name counts, not the status.
-                Err(error @ GitHubError::Refused(_, Some(name))) => {
+                Err(error @ GitHubError::Refused(_, Reason::Named(name))) => {
                     interval += still_waiting(name, error).map_err(failed)?;
                     troubles = 0;
                     continue;
                 }
                 // GitHub said nothing of the approval, which still stands. A
                 // few such answers may pass; more end it.
-                Err(error @ (GitHubError::Unreachable | GitHubError::Refused(400, None)))
+                Err(error @ (GitHubError::Unreachable | GitHubError::Refused(400, _)))
                     if troubles < PASSING_TROUBLES =>
                 {
                     troubles += 1;
@@ -667,7 +680,8 @@ impl GitHub {
                 return Ok(token);
             }
             let name = answer.error.unwrap_or_default();
-            interval += still_waiting(&name, refused_with_success(&name)).map_err(failed)?;
+            let refused = GitHubError::Refused(200, Reason::of_name(&name));
+            interval += still_waiting(&name, refused).map_err(failed)?;
             troubles = 0;
         }
     }
@@ -735,16 +749,8 @@ fn still_waiting(name: &str, otherwise: GitHubError) -> Result<u64, GitHubError>
     }
 }
 
-/// A refusal in an answer whose status says nothing of it.
-fn refused_with_success(name: &str) -> GitHubError {
-    match refusal_name(name) {
-        Some(name) => GitHubError::Refused(200, Some(name)),
-        None => GitHubError::Invalid,
-    }
-}
-
-/// The answer if it is a success. Of a refused one only the status and one of
-/// [`REFUSAL_NAMES`] leave this function.
+/// The answer if it is a success. Of a refused one only the status and the
+/// [`Reason`] leave this function.
 async fn check(allowance: Allowance, response: Response) -> Result<Response, GitHubError> {
     match refusal(&response) {
         None => return Ok(response),
@@ -755,8 +761,11 @@ async fn check(allowance: Allowance, response: Response) -> Result<Response, Git
         Some(error) => return Err(error),
     }
     let status = response.status().as_u16();
-    let body: Refusal = read(response).await.unwrap_or_default();
-    Err(GitHubError::Refused(status, body.name()))
+    let reason = match read(response).await {
+        Ok(answer) => Reason::of_answer(&answer),
+        Err(_) => Reason::NotJson,
+    };
+    Err(GitHubError::Refused(status, reason))
 }
 
 fn refusal(response: &Response) -> Option<GitHubError> {
@@ -792,7 +801,7 @@ fn refusal(response: &Response) -> Option<GitHubError> {
         StatusCode::UNAUTHORIZED => GitHubError::Unauthorized,
         StatusCode::NOT_FOUND | StatusCode::GONE => GitHubError::NotFound,
         status if status.is_server_error() => GitHubError::Unreachable,
-        status => GitHubError::Refused(status.as_u16(), None),
+        status => GitHubError::Refused(status.as_u16(), Reason::Missing),
     })
 }
 
@@ -809,4 +818,23 @@ async fn read<T: DeserializeOwned>(mut response: Response) -> Result<T, GitHubEr
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| GitHubError::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_not_yet_and_slower_keep_waiting() {
+        let otherwise = GitHubError::Refused(400, Reason::Missing);
+        assert_eq!(still_waiting("authorization_pending", otherwise), Ok(0));
+        assert_eq!(still_waiting("slow_down", otherwise), Ok(5));
+        for ended in ["access_denied", "expired_token", "token_expired"] {
+            let answer = still_waiting(ended, otherwise);
+            assert_eq!(answer, Err(GitHubError::NotApproved), "{ended}");
+        }
+        for refused in ["incorrect_device_code", "", "something else"] {
+            assert_eq!(still_waiting(refused, otherwise), Err(otherwise));
+        }
+    }
 }

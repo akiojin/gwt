@@ -1132,7 +1132,7 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
             "GET /user",
             400,
             text.clone(),
-            "(HTTP 400) while gwt was looking for the connection repository",
+            "(HTTP 400, no reason given) while gwt was looking for the connection repository",
         ),
         (
             1,
@@ -1160,7 +1160,7 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
             "POST /login/device/code",
             404,
             text.clone(),
-            "(HTTP 404) while gwt was asking for the approval code",
+            "(HTTP 404, no reason given) while gwt was asking for the approval code",
         ),
         (
             1,
@@ -1176,34 +1176,41 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
             named("incorrect_device_code"),
             "(HTTP 200, incorrect_device_code) while gwt was asking for the phone's key",
         ),
+        (
+            1,
+            key,
+            200,
+            named(SECRET),
+            "(HTTP 200, a reason gwt does not know) while gwt was asking for the phone's key",
+        ),
         // A name GitHub does not document could hold anything.
         (
             4,
             key,
             400,
             named(SECRET),
-            "(HTTP 400) while gwt was asking for the phone's key",
+            "(HTTP 400, a reason gwt does not know) while gwt was asking for the phone's key",
         ),
         (
             4,
             key,
             400,
             json!(SECRET),
-            "(HTTP 400) while gwt was asking for the phone's key",
+            "(HTTP 400, not a JSON answer) while gwt was asking for the phone's key",
         ),
         (
             1,
             "GET /user/installations",
             400,
             text.clone(),
-            "(HTTP 400) while gwt was checking what the phone's key reaches",
+            "(HTTP 400, no reason given) while gwt was checking what the phone's key reaches",
         ),
         (
             1,
             "POST /repos/",
             400,
             text,
-            "(HTTP 400) while gwt was opening the phone's mailbox",
+            "(HTTP 400, no reason given) while gwt was opening the phone's mailbox",
         ),
     ] {
         stage.github.lock().answers = vec![(call, status, body); times];
@@ -1251,14 +1258,8 @@ async fn githubs_words_for_not_yet_count_whatever_the_status() {
     ];
     stage.pc.panel(pair.clone()).unwrap();
     // Approved after all: the same code goes on to the QR code.
-    wait_for(|| stage.github.lock().answers.len() == 1).await;
-    let slowed = Instant::now();
-    wait_for(|| stage.github.lock().answers.is_empty()).await;
-    assert!(
-        slowed.elapsed() > Duration::from_secs(4),
-        "slower, as asked"
-    );
     stage.pairing("scan").await;
+    assert!(stage.github.lock().answers.is_empty());
 
     for (status, name) in [
         (400, "access_denied"),

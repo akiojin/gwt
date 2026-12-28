@@ -74,7 +74,7 @@ pub struct GitHubState {
     /// The person has not approved the phone at GitHub yet.
     pub undecided: bool,
     /// Answers given once each instead of the usual one, to the first call
-    /// whose `METHOD /path` starts like this.
+    /// whose `METHOD /path` starts like this. A string is sent as it is.
     pub answers: Vec<(&'static str, u16, Value)>,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
     pub frozen: Option<u64>,
@@ -196,7 +196,11 @@ async fn admit(
     };
     let mut response = match (scripted, refused) {
         (Some((_, status, body)), _) => {
-            (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
+            let status = StatusCode::from_u16(status).unwrap();
+            match body {
+                Value::String(text) => (status, text).into_response(),
+                body => (status, Json(body)).into_response(),
+            }
         }
         (None, Some(status)) => status.into_response(),
         (None, None) => next.run(request).await,
