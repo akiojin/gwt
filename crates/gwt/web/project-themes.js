@@ -4,7 +4,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // Themes host (Issue 7643, SPEC 7007 T-025). Rendered by the React surface
 // `ProjectThemes` (crates/gwt/web-react). A theme is a GitHub Issue that has
 // sub-issues: the backend reads them (`load_themes` → `themes`) together with
-// the number of Issues completed today, and this host only derives rows and
+// the number of tasks finished today, and this host only derives rows and
 // keeps what the screen is doing: which theme is open, the delete
 // confirmation, and the request it is waiting on. The themes are listed on the
 // Tasks screen, which reads `view()`; this screen is one theme. A theme the PM recorded
@@ -156,7 +156,7 @@ export function createProjectThemes({
     model.update(state => ({
       ...state, loaded: true, loading: false, deleting: false, error: null, deleteError: null,
       themes,
-      completedToday: Math.max(0, Number(reply.view?.completed_today) || 0),
+      completedToday: reply.view?.completed_today ?? null,
       truncated: Boolean(reply.view?.truncated),
       further: answered.further,
       dialog: deleted ? null : state.dialog,

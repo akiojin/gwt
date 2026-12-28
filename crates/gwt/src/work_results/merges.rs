@@ -173,7 +173,12 @@ fn records(lines: &[Line]) -> Vec<MergeRecord> {
                     record.merged_at = Some(line.at.clone());
                 }
             }
-            Event::Created | Event::Started { .. } | Event::PrOpened | Event::Landed => {}
+            Event::Created
+            | Event::Started { .. }
+            | Event::PrOpened
+            | Event::Landed
+            | Event::MergeSeen { .. }
+            | Event::EndTold => {}
         }
     }
     records.reverse();

@@ -11717,6 +11717,11 @@ fn scan_scheduler_from_source(
     // of suppressing every launch.
     let mut reconciled = monitor.clone();
     let mut reconciled_loaded = loaded.clone();
+    // A closed Issue ends its task below, and with it what gwt knew of it.
+    if let Some(snapshot) = &snapshot {
+        let merges = snapshot.merges_of_own_work(&monitor);
+        crate::work_results::endings::merges_seen(&scope.project_root, &merges);
+    }
     let mut reconciliation_degradations = Vec::new();
     crate::scheduler_worker::candidate_reconciliation_io_probe();
     crate::scheduler_worker::scan_loaded_scheduler_candidates(
@@ -12262,12 +12267,14 @@ fn publish_scheduler_state(
     monitor.set_gui_connected(scheduler_gui_connected(hub));
     monitor.set_gui_window_open(hub.gui_window_open());
     refresh_scheduler_agent_status(hub, monitor);
-    publish_scheduler_daemon_payloads(
-        hub,
-        crate::scheduler_worker::scheduler_daemon_payloads(monitor, monitor.gui_connected),
-        project_store,
-        periodic,
-    );
+    let mut payloads =
+        crate::scheduler_worker::scheduler_daemon_payloads(monitor, monitor.gui_connected);
+    if monitor.gui_connected {
+        crate::work_results::endings::tell(project_store.project_root(), &mut payloads);
+    } else {
+        crate::work_results::endings::nobody_listens(project_store.project_root());
+    }
+    publish_scheduler_daemon_payloads(hub, payloads, project_store, periodic);
 }
 
 fn publish_scheduler_read_only_payloads(

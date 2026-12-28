@@ -108,7 +108,7 @@ fn themes_reply(fixture: &mut ThemesFixture, event: serde_json::Value) -> serde_
 }
 
 #[test]
-fn themes_screen_reads_themes_and_what_was_completed_today() {
+fn themes_screen_reads_themes_and_what_finished_today() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let mut fixture = themes_fixture(temp.path(), true);
@@ -116,12 +116,34 @@ fn themes_screen_reads_themes_and_what_was_completed_today() {
         7,
         &[(8, IssueState::Open), (9, IssueState::Closed)],
     )]);
-    // The cache takes in one close today.
+    // Only the work of #9 was merged today. #10 was closed without any, and the
+    // work of #11 finished on another day.
     let cache = Cache::new(issue_cache_root(&fixture.repo));
-    let mut issue = sample_issue_snapshot(9, "Issue 9", &[], "body", "2026-04-20T00:00:00Z");
-    cache.write_snapshot(&issue).unwrap();
-    issue.state = IssueState::Closed;
-    cache.write_snapshot(&issue).unwrap();
+    for number in [9, 10, 11] {
+        let mut issue = sample_issue_snapshot(number, "Issue", &[], "", "2026-04-20T00:00:00Z");
+        cache.write_snapshot(&issue).unwrap();
+        issue.state = IssueState::Closed;
+        cache.write_snapshot(&issue).unwrap();
+    }
+    let records =
+        gwt::scheduler_prefs_path_for_repo_path(&fixture.repo).with_file_name("work-results.jsonl");
+    std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let line = |number: u64, at: &str, event: serde_json::Value| {
+        let mut line = event;
+        line["issue_number"] = number.into();
+        line["at"] = at.into();
+        format!("{line}\n")
+    };
+    let started = serde_json::json!({ "event": "started", "tool": "codex" });
+    let merged = serde_json::json!({ "event": "merged", "pr_number": 90, "merged_sha": "abc" });
+    let work = [
+        line(9, "2026-04-20T00:00:00Z", started.clone()),
+        line(9, &now, merged.clone()),
+        line(11, "2026-04-20T00:00:00Z", started),
+        line(11, "2026-04-20T00:30:00Z", merged),
+    ];
+    std::fs::write(&records, work.concat()).unwrap();
 
     let reply = themes_reply(
         &mut fixture,
