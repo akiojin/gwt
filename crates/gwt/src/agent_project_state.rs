@@ -8934,6 +8934,63 @@ mod tests {
         );
     }
 
+    /// skill-system-and-hooks FR-234: the repository's bans need no record of
+    /// gwt, so a record that can't be read must not switch them off.
+    #[test]
+    fn an_unreadable_work_record_keeps_the_repository_bans() {
+        use crate::cli::hook::{workflow_policy, HookEvent, HookOutput};
+        with_split_root_exact_unbound_fixture(
+            |project_state_root, worktree, _nested, _sibling, session| {
+                let mut session = session.clone();
+                session.linked_issue_number = Some(3393);
+                save_session_fixture(&session);
+                seed_work_mutation_surfaces(project_state_root, worktree);
+                let work_id = gwt_core::workspace_projection::canonical_work_id(
+                    project_state_root,
+                    Some(&session.branch),
+                    Some(worktree),
+                )
+                .expect("canonical Work id");
+                seed_unique_mutation_target(project_state_root, worktree, &session, &work_id);
+                std::fs::create_dir_all(worktree.join(".codex")).unwrap();
+                std::fs::write(
+                    worktree.join(".codex/gwt-direct-bans.json"),
+                    r#"{"bans":["ENV","RESET","CLEAN","STASH"]}"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    gwt_core::paths::gwt_workspace_projection_path_for_repo_path(worktree),
+                    "{",
+                )
+                .unwrap();
+                let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                    gwt_agent::GWT_SESSION_ID_ENV,
+                    &session.id,
+                );
+                let look = |command: &str| {
+                    let input = serde_json::json!({
+                        "turn_id": "t", "tool_name": "Bash", "tool_input": {"command": command}
+                    })
+                    .to_string();
+                    let event = HookEvent::read_from_str(&input).unwrap().unwrap();
+                    workflow_policy::evaluate_input(&event, &input, worktree)
+                };
+                for command in [
+                    "cat .env",
+                    "git reset --hard",
+                    "git clean -fd",
+                    "git stash drop",
+                ] {
+                    assert!(
+                        matches!(look(command), Ok(HookOutput::PreToolUsePermission { .. })),
+                        "{command}"
+                    );
+                }
+                assert_eq!(look("git status").unwrap(), HookOutput::Silent);
+            },
+        );
+    }
+
     /// Issue #5078 (AC-1): the binding `execution.continue` validates for a
     /// Blocked generation must also be the one the Host workspace bridge
     /// accepts, or the identity gate can never lift and the verification the
