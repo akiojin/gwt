@@ -6423,21 +6423,22 @@ impl AppRuntime {
         cache.last_inputs = None;
         cache.measured = true;
         let (inputs, status) = (&cache.inputs, &mut cache.status);
-        status.begin_scan(inputs);
+        status.begin_scan(inputs, &project_root);
         let (event, successful) = Self::measure_work_merge_status_scan(
             project_root,
             &mut cache.readiness,
             &targets,
-            live_process_branches,
+            live_process_branches.clone(),
             |target| {
+                let in_use = live_process_branches.contains(&target.branch);
                 work_branch_dirty_state(target, |path| {
-                    status.dirty(inputs, path, || worktree_is_dirty(path))
+                    status.dirty(inputs, path, in_use, || worktree_is_dirty(path))
                 })
             },
         );
         cache.status.end_scan();
-        let watched = successful && cache.status.is_watched();
-        if watched && revision.is_some() && revision == cache.inputs.current_revision() {
+        let settled = successful && cache.status.is_settled();
+        if settled && revision.is_some() && revision == cache.inputs.current_revision() {
             cache.snapshot = Some(WorkMergeScanSnapshot::from_event(&event));
             cache.last_inputs = revision.map(|revision| (targets, revision, context.clone()));
         }
