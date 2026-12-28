@@ -10635,6 +10635,7 @@ impl OwnerState {
                     .to_string_lossy()
                     .into(),
                 project_root: self.root.display().to_string(),
+                place_names: crate::home_path::names(),
                 project_scope: self.project_key.clone(),
                 kind,
                 workspace: crate::WorkspaceView {

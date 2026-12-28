@@ -278,7 +278,7 @@ fn a_project_whose_repository_left_its_folder_keeps_its_address_and_asks_for_the
         [(
             key.clone(),
             gwt::ProjectFolderState::NoRepository,
-            folder.display().to_string()
+            "~/shop".to_string()
         )]
     );
     assert!(runtime.tabs.is_empty());
@@ -330,7 +330,7 @@ fn project_route_without_its_folder_says_where_it_looked_and_follows_the_folder_
     let events = commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events);
     let away = told(&events);
     assert_eq!(away["folder"]["title"], "shop");
-    assert_eq!(away["folder"]["path"], folder.display().to_string());
+    assert_eq!(away["folder"]["path"], "~/disk/shop");
     assert_eq!(away["folder"]["state"], "unreachable");
     assert!(runtime.tabs.is_empty());
 

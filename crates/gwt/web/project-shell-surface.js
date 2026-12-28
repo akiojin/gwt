@@ -3,6 +3,7 @@
 import { renderMigrationModal as renderMigrationModalView } from "/migration-modal.js";
 import { createFolderPickerController } from "/folder-picker.js";
 import { createUiStateStore } from "/ui-state-store.js";
+import { shownPath } from "/home-path.js";
 import { mountIsland, setCovered } from "/react/islands.js";
 
 function shouldTriggerOpenFolderHotkey(event, { modalOpen = false } = {}) {
@@ -79,7 +80,7 @@ export function createProjectShellSurface({
       }
 
       function renderProjectOnboarding(tab) {
-        const setup = tab && tab.kind !== "git" ? { kind: tab.kind || "", root: tab.project_root || "" } : null;
+        const setup = tab && tab.kind !== "git" ? { kind: tab.kind || "", root: shownPath(tab.project_root) } : null;
         entryModel.update(current => setup?.kind === current.setup?.kind && setup?.root === current.setup?.root ? current : { ...current, setup });
       }
 
@@ -91,7 +92,7 @@ export function createProjectShellSurface({
         renderMigrationModalView({
           modalEl: migrationModal,
           dialogEl: migrationDialog,
-          state: { migrationModal: migrationModalState },
+          state: { migrationModal: { ...migrationModalState, projectRoot: shownPath(migrationModalState.projectRoot) } },
           // "restore" and "keep" are for a change that stopped half way (FR-065).
           onMigrate: recover => {
             if (!migrationModalState.tabId) return;

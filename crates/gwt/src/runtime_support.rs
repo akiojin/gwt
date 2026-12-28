@@ -112,6 +112,7 @@ pub fn app_state_view_from_parts(
                         .to_string(),
                     title: tab.title.clone(),
                     project_root: tab.project_root.display().to_string(),
+                    place_names: Vec::new(),
                     project_scope: gwt_core::paths::project_scope_hash(&tab.project_root)
                         .to_string(),
                     kind: tab.kind,
@@ -315,12 +316,16 @@ pub fn fallback_project_target(path: PathBuf) -> ProjectOpenTarget {
 }
 
 pub fn resolve_project_target(path: &Path) -> Result<ProjectOpenTarget, String> {
-    let canonical = dunce::canonicalize(path)
-        .map_err(|error| format!("failed to open project {}: {error}", path.display()))?;
+    let canonical = dunce::canonicalize(path).map_err(|error| {
+        format!(
+            "failed to open project {}: {error}",
+            gwt::home_path::shown(path)
+        )
+    })?;
     if !canonical.is_dir() {
         return Err(format!(
             "selected project is not a directory: {}",
-            canonical.display()
+            gwt::home_path::shown(&canonical)
         ));
     }
     let title = gwt::project_title_from_path(&canonical);

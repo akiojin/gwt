@@ -626,6 +626,7 @@ fn project_tab() -> ProjectTabView {
         project_key: PROJECT.into(),
         title: "Kitchen garden".into(),
         project_root: "/project".into(),
+        place_names: Vec::new(),
         project_scope: PROJECT.into(),
         kind: ProjectKind::Git,
         workspace: WorkspaceView {

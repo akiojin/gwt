@@ -96,6 +96,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // every Settings window and owns both navigation entry points.
       import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
       import { createProjectCleanup } from "/project-cleanup.js";
+      import { setPlaceNames } from "/home-path.js";
       import { createProjectContainers } from "/project-containers.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
@@ -1946,6 +1947,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             });
             if (appState.active_tab_id !== null && nextAppState.active_tab_id !== appState.active_tab_id) splitSurfaces?.close();
             appState = nextAppState;
+            setPlaceNames((appState.tabs || []).flatMap(tab => tab.place_names ?? []));
             // Runtime snapshots observe unmounted windows too. Reconcile
             // against the full catalog, never DOM membership.
             const currentWindowIds = allProjectWindowIdSet();

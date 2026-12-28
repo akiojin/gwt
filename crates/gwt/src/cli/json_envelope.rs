@@ -2705,7 +2705,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             CliCommand::Pm(crate::cli::pm::PmCommand::ProjectExecutionStatus { operation_id })
         }
         "project.open" => CliCommand::ProjectControl(super::open::ProjectControlCommand::Open {
-            path: required_string(params, "path")?.into(),
+            path: crate::home_path::read(&required_string(params, "path")?),
         }),
         "pm.agent.add" => {
             reject_unknown_params(params, &["name", "agent_id"], &envelope.operation)?;
@@ -5173,6 +5173,13 @@ mod tests {
     #[test]
     fn issue_7518_project_and_pane_operations_accept_typed_params() {
         let _ = ok("project.open", json!({"path": "./project"}));
+        let CliCommand::ProjectControl(crate::cli::open::ProjectControlCommand::Open { path }) =
+            ok("project.open", json!({"path": "~/Workspace/gwt"}))
+        else {
+            panic!("project.open opens a project");
+        };
+        assert_eq!(path, crate::home_path::read("~/Workspace/gwt"));
+        assert!(path.is_absolute(), "{path:?}");
         let _ = ok(
             "pane.layout.place",
             json!({"id":"tab::agent","board_id":"tab::board","lane_id":"active","order":0}),

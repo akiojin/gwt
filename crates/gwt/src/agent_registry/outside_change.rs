@@ -258,7 +258,7 @@ fn folders(key: &str, moved: &Move) -> RecordFolders {
     for place in moves_between(&moved.from, &moved.to) {
         let folder = |path: String| RecordFolder {
             found: holds_project(key, &path),
-            path,
+            path: crate::home_path::shown(Path::new(&path)),
         };
         let found = RecordFolders {
             recorded: folder(place.from),
@@ -436,7 +436,7 @@ pub fn record_repair(key: &str) -> io::Result<Option<RecordRepairView>> {
             Some(_) => None,
             None => recorded_place(&source).map(|path| RecordFolder {
                 found: holds_project(key, &path),
-                path,
+                path: crate::home_path::shown(Path::new(&path)),
             }),
         };
         RecordRepairView {
@@ -481,7 +481,7 @@ pub fn repair_record(key: &str, id: &str, side: RecordSide) -> io::Result<Option
     }
     Ok(folder
         .filter(|folder| folder.found)
-        .map(|folder| folder.path.into()))
+        .map(|folder| crate::home_path::read(&folder.path)))
 }
 
 /// Put the committed generation back in both files. What they held and gwt
