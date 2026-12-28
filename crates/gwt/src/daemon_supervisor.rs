@@ -31,6 +31,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod start_pause;
+use start_pause::Starts;
+
 /// What one [`DaemonSupervisor::ensure_running`] call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonEnsureOutcome {
@@ -49,6 +52,8 @@ pub enum DaemonEnsureOutcome {
     /// grace, forced signal, grace) advanced by later ensure ticks, not a
     /// one-shot signal that can be ignored forever.
     RetiringStale { pid: u32 },
+    /// The daemons started here kept ending early. A later pass starts one.
+    Paused { left: Duration },
 }
 
 /// Everything one `gwtd` daemon child needs.
@@ -238,6 +243,8 @@ impl OrphanHealth {
 pub struct DaemonSupervisor {
     spawn: DaemonSpawner,
     children: Mutex<HashMap<PathBuf, SupervisedChild>>,
+    /// By the project's endpoint folder.
+    starts: Mutex<HashMap<PathBuf, Starts>>,
     orphan_observations: Mutex<OrphanObservations>,
     ensure_attempts: AtomicUsize,
     in_flight: Mutex<HashSet<String>>,
@@ -267,6 +274,7 @@ impl DaemonSupervisor {
         Self {
             spawn: Box::new(spawn_production_daemon),
             children: Mutex::new(HashMap::new()),
+            starts: Mutex::new(HashMap::new()),
             orphan_observations: Mutex::new(OrphanObservations::default()),
             ensure_attempts: AtomicUsize::new(0),
             in_flight: Mutex::new(HashSet::new()),
@@ -283,6 +291,7 @@ impl DaemonSupervisor {
         Self {
             spawn: Box::new(spawn),
             children: Mutex::new(HashMap::new()),
+            starts: Mutex::new(HashMap::new()),
             orphan_observations: Mutex::new(OrphanObservations::default()),
             ensure_attempts: AtomicUsize::new(0),
             in_flight: Mutex::new(HashSet::new()),
@@ -302,6 +311,7 @@ impl DaemonSupervisor {
                 ))
             }),
             children: Mutex::new(HashMap::new()),
+            starts: Mutex::new(HashMap::new()),
             orphan_observations: Mutex::new(OrphanObservations::default()),
             ensure_attempts: AtomicUsize::new(0),
             in_flight: Mutex::new(HashSet::new()),
@@ -592,6 +602,14 @@ impl DaemonSupervisor {
                 if let Some(pid) = started_child_pid {
                     return Ok(DaemonEnsureOutcome::Starting { pid });
                 }
+                let mut starts = self.starts.lock().unwrap_or_else(PoisonError::into_inner);
+                let project = endpoint_path.parent().unwrap_or(endpoint_path);
+                if let Some(left) = starts
+                    .get_mut(project)
+                    .and_then(|starts| starts.ended(Instant::now()))
+                {
+                    return Ok(DaemonEnsureOutcome::Paused { left });
+                }
                 let startup_intent = children
                     .get(child_endpoint)
                     .and_then(|slot| slot.replacement.as_ref())
@@ -609,6 +627,11 @@ impl DaemonSupervisor {
                     )
                 })?;
                 let pid = child.id();
+                let now = Instant::now();
+                starts
+                    .entry(project.to_path_buf())
+                    .and_modify(|starts| starts.started(now))
+                    .or_insert_with(|| Starts::first(now));
                 children.remove(child_endpoint);
                 children.insert(
                     endpoint_path.to_path_buf(),
@@ -620,6 +643,22 @@ impl DaemonSupervisor {
                 );
                 Ok(DaemonEnsureOutcome::Spawned { pid })
             }
+        }
+    }
+
+    /// What kept this project's daemons from running was put right, so the next
+    /// pass starts one without waiting.
+    pub fn resume_starts(&self, project_root: &Path) {
+        use gwt_core::daemon::{RuntimeScope, RuntimeTarget};
+
+        let Ok(scope) = RuntimeScope::from_project_root(project_root, RuntimeTarget::Host) else {
+            return;
+        };
+        if let Some(project) = scope.endpoint_path(&gwt_core::paths::gwt_home()).parent() {
+            self.starts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(project);
         }
     }
 

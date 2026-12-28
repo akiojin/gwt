@@ -305,29 +305,12 @@ pub(super) fn notice(project: &Path) -> io::Result<Option<String>> {
             }
             return Ok(None);
         }
-        let alternatives = machine
-            .alternatives
-            .iter()
-            .map(|prior| {
-                let policy = &prior.policy;
-                let profile = policy
-                    .launch_profile
-                    .clone()
-                    .unwrap_or_else(PmLaunchProfile::default_profile);
-                format!(
-                    "{} ({} / {} / {}, auto start {}, interval {}s)",
-                    prior.project,
-                    profile.agent_id,
-                    profile.model.as_deref().unwrap_or("default"),
-                    profile.reasoning.as_deref().unwrap_or("default"),
-                    policy.auto_start,
-                    policy.loop_interval_secs
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let others = match machine.alternatives.len() {
+            1 => "Another project had different ones".to_string(),
+            count => format!("{count} other projects had different ones"),
+        };
         machine.notified = true;
         write(&path, &machine)?;
-        Ok(Some(format!("Project Manager settings now apply to all projects. Using the most recently active project {}. Previous settings saved in machine-state/pm-settings.json: {alternatives}.", machine.adopted_from.as_deref().unwrap_or_default())))
+        Ok(Some(format!("All projects now use the same Project Manager settings: those of the project you used last. {others}; gwt kept a copy of those. You can change the settings for all projects in Settings, under PM.")))
     })
 }

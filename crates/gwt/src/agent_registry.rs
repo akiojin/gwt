@@ -23,6 +23,11 @@ pub(crate) use final_storage::with_agents_file_lock;
 pub use final_storage::{
     migrate_to_final_storage, require_pm_storage_ready, require_storage_ready, restore_schema5,
 };
+mod outside_change;
+pub(crate) use outside_change::{follow_moved_project, follow_moved_project_at};
+pub use outside_change::{
+    record_repair, repair_record, RecordFolder, RecordFolders, RecordRepairView, RecordSide,
+};
 pub use pm_repair::{
     load_pm_for_restore, pm_repair_state, repair_pm_registration, take_pm_for_restart,
     PmRepairCandidate, PmRepairState,
@@ -811,6 +816,8 @@ struct PmLegacyMemberProof {
 pub enum RegistryReconcileAction {
     RefreshPreparedSource,
     QuarantineReplayMirror,
+    /// The mirror differs only in where the project's folder is: commit it.
+    AdoptMovedMirror,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6322,6 +6329,9 @@ fn ensure_active_for_source(source: &ProjectKey) -> io::Result<()> {
 fn ensure_active(source: Option<&ProjectKey>) -> io::Result<()> {
     let key = source.map(ToString::to_string);
     let current_path = key.as_deref().map(prefs_path).transpose()?;
+    if let Some(key) = &key {
+        follow_moved_project(key)?;
+    }
     let observed_registry = load()?;
     if let Some(current_path) = current_path.as_ref().filter(|_| {
         observed_registry.as_ref().is_some_and(|registry| {
@@ -6351,6 +6361,15 @@ fn ensure_active(source: Option<&ProjectKey>) -> io::Result<()> {
         keys.extend(registry.sources.keys().cloned());
     }
     keys.extend(key);
+    // Enrolling a project proves every other project's record too.
+    for key in observed_registry
+        .iter()
+        .flat_map(|registry| registry.sources.keys())
+    {
+        if let Err(error) = follow_moved_project(key) {
+            tracing::warn!(target: "gwt::storage", project = key, %error, "the record of a moved project was not updated");
+        }
+    }
     let sources = source_locks(&keys)?;
     let registry_lock = lock()?;
     if crate::agent_names::observed_project_member_seeds(&gwt_core::paths::gwt_sessions_dir())
@@ -6515,6 +6534,10 @@ pub fn status(source_key: Option<&str>) -> io::Result<RegistryStatus> {
                 && observed != source.after_sha256
             {
                 RegistryReconcileAction::RefreshPreparedSource
+            } else if registry.phase == RegistryPhase::Active
+                && outside_change::moved_by_hand(key, source)?
+            {
+                RegistryReconcileAction::AdoptMovedMirror
             } else {
                 RegistryReconcileAction::QuarantineReplayMirror
             },
@@ -6747,25 +6770,16 @@ pub fn reconcile(request: &RegistryReconcileRequest) -> io::Result<RegistryStatu
                     "quarantine_replay_mirror requires Active or a Prepared source with its verified canonical fence",
                 ));
             }
-            for (file, contents, unknown) in [
-                (
-                    &path,
-                    &observed,
-                    raw_hash(observed.as_deref()) != source.before_sha256
-                        && raw_hash(observed.as_deref()) != source.after_sha256,
-                ),
-                (&floor_path, &floor, floor_unknown),
-            ] {
-                if unknown {
-                    if let Some(contents) = contents {
-                        quarantine(file, contents)?;
-                    }
-                }
-            }
-            publish_verified(&source, &path)?;
+            outside_change::replay(&source, &path, &observed, &floor)?;
             if registry.phase == RegistryPhase::Prepared {
                 activate_prepared(&mut registry)?;
             }
+        }
+        RegistryReconcileAction::AdoptMovedMirror => {
+            if registry.phase != RegistryPhase::Active {
+                return Err(invalid("adopt_moved_mirror requires an Active registry"));
+            }
+            outside_change::adopt(&mut registry, key.as_str())?;
         }
     }
     drop(_registry);

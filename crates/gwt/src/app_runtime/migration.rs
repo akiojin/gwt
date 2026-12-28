@@ -4,7 +4,7 @@
 //! while preserving the GUI-facing `BackendEvent::Migration*` envelopes and
 //! `UserEvent::Migration*` lifecycle events.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gwt::ProjectKind;
 use gwt_core::migration::rollback::RollbackError;
@@ -184,21 +184,35 @@ impl AppRuntime {
         if !self.project_context_is_current(context) {
             return Vec::new();
         }
-        let tab_id = context.tab_id.as_str();
         let canonical = dunce::canonicalize(branch_worktree_path)
             .unwrap_or_else(|_| branch_worktree_path.to_path_buf());
+        let done = BackendEvent::MigrationDone {
+            tab_id: context.tab_id.to_string(),
+            branch_worktree_path: canonical.display().to_string(),
+        };
+        // Deliver completion before the snapshot switches the client's project key.
+        let mut events = vec![OutboundEvent::project(context.project_key.clone(), done)];
+        events.extend(self.work_in_folder(context, canonical));
+        events
+    }
+
+    /// The open project works in `folder` from now on. Nothing is moved, and
+    /// the folder it worked in before stays as it is.
+    fn work_in_folder(&mut self, context: &ProjectContext, folder: PathBuf) -> Vec<OutboundEvent> {
+        let tab_id = context.tab_id.as_str();
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-            tab.project_root = canonical.clone();
+            tab.project_root = folder.clone();
             tab.kind = ProjectKind::Git;
             tab.migration_pending = false;
-            match load_restored_workspace_state(&canonical) {
+            tab.main_worktree_root_cache = Default::default();
+            match load_restored_workspace_state(&folder) {
                 Ok(persisted) => tab.workspace = WindowRegistry::from_persisted(persisted),
                 Err(error) => {
                     tracing::warn!(
                         target: "gwt::migration",
-                        ?canonical,
+                        ?folder,
                         %error,
-                        "post-migration workspace reload failed; keeping current workspace state"
+                        "workspace reload from the new folder failed; keeping current workspace state"
                     );
                 }
             }
@@ -207,29 +221,110 @@ impl AppRuntime {
         self.register_project_log_scope(tab_id);
         let _ = self.persist();
 
-        let migrated = self
-            .project_context(tab_id)
-            .expect("migrated project context");
-        // Deliver completion before the snapshot switches the client's project key.
-        let mut events = vec![
-            OutboundEvent::project(
-                context.project_key.clone(),
-                BackendEvent::MigrationDone {
-                    tab_id: tab_id.to_string(),
-                    branch_worktree_path: canonical.display().to_string(),
-                },
-            ),
-            OutboundEvent::project(
-                context.project_key.clone(),
-                BackendEvent::WorkspaceState {
-                    workspace: self
-                        .project_state_view(&migrated)
-                        .expect("migrated project state"),
-                },
-            ),
-        ];
+        let current = self.project_context(tab_id).expect("open project context");
+        let mut events = vec![OutboundEvent::project(
+            context.project_key.clone(),
+            BackendEvent::WorkspaceState {
+                workspace: self
+                    .project_state_view(&current)
+                    .expect("open project state"),
+            },
+        )];
         events.push(self.hub_state_broadcast());
         events.extend(ask_views_again);
+        events
+    }
+
+    /// Put the project's record right with the side the person keeps.
+    pub(super) fn repair_project_record(
+        &self,
+        context: &ProjectContext,
+        client_id: String,
+        id: String,
+        keep: gwt::agent_registry::RecordSide,
+    ) {
+        let context = context.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let offered = self
+            .project_state(&context)
+            .and_then(|state| state.project_owner_health.clone());
+        self.blocking_tasks.spawn(move || {
+            let key = context.project_key.as_str();
+            match gwt::agent_registry::repair_record(key, &id, keep) {
+                Ok(folder) => proxy.send(UserEvent::ProjectRecordRepaired { context, folder }),
+                Err(error) => {
+                    let toast = BackendEvent::SchedulerToast {
+                        host_notice: false,
+                        notification_transition: None,
+                        notification_transition_id: None,
+                        level: "error".into(),
+                        message: format!("The project's record was not changed. {error}"),
+                        issue_number: None,
+                    };
+                    // The page waits for the outcome of what was pressed.
+                    let again = offered.map(|health| BackendEvent::ProjectOwnerHealth { health });
+                    proxy.send(UserEvent::Dispatch(
+                        std::iter::once(toast)
+                            .chain(again)
+                            .map(|event| OutboundEvent::reply(client_id.clone(), event))
+                            .collect(),
+                    ));
+                }
+            }
+        });
+    }
+
+    /// The record is right: go on in the folder it names, and start what could
+    /// not start without it.
+    pub(crate) fn handle_project_record_repaired(
+        &mut self,
+        context: &ProjectContext,
+        folder: Option<PathBuf>,
+    ) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(context) {
+            return Vec::new();
+        }
+        let canonical = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.into());
+        let elsewhere = folder
+            .map(|folder| canonical(&folder))
+            .filter(|folder| !canonical(&context.project_root).starts_with(folder));
+        let mut events = Vec::new();
+        if let Some(folder) = elsewhere {
+            let place = crate::runtime_support::normalize_recent_project_path(&folder);
+            self.remember_project_place(
+                &place,
+                gwt::project_title_from_path(&place),
+                ProjectKind::Git,
+                &context.project_key,
+            );
+            events.extend(self.work_in_folder(context, folder));
+        }
+        if let Some(current) = self.project_context(&context.tab_id) {
+            let connection_id = self
+                .project_state(&current)
+                .map_or(0, |state| state.project_owner_connection_id);
+            events.extend(self.handle_project_owner_health(
+                &current,
+                connection_id,
+                None,
+                gwt::protocol::ProjectOwnerHealthView {
+                    record_repair: None,
+                    recovery_id: None,
+                    project_key: current.project_key.to_string(),
+                    state: gwt::protocol::ProjectOwnerHealthState::Connecting,
+                    detail: None,
+                },
+            ));
+        }
+        let root = self.tab(&context.tab_id).map_or_else(
+            || context.project_root.clone(),
+            |tab| tab.project_root.clone(),
+        );
+        self.daemon_supervisor.resume_starts(&root);
+        self.ensure_runtime_daemon_for(&root);
+        events.extend(
+            self.ensure_pm_agent_for_tab(&context.tab_id, super::pm::PmEnsureTrigger::Automatic),
+        );
         events
     }
 

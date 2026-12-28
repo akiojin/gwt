@@ -5833,7 +5833,7 @@ impl AppRuntime {
             project_navigation_request: 0,
             pending_project_navigation: None,
             project_picker: Default::default(),
-            project_route: project_route::ProjectRouteState::at_startup(&recent_projects),
+            project_route: project_route::ProjectRouteState::at_startup(&recent_projects, &gone),
             recent_projects,
             profile_selections: HashMap::new(),
             profile_config_path: None,
@@ -9743,6 +9743,13 @@ impl AppRuntime {
                         "started the runtime daemon for Issues"
                     );
                 }
+                Ok(gwt::daemon_supervisor::DaemonEnsureOutcome::Paused { left }) => {
+                    tracing::debug!(
+                        left_secs = left.as_secs(),
+                        project_root = %project_root.display(),
+                        "the project's daemon kept ending; the next start waits"
+                    );
+                }
                 Ok(_) => {}
                 Err(error) => tracing::warn!(
                     %error,
@@ -12523,6 +12530,7 @@ impl AppRuntime {
             | FrontendEvent::RetryWorkspaceStateLoad
             | FrontendEvent::RestoreWorkspaceStateCopy { .. }
             | FrontendEvent::RestartWedgedOwner { .. }
+            | FrontendEvent::RepairProjectRecord { .. }
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
@@ -13435,6 +13443,10 @@ impl AppRuntime {
                         level: level.into(), message, issue_number: None,
                     })]));
                 });
+                Vec::new()
+            }
+            FrontendEvent::RepairProjectRecord { id, keep } => {
+                self.repair_project_record(context, client_id, id, keep);
                 Vec::new()
             }
             FrontendEvent::RestoreWorkspaceStateCopy { copy_from } => {

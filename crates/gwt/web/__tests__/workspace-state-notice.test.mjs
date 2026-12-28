@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
+import { createUiStateStore } from "../ui-state-store.js";
 import { createWorkspaceStateNotice } from "../workspace-state-notice.js";
 
 test("load errors preserve file and cause as text and Retry requests a real reload", () => {
@@ -60,6 +61,40 @@ test("goes back to the copy only after a second press, and says when that did no
   assert.deepEqual(sent, [{ kind: "restore_workspace_state_copy", copy_from: Date.parse("2026-12-27T03:10:00") / 1000 }]);
   show({ copy_from: 1, restore_problem: "No space left on device" });
   assert.match(document.querySelector("[role=alert]").textContent, /did not work: No space left on device/);
+});
+
+test("a record that names two folders asks which one, and an answer that failed can be given again", async () => {
+  const { document } = parseHTML('<html><body><div id="app"></div></body></html>');
+  const sent = [];
+  const health = createUiStateStore(null, { scheduleFrame: callback => { callback(); return () => {}; } });
+  const surface = createWorkspaceStateNotice({ document, health, send: message => { sent.push(message); return "sent"; },
+    scheduleFrame: callback => { callback(); return () => {}; } });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+  const repair = { id: "offer-1", folders: { recorded: { path: "E:\\<b>gwt", found: true }, changed: { path: "~/Workspace/gwt", found: false } } };
+  const show = async record_repair => { health.update(() => ({ state: "degraded", record_repair })); await settle(); };
+  surface.receive({ kind: "load_error", path: "/state/current.json", message: "EOF" });
+  await show(repair);
+  const [banner, ...others] = document.querySelectorAll("[role=alert]");
+  assert.equal(others.length, 0, "the two notices never share one place");
+  assert.match(banner.textContent, /Which folder does this project work in\?.*leaves the other one as it is/);
+  assert.deepEqual([...banner.querySelectorAll("li")].map(row => row.querySelector("code").textContent + "|" + row.querySelector("span").textContent), [
+    "~/Workspace/gwt|This project's Git repository is not here now.", "E:\\<b>gwt|This project's Git repository is here."]);
+  const buttons = () => [...document.querySelectorAll("[role=alert] button")];
+  buttons()[1].click();
+  await settle();
+  assert.deepEqual(sent, [{ kind: "repair_project_record", id: "offer-1", keep: "recorded" }]);
+  assert.ok(buttons().every(button => button.disabled), "one answer at a time");
+  await show({ ...repair });
+  assert.ok(buttons().every(button => !button.disabled), "the same offer came again");
+  buttons()[0].click();
+  assert.deepEqual(sent.at(-1), { kind: "repair_project_record", id: "offer-1", keep: "changed" });
+
+  await show({ id: "offer-2" });
+  assert.match(document.querySelector("[role=alert]").textContent, /changed by something else.*kept next to it/);
+  buttons()[0].click();
+  assert.deepEqual(sent.at(-1), { kind: "repair_project_record", id: "offer-2", keep: "recorded" });
+  await show(undefined);
+  assert.match(document.querySelector("[role=alert]").textContent, /could not read its record/, "the other notice is there again");
 });
 
 test("notice is embedded, dispatched, and styled with Operator tokens in the existing shell", () => {

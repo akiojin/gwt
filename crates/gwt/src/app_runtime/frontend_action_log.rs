@@ -138,6 +138,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::RestartWedgedOwner { .. } => {
             FrontendUserActionLog::new("restart_wedged_owner", "project")
         }
+        FrontendEvent::RepairProjectRecord { .. } => {
+            FrontendUserActionLog::new("repair_project_record", "project")
+        }
         FrontendEvent::RefreshOrphanDaemons => {
             FrontendUserActionLog::new("refresh_orphan_daemons", "project")
         }

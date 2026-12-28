@@ -236,6 +236,66 @@ fn a_page_whose_turn_another_project_took_is_not_left_waiting() {
             && event.target == DispatchTarget::Project(second_key.clone())));
 }
 
+/// The repository was moved out of a folder that is still there. Opened as it
+/// is, the project would come up empty, without Git and without its tasks.
+#[test]
+fn a_project_whose_repository_left_its_folder_keeps_its_address_and_asks_for_the_new_place() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let folder = temp.path().join("shop");
+    fs::create_dir_all(folder.join(".gwt")).expect("what stayed behind");
+    let key = gwt_core::repo_hash::ProjectKey::parse("abcdefabcdefabcd").expect("key");
+    let (mut runtime, recorded_events, queued_tasks) =
+        route_test_runtime(temp.path(), &[folder.as_path()]);
+    runtime.recent_projects[0].kind = ProjectKind::Git;
+    runtime.recent_projects[0].project_key = Some(key.to_string());
+
+    runtime.handle_frontend_event_in_scope(
+        "client-a".into(),
+        FrontendEvent::FrontendReady,
+        &crate::app_runtime::ClientScope::Project(key.clone()),
+    );
+    drain_queued_blocking_tasks(&queued_tasks);
+    let resolved = take_recent_project_keys_resolution(&recorded_events);
+    runtime.handle_recent_project_keys_resolved(resolved);
+    let events = commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events);
+
+    let told: Vec<_> = events
+        .iter()
+        .filter_map(|event| match (&event.target, &event.event) {
+            (
+                DispatchTarget::Project(told),
+                BackendEvent::ProjectNotFound {
+                    folder: Some(folder),
+                    ..
+                },
+            ) => Some((told.clone(), folder.state, folder.path.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [(
+            key.clone(),
+            gwt::ProjectFolderState::NoRepository,
+            folder.display().to_string()
+        )]
+    );
+    assert!(runtime.tabs.is_empty());
+    assert_eq!(
+        runtime.recent_projects[0].project_key,
+        Some(key.to_string())
+    );
+
+    runtime.ensure_recent_project_keys();
+    drain_queued_blocking_tasks(&queued_tasks);
+    let gone = take_recorded_event("folders", &recorded_events, |event| match event {
+        UserEvent::RecentProjectKeysResolved(resolved) => resolved.gone.clone(),
+        _ => None,
+    });
+    assert_eq!(gone, HashSet::from([folder]));
+}
+
 /// The page of a project whose folder is away: what it is told, and where the
 /// person goes on once the folder is back.
 #[test]
@@ -247,7 +307,7 @@ fn project_route_without_its_folder_says_where_it_looked_and_follows_the_folder_
     let (mut runtime, recorded_events, queued_tasks) =
         route_test_runtime(temp.path(), &[folder.as_path()]);
     runtime.recent_projects[0].project_key = Some(key.to_string());
-    runtime.project_route = crate::app_runtime::project_route::ProjectRouteState::at_startup(&runtime.recent_projects);
+    runtime.project_route = crate::app_runtime::project_route::ProjectRouteState::at_startup(&runtime.recent_projects, &[]);
 
     let ready = |runtime: &mut AppRuntime| {
         runtime.handle_frontend_event_in_scope(

@@ -246,6 +246,7 @@ fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
         2,
         Some(identity.clone()),
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Healthy,
@@ -337,6 +338,7 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
                 2,
                 None,
                 ProjectOwnerHealthView {
+                    record_repair: None,
                     recovery_id: None,
                     project_key: context.project_key.to_string(),
                     state: ProjectOwnerHealthState::Degraded,
@@ -355,6 +357,7 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
             3,
             Some(identity),
             ProjectOwnerHealthView {
+                record_repair: None,
                 recovery_id: None,
                 project_key: context.project_key.to_string(),
                 state: ProjectOwnerHealthState::Healthy,
@@ -403,6 +406,7 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
         2,
         None,
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Degraded,
@@ -1048,6 +1052,7 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     let a = runtime.project_context("a").unwrap();
     let b = runtime.project_context("b").unwrap();
     let health = gwt::protocol::ProjectOwnerHealthView {
+        record_repair: None,
         recovery_id: None,
         project_key: a.project_key.to_string(),
         state: gwt::protocol::ProjectOwnerHealthState::Degraded,
@@ -1439,6 +1444,7 @@ fn wedged_owner_restart_requires_current_project_observation_and_confirmation() 
         1,
         None,
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: Some("current".into()),
             project_key: a.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Wedged,
@@ -1478,6 +1484,74 @@ fn wedged_owner_restart_requires_current_project_observation_and_confirmation() 
         1,
         "only the exact confirmed project starts recovery"
     );
+}
+
+/// The person chose the other folder: the project goes on there, the page says
+/// that the record is right, and the folder it leaves is not touched.
+#[test]
+fn a_repaired_record_takes_the_project_to_the_chosen_folder() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+    for place in [&old, &new] {
+        fs::create_dir_all(place.join(".git")).unwrap();
+        fs::write(place.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            place.join(".git/config"),
+            "[remote \"origin\"]\n    url = https://github.com/example/two.git\n",
+        )
+        .unwrap();
+        fs::write(place.join("unsaved"), "not committed").unwrap();
+    }
+    let tab = sample_project_tab_with_window_at(
+        "a",
+        "agent",
+        old.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Exited,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("a"));
+    let (spawner, _queued) = super::BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let context = runtime.project_context("a").unwrap();
+    let refused = gwt::protocol::ProjectOwnerHealthView {
+        record_repair: Some(gwt::agent_registry::RecordRepairView {
+            id: "offer".into(),
+            folders: None,
+        }),
+        recovery_id: None,
+        project_key: context.project_key.to_string(),
+        state: gwt::protocol::ProjectOwnerHealthState::Degraded,
+        detail: None,
+    };
+    runtime.handle_project_owner_health(&context, 1, None, refused);
+
+    let events = runtime.handle_project_record_repaired(&context, Some(new.clone()));
+
+    let new = dunce::canonicalize(&new).unwrap();
+    assert_eq!(runtime.tab("a").unwrap().project_root, new);
+    let current = runtime.project_context("a").unwrap();
+    assert_eq!(current.project_key, context.project_key);
+    assert_eq!(runtime.recent_projects[0].path, new);
+    let healths: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            BackendEvent::ProjectOwnerHealth { health } => Some(health),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(healths[..], [health] if health.record_repair.is_none()),
+        "the notice goes: {healths:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(old.join("unsaved")).unwrap(),
+        "not committed"
+    );
+
+    // Already in the chosen folder, nothing about the project changes.
+    runtime.handle_project_record_repaired(&current, Some(new));
+    assert_eq!(runtime.project_context("a").unwrap(), current);
 }
 
 /// Issue #5016 AC-016: a repair snapshot is captured before the output that
