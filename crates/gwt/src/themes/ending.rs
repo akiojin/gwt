@@ -481,7 +481,7 @@ pub fn change_theme(
         }
     }
     client.accept_fewer_themes();
-    Ok(themes_view(client.list_themes()?, cache, now))
+    Ok(themes_view(client.list_themes()?, now))
 }
 
 /// Write what the theme is for and what it is done when. `words` answers with
@@ -1079,7 +1079,7 @@ mod tests {
     fn a_deleted_theme_and_a_specification_are_not_ended_themes() {
         let (client, temp, cache) = themes("Rebuild it.\n");
         super::super::delete_theme(&client, &cache, 7, UtcTimestamp::now()).unwrap();
-        let view = super::super::load_themes_view(&client, &cache, UtcTimestamp::now()).unwrap();
+        let view = super::super::load_themes_view(&client, UtcTimestamp::now()).unwrap();
         assert!(view.themes.is_empty() && view.ended.is_empty());
 
         // Closed on GitHub while the marker says something else.

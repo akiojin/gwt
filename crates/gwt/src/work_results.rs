@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_names::{PresetKind, Proficiency};
 
+pub(crate) mod endings;
 pub mod merges;
 pub mod timing;
 
@@ -61,6 +62,15 @@ enum Event {
         pr_number: u64,
         merged_sha: String,
     },
+    /// gwt saw the pull request of its own work merged; see [`endings`].
+    MergeSeen {
+        pr_number: u64,
+        /// When GitHub merged it; unset where the scan did not read that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merged_at: Option<String>,
+    },
+    /// The person was told that the task ended, or ended it.
+    EndTold,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,7 +287,9 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
             Event::Created
             | Event::PrOpened
             | Event::ReviewStarted { .. }
-            | Event::GatesPassed { .. } => {}
+            | Event::GatesPassed { .. }
+            | Event::MergeSeen { .. }
+            | Event::EndTold => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some((tool, model, since)) = running.remove(&line.issue_number) else {
@@ -441,7 +453,9 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
             | Event::PrOpened
             | Event::ReviewStarted { .. }
             | Event::GatesPassed { .. }
-            | Event::Merged { .. } => {}
+            | Event::Merged { .. }
+            | Event::MergeSeen { .. }
+            | Event::EndTold => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some(run) = runs.get_mut(&line.issue_number).filter(|run| !run.landed) else {

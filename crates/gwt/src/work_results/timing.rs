@@ -140,7 +140,11 @@ fn task_times(lines: &[Line]) -> Vec<TaskTimes> {
             Event::Landed => {
                 times.landed_at.get_or_insert_with(|| line.at.clone());
             }
-            Event::ReviewStarted { .. } | Event::GatesPassed { .. } | Event::Merged { .. } => {}
+            Event::ReviewStarted { .. }
+            | Event::GatesPassed { .. }
+            | Event::Merged { .. }
+            | Event::MergeSeen { .. }
+            | Event::EndTold => {}
         }
     }
     let mut tasks: Vec<Seen> = tasks.into_values().collect();
