@@ -1764,6 +1764,8 @@ pub(crate) fn handle_turn_refused(input: &str) {
         parse_hook_event_best_effort(input),
     );
     notice.turn_failure = failure.map(Box::new);
+    // Exact, so that the Host knows this news when it hears it again.
+    notice.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
     emit_live_event_fail_open(Some(TURN_REFUSED_SOURCE_EVENT), notice);
 }
 
