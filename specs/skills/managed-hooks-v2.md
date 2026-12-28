@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on: []
@@ -293,6 +293,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-142: Stop handling must perform a bounded assistant commitment scan when a transcript path is available. Promissory Answer patterns create or validate obligations and block when required evidence is missing, stale, failed, or mismatched（廃止、2026-12-26 に明記：担当の返事の文を読んで約束を探さない。後継は specs/skills/hooks-redesign-gate-triage.md の FR-013。削除せず明記して残す）
 - FR-143: Failed, partial, stale, cross-owner, cross-session, or wrong-revision evidence must not settle obligations. Settlement failures must produce Gate Decision Records and recovery actions
 - FR-144: Non-producing question/status prompts may be closed by typed `status_response` / `question_answered` records only when no producing action is requested or promised. They cannot substitute for Issue/SPEC, execution, verification, PR, or recovery evidence.
+  - 読むだけの仕事（2026-12-29 に明記）：利用者が頼みの文で「読むだけです」のように、仕事の全体が読むだけだと1つの文で書いた時は、答えの表や一覧を作ること、作業名を登録することを、残りの仕事に数えない。同じ文で、検証やテストの実行、直すこと、書くこと、Issue や PR への操作も頼んでいる時は、今までどおり数える。「ほかのファイルは変更しないで」「コードは読むだけで」のような、作る物の隣に付けた制限も、今までどおり数える。数えない根拠は利用者の言葉だけで、担当が何も変えなかったことは根拠にしない。
 - FR-145: Action Bundles and Intake handoff must carry unresolved producing obligations into the Primary Execution Owner launch context, including bundled-required owner obligations and dependent-follow-up deferrals.
 - FR-146: Execution completion and PR handoff must reject open producing obligations unless they are settled by trusted evidence or explicitly deferred/blocked with machine-readable owner, reason, and next action
 - FR-147: Gate Doctor Recovery Action Plans must create recovery obligations, and `execution.refresh_owner_context`, reverify, store repair, backfill, PR blocker repair, user verification request, and transport intent refresh must emit settlement evidence.
@@ -977,3 +978,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v11 r3（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 60 件に、廃止または一部置き換えの印を付けた（AC-013、AC-014、AC-016、AC-018、AC-022、AS-0707a-8、AS-0707a-9、AS-0707b-12、AS-0707b-14、AS-0707d-19、AS-0707d-21、AS-0707f-34、AS-0707f-35、AS-0707g-37、AS-0707h-41、AS-0707h-42、AS-0707h-43、AS-0707h-46、AS-0707i-49、AS-0707i-50、AS-0707i-51、AS-0707i-53、AS-0707j-58、AS-0707j-61、AS-0707j-62、AS-0707k-64、AS-0707k-65、AS-0707k-66、AS-0707k-67、AS-0707k-68、AS-0707k-69、AS-0707k-71、AS-0707l-73、AS-0707l-75、AS-0707l-80、AS-0707m-82、AS-0707m-83、AS-0707m-84、AS-0707m-85、AS-0707m-86、AS-0707m-87、AS-0707m-88、AS-0707m-89、AS-0707m-90、AS-0707n-93、AS-0707n-96、AS-0707o-103、AS-0707q-123、AS-0707q-130、AS-0707q-131、AS-0707q-132、AS-0707s-147、AS-0707s-151、AS-0707t-158、AS-0819-239、AS-0819-240、AS-0819-241、AS-0819-242、AS-0819-243、SC-243）。元の文面は変えていない。
 - v12 r1（2026-12-27、#8149）：意味変更。FR-263 の今の形を書いた。`pr.ready` は、未解決の指摘が残っている PR と、指摘を読めなかった PR を断る。CodeRabbit の審査が無いことは断る理由にしない。
 - v13 r1（2026-12-27、#7007）：意味変更。どの確認も見ていなかった `workflow_bypass` と `workflow.bypass` を無くした（FR-081）。
+- v14 r1（2026-12-29）：意味変更。何も変えない仕事だと利用者が書いた頼みでも、文の中の「テスト」の一言で検証を求め、担当が途中で終わることがあったため、FR-144 に、読むだけの仕事で残りの仕事に数えない物を書いた。
