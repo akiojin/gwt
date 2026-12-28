@@ -2520,6 +2520,10 @@ pub struct SideProjectView {
     /// Agents that take one of the places of this computer: all that have a
     /// process, also one that waits for an answer or reviews a task.
     pub places: usize,
+    /// None of its tasks goes on now, because the agents wait for a usage
+    /// limit; with the first time that one is back (project-list-screen FR-016).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<crate::pm_limit::PmLimit>,
     /// A task of it failed.
     pub error: bool,
     /// Its own PM could not start or ended with an error.
@@ -2614,7 +2618,8 @@ pub enum SideTaskState {
     Waiting,
     Error,
     Running,
-    /// gwt goes on with it by itself: a usage limit, or another account.
+    /// It cannot move on yet, and nobody was asked: a usage limit, another
+    /// account, or a task that gwt gave up.
     Paused,
     Stopped,
     Idle,

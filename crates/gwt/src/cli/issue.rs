@@ -8125,6 +8125,15 @@ fn run_issue_set_state<E: CliEnv>(
     // the UI and the Monitor never read a state this operation already changed.
     let written = refresh_issue_cache(env, issue)?.snapshot;
     reconcile_issue_state(env, &written)?;
+    if target == IssueState::Closed && super::pm::caller_is_registered_pm(&project_root) {
+        // The person did not see this happen. A gwt that is not open tells it
+        // nowhere, and the close itself stands either way.
+        let _ = crate::daemon_publisher::publish_event(
+            &project_root,
+            crate::runtime_daemon_events::SCHEDULER_CHANNEL,
+            closed_by_pm_notice(number, reason),
+        );
+    }
     write_issue_state_result(
         out,
         number,
@@ -8135,6 +8144,30 @@ fn run_issue_set_state<E: CliEnv>(
         delivery_warning.as_deref(),
     );
     Ok(0)
+}
+
+/// What the bell says when the Project Manager closed a task
+/// (notification-toast-center FR-045). `notices::queue_news` has the words for
+/// the person.
+fn closed_by_pm_notice(
+    number: u64,
+    reason: Option<gwt_github::client::IssueCloseReason>,
+) -> serde_json::Value {
+    use gwt_github::client::IssueCloseReason::{Duplicate, NotPlanned};
+    let how = match reason {
+        Some(NotPlanned) => "as not planned",
+        Some(Duplicate(_)) => "as a duplicate",
+        _ => "as done",
+    };
+    crate::runtime_daemon_events::scheduler_payload(
+        "toast",
+        serde_json::json!({
+            "level": "done",
+            "message": format!("Issue #{number} closed by the Project Manager {how}"),
+            "issue_number": number,
+        }),
+        std::process::id(),
+    )
 }
 
 /// The project whose certifications this caller reads and writes: the one the
@@ -12185,6 +12218,29 @@ mod tests {
         assert_eq!(issue.state, IssueState::Closed);
         let comment = &issue.comments.last().unwrap().body;
         assert!(comment.contains("測定者: session on host-a"), "{comment}");
+    }
+
+    /// notification-toast-center FR-045.
+    #[test]
+    fn a_close_by_the_project_manager_says_how_it_ended() {
+        use gwt_github::client::IssueCloseReason::{Completed, Duplicate, NotPlanned};
+        for (reason, how) in [
+            (None, "as done"),
+            (Some(Completed), "as done"),
+            (Some(NotPlanned), "as not planned"),
+            (Some(Duplicate(IssueNumber(3))), "as a duplicate"),
+        ] {
+            let told = closed_by_pm_notice(7, reason);
+            assert_eq!(told["event"], "toast");
+            assert_eq!(
+                told["payload"],
+                serde_json::json!({
+                    "level": "done",
+                    "message": format!("Issue #7 closed by the Project Manager {how}"),
+                    "issue_number": 7,
+                })
+            );
+        }
     }
 
     /// issue-completion-settlement FR-010 / FR-014, AC-007 / AC-011: a

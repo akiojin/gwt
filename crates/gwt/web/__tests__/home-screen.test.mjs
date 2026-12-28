@@ -229,7 +229,7 @@ test("the overall PM's own question is answered in the chat, and no project is m
   const card = () => home.messages()[0];
   assert.match(card().textContent, /Overall PM.*Which project first\?/s);
   assert.equal(card().querySelectorAll("[data-home-option]").length, 2);
-  assert.match(home.$(".gwt-home__sub").textContent, /1 decision waiting/);
+  assert.match(home.$(".gwt-home__sub").textContent, /1 decision needs you/);
   assert.deepEqual([...home.document.querySelectorAll("[data-home-needs-project], [data-home-needs-item]")].map(node => node.getAttribute("href")),
     ["/?view=decisions", "/?view=decisions"], "it has no project page");
 
@@ -239,7 +239,7 @@ test("the overall PM's own question is answered in the chat, and no project is m
   home.socket.deliver({ kind: "decision_result", request_id: answer.request_id, decision_id: "d-7", ok: true, decisions: { waiting_count: 0, items: [] } });
   await settle();
   assert.match(card().textContent, /Answered: Alpha/);
-  assert.match(home.$(".gwt-home__sub").textContent, /No decisions waiting/);
+  assert.match(home.$(".gwt-home__sub").textContent, /No decision needs you/);
   assert.equal(home.$("[data-home-needs]"), null);
 
   home.tick();
@@ -445,7 +445,7 @@ test("what the PM changed first is no plain question, and the PM can be asked ab
   const changed = decision("d-9", "Run five tasks at once?", { target: "pm-operation:1", options: ["Keep", "Put it back"] });
   const allowed = decision("d-8", "Delete the old branch?", { confirms: { operation: "x" } });
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [changed, allowed])], overall([]));
-  assert.deepEqual(home.messages().map(node => node.querySelector(".gwt-home__chip").textContent).sort(), ["Approval waiting", "Changed first"]);
+  assert.deepEqual(home.messages().map(node => node.querySelector(".gwt-home__chip").textContent).sort(), ["Changed first", "Needs your approval"]);
   await click(home.$('[data-asks="changed"] [data-home-ask]'));
   assert.equal(home.draft(), "About “Run five tasks at once?” (Beta): ");
   assert.equal(home.sent("home_pm_send").length, 0);

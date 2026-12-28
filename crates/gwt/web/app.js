@@ -5816,7 +5816,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
         askedOf: appChrome.taskAsked.of,
-        finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
+        finishedTaskOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number),
         toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });
       readTaskStop = number => taskOf(number, readTaskSources()).stop;
@@ -5833,6 +5833,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
         onOpenFact: { Branch: () => openSurface("branches"), "Tool and account": () => openExecutionEnvironments() },
         onOpenTask: issue => openTask({ issue }),
+        onFinished: () => { if (!finishedWork.store.read().loading) finishedWork.load(); },
         onReport: context => bugReport.open(context),
         onStartOnHost: issue => startByHand.open({ issue, now: true }),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),

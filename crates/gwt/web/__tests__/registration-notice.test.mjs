@@ -18,7 +18,7 @@ test("a computer that knew registered agents is told until it was read", () => {
   const { container, notice, sent, items } = mount();
   notice.receive({ kind: "machine_settings", registration_notice: true, worker_count: 3, earlier_personalities: [{ name: "Cedar", text: "Measure first." }] });
   assert.match(container.textContent, /You no longer register agents/);
-  assert.match(items().join(" "), /Up to 3 tasks run at once.*Settings, under Tasks/);
+  assert.match(items().join(" "), /Tasks at once on this computer: 3\. .*Settings, under Tasks/);
   assert.match(items().join(" "), /stay in the history/);
   assert.match(items().join(" "), /no longer used\. You can read and copy it/);
   container.querySelector("button").click();
@@ -34,9 +34,9 @@ test("it claims no number and no personality this computer does not have", () =>
   assert.equal(container.querySelector("section"), null, "a new computer is told nothing");
   notice.receive({ kind: "machine_settings", registration_notice: true });
   assert.equal(items().length, 3);
-  assert.doesNotMatch(items().join(" "), /undefined|Up to/);
+  assert.doesNotMatch(items().join(" "), /undefined|at once on/);
   notice.receive({ kind: "machine_settings", registration_notice: true, worker_count: 1 });
-  assert.match(items().join(" "), /Up to 1 task runs at once/);
+  assert.match(items().join(" "), /Tasks at once on this computer: 1\./);
 });
 
 test("a computer that worked without the overall Project Manager is told what it changes", () => {

@@ -62,7 +62,7 @@ const fill = (page: Page) => tellNotices(page,
   { id: "host", project_key: null, message: "Host update ready" },
   { id: "scan", issue_number: 8240, count: 2, ...SCAN_FAILED },
   { id: "done", issue_number: 8262, level: "done", category: "report", message: "Issue #8262 completed: delete logs after 30 days" },
-  { id: "decide", issue_number: 8210, level: "warn", category: "decision", title: "Needs your attention",
+  { id: "decide", issue_number: 8210, level: "warn", category: "decision", title: "This task is stuck",
     message: "Issue #8210 needs human attention: how to handle a settings file with a-very-long-name-that-has-no-place-to-break.toml" });
 
 let errors: string[] = [];
@@ -119,10 +119,10 @@ test("AC-029 / AC-030: kinds narrow the list, and a row opens its issue and is r
   const bell = page.locator("#op-notifications-button");
   await bell.click();
   const screen = page.locator("#notification-center");
-  await screen.getByRole("button", { name: /^Needs answer/ }).click();
+  await screen.getByRole("button", { name: /^Needs you/ }).click();
   await expect(screen.locator(".notification-center__item")).toHaveCount(1);
   await expect(bell).toHaveAttribute("data-unread", "5");
-  await screen.getByRole("button", { name: /Needs your attention/ }).click();
+  await screen.getByRole("button", { name: /This task is stuck/ }).click();
   await expect(page.locator('.split-pane')).toHaveAttribute("data-surface", "issues");
   await expect(bell).toHaveAttribute("data-unread", "4");
 });

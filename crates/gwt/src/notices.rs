@@ -377,8 +377,10 @@ struct SavedNotices {
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
-/// The title of a task that gwt cannot take on without the person.
-const HANDED_BACK: &str = "Needs your attention";
+/// The title of a task that gwt gave up, as the list of tasks calls it.
+const HANDED_BACK: &str = "This task is stuck";
+/// The title that saved rows have from before that.
+const HANDED_BACK_BEFORE: &str = "Needs your attention";
 /// What gwt says when the independent review of a task starts.
 pub const REVIEW_LAUNCHED: &str = "Issues independent review launched";
 
@@ -410,7 +412,18 @@ fn queue_news(text: &str) -> Option<String> {
             "It passed its checks and its review. It is merged by itself."
         }
         "merged autonomously" => "The change was merged.",
-        _ if own.starts_with("closed after PR #") => "The change was merged, and the task is done.",
+        _ if own.starts_with("closed after PR #") => {
+            "The change was merged, and the task is finished."
+        }
+        "closed by the Project Manager as done" => {
+            "The Project Manager closed this task as finished."
+        }
+        "closed by the Project Manager as not planned" => {
+            "The Project Manager closed this task without doing it."
+        }
+        "closed by the Project Manager as a duplicate" => {
+            "The Project Manager closed this task. Another one covers it."
+        }
         _ if own.starts_with("launch hit transient infrastructure ") => {
             "It could not start this time. gwt tries it again by itself."
         }
@@ -791,7 +804,7 @@ impl NoticeList {
         }
         let message = match (failed, waits) {
             (true, true) => {
-                "A decision is needed. Work is waiting for your input. Open the issue to review it."
+                "gwt stopped work on it and does not start it again by itself. The Project Manager looks at it. Open the task to see why."
                     .to_owned()
             }
             (true, false) => failure_message(text),
@@ -854,7 +867,7 @@ impl NoticeList {
                 };
                 let known = now.whole_seconds_since(row.latest_at) >= LIST_ARRIVES_WITHIN_SECS;
                 match row.title.as_deref() {
-                    Some(HANDED_BACK) => {
+                    Some(HANDED_BACK | HANDED_BACK_BEFORE) => {
                         !asking.contains(&number) && (known || told.contains(&number))
                     }
                     Some(title) if title == WaitReason::SignIn.title() => {

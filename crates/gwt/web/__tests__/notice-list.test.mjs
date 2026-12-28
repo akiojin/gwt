@@ -91,9 +91,9 @@ test("a question, finished work and a failed agent show a card once; the rest st
 
   const failure = notice("failed", { level: "error", title: "Agent error", message: "Fix the login hit an error.", details: "exit 1", window_id: "agent-2" });
   change([notice("scan", { level: "error" }), notice("report", { category: "report", level: "done" }), failure,
-    notice("decide", { category: "decision", level: "error", title: "Needs your attention", message: "A decision is needed." })]);
+    notice("decide", { category: "decision", level: "error", title: "This task is stuck", message: "A decision is needed." })]);
   assert.deepEqual(cards.map(card => [card.id, card.title, card.message, card.timeoutMs]), [
-    ["notice-decide", "Needs your attention", "A decision is needed.", 0],
+    ["notice-decide", "This task is stuck", "A decision is needed.", 0],
     ["notice-failed", "Agent error", "Fix the login hit an error: exit 1", 0],
     ["notice-report", "Message report", null, 8_000],
   ]);

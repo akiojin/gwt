@@ -200,7 +200,7 @@ test("an answer moves to Answered with the queue's own reply, and a refused one 
   await settle();
   assert.ok(!card("a"));
   assert.match(find('[data-needs="answered"]').textContent, /Question a\?/);
-  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting");
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision needs you");
 });
 
 test("an answer is taken back, and what the PM took back is decided after all", async () => {
@@ -249,7 +249,7 @@ test("a question the PM took back stays in the conversation, with why, and can b
   assert.match(line("a").textContent, /Question a\?.*Taken back: It went in as it was\./);
   assert.equal(line("a").querySelector(".task-mark").dataset.state, "stopped", "it is told apart from an answer");
   assert.equal(line("old").querySelector("[data-home-decide]"), null, "a newer question asks it");
-  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting");
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision needs you");
   await press(line("a").querySelector("[data-home-decide]"));
   const asked = last("home_reopen_decision");
   assert.equal(asked.decision_id, "a");
@@ -368,7 +368,7 @@ test("a merged task that only the person can check stands here, and one press op
   assert.deepEqual(opened, [[KEY, 7]]);
   reread();
   await deliver({ decisions: [question("a")], checks: checks.slice(1) });
-  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting · 1 merged task to check");
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision needs you · 1 merged task to check");
   reread();
   await deliver({ decisions: [] });
   assert.equal(find('[data-needs="checks"]'), null);
@@ -390,7 +390,7 @@ test("an agent that asks in its terminal stands here, and one press opens that t
   chat.setHost("needs", null);
   chat.setHost("needs", host("needs"));
   await deliver({ decisions: [question("a")], asking: asking.slice(1), checks: [{ issue_number: 7, title: "Export", count: 1 }] });
-  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting · 1 agent waiting in its terminal · 1 merged task to check");
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision needs you · 1 agent waiting in its terminal · 1 merged task to check");
 });
 
 const answered = (id, extra = {}) => ({ id, issue: 7, question: `Question ${id}?`, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) }, ...extra });

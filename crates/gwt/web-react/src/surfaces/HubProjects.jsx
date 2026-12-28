@@ -8,14 +8,14 @@ const selectState = state => state;
 
 // What the page says above its views: a lost connection, a project that
 // opened, and what went wrong.
-export function HubNotices({ store, onDismissError }) {
+export function HubNotices({ store, onDismissError, onOpen }) {
   const { offline, opened, error, needs } = useStoreSelector(store, selectState);
   return (
     <>
       <p className="gwt-hub__offline" role="status" hidden={!offline}>{offline}</p>
       <p className="gwt-hub__notice" role="status" hidden={!opened}>{opened ? <>
         <span>Opened {opened.name}. </span>
-        <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key}>Go to the project</a>
+        <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key} onClick={onOpen}>Go to the project</a>
       </> : null}</p>
       <p className="gwt-hub__notice" role="status" data-hub-needs-project="" hidden={!needs}>{needs}</p>
       <div className="gwt-hub__failure" hidden={!error}>
@@ -98,13 +98,16 @@ function OpenRow({ project, side, actions }) {
   const wrong = [
     known?.trouble ? ["trouble", known.trouble] : null,
     known?.errors ? ["error", `${known.errors} ${known.errors === 1 ? "error" : "errors"}`] : null,
+    known?.limit ? ["limit", known.limit] : null,
   ].filter(Boolean);
+  // Agents that wait for a limit are open, and none of them works.
+  const now = known?.limit ? facts.filter(([kind]) => kind !== "working") : facts;
   return (
     <div className="gwt-hub__row" data-project-row={key}>
       {known ? <ProjectIcon project={known} /> : null}
       <div className="gwt-hub__main">
         <ProjectLink project={project} />
-        <p className="gwt-hub__facts" data-project-facts={key}>{[...wrong, ...facts].map(([kind, text]) => <span className="gwt-hub__fact" key={kind} data-fact={kind}>{text}</span>)}</p>
+        <p className="gwt-hub__facts" data-project-facts={key}>{[...wrong, ...now].map(([kind, text]) => <span className="gwt-hub__fact" key={kind} data-fact={kind}>{text}</span>)}</p>
       </div>
       {known?.mark ? <TaskMark state={known.mark} label={known.note} /> : null}
       <span className="gwt-hub__project-status" data-project-status="">

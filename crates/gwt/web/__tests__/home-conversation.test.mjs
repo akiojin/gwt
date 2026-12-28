@@ -94,6 +94,40 @@ const dOld = decision("d-old", 60, "Approve the plan for the refresh?", ["Approv
 const dMid = decision("d-mid", 48, "Fix the mapping and continue the import?", ["Fix and continue", "Stop the import"]);
 const twoProjects = [project(alpha, [dNew, dOld]), project(beta, [dMid])];
 
+// SPEC pm-conversation-home FR-068.
+test("rounds of the PM that found nothing stand as one line, and what it really said stays in view", async () => {
+  const { document, load } = fixture();
+  const at = minute => `2026-11-28T06:${String(minute).padStart(2, "0")}:00.000Z`;
+  const pm = (id, minute, text) => ({ id, role: "assistant", text, timestamp: at(minute) });
+  const messages = [pm("a", 1, "Issue 7 is merged."), pm("b", 11, "No material change."), pm("c", 21, "Noted."), pm("d", 31, "\u5909\u308f\u308a\u306a\u3057\u3002"),
+    pm("e", 41, "No change, but issue 9 failed."), pm("f", 51, "No change."),
+    { id: "q", role: "user", text: "Anything new?", timestamp: at(52) }, pm("g", 53, "Nothing new."), pm("h", 54, "No changes.")];
+  load([alpha], [project(alpha, [], { conversation: { availability: "ready", messages } })]);
+  await settle();
+  const folded = () => document.querySelectorAll("[data-home-nothing-new]");
+  assert.equal(folded().length, 1, "one alone, and the answer to a question, are not folded");
+  assert.match(folded()[0].querySelector("summary").textContent, /^Checked 3 times, nothing newAlpha PM/);
+  assert.equal(folded()[0].hasAttribute("open"), false);
+  assert.deepEqual([...folded()[0].querySelectorAll(".gwt-home__words")].map(node => node.textContent), ["No material change.", "Noted.", "\u5909\u308f\u308a\u306a\u3057\u3002"]);
+  const shown = [...document.querySelectorAll(".gwt-home__timeline > .gwt-home__msg .gwt-home__words")].map(node => node.textContent).slice(1);
+  assert.deepEqual(shown, ["Issue 7 is merged.", "No change, but issue 9 failed.", "No change.", "Anything new?", "Nothing new.", "No changes."]);
+});
+
+test("the short answer of a PM to what the person wrote is not folded, also behind another project's rounds", async () => {
+  const { document, load } = fixture();
+  const at = minute => `2026-11-28T06:${String(minute).padStart(2, "0")}:00.000Z`;
+  const pm = (id, minute, text) => ({ id, role: "assistant", text, timestamp: at(minute) });
+  load([alpha, beta], [
+    project(alpha, [], { conversation: { availability: "ready", messages: [{ id: "q", role: "user", text: "Any new?", timestamp: at(1) }, pm("a1", 3, "I look now."), pm("a2", 5, "Nothing new."), pm("a3", 7, "No change.")] } }),
+    project(beta, [], { conversation: { availability: "ready", messages: [pm("b1", 2, "No change."), pm("b2", 6, "No change."), pm("b3", 8, "Noted.")] } }),
+  ]);
+  await settle();
+  const folds = [...document.querySelectorAll("[data-home-nothing-new]")];
+  assert.deepEqual(folds.map(node => node.querySelector("summary").textContent.replace(/PM(?!,).*$/, "PM")), ["Checked 3 times, nothing newBeta PM, Alpha PM"]);
+  const shown = [...document.querySelectorAll(".gwt-home__timeline > .gwt-home__msg .gwt-home__words")].map(node => node.textContent).slice(1);
+  assert.deepEqual(shown, ["Any new?", "No change.", "I look now.", "Nothing new."]);
+});
+
 // SPEC decision-queue FR-031 (AC-020).
 test("a question in the conversation says what speaks against it and what is unknown, in sentences", () => {
   const { load, topics } = fixture();
@@ -116,13 +150,13 @@ test("AC-1: Home is the conversation with the PM and carries no project status o
   ]);
   // A decision reads as a PM message: prose, with the project named in its meta line.
   const first = topics()[0];
-  assert.match(first.querySelector(".gwt-home__meta").textContent, /Project Manager.*Alpha.*Decision waiting/);
+  assert.match(first.querySelector(".gwt-home__meta").textContent, /^Alpha PM.*Needs you/);
   assert.equal(first.querySelector(".gwt-home__question").textContent, "Approve the plan for the refresh?", "the question stands out");
   assert.match(first.textContent, /I recommend: Approve and start\. Nothing else changes by waiting\./);
   assert.match(first.textContent, /Only this project is affected\./);
   assert.equal(first.querySelector("dl, table, h2, h3"), null, "no card structure inside a message");
   // The header's Needs you entry counts the same decisions Home shows.
-  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "3 decisions waiting");
+  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "3 decisions need you");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "3");
   // No project list, link, execution status or owner health is part of Home.
   for (const selector of ["a[href^='/p/']", "[data-hub-list]", "[data-project-execution]", "[data-project-health]", "[data-close-project]"]) {
@@ -179,7 +213,7 @@ test("AC-2: an option in the PM's message answers the decision of its own projec
   const answered = home().querySelector("[data-home-answered]");
   assert.equal(answered.previousElementSibling, topics()[0]);
   assert.match(answered.textContent, /Fix the mapping and continue the import\?.*Answered: Fix and continue.*Take back the answer/);
-  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
+  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions need you");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
 
@@ -277,7 +311,7 @@ test("AC-4: Decide later moves the decision to the queue's tail and keeps it cou
   assert.equal(topics()[0].querySelector("[data-home-option]"), null);
   await click(topics()[0].querySelector("[data-home-answer-now]"));
   assert.ok(topics()[0].querySelector("[data-home-option]"));
-  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
+  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions need you");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
 
@@ -289,7 +323,7 @@ test("AC-4: the count is the queues' own waiting count, never a recount of the t
   assert.equal(topics().length, 1);
   assert.equal(topics()[0].querySelector("[data-home-option]"), null);
   assert.ok(topics()[0].querySelector("[data-home-reply]"));
-  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "1 decision waiting");
+  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "1 decision needs you");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "1");
 });
 
@@ -387,7 +421,7 @@ test("AC-3: twenty open projects stay one conversation, and Projects is one step
   load(many, many.map((source, index) => project(source, index === 7 ? [decision("d-1", 5, "Ship it?", ["Ship", "Hold"])] : [])));
   assert.equal(topics().length, 1);
   assert.match(topics()[0].querySelector(".gwt-home__meta").textContent, /Project 8/);
-  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "1 decision waiting");
+  assert.equal(home().querySelector("[data-home-waitjump]").textContent, "1 decision needs you");
   assert.equal(home().querySelectorAll("[data-home-project] option").length, 21, "every open project can be addressed");
   assert.equal(home().querySelector("a[href^='/p/']"), null, "no project list on Home");
   await click(document.querySelector('[data-destination="projects"]'));
@@ -411,7 +445,7 @@ test("a project whose decisions cannot be read is named, not hidden", () => {
   const error = home().querySelector('.gwt-home__note[role="alert"]').textContent;
   assert.match(error, /Decisions.*Alpha.*could not be read.*incomplete.*Open/);
   assert.doesNotMatch(error, /store locked/);
-  assert.doesNotMatch(home().textContent, /No decisions waiting|Nothing needs a decision/);
+  assert.doesNotMatch(home().textContent, /No decision needs you|Nothing needs a decision/);
 });
 
 test("Home attachment controls use Operator tokens and wrap at narrow widths", () => {
@@ -489,7 +523,7 @@ test("#8715 Home distinguishes loading, partial failure and a confirmed empty qu
   assert.match(label(), /count unavailable/i);
   assert.equal(topics().length, 1);
   load([alpha], [project(alpha, [])]);
-  assert.equal(label(), "No decisions waiting");
+  assert.equal(label(), "No decision needs you");
 });
 
 // Issue #5016 AC-15 (canonical AC-016 / FR-008): Home keeps the PM

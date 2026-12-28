@@ -11,13 +11,17 @@ const Field = ({ label, note, children }) => (
   <label className="start-field"><span>{label}</span>{children}{note ? <small>{note}</small> : null}</label>
 );
 
+// The search takes seconds, and by then the pointer is on its way to Start. The
+// answer has its place from the beginning, so nothing below it moves.
 function Similar({ advisory, disabled, onOpen }) {
-  if (!advisory.loading && !advisory.results.length) return null;
-  if (!advisory.results.length) return <p className="start-similar__note" role="status">Looking for similar work…</p>;
+  if (!advisory.results.length) {
+    return <div className="start-similar"><p className="start-similar__note" role="status">{advisory.loading ? "Looking for similar work…"
+      : advisory.searched ? "No similar work was found." : "Similar work that is already there shows up here."}</p></div>;
+  }
   return (
     <section className="start-similar" aria-label="Similar work">
       <p>Similar work is already there. Open it, or go on to start anew.</p>
-      <ul>{advisory.results.map((result, index) => (
+      <ul tabIndex={0}>{advisory.results.map((result, index) => (
         <li key={index}>
           <span><b>{result.title}</b><small>{[result.kind, result.subtitle].filter(Boolean).join(" · ")}</small></span>
           {result.opens ? <button type="button" className="wizard-button is-compact" disabled={disabled} aria-label={`Open ${result.title}`} onClick={() => onOpen(index)}>Open</button> : null}
@@ -60,13 +64,16 @@ function Form({ view, actions }) {
           </select>
         </Field>
       ) : null}
-      <Field label="Branch" note={choices.loading ? "Reading the branches…" : ""}>
+      <Field label="Branch">
         <select className="settings-select" data-start-field="branch" aria-label="Branch" value={form.branch} onChange={event => actions.setBranch(event.target.value)}>
           <option value="">Make a new one</option>
           {choices.local.length ? <optgroup label="On this computer">{choices.local.map(name => <option key={name} value={name}>{name}</option>)}</optgroup> : null}
           {choices.remote.length ? <optgroup label="On GitHub">{choices.remote.map(name => <option key={name} value={name}>{name}</option>)}</optgroup> : null}
         </select>
       </Field>
+      {/* What the read says comes and goes by itself, so its line stays. */}
+      <p className={`start-read${choices.error ? " start-problem" : ""}`} role={choices.error ? "alert" : "status"}>{choices.loading ? "Reading the branches…"
+        : choices.error ? <>{choices.error} <button type="button" className="task-link" onClick={actions.reload}>Try again</button></> : null}</p>
       {agent ? (
         <Field label="Where it runs" note={view.placeNote}>
           <select className="settings-select" data-start-field="place" aria-label="Where it runs" value={form.docker ? "docker" : "host"} onChange={event => actions.setDocker(event.target.value === "docker")}>
@@ -75,7 +82,6 @@ function Form({ view, actions }) {
           </select>
         </Field>
       ) : null}
-      {choices.error ? <p className="start-problem" role="alert">{choices.error} <button type="button" className="task-link" onClick={actions.reload}>Try again</button></p> : null}
     </fieldset>
   );
 }

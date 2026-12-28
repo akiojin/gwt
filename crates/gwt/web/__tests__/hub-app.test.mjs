@@ -315,6 +315,22 @@ test("Issue #8079: Projects is a name-and-open list with one way in above it and
   assert.equal(link.getAttribute("href"), `/p/${projectA.project_key}`);
 });
 
+// project-list-screen FR-016.
+test("a project whose agents all wait for a usage limit says so instead of how many work", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  sockets[0].deliver(hubState([{ ...projectA, autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 1, queued_tasks: 2 } }]));
+  const facts = () => [...document.querySelectorAll("[data-project-row] [data-fact]")].map(node => node.textContent);
+  const list = limit => app.receive({ kind: "side_list", full: true, removed: [], tasks: [], projects: [{ project_key: projectA.project_key, title: "Alpha", running: 0, ...(limit && { limit }) }] });
+  list({ returns_at: "2020-01-02T03:04:00Z" });
+  assert.match(facts().join("|"), /^At the usage limit\. It goes on Jan 0?[12], 2020 at \d\d:\d\d\.\|2 queued$/);
+  list({});
+  assert.deepEqual(facts(), ["At the usage limit.", "2 queued"], "the tool did not say until when");
+  list(null);
+  assert.deepEqual(facts(), ["1 working", "2 queued"]);
+});
+
 // Mock v4: a row says who waits, how much runs and what was said last, from
 // the read Home already makes, and leads to the project's Issues and Settings.
 test("a project row says what waits, what runs and the last words, without rebuilding the list", () => {
@@ -336,7 +352,7 @@ test("a project row says what waits, what runs and the last words, without rebui
     ] });
   const [said, at, ...counts] = facts(projectA.project_key);
   assert.match(at.join(), /^at,Last message Jan 0?[12], 2020 at \d\d:\d\d$/);
-  assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"], ["queued", "4 queued"]]);
+  assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 need you"], ["working", "2 working"], ["queued", "4 queued"]]);
   assert.deepEqual(facts(projectB.project_key), [["unknown", "Decisions unavailable"]], "an unread queue is not zero");
   assert.equal(row(projectA.project_key), before);
   assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");
@@ -600,7 +616,7 @@ test("every way to add a project leads to the one screen, on the source it names
 });
 
 test("a project that opened while another screen shows is offered as a link", () => {
-  const { document, sockets } = fixture();
+  const { app, document, sockets } = fixture();
   sockets[0].open();
   sockets[0].deliver(hubState([projectA]));
   sockets[0].deliver({ ...projectA, kind: "project_opened" });
@@ -610,6 +626,8 @@ test("a project that opened while another screen shows is offered as a link", ()
   const link = notice.querySelector("a");
   assert.equal(link.getAttribute("href"), "/p/0123456789abcdef");
   assert.equal(link.getAttribute("target"), null);
+  app.showView("projects");
+  assert.equal(notice.hidden, true, "it was read once another screen is chosen");
 });
 
 test("a failed open is reported without a link", () => {
@@ -1023,7 +1041,7 @@ test("the list of projects says what today brought, how many tasks run and what 
   socket.deliver({ kind: "today", request_id: 1, finished: { count: 3, unread_projects: 0 }, landed: { count: 2, unread_projects: 0 } });
   socket.deliver({ kind: "machine_settings", worker_count: 3 });
   await settle();
-  assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today3 tasks finished2 pull requests landed");
+  assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today3 tasks finished2 pull requests merged");
   assert.equal(document.querySelector("[data-hours]"), null);
   const todayHours = Array.from({ length: 24 }, (_, hour) => hour === 8 ? 300 : hour === 9 ? 1_200 : 0);
   socket.deliver({ kind: "provider_usage", accounts: [], consumption: [{ provider: "codex", today: { input: 1_500, output: 0, cached: 0 }, today_hours: todayHours }] });
@@ -1032,7 +1050,7 @@ test("the list of projects says what today brought, how many tasks run and what 
   assert.equal(hours.getAttribute("aria-label"), "Tokens by hour. Most were used from 09:00 to 10:00.");
   assert.equal(hours.querySelectorAll("i").length, 24);
   assert.equal(hours.children[8].title, "08:00 to 09:00: 300 tokens");
-  assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today1.5K tokens3 tasks finished2 pull requests landed");
+  assert.equal(document.querySelector(".gwt-hub__today").textContent, "Today1.5K tokens3 tasks finished2 pull requests merged");
   assert.match(document.querySelector("[data-at-once]").textContent, /2 of 3.*1 more can start/);
   assert.equal(document.querySelectorAll(".gwt-hub__places [data-on]").length, 2);
   assert.equal(document.querySelector("[data-held-places]"), null);

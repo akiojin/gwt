@@ -217,7 +217,7 @@ test.describe("Themes", () => {
     await expect(screen).toContainText("Rebuild every screen around the conversation");
     const issues = screen.locator("[data-theme-issues] [data-theme-issue]");
     await expect(issues).toHaveCount(4);
-    await expect(issues.nth(2)).toContainText("Completed");
+    await expect(issues.nth(2)).toContainText("Finished");
     // An open task says what its row on the Tasks screen says; one of another repository only that it is open.
     await expect(issues.nth(0).locator(".task-row__state")).toHaveText("Not queued");
     await expect(issues.nth(0).locator(".task-mark")).toHaveAttribute("data-state", "idle");
@@ -376,7 +376,7 @@ test.describe("Themes", () => {
     const errors = captureErrors(page);
     const { tasks, screen } = await open(page, THEMES);
     await tasks.locator('[data-open-theme="7007"]').click();
-    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is completed.");
+    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is finished.");
     await screen.getByRole("button", { name: "Edit description and conditions" }).click();
     await expect(screen.getByLabel("What this theme is for")).toBeFocused();
     await screen.getByLabel(/^Done when/).fill("Every screen is rebuilt\nThe old screens are gone");

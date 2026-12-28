@@ -1559,11 +1559,11 @@ test("#8715 the shared header does not present a partial queue total as zero", a
     ] });
   }, { id, other });
   await counts(1, 1);
-  await expect(pm).toHaveAttribute("aria-label", /1 waiting for you$/);
+  await expect(pm).toHaveAttribute("aria-label", /1 needs you$/);
   await counts(2, null);
   await expect(pm).toHaveAttribute("aria-label", /decision count unavailable$/);
   await counts(3, 0);
-  await expect(pm).toHaveAttribute("aria-label", /nothing waits for you$/);
+  await expect(pm).toHaveAttribute("aria-label", /nothing needs you$/);
 });
 
 // gui-full-refresh FR-009, AC-026 and AC-027.

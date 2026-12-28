@@ -228,7 +228,7 @@ test("Issue #5491 judgment holds outrank stale Work activity but preserve live a
   assert.equal(issueQueueColumn(knowledgeEntry(5491), workRow({ status_category: "blocked" })), "backlog");
   assert.equal(issueQueueColumn(knowledgeEntry(5491, { monitor_state: "launching" }), workRow({ status_category: "blocked" })), "backlog");
   const model = issueRowStateModel({ entry: knowledgeEntry(5491, { monitor_state: "needs_human", error_message: reason }) });
-  assert.equal(model.primary.label, "Needs your attention");
+  assert.equal(model.primary.label, "Cannot go on by itself");
   assert.equal(model.secondary[0].label, reason);
 });
 
@@ -558,7 +558,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
   });
   assert.deepEqual(needsHuman.primary, {
     key: "monitor:needs_human",
-    label: "Needs your attention",
+    label: "Cannot go on by itself",
     tone: "needs-input",
   });
   assert.deepEqual(needsHuman.actions, ["requeue-issue", "continue-work"], "a task gwt gave up can go back into the queue");
@@ -662,7 +662,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
     work: workRow({ lifecycle_state: "done", active_agents: 0 }),
     attention: attentionForWorkspace(workRow({ lifecycle_state: "done", active_agents: 0 })),
   });
-  assert.deepEqual(workClosed.primary, { key: "work:closed", label: "Done", tone: "done" });
+  assert.deepEqual(workClosed.primary, { key: "work:closed", label: "Finished", tone: "done" });
   assert.deepEqual(workClosed.actions, ["continue-work"]);
 });
 
@@ -828,9 +828,9 @@ test("a task's row says its state, what holds it and which pull request and spec
     [...row.querySelectorAll(".task-pill")].map(node => node.textContent).join(" ")]);
   // #4499: every state of an open issue is in the list; a closed one is not.
   assert.deepEqual(rows, [
-    [47, "Needs you", "Resolve blocker", ""],
     [3671, "Running", "Waiting on review", "PR #3699"],
-    [50, "Done", "", "PR #3699"],
+    [47, "Stuck", "Resolve blocker", ""],
+    [50, "Finished", "", "PR #3699"],
     [42, "Queued · 1", "", "Spec"],
     [44, "Queued · 2", "", ""],
     [49, "Not queued", "", ""],

@@ -13,7 +13,7 @@ export function conditionText({ state, detail, next_step: next, returns_at: retu
   switch (state) {
     case "running": return "Running";
     case "starting": return "Starting";
-    case "waiting": return detail ? `Waiting for you in its terminal: ${detail}` : "Waiting for you in its terminal";
+    case "waiting": return detail ? `Needs you in its terminal: ${detail}` : "Needs you in its terminal";
     case "limit": return returns ? `At its limit. It goes on ${formatClockTime(returns).text}.` : "At its limit. It goes on when the limit resets.";
     case "blocked": return `It could not start: ${String(detail).replace(/\.$/, "")}. ${next ?? ""}`.trim();
     default: return "Not running";

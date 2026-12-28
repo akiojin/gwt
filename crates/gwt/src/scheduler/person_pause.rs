@@ -108,6 +108,7 @@ impl SchedulerState {
                         pause.since
                     ),
                     since: pause.since,
+                    maker_waits: false,
                 },
             ),
         }

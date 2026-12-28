@@ -44,7 +44,9 @@ fn held_state(item: &gwt::SchedulerInboxItem) -> Option<SideTaskState> {
     match item.state {
         _ if item.own_checks > 0 => Some(SideTaskState::Waiting),
         MonitorInboxState::NeedsHuman if stopped_on_purpose(item) => Some(SideTaskState::Stopped),
-        MonitorInboxState::NeedsHuman => Some(SideTaskState::Waiting),
+        // gwt gave it up. The Project Manager looks at it first, and the person
+        // only once a question is registered (decision-queue FR-019).
+        MonitorInboxState::NeedsHuman => Some(SideTaskState::Paused),
         MonitorInboxState::LaunchFailed | MonitorInboxState::AgentFailed => {
             Some(SideTaskState::Error)
         }
@@ -360,6 +362,7 @@ impl AppRuntime {
             let decided = self.waiting_decisions.tasks.get(&tab.project_root);
             let mut rows = HashMap::new();
             let mut places = 0;
+            let mut limits = Vec::new();
             for window in &tab.workspace.persisted().windows {
                 if !crate::runtime_support::window_is_agent_pane(window) {
                     continue;
@@ -378,6 +381,10 @@ impl AppRuntime {
                     WindowProcessStatus::Idle | WindowProcessStatus::Starting
                 ) || !self.scheduler_review_dispatch_windows.contains(&id);
                 places += usize::from(works && self.window_has_a_process(&id));
+                if status == WindowProcessStatus::Waiting {
+                    let detail = self.window_details.get(&id);
+                    limits.extend(detail.and_then(|text| gwt::pm_limit::from_status_detail(text)));
+                }
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;
@@ -435,7 +442,12 @@ impl AppRuntime {
                 let Some(state) = held_state(item) else {
                     continue;
                 };
-                if rows.contains_key(&item.issue.number) {
+                if let Some(row) = rows.get(&item.issue.number) {
+                    // gwt gave it up, and the window of its agent stays open.
+                    let task = &mut list.tasks[*row];
+                    if state == SideTaskState::Paused && task.state > state {
+                        task.state = state;
+                    }
                     continue;
                 }
                 rows.insert(item.issue.number, list.tasks.len());
@@ -470,6 +482,12 @@ impl AppRuntime {
             }
             let next = self.next_in_line(tab, inbox, &list.tasks[first..]);
             let tasks = &list.tasks[first..];
+            let running = (tasks.iter())
+                .filter(|task| task.state == SideTaskState::Running)
+                .count();
+            let limit = (running == 0 && !limits.is_empty()).then(|| gwt::pm_limit::PmLimit {
+                returns_at: limits.iter().filter_map(|limit| limit.returns_at).min(),
+            });
             list.projects.push(SideProjectView {
                 project_key: key.to_string(),
                 title: tab.title.clone(),
@@ -478,11 +496,9 @@ impl AppRuntime {
                     .pictures
                     .get(key.as_str())
                     .map(|name| project_pictures::address(name)),
-                running: tasks
-                    .iter()
-                    .filter(|task| task.state == SideTaskState::Running)
-                    .count(),
+                running,
                 places,
+                limit,
                 error: tasks.iter().any(|task| task.state == SideTaskState::Error),
                 pm_error,
                 pm: self.pm_row(tab).map(|(row, _)| row.state),

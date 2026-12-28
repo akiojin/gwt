@@ -44,7 +44,7 @@ const MONITOR_STATE_VIEWS = Object.freeze({
   blocked_by_dependency: Object.freeze({ label: "Blocked by dependency", tone: "needs-input" }),
   bundled_with: Object.freeze({ label: "Bundled", tone: "idle" }),
   skipped: Object.freeze({ label: "Skipped", tone: "idle" }),
-  needs_human: Object.freeze({ label: "Needs your attention", tone: "needs-input" }),
+  needs_human: Object.freeze({ label: "Cannot go on by itself", tone: "needs-input" }),
 });
 
 export function monitorStateView(value) {
@@ -169,7 +169,7 @@ const ISSUE_ROW_LAUNCH_NOW_STATES = new Set(["queued", "launch_failed", "agent_f
 // promises a change that cannot happen.
 const ISSUE_ROW_REQUEUE_STATES = new Set(["launch_failed", "agent_failed", "needs_human", "awaiting_measurement", "awaiting_verification"]);
 const ISSUE_ROW_WORK_LANE_VIEWS = Object.freeze({
-  closed: Object.freeze({ label: "Done", tone: "done" }),
+  closed: Object.freeze({ label: "Finished", tone: "done" }),
   remote: Object.freeze({ label: "Remote", tone: "remote" }),
   needs_attention: Object.freeze({ label: "Needs attention", tone: "needs-input" }),
   running: Object.freeze({ label: "Active", tone: "active" }),
@@ -290,14 +290,17 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
     && agentStatuses.length > 0 && agentStatuses.every(status => status === "idle")) return "done";
   if (column === "active") {
     if (issueEntryStateKey(entry) === "closed") return "active";
-    if (entry?.human_attention) return "needs";
     if (agentStatuses.includes("waiting") && [null, "paused"].includes(asked)) return asked ? "stopped" : "needs";
     const works = agentStatuses.some(status => ["running", "starting"].includes(status));
-    return agentStatuses.length > 0 && (agentStatuses.every(status => status === "error") || (asked === "error" && !works)) ? "error" : "active";
+    if (agentStatuses.length > 0 && (agentStatuses.every(status => status === "error") || (asked === "error" && !works))) return "error";
+    // gwt gave it up. The Project Manager looks at it first, and the person
+    // only once a question is there (decision-queue FR-019).
+    return entry?.human_attention && !works ? "stopped" : "active";
   }
   if (column !== "backlog") return column;
   if (issueStopReason(entry) !== null) return "stopped";
-  if (entry?.monitor_state === "needs_human" || entry?.own_checks > 0) return "needs";
+  if (entry?.own_checks > 0) return "needs";
+  if (entry?.monitor_state === "needs_human") return "stopped";
   if (["launch_failed", "agent_failed"].includes(entry?.monitor_state)) return "error";
   return ISSUE_STOPPED_MONITOR_STATES.has(entry?.monitor_state) || work?.status_category === "blocked"
     ? "stopped" : "backlog";
@@ -923,7 +926,7 @@ export function createKnowledgeKanbanSurface({
           "monitor:agent_failed": "The launched agent did not complete this issue successfully.",
           "monitor:blocked_by_claim": "Another agent holds the execution claim, so the scheduler will not start the same work twice.",
           "monitor:skipped": "The scheduler skipped this task during its scan.",
-          "monitor:needs_human": "This issue needs a human decision before the work can go on.",
+          "monitor:needs_human": "gwt does not start this task again by itself. The Project Manager looks at it. You can also put it back in the queue.",
           "monitor:held": "This task was stopped. It does not start again until it is put back in the queue.",
           "agent:running": "The agent is working on this issue.",
           "agent:starting": "The agent session is starting.",
@@ -1144,10 +1147,10 @@ export function createKnowledgeKanbanSurface({
             ? `Measuring how many agents this computer can run. Your limit of ${override} stays; no action needed.`
             : autoRetained
               ? `Measuring how many agents this computer can run. The automatic limit of ${status.max_active_agents} stays meanwhile.`
-            : "Measuring how many agents this computer can run. Wait, or set Max active yourself."
+            : "Measuring how many agents this computer can run. Wait, or set Tasks at once yourself."
           : excess > 0
-            ? `${excess} over recommended. Lower Max active if slow.`
-            : `This computer can run ${capacity.recommended_worker_limit} at once.`;
+            ? `${excess} over recommended. Lower Tasks at once if this computer is slow.`
+            : `This computer can run ${capacity.recommended_worker_limit} tasks at once.`;
         const shownReasons = new Set();
         const uniqueReason = (reason) => String(reason || "").split(/[;\n]+/)
           .map(part => part.trim()).filter(part => {
@@ -1169,11 +1172,11 @@ export function createKnowledgeKanbanSurface({
         }
         if (attention) lines.push("Verification may not finish. Timing-dependent test failures may block unrelated PRs.");
         return {
-          key: SCHEDULER_CAPACITY_KEY, title: "Agents at once",
+          key: SCHEDULER_CAPACITY_KEY, title: "Tasks at once",
           level: manual || (incomplete && autoRetained) || !attention ? "info" : "warn", message,
           details: lines.filter(Boolean).join("\n"), attention, stays: incomplete && (manual || autoRetained), tooMany: !incomplete && excess > 0,
           badge: incomplete ? "Measuring the limit · Details"
-            : excess > 0 ? "Over recommended · Details" : `Up to ${capacity.recommended_worker_limit} at once · Details`,
+            : excess > 0 ? "Over recommended · Details" : `Tasks at once: up to ${capacity.recommended_worker_limit} · Details`,
         };
       }
 
@@ -1331,7 +1334,7 @@ export function createKnowledgeKanbanSurface({
           .filter(item => item.state === "needs_human" && issueEntryStateKey(item.issue) === "open"
             && issueStopReason({ monitor_state: item.state, error_message: item.error_message }) === null)
           .map(item => [item.issue.number, {
-            reason: String(item.error_message || "").trim() || "Human decision required",
+            reason: String(item.error_message || "").trim() || "gwt recorded no reason.",
           }]));
         schedulerModel.update(model => withMonitorAttention({ ...model, inboxByIssue, inboxObserved: true, counts: schedulerCounts(model.status, inboxByIssue),
           humanAttention: { ...model.humanAttention, byIssue } }));
@@ -3034,7 +3037,7 @@ export function createKnowledgeKanbanSurface({
             overflow: band.overflow.map(action => issueRowActionView(action, context)),
           },
           github: detail.url || "",
-          home: { answer: entry.monitor_state === "needs_human" && issueStopReason(entry) === null, close: open && !closing },
+          home: { answer: entry.monitor_state === "needs_human" && issueStopReason(entry) === null && taskAsked.of(entry.number) === "waiting", close: open && !closing },
         };
       }
 
@@ -3618,7 +3621,7 @@ export function createKnowledgeKanbanSurface({
         const wait = group === "queued" ? queuedIssueWaitReason(entry) : null;
         // The person or the PM stopped it, or its agent goes on by itself.
         const halted = group === "stopped" && issueStopReason(entry) !== null;
-        const paused = local && group === "stopped" && asked === "paused";
+        const paused = local && group === "stopped" && asked === "paused" && entry.monitor_state !== "needs_human";
         const stuck = halted || paused ? null : stuckOn(group, entry, work);
         const why = halted ? stopOf(schedulerModel.read().status, entry.number)?.line || `This task was stopped. “${issueStopReason(entry)}”`
           : paused ? waitInWords(agents.map(target => windowCatalogModel?.read().catalog.waitingDetails?.[target.id]).find(Boolean)) || "It waits to go on."
@@ -3661,7 +3664,7 @@ export function createKnowledgeKanbanSurface({
           note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
           waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind) : null,
           githubStop: githubStop()?.title ?? "",
-          limit: counts.maxActive ? `Up to ${counts.maxActive} at once` : "Settings",
+          limit: counts.maxActive ? `Tasks at once: ${counts.maxActive}` : "Settings",
           limitTitle: [status.launch_profile_source === "saved" ? `Agent settings Saved: ${status.launch_profile_summary}` : "Tasks start with your accounts, in the order of Tools and accounts.",
             schedulerEffectiveLaunchText(status.effective_launch_profile)].filter(Boolean).join("\n"),
           capacity: capacity && { attention: capacity.attention, label: capacity.badge },

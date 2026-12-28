@@ -298,7 +298,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await apply({ ...status, agent_capacity: { ...status.agent_capacity,
         measurement_complete: true, machine_budget: 2, recommended_worker_limit: 1, limiting_constraint: "cpu,ram,disk" } });
       await expect(summary).toHaveText("Over recommended · Details");
-      await expect(notice.locator(".notification-center__message")).toHaveText("4 over recommended. Lower Max active if slow.");
+      await expect(notice.locator(".notification-center__message")).toHaveText("4 over recommended. Lower Tasks at once if this computer is slow.");
       await assertSingleLine();
       await apply({ ...status, max_active_agents: 5, max_active_agents_override: null });
       await showLimit();
@@ -314,7 +314,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await apply({ ...status, max_active_agents: 0, max_active_agents_override: null });
       await expect(summary).toHaveAttribute("data-tone", "warning");
       await expect(notice).toHaveAttribute("data-level", "warn");
-      await expect(notice.locator(".notification-center__message")).toContainText("Wait or set Max active manually.");
+      await expect(notice.locator(".notification-center__message")).toContainText("Wait, or set Tasks at once yourself.");
       await assertSingleLine();
       const narrowImage = testInfo.outputPath(`capacity-narrow-${testInfo.project.name}.png`);
       await page.screenshot({ path: narrowImage, animations: "disabled" });
