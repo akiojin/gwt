@@ -45,6 +45,8 @@ pub const PC_TOKEN: &str = "stand-in";
 const OTHER_TOKEN: &str = "stand-in-other";
 const OTHER: &str = "octo-other";
 pub const OWNER: &str = "octo-person";
+/// The same person's name after they changed it at GitHub.
+pub const NEW_NAME: &str = "octo-renamed";
 pub const PAGE_ORIGIN: &str = "https://phone.gwt.test";
 pub const PROJECT: &str = "0123456789abcdef";
 pub const PANE: &str = "claude-1";
@@ -87,6 +89,8 @@ pub struct GitHubState {
     pub frozen: Option<u64>,
     /// The list still shows mailboxes that were just closed.
     pub list_lags: bool,
+    /// The person has [`NEW_NAME`] now. The old address leads to the new one.
+    pub renamed: bool,
     /// A mailbox that somebody deleted at GitHub.
     pub deleted: Option<u64>,
     /// Bumped by every write: the answer to `If-None-Match`.
@@ -184,6 +188,8 @@ async fn admit(
             Some(StatusCode::BAD_GATEWAY)
         } else if limited.is_some() {
             Some(StatusCode::TOO_MANY_REQUESTS)
+        } else if state.renamed && path.starts_with(&format!("/repos/{OWNER}/")) {
+            Some(StatusCode::MOVED_PERMANENTLY)
         } else if token.as_deref() == Some(OTHER_TOKEN) {
             // What another account may not see is not there for it.
             path.starts_with("/repos/").then_some(StatusCode::NOT_FOUND)
@@ -192,6 +198,7 @@ async fn admit(
         } else if !phone {
             Some(StatusCode::UNAUTHORIZED)
         } else if path.starts_with(&format!("/repos/{OWNER}/{LINK_REPOSITORY}/issues"))
+            || path.starts_with(&format!("/repos/{NEW_NAME}/{LINK_REPOSITORY}/issues"))
             || path.starts_with("/user/installations")
         {
             None
@@ -243,9 +250,13 @@ async fn admit(
     shared(response)
 }
 
-async fn login(headers: HeaderMap) -> Json<Value> {
+async fn login(State(github): State<GitHub>, headers: HeaderMap) -> Json<Value> {
     let other = headers[header::AUTHORIZATION] == format!("Bearer {OTHER_TOKEN}").as_str();
-    Json(json!({"login": if other { OTHER } else { OWNER }}))
+    let person = match github.lock().renamed {
+        true => NEW_NAME,
+        false => OWNER,
+    };
+    Json(json!({"login": if other { OTHER } else { person }}))
 }
 
 async fn create_repository(State(github): State<GitHub>, Json(body): Json<Value>) -> Response {
@@ -262,8 +273,15 @@ async fn create_repository(State(github): State<GitHub>, Json(body): Json<Value>
 }
 
 async fn read_repository(State(github): State<GitHub>) -> Response {
-    match &github.lock().repository {
-        Some(view) => Json(view.clone()).into_response(),
+    let state = github.lock();
+    match state.repository.clone() {
+        Some(mut view) => {
+            if state.renamed {
+                view["full_name"] = json!(format!("{NEW_NAME}/{LINK_REPOSITORY}"));
+                view["owner"]["login"] = json!(NEW_NAME);
+            }
+            Json(view).into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
