@@ -13,7 +13,7 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms));
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", updates = false } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false } = {}) {
   const at = name => join(home, name), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
@@ -48,6 +48,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   // Started from inside this home, so that its processes are told from others.
   if (!existsSync(at("parts"))) symlinkSync(here, at("parts"));
   for (const [name, script] of [["gh", "github.cjs' --gh"], ["claude", "claude.cjs'"]]) writeFileSync(at(`bin/${name}`), `#!/bin/sh\nREHEARSAL_HOME='${home}' exec '${process.execPath}' '${at(`parts/${script}`)} "$@"\n`, { mode: 0o755 });
+  if (codex) {
+    mkdirSync(at(".codex"), { recursive: true }); writeFileSync(at(".codex/config.toml"), codex(folder));
+    writeFileSync(at("bin/codex"), `#!/bin/sh\nREHEARSAL_HOME='${home}' exec '${process.execPath}' '${at("parts/codex.cjs")}' "$@"\n`, { mode: 0o755 });
+  }
   writeFileSync(at("bin/gwtd"), `#!/bin/sh\nexec '${join(bin, "gwtd")}' "$@"\n`, { mode: 0o755 });
   writeFileSync(at(".gitconfig"), `[user]\n  name = Rehearsal\n  email = rehearsal@example.invalid\n[init]\n  defaultBranch = ${base}\n`);
   // Another gwt of this machine may hold the usual port.
