@@ -788,6 +788,8 @@ pub fn end_turn(
         let more = std::mem::take(&mut turn.more);
         if !says_nothing {
             turn.answered = std::mem::take(&mut turn.messages);
+            // These were the last ones open, so nobody has to be woken for them.
+            delivery::take_back_notice(&key, UNANSWERED_NOTICE)?;
             let asked = turn.asked.take();
             match role {
                 Role::Overall => {

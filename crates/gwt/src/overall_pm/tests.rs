@@ -591,6 +591,31 @@ fn a_message_the_turn_was_not_told_of_gets_a_turn_of_its_own() {
     assert_eq!(conversation.messages.last().unwrap().answers, [id]);
 }
 
+/// The next question comes before the PM was woken for the first one, and its
+/// answer is for both.
+#[test]
+fn nobody_is_woken_for_a_message_that_was_answered_meanwhile() {
+    let _fixture = Fixture::on(&["a"]);
+    let first = conversation::say("How is everything?", None).unwrap().id;
+    deliver();
+    let nothing = gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
+    end_turn(&Role::Overall, PM, nothing, |_, _| true).unwrap();
+    assert_eq!(delivery::waiting().unwrap().len(), 1);
+
+    let second = conversation::say("Are you there?", None).unwrap().id;
+    let next = delivery::waiting().unwrap().remove(0);
+    assert!(next.is_from_owner(), "the owner's words go first");
+    delivery::claim(&next.id, PM).unwrap().unwrap();
+    begin_turn(&Role::Overall, PM, "Are you there?").unwrap();
+    answer(&Role::Overall, PM, "All is well, and I am here.");
+    let conversation = record::conversation().unwrap();
+    assert_eq!(
+        conversation.messages.last().unwrap().answers,
+        [first, second]
+    );
+    assert!(delivery::waiting().unwrap().is_empty());
+}
+
 /// FR-027: a PM that works on and on is told once in a turn who waits for it.
 #[test]
 fn a_busy_pm_is_told_once_in_a_turn_that_something_waits() {
