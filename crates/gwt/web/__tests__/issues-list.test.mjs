@@ -58,13 +58,16 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
   return { surface, body, sent, show, action, filter, rows, openDetail, close: () => surface.clearKnowledgeBridgeState(win.id) };
 }
 
+// A question about every task is registered.
+const ASKED = { of: () => "waiting", subscribe: null };
+
 test("AC-039: every issue is listed once, in the order a person looks", async t => {
   const page = await mount({ windows: [agent("run", 3), agent("ask", 8, { status: "waiting" }), agent("broken", 9, { status: "error" })] });
   t.after(page.close);
   page.show([issue(1, "needs_human", { error_message: "Which format?" }), issue(2, "launch_failed", { error_message: "no such tool" }),
     issue(3, "launched"), issue(4, "blocked_by_claim"), issue(5, "queued", { queue_position: 1 }), issue(6),
     issue(7, null, { state: "closed" }), issue(8, "launched"), issue(9, "launched")]);
-  assert.deepEqual(page.rows(), [[8, "Needs you"], [1, "Needs you"], [9, "Error"], [2, "Error"], [3, "Running"], [4, "Stuck"],
+  assert.deepEqual(page.rows(), [[8, "Needs you"], [9, "Error"], [2, "Error"], [3, "Running"], [4, "Stuck"], [1, "Stuck"],
     [5, "Queued · 1"], [6, "Not queued"]]);
 });
 
@@ -113,7 +116,7 @@ test("AC-040: the filters count what they show, and closed issues are not in the
   const labels = [...page.body.querySelectorAll("[data-issue-list-filter]")].map(node => node.textContent);
   assert.deepEqual(labels, ["All 3", "Active 1", "Queued 0", "Not queued 1", "Finished"]);
   assert.equal(page.filter("open").getAttribute("aria-pressed"), "true");
-  assert.deepEqual(page.rows()[1], [4, "Done"], "work that landed on an issue GitHub still has open stays reachable");
+  assert.deepEqual(page.rows()[1], [4, "Finished"], "work that landed on an issue GitHub still has open stays reachable");
   page.filter("active").click();
   assert.deepEqual(page.rows(), [[1, "Error"]]);
 
@@ -274,7 +277,7 @@ test("AC-067: a stuck task says what it waits for, in its row and in its Issue",
   assert.deepEqual([4, 5, 6, 7, 8, 9, 10].map(said), [
     ["Stuck", "Waits for other work", "", "Another gwt works on this task: other-mac."],
     ["Stuck", "Waits for another task", "", "Waiting for #4."],
-    ["Needs you", "", "", "Needs your attention"],
+    ["Stuck", "Waits for a decision", "", "Which format?"],
     ["Stuck", "Waits for someone outside the project", "", "The vendor has not answered."],
     ["Stuck", "", "", "Written before kinds."],
     ["Stuck", "", "", "Rain"],
@@ -430,7 +433,7 @@ test("what came of a queue change is said on the task where it was pressed, with
 
 test("a task nobody worked on yet shows its question, answered there, and what is on record (FR-076)", async t => {
   const replies = createUiStateStore(null), begun = new Set([2]);
-  const page = await mount({ surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number) } });
+  const page = await mount({ surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number), taskAsked: ASKED } });
   t.after(page.close);
   const entries = [issue(1, "needs_human"), issue(2)];
   page.show(entries);
@@ -501,7 +504,7 @@ test("each reason a task waits has its way out beside it, where gwt has one (FR-
     return [...page.body.querySelectorAll(".issue-place__help button")];
   };
   assert.deepEqual(show("retry_later", "github_limit", "memory_low"), [], "what lifts by itself has no button");
-  assert.deepEqual(show("tool_sign_in", "settings_missing", "slots_full").map(button => button.textContent), ["Open Tools and accounts", "Change how many run at once"]);
+  assert.deepEqual(show("tool_sign_in", "settings_missing", "slots_full").map(button => button.textContent), ["Open Tools and accounts", "Change Tasks at once"]);
   for (const code of ["usage_limit", "first_order", "github_sign_in", "slots_full"]) show(code)[0].click();
   assert.deepEqual(went, ["accounts", "needs", "sign-in", "work"]);
   show("queued_under_other_name")[0].click();
@@ -595,7 +598,7 @@ test("a merged task is done although its agent's window is still open", async t 
   const page = await mount({ windows: [agent("a", 3, { status: "idle" }), agent("b", 4, { status: "running" }), agent("c", 5, { status: "idle" })] });
   t.after(page.close);
   page.show([issue(3, "merged"), issue(4, "merged"), issue(5, "launched")]);
-  assert.deepEqual(page.rows(), [[5, "Idle"], [4, "Running"], [3, "Done"]], "an agent that still works keeps its task at work");
+  assert.deepEqual(page.rows(), [[5, "Idle"], [4, "Running"], [3, "Finished"]], "an agent that still works keeps its task at work");
   const badges = [...page.openDetail(issue(5, "launched")).querySelectorAll(".issue-detail-status span")].map(node => node.textContent);
   assert.ok(badges.includes("Agent is idle") && !badges.includes("Idle"), badges.join());
 });
@@ -617,7 +620,7 @@ test("AC-042: the detail lists every run on the issue and opens each one's termi
 
 test("AC-043: the detail leads to Home and to the theme; nothing is sent from here", async t => {
   const calls = [];
-  const page = await mount({ surface: {
+  const page = await mount({ surface: { taskAsked: ASKED,
     openDecisions: () => calls.push("decisions"), askProjectManager: value => calls.push(value), openTheme: number => calls.push(number),
     parentThemeForIssue: () => ({ number: 90, title: "Checkout", url: "https://example.test/90", total: 2, completed: 1 }),
   } });
@@ -1025,7 +1028,7 @@ test("an issue that closed is not in line, although the queue still lists it", a
   assert.match(pane.textContent, /Queued/);
   page.openDetail({ ...entry, state: "closed" });
   assert.match(pane.textContent, /This issue is closed/);
-  assert.match(pane.textContent, /Done/);
+  assert.match(pane.textContent, /Finished/);
   assert.doesNotMatch(pane.textContent, /Queued|Next to start|Launch now/);
 });
 

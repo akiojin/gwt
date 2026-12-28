@@ -140,7 +140,7 @@ async function assertIssuesLayout(page: Page): Promise<void> {
   const controls = panel(page, "issues").locator("[data-settings-issues-controls]");
   await controls.scrollIntoViewIfNeeded();
   await expect(controls.locator(".settings-row-title"))
-    .toHaveText(["Run automatically", "Work without asking", "At the same time", "Labels"]);
+    .toHaveText(["Run automatically", "Work without asking", "Tasks at once", "Labels"]);
   const bounds = await controls.locator(".settings-row").evaluateAll(elements => elements.map(element => {
     const row = element.getBoundingClientRect();
     const control = element.querySelector(".settings-row-control")!.getBoundingClientRect();

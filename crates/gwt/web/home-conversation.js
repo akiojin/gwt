@@ -39,15 +39,15 @@ import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 const COPY = {
   pmName: "Project Manager",
   pmRole: "Your PM",
-  waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
-  noneWaiting: "No decisions waiting",
+  waiting: count => count === 1 ? "1 decision needs you" : `${count} decisions need you`,
+  noneWaiting: "No decision needs you",
   toCheck: count => `${count} merged task${count === 1 ? "" : "s"} to check`,
   asking: count => `${count} agent${count === 1 ? "" : "s"} waiting in ${count === 1 ? "its" : "their"} terminal`,
   loading: "Checking what needs you…",
   greeting: {
     noProjects: "Hello. There are no projects yet. Open your first project and I will tell you here when something needs you.",
     noneOpen: "No project is open right now. Open one from Projects and I will tell you here when something needs you.",
-    waiting: count => `${count === 1 ? "One decision is" : `${count} decisions are`} waiting for you. `
+    waiting: count => `${count === 1 ? "One decision needs" : `${count} decisions need`} you. `
       + "Answer with the buttons in each message, or reply from the box below. "
       + "Project details stay on each project's page.",
     clear: "Nothing needs a decision right now. Send me a message from the box below whenever you want something done.",
@@ -84,7 +84,7 @@ const OVERALL_COPY = {
   channelRole: "Project Manager",
   channelPm: project => `${project} PM`,
   greeting: {
-    waiting: count => `${count === 1 ? "One decision is" : `${count} decisions are`} waiting for you in this chat. `
+    waiting: count => `${count === 1 ? "One decision needs" : `${count} decisions need`} you in this chat. `
       + "Answer with the buttons, or send me instructions for any project.",
     clear: "Send me instructions for any project from the box below. I pass them on and report the results here.",
   },
@@ -552,8 +552,10 @@ function homeConversationView(state, route) {
     recent.push(...newConversations(project.newConversations, project.key, COPY.newConversation(route.inProject ? "" : project.title),
       project.hasOlder ? project.history[0]?.timestamp : null));
   }
-  const topics = route.decisions ? waiting : withReplies([...history, ...recent
-    .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? "")), ...replyWaiting]);
+  const initialMessage = route.project && route.message ? topicId(route.project, route.message) : null;
+  const topics = route.decisions ? waiting : foldNothingNew(withReplies([...history, ...recent
+    .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? "")), ...replyWaiting])
+    .map(topic => topic.project && topic.projectKey !== state.own?.key ? { ...topic, pm: OVERALL_COPY.channelPm(topic.project) } : topic), [initialMessage, state.replyTo?.id]);
   // Issue #7742 AC-4: the queues' own waiting counts, never a recount of the
   // topics drawn here.
   const queues = queuesOf(state);
@@ -608,7 +610,7 @@ function homeConversationView(state, route) {
     }, state.answers.words) : null,
     decisionsUrl: !route.decisions && (count > 0 || toCheck > 0 || asking > 0) ? HUB_DECISIONS_URL_PATH : null,
     pmNote: state.sought?.is === "looking" ? COPY.soughtLooking : null,
-    initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
+    initialMessage,
     busy: Boolean(pending),
     composer: {
       replyTo: replyTo && { id: replyTo.id, subject: replyTo.subject, projectKey: replyTo.projectKey, project: replyTo.project, message: Boolean(replyTo.message) },
@@ -639,6 +641,44 @@ function withNotices(view, { live, past }) {
     topics.splice(before + 1, 0, { id, kind: "notice", text, createdAt: isoTime(at) });
   }
   return { ...view, topics, notes };
+}
+
+// A PM that looked and found nothing says so in a word or two. Rounds of that in
+// a row stand as one line, so what it really said stays in view (FR-068). A
+// text with anything else in it is never folded.
+const NOTHING_NEW = new RegExp(`^(?:${[
+  "(?:there (?:is|are|was|were) |still )?no(?: (?:material|new|significant|notable|relevant|further|other))* (?:changes?|updates?|news|activity)(?: (?:since|from) (?:the |my )?last (?:check|time|round))?(?: to report)?",
+  "(?:there (?:is|was) |still )?nothing(?: (?:new|else|material|has changed|changed|to report))+",
+  "(?:all |everything (?:is )?|still )?(?:unchanged|quiet)", "noted", "acknowledged",
+  // The same in Japanese: no change, still as it was.
+  "(?:\\u7279\\u306b)?(?:\\u5927\\u304d\\u306a|\\u65b0\\u3057\\u3044)?(?:\\u5909\\u308f\\u308a|\\u5909\\u5316|\\u5909\\u66f4|\\u52d5\\u304d)\\u306f?(?:\\u306a\\u3057|\\u7121\\u3057|\\u3042\\u308a\\u307e\\u305b\\u3093(?:\\u3067\\u3057\\u305f)?|\\u306a\\u3044\\u3067\\u3059)", "\\u5909\\u308f\\u3089\\u305a",
+].join("|")})$`, "i");
+const nothingNew = ({ kind, lines, quote, status, attachments, error }) => {
+  if (kind !== "pm-message" || quote || status || error || attachments?.length) return false;
+  const said = lines.join(" ").split(/[.!;。！\n]+/).map(part => part.trim()).filter(Boolean);
+  return said.length > 0 && said.length <= 3 && said.every(part => NOTHING_NEW.test(part));
+};
+
+// `keep` are messages that something leads to; each stands by itself. The first
+// such word of a PM after the person wrote to it or answered it may be its answer,
+// and does too. `pmOf` says whose PM a topic belongs to.
+function foldNothingNew(topics, keep = [], pmOf = topic => topic.projectKey) {
+  const wanted = new Set([...keep, ...topics.map(topic => topic.quote?.id)].filter(Boolean)), shown = [];
+  const owed = new Set();
+  let run = [];
+  const close = () => {
+    if (run.length > 1) shown.push({ id: `nothing-new:${run[0].id}`, kind: "nothing-new", said: run, sortAt: run.at(-1).sortAt, createdAt: run.at(-1).createdAt });
+    else shown.push(...run);
+    run = [];
+  };
+  for (const topic of topics) {
+    if (topic.kind === "message" || topic.kind === "answered") owed.add(pmOf(topic));
+    if (nothingNew(topic) && !wanted.has(topic.id) && !owed.delete(pmOf(topic))) { run.push(topic); continue; }
+    close();
+    shown.push(topic);
+  }
+  close();
+  return shown;
 }
 
 const overallTopicId = id => `${OVERALL_PM}:${id}`;
@@ -709,7 +749,7 @@ function overallView(state) {
   }
   for (const topic of newConversations(state.all.new_conversations, OVERALL_PM, OVERALL_COPY.newConversation,
     state.all.before != null ? state.all.messages[0]?.at : null)) entries.push({ at: topic.createdAt, topic });
-  const topics = withReplies(entries.sort(byTime).map(entry => entry.topic));
+  const topics = foldNothingNew(withReplies(entries.sort(byTime).map(entry => entry.topic)), [state.replyTo?.id], () => OVERALL_PM);
   const newest = topics.findLast(topic => topic.route?.sentTo.length || topic.route?.candidates.length);
   const held = overallNotice(state.all, state.overallStart);
   const replying = !held && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));

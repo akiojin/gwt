@@ -12,7 +12,7 @@ import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 const COPY = {
   title: "Needs you",
   back: "Back to Home",
-  waiting: "Waiting for you",
+  waiting: "Questions",
   empty: "Nothing needs you",
   emptyHint: "When the PM or an agent needs your decision, it appears here.",
   unknown: "Nothing to show yet",

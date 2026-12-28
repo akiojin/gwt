@@ -23,7 +23,7 @@ export function FinishedTasks({ view: { days, error, loading, searching }, selec
         <button type="button" className="wizard-button is-compact" data-action="issue-list-search" onClick={onClearSearch}>Clear search</button></div>
     ) : (
       <div className="task-empty" data-kind="finished"><h2>No tasks have finished yet</h2>
-        <p>A task is listed here when its work has landed, with the tool and the model that did it.</p></div>
+        <p>A task is listed here when its work is merged, with the tool and the model that did it.</p></div>
     );
   }
   return days.map(day => (

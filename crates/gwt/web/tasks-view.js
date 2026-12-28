@@ -11,7 +11,7 @@ export const TASK_GROUPS = Object.freeze({
   error: { label: "Error", mark: "error", rank: 1, help: "The agent could not be started or did not complete the task." },
   active: { label: "Running", mark: "running", rank: 2, help: "An agent on this computer works on this task." },
   stopped: { label: "Stuck", mark: "stopped", rank: 3, help: "This task cannot move on yet. Its row says what it waits for." },
-  done: { label: "Done", mark: "done", rank: 4, help: "The work has landed and the issue is still open on GitHub." },
+  done: { label: "Finished", mark: "done", rank: 4, help: "The work is merged and the issue is still open on GitHub." },
   queued: { label: "Queued", mark: "queued", rank: 1e3, help: "This task starts by itself when its turn comes." },
   backlog: { label: "Not queued", mark: "idle", rank: 2e5, help: "This task is open and does not start until it is in the queue." },
 });
@@ -71,7 +71,7 @@ function sections({ tasks, themes, filter, folds, shown }) {
       id: String(id), title: theme?.title ?? (themes.length ? "No theme" : "Tasks"), number: theme?.number ?? null,
       progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
       pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit)].map(task => taskRow(task, {})),
-      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are done." : "No tasks are left here.",
+      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : "No tasks are left here.",
       more: folded || !rest ? null : { rest, next: limit + PAGE },
       less: !folded && !rest && waiting.length > WAITING_SHOWN,
       rank: ENDED.includes(theme?.status) ? 3e6 : finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,

@@ -261,7 +261,7 @@ const measured = (value, format) => Number.isFinite(value) ? format(value) : "No
 function MemberStats({ member, number }) {
   const stats = [
     ["Assigned tasks", measured(member.issue_count, number)],
-    ["Landed", measured(member.landed_count, number)],
+    ["Merged", measured(member.landed_count, number)],
     ["Active time", measured(member.active_seconds, hours)],
     ["Tokens", measured(member.tokens, number)],
   ];

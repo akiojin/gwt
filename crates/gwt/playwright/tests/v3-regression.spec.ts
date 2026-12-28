@@ -126,7 +126,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
     const openProject = () => gotoLiveGwt(page, target.url, { enableTestBridge: true, projectKey });
     const expectWaiting = async (count: number, view: Page = page) => {
       await expect(pmEntry(view)).toHaveAttribute('aria-label',
-        count ? new RegExp(`: ${count} waiting for you$`) : /: nothing waits for you$/, { timeout: 20_000 });
+        count ? new RegExp(`: ${count} (needs|need) you$`) : /: nothing needs you$/, { timeout: 20_000 });
     };
     try {
       const decisions = QUESTIONS.map(question => register(question).decision);
@@ -152,7 +152,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       // The Decisions view on the page at `/` holds those of every project.
       await page.goto(new URL('/?view=decisions', target.url).href);
       await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
-      await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions waiting');
+      await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions need you');
       await compare(page, 'decisions', 'gwt', 'g-decide');
       for (const question of QUESTIONS) {
         await expect(page.locator('[data-home-topic]').filter({ hasText: question })).toHaveCount(1);
@@ -168,7 +168,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await page.getByRole('link', { name: 'Back to Home' }).click();
       await expect(page.getByRole('log', { name: 'Conversation with the Project Manager' })).toBeVisible();
       await expect(bundledTopic).toHaveCount(0);
-      await expect(page.locator('[data-home-waitjump]')).toHaveText('2 decisions waiting');
+      await expect(page.locator('[data-home-waitjump]')).toHaveText('2 decisions need you');
       await expect(page.locator('article[data-home-topic]').filter({ hasText: QUESTIONS[2] })).toHaveCount(1);
 
       const waitingBadge = page.locator('.gwt-home__chip--waiting').first();

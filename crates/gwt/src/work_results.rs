@@ -207,6 +207,9 @@ pub struct FinishedTask {
     pub landed_at: String,
     /// From its first start to this landing.
     pub minutes: Option<u64>,
+    /// The pull request that brought the work in, where gwt saw it merged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u64>,
 }
 
 /// What the Tasks screen shows of finished work, read from the file once.
@@ -256,7 +259,7 @@ fn closed_in(cache: &Path) -> impl Fn(u64) -> bool + '_ {
 /// An agent says that its task landed, or its pull request was merged and
 /// somebody else, mostly the Project Manager, closed the Issue.
 fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
-    let mut merged: BTreeMap<u64, &str> = BTreeMap::new();
+    let mut merged: BTreeMap<u64, (&str, u64)> = BTreeMap::new();
     let mut running: BTreeMap<u64, (&str, Option<&str>, &str)> = BTreeMap::new();
     let mut landed: Vec<FinishedTask> = Vec::new();
     for line in lines {
@@ -268,8 +271,8 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
                 running.insert(line.issue_number, (tool, model.as_deref(), since));
                 merged.remove(&line.issue_number);
             }
-            Event::Merged { .. } => {
-                merged.insert(line.issue_number, &line.at);
+            Event::Merged { pr_number, .. } => {
+                merged.insert(line.issue_number, (&line.at, *pr_number));
             }
             Event::Created
             | Event::PrOpened
@@ -288,11 +291,12 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
                     model: model.map(str::to_string),
                     landed_at: line.at.clone(),
                     minutes: minutes(since, &line.at),
+                    pr_number: merged.get(&line.issue_number).map(|(_, pr)| *pr),
                 });
             }
         }
     }
-    for (issue_number, at) in merged {
+    for (issue_number, (at, pr_number)) in merged {
         // Only what is still open in these records is looked up.
         if !running.contains_key(&issue_number) || !closed(issue_number) {
             continue;
@@ -306,6 +310,7 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
                 model: model.map(str::to_string),
                 landed_at: at.to_string(),
                 minutes: minutes(since, at),
+                pr_number: Some(pr_number),
             });
         }
     }
@@ -655,9 +660,13 @@ mod tests {
         ];
         let seen: Vec<_> = finished(&lines, &|number| number != 2)
             .into_iter()
-            .map(|task| (task.issue_number, task.minutes))
+            .map(|task| (task.issue_number, task.minutes, task.pr_number))
             .collect();
-        assert_eq!(seen, [(1, Some(8))], "an open task goes on after its merge");
+        assert_eq!(
+            seen,
+            [(1, Some(8), Some(91))],
+            "an open task goes on after its merge"
+        );
     }
 
     #[test]

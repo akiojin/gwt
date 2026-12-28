@@ -11,7 +11,7 @@ globalThis.document ??= document;
 const agentWindow = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 
 // The page around the screen: its state, what it was asked, and its terminals.
-function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent", finished = {} } = {}) {
+function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent", finished = {}, merged = undefined } = {}) {
   const frames = new Set();
   const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
   const model = createUiStateStore({ windows, launches, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
@@ -19,11 +19,11 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedAtOf: number => finished[number], askedOf: () => model.read().asked ?? null, githubStop: model.read().githubStop }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedTaskOf: number => finished[number] && { landed_at: finished[number], pr_number: merged }, works: model.read().works, askedOf: () => model.read().asked ?? null, githubStop: model.read().githubStop }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`), onGithubRetry: () => calls.push("github again"), onReport: context => calls.push(context),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onFinished: () => calls.push("records"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`), onGithubRetry: () => calls.push("github again"), onReport: context => calls.push(context),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -276,7 +276,7 @@ test("a task gwt gave up is put back from here, and one that only waits says for
   at.screen.open(8);
   at.screen.setHost(at.host);
   const said = at.host.querySelector("[data-task-failure]");
-  assert.match(said.textContent, /^Waiting for youThe disk is full\.gwt tried it 3 times/);
+  assert.match(said.textContent, /^It cannot go on by itselfThe disk is full\.gwt tried it 3 times/);
   assert.equal(said.querySelector('[data-action="retry"]').textContent, "Put it back in the queue");
   at.click('[data-action="retry"]');
   assert.deepEqual(at.asked("issue_monitor_requeue"), [{ kind: "issue_monitor_requeue", issue_number: 8 }]);
@@ -516,17 +516,52 @@ test("the mark at the top says how the task stands, not how its last agent ended
   at.screen.setHost(at.host);
   assert.deepEqual(says({}), ["stopped", "Stopped"], "without a record of the task its agent speaks");
   assert.deepEqual(says({ inbox: row("queued"), status: queue([5, 7]) }), ["queued", "Queued · 2"]);
-  assert.deepEqual(says({ inbox: row("needs_human", { error_message: "stuck" }), status: queue([]) }), ["waiting", "Needs you"]);
+  assert.deepEqual(says({ inbox: row("needs_human", { error_message: "stuck" }), status: queue([]) }), ["stopped", "Stuck"], "the Project Manager looks at it first");
+  assert.deepEqual(says({ asked: "waiting" }), ["waiting", "Needs you"], "a registered question needs the person");
+  says({ asked: null });
   assert.deepEqual(says({ inbox: row("agent_failed") }), ["error", "Error"]);
   assert.deepEqual(says({ inbox: row("awaiting_verification", { own_checks: 1 }) }), ["waiting", "Needs you"]);
   assert.equal(at.host.querySelector("[data-finished-at]"), null);
-  assert.deepEqual(says({ inbox: row("merged") }), ["done", "Done"]);
+  assert.deepEqual(says({ inbox: row("merged") }), ["done", "Finished"]);
   assert.match(at.host.querySelector("[data-finished-at]").textContent, /^Finished at .*\d\d:\d\d$/);
   assert.deepEqual(says({ inbox: row("launched"), windows: [agentWindow("w1", { status: "idle" })] }), ["idle", "Idle"], "one agent at work says it better");
   assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2")] }), ["running", "Running"]);
   assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2", { status: "waiting" })] }), ["waiting", "Needs you"]);
   assert.deepEqual(says({ asked: "paused", windows: [agentWindow("w1", { status: "waiting" })] }), ["stopped", "Stuck"], "gwt goes on by itself after a usage limit");
   assert.deepEqual(says({ asked: "waiting" }), ["waiting", "Needs you"], "a decision waits while its agent works");
+  at.close();
+});
+
+test("a finished task says what came of it and leads to its pull request (FR-085)", () => {
+  const inbox = { 7: { state: "merged", issue: { number: 7, state: "closed", title: "Tabs", url: "https://github.test/o/r/issues/7" } } };
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], finished: { 7: "2026-12-25T05:30:00Z" }, merged: 31, inbox });
+  const shows = change => { at.model.update(state => ({ ...state, ...change })); at.flush(); return at.host.querySelector("[data-finished-at]"); };
+  const link = () => at.host.querySelector("[data-result-pr]");
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.match(shows({}).textContent, /^Finished at .*Pull request #31$/);
+  assert.equal(link().getAttribute("href"), "https://github.test/o/r/pull/31", "its folder may be gone by then");
+  assert.equal(at.calls.includes("records"), false, "what is known is not read");
+  const works = [{ id: "w0", linked_issue_numbers: [7], pr_number: 30, pr_url: "https://github.test/o/r/pull/30" }, { id: "w", linked_issue_numbers: [7], progress_summary: "- Codex is running\n- The output has tabs, and each keeps its place.", pr_number: 31, pr_url: "https://github.test/o/r/pull/31#x" }];
+  assert.equal(shows({ works }).querySelector("[data-result]").textContent, "The output has tabs, and each keeps its place.");
+  assert.equal(link().getAttribute("href"), "https://github.test/o/r/pull/31#x", "the one that gwt saw merged");
+  assert.equal(shows({ works: [{ ...works[1], work_summary: "feat: tabs for the output" }] }).querySelector("[data-result]").textContent, "feat: tabs for the output");
+  // The window of its agent stays open after the merge.
+  assert.ok(shows({ windows: [agentWindow("w1", { status: "idle" })] }).querySelector("[data-result]"));
+  assert.equal(at.host.querySelector(".task-talk__head .task-talk__status").textContent, "Finished");
+  shows({ works: [{ ...works[1], pr_url: "javascript:alert(1)" }], inbox: { 7: { ...inbox[7], issue: { ...inbox[7].issue, url: "" } } } });
+  assert.equal(link(), null, "an address that is no page of the pull request is not a link");
+  assert.match(at.host.querySelector("[data-finished-at]").textContent, /Pull request #31$/);
+  at.close();
+});
+
+test("a finished task whose end is not known yet has the record read once (FR-085)", () => {
+  const at = page({ windows: [], inbox: { 7: { state: "merged", issue: { number: 7, state: "closed", title: "Tabs" } } } });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  at.model.update(state => ({ ...state, works: [] }));
+  at.flush();
+  assert.equal(at.calls.filter(call => call === "records").length, 1);
   at.close();
 });
 

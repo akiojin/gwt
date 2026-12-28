@@ -40,7 +40,7 @@ function nowView({ tokens, hours, daily, today, limit, running, places }) {
     today: [
       ["tokens", tokens, daily ? `of ${AMOUNT.format(daily * 1_000_000)} tokens` : "tokens"],
       ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? "task finished" : "tasks finished"],
-      ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? "pull request landed" : "pull requests landed"],
+      ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? "pull request merged" : "pull requests merged"],
     ].filter(([, value]) => value !== null).map(([kind, value, label]) => ({ kind, value, label })),
     atOnce: running === null || limit === null ? null
       : { running: count, limit, taken, free: Math.max(0, limit - taken) },

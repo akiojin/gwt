@@ -394,7 +394,7 @@ test.describe("Project Hub and routes", () => {
     await say({ kind: "machine_settings", worker_count: 5, speed: "normal", projects_folder: "" });
     await say({ kind: "today", request_id: 1, finished: { count: 5, unread_projects: 0 }, landed: { count: 4, unread_projects: 1 } });
     await say({ kind: "update_state", state: "available", current: "9.9.9", latest: "9.9.10" });
-    await expect(view.locator("[data-today]")).toHaveText(["5 tasks finished", "4+ pull requests landed"]);
+    await expect(view.locator("[data-today]")).toHaveText(["5 tasks finished", "4+ pull requests merged"]);
     await expect(view.locator("[data-hours]")).toHaveCount(0);
     await say({ kind: "provider_usage", accounts: [], consumption: [{ provider: "codex", today: { input: 1_500, output: 0, cached: 0 },
       today_hours: Array.from({ length: 24 }, (_, hour) => hour === 8 ? 300 : hour === 9 ? 1_200 : 0) }] });
@@ -928,7 +928,7 @@ test.describe("shared header and footer", () => {
     const say = (registration_notice: boolean) => page.evaluate(event => (window as any).__gwtHubReply(event), { ...settings, registration_notice });
     await say(true);
     const notice = page.getByRole("region", { name: "You no longer register agents" });
-    await expect(notice).toContainText("Up to 4 tasks run at once on this computer.");
+    await expect(notice).toContainText("Tasks at once on this computer: 4.");
     await expect(notice).toContainText("The names your agents had stay in the history");
     for (const [width, height] of [[1024, 768], [360, 800]]) {
       await page.setViewportSize({ width, height });

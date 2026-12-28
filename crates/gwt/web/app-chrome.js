@@ -25,8 +25,8 @@ const COPY = {
   tabsLabel: "Project screens",
   pm: {
     title: "Project Manager",
-    waiting: count => `${count} waiting for you`,
-    none: "nothing waits for you",
+    waiting: count => `${count} ${count === 1 ? "needs" : "need"} you`,
+    none: "nothing needs you",
     // What the PM of all projects is doing, as the shape and the word beside it.
     states: {
       running: ["active", "Running"], starting: ["launching", "Starting"],
@@ -38,7 +38,7 @@ const COPY = {
   ownPm: {
     title: "The Project Manager of this project",
     running: ["active", "PM running"], starting: ["launching", "PM starting"],
-    waiting: ["auth_required", "PM waits for you"], limit: ["quota_hold", "PM at its limit"],
+    waiting: ["auth_required", "PM needs you"], limit: ["quota_hold", "PM at its limit"],
     blocked: ["error", "PM could not start"], error: ["error", "PM stopped with an error"], stopped: ["error", "PM not running"],
   },
   switchProject: "Switch project",
@@ -59,7 +59,7 @@ const COPY = {
     notifications: { label: "Notifications", title: "Notifications: what the PM and the agents reported" },
     more: { label: "More", title: "All screens" },
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
-    needs: { label: "Needs you", title: "What waits for you in this project" },
+    needs: { label: "Needs you", title: "What needs you in this project" },
     issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘3)" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
     specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },

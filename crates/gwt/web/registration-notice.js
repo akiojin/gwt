@@ -7,7 +7,7 @@ import { createIslandContainer, mountIsland } from "./react/islands.js";
 
 function linesOf({ worker_count: count, earlier_personalities: texts }) {
   const now = Number.isInteger(count)
-    ? `Up to ${count} ${count === 1 ? "task runs" : "tasks run"} at once on this computer. `
+    ? `Tasks at once on this computer: ${count}. `
     : "";
   return [
     "gwt picks a tool and an account for each task by itself.",

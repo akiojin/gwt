@@ -801,8 +801,8 @@ test("every notice has one of three categories, shown on its row", () => {
   const labels = items(document).map(item => [
     item.dataset.category, item.querySelector(".notification-center__category").textContent]);
   assert.deepEqual(labels, [
-    ["info", "Info"], ["decision", "Needs answer"], ["decision", "Needs answer"], ["info", "Info"], ["info", "Info"],
-    ["report", "Completed"], ["decision", "Needs answer"],
+    ["info", "Info"], ["decision", "Needs you"], ["decision", "Needs you"], ["info", "Info"], ["info", "Info"],
+    ["report", "Finished"], ["decision", "Needs you"],
   ]);
   assert.deepEqual(center.read().rows.map(row => row.category),
     ["info", "decision", "decision", "info", "info", "report", "decision"]);
@@ -833,7 +833,7 @@ test("unread decisions are counted apart from the other unread notices", () => {
 
 test("the screen counts the notices in each category, and a repeated notice counts once", () => {
   const { document, center } = setup();
-  assert.deepEqual(categoryCounts(document), { all: "All 0", decision: "Needs answer 0", report: "Completed 0", info: "Info 0" });
+  assert.deepEqual(categoryCounts(document), { all: "All 0", decision: "Needs you 0", report: "Finished 0", info: "Info 0" });
 
   const decision = { kind: "needs_human", category: "decision", level: "warn", title: "Needs human", issueNumber: 12 };
   center.record(decision);
@@ -845,11 +845,11 @@ test("the screen counts the notices in each category, and a repeated notice coun
   assert.equal(items(document).length, 3, "the same notice is one row");
   const repeated = items(document).find(item => item.dataset.category === "decision");
   assert.equal(repeated.querySelector(".notification-center__count").textContent, "×3");
-  assert.deepEqual(categoryCounts(document), { all: "All 3", decision: "Needs answer 1", report: "Completed 1", info: "Info 1" });
+  assert.deepEqual(categoryCounts(document), { all: "All 3", decision: "Needs you 1", report: "Finished 1", info: "Info 1" });
   assert.deepEqual(center.read().categoryCounts, { decision: 1, report: 1, info: 1 });
 
   click(document, repeated.querySelector(".notification-center__dismiss"));
-  assert.deepEqual(categoryCounts(document), { all: "All 2", decision: "Needs answer 0", report: "Completed 1", info: "Info 1" });
+  assert.deepEqual(categoryCounts(document), { all: "All 2", decision: "Needs you 0", report: "Finished 1", info: "Info 1" });
   center.clearAll();
   assert.deepEqual(center.read().categoryCounts, { decision: 0, report: 0, info: 0 });
 });

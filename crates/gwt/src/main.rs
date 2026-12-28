@@ -380,7 +380,8 @@ struct TrayLook {
 impl TrayLook {
     fn tooltip(self) -> String {
         match self.waiting.label() {
-            Some(count) => format!("{APP_NAME} — {count} waiting for you"),
+            Some(count) if count == "1" => format!("{APP_NAME} — 1 needs you"),
+            Some(count) => format!("{APP_NAME} — {count} need you"),
             None => format!("{APP_NAME} — open the browser UI"),
         }
     }

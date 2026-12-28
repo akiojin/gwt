@@ -28,7 +28,7 @@ const COPY = {
   you: "You",
   replyWaiting: "Project Manager is replying",
   to: project => `to ${project}`,
-  asks: { decision: "Decision waiting", approval: "Approval waiting", changed: "Changed first" },
+  asks: { decision: "Needs you", approval: "Needs your approval", changed: "Changed first" },
   putOff: "You put this off:",
   answerNow: "Answer now",
   askPm: "Ask the PM about this",
@@ -40,6 +40,7 @@ const COPY = {
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
   waitingFor: label => `asked ${label}`,
+  nothingNew: count => `Checked ${count} times, nothing new`,
   reply: "Reply to this topic",
   replyMessage: "Reply to this message",
   quoted: "Show the message this answers",
@@ -304,9 +305,9 @@ function Question({ topic, view, highlighted, place, actions, onReply }) {
   }
   const lines = topic.lines.includes(topic.subject) ? topic.lines : [topic.subject, ...topic.lines];
   return (
-    <Message {...box} avatar={view.pm.avatar} name={view.pm.name} highlighted={highlighted} place={place}
+    <Message {...box} avatar={view.pm.avatar} name={speaker(view, topic)} highlighted={highlighted} place={place}
       about={<>
-        {view.inProject ? null : <span>{topic.project}</span>}
+        {view.overall && !topic.pm ? <span>{topic.project}</span> : null}
         <TaskLink topic={topic} actions={actions} />
         <span className="gwt-home__chip gwt-home__chip--waiting">{COPY.asks[topic.asks]}</span>
         {waiting ? <span title={localTimeLabel(topic.createdAt) ?? undefined}>{COPY.waitingFor(waiting)}</span> : null}
@@ -327,6 +328,21 @@ function Question({ topic, view, highlighted, place, actions, onReply }) {
   );
 }
 
+// Each project has its own PM, so its name says whose words these are. On All
+// the overall PM speaks for every project, and only the questions are theirs.
+const speaker = (view, topic) => (view.overall && topic.kind !== "decision" ? view.pm.name : topic.pm ?? view.pm.name);
+
+// Rounds of the PM that found nothing, as one line. What it said opens below.
+function NothingNew({ topic, view, highlighted, place, actions, onReply }) {
+  const names = [...new Set(topic.said.map(said => speaker(view, said)))];
+  return (
+    <details className={`gwt-home__quiet${highlighted ? " is-highlighted" : ""}`} data-home-nothing-new={topic.said.length} tabIndex={-1} ref={place}>
+      <summary><span>{COPY.nothingNew(topic.said.length)}</span>{view.inProject ? null : <small>{names.join(", ")}</small>}<Time iso={topic.sortAt ?? topic.createdAt} /></summary>
+      {topic.said.map((said, index) => <Said key={said.id} topic={said} view={view} continued={continues(topic.said[index - 1], said)} highlighted={false} actions={actions} onReply={onReply} />)}
+    </details>
+  );
+}
+
 // What the person or a PM said.
 function Said({ topic, view, continued, highlighted, place, actions, onReply, onJump }) {
   const [asking, setAsking] = useState(false);
@@ -335,9 +351,9 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
   const onTask = fromPm && topic.projectKey ? number => actions.openTask(topic.projectKey, number) : undefined;
   const cancel = () => { setAsking(false); actions.cancelMessage(route.messageId); };
   const about = topic.author ? <span>{topic.author.note}</span>
-    : <>{view.inProject || !topic.project ? null : <span>{fromPm ? topic.project : COPY.to(topic.project)}</span>}{fromPm ? <TaskLink topic={topic} actions={actions} /> : null}</>;
+    : <>{view.inProject || !topic.project || fromPm && !view.overall ? null : <span>{fromPm ? topic.project : COPY.to(topic.project)}</span>}{fromPm ? <TaskLink topic={topic} actions={actions} /> : null}</>;
   return (
-    <Message side={fromPm || topic.author ? "pm" : "me"} avatar={topic.author?.avatar ?? view.pm.avatar} name={topic.author?.name ?? (fromPm ? view.pm.name : COPY.you)}
+    <Message side={fromPm || topic.author ? "pm" : "me"} avatar={topic.author?.avatar ?? view.pm.avatar} name={topic.author?.name ?? (fromPm ? speaker(view, topic) : COPY.you)}
       about={about} at={topic.createdAt} continued={continued} highlighted={highlighted} place={place} data-home-sent={topic.status ? topic.id : undefined}
       tools={fromPm ? <ReplyButton id={topic.id} label={COPY.replyMessage} onReply={onReply} />
         : route?.cancellable && !asking ? <button type="button" className="text-button" data-home-cancel disabled={view.busy}
@@ -593,6 +609,8 @@ export function HomeConversation({ store, actions, drafts }) {
           <Question key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />
         ) : topic.kind === "answered" || topic.kind === "withdrawn" ? (
           <Ended key={topic.id} topic={topic} named={!view.inProject} busy={view.busy} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} />
+        ) : topic.kind === "nothing-new" ? (
+          <NothingNew key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />
         ) : (
           <Said key={topic.id} topic={topic} view={view} continued={continues(topics[index - 1], topic)} highlighted={highlight === topic.id} place={place(topic.id)}
             actions={actions} onReply={reply} onJump={jumpTo} />

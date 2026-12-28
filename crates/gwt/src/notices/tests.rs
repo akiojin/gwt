@@ -499,10 +499,32 @@ fn what_the_queue_did_is_told_in_words_for_a_person() {
         ("Issue #2 merged autonomously", "The change was merged."),
         (
             "Issue #2 closed after PR #3 merged",
-            "The change was merged, and the task is done.",
+            "The change was merged, and the task is finished.",
         ),
     ] {
         assert_eq!(told("info", text), Some((message.into(), None)), "{text}");
+    }
+    // FR-045: the person did not see the Project Manager close it.
+    for (how, message) in [
+        (
+            "as done",
+            "The Project Manager closed this task as finished.",
+        ),
+        (
+            "as not planned",
+            "The Project Manager closed this task without doing it.",
+        ),
+        (
+            "as a duplicate",
+            "The Project Manager closed this task. Another one covers it.",
+        ),
+    ] {
+        let mut list = NoticeList::default();
+        let text = format!("Issue #2 closed by the Project Manager {how}");
+        observe(&mut list, issues("done", &text, Some(2)), 1);
+        let row = list.rows().first().unwrap();
+        assert_eq!(row.message, message);
+        assert_eq!(row.category, NotificationCategory::Report);
     }
     for (text, message) in [
         (

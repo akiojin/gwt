@@ -18,7 +18,7 @@ async function open(page: Page, theme: string) {
     let rows = [
       notice("n1", 2, { project_key: beta, category: "decision", level: "warn", title: "Waiting for input", message: "Choose when to switch to the new API is waiting for your input.", issue_number: 19, window_id: "b::agent" }),
       notice("n2", 5, { category: "report", level: "done", message: "Issue #8262 completed: delete logs after 30 days", issue_number: 8262 }),
-      notice("n3", 9, { project_key: gamma, category: "decision", level: "warn", title: "Needs your attention",
+      notice("n3", 9, { project_key: gamma, category: "decision", level: "warn", title: "This task is stuck",
         message: "Issue #55 needs human attention: how to handle a settings file with a-very-long-name-that-has-no-place-to-break.toml", issue_number: 55 }),
       notice("n4", 14, { level: "error", message: "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.",
         details: "scan failed at candidate-load stage: GitHub connection failed", had_details: true, count: 34, times: [26, 23, 20, 17, 14].map(at) }),
@@ -106,8 +106,8 @@ test("AC-043: a row is read by gwt's answer, opens its project, and Escape leave
   await screen.getByRole("button", { name: "Show details" }).click();
   await expect(screen.locator(".notification-center__details-content")).toHaveText("scan failed at candidate-load stage: GitHub connection failed");
   await expect(bell).toHaveAttribute("aria-label", "Notifications (3 unread, 2 decisions)");
-  await screen.getByRole("button", { name: /^Completed/ }).click();
-  await screen.getByRole("button", { name: "Clear \"Completed\"" }).click();
+  await screen.getByRole("button", { name: /^Finished/ }).click();
+  await screen.getByRole("button", { name: "Clear \"Finished\"" }).click();
   await expect(screen).toContainText("No notifications of this kind");
   await page.keyboard.press("Escape");
   await expect(screen).toBeHidden();

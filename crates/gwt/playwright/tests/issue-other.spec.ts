@@ -181,7 +181,7 @@ test("Status bridge shares canonical Issue state with the bottom strip", async (
     await page.evaluate(enabled => (window as any).__operatorShell.applySchedulerStatus({
       enabled, autonomous_mode: enabled, state: "idle", queue_len: 0, active_count: 0, max_active_agents: 2,
     }), enabled);
-    await expect(page.locator('.task-run [data-action="monitor-settings"]')).toHaveText("Up to 2 at once");
+    await expect(page.locator('.task-run [data-action="monitor-settings"]')).toHaveText("Tasks at once: 2");
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText(enabled ? "Idle · 0 queued · 0 of 2 active" : "Off");
     await expect(search).toBeFocused();
     await expect(other).toHaveAttribute("open");
@@ -250,8 +250,8 @@ test("needs_human snapshot shares counts and reasons across Issue views", async 
   await expect(rowReason).toHaveText("Choose credentials");
   await expect(detailReason).toHaveText("Choose credentials");
   await emit("needs_human");
-  await expect(rowReason).toHaveText("Human decision required");
-  await expect(detailReason).toHaveText("Human decision required");
+  await expect(rowReason).toHaveText("gwt recorded no reason.");
+  await expect(detailReason).toHaveText("gwt recorded no reason.");
   await page.screenshot({ path: info.outputPath("needs-human-shared-state.png"), fullPage: true });
   await emit("queued");
   await expect(strip).toHaveAttribute("title", /Awaiting attention 0 \| Needs human 0/);

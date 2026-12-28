@@ -341,7 +341,7 @@ test("monitor state renderer is exhaustive and never aliases an unknown state to
     ["blocked_by_dependency", ["Blocked by dependency", "needs-input"]],
     ["bundled_with", ["Bundled", "idle"]],
     ["skipped", ["Skipped", "idle"]],
-    ["needs_human", ["Needs your attention", "needs-input"]],
+    ["needs_human", ["Cannot go on by itself", "needs-input"]],
   ]);
 
   for (const [state, [label, tone]] of expected) {
@@ -529,7 +529,7 @@ test("needs_human derives one immutable count and reason for shared Issue views"
     "different snapshot memberships leave the combined total unknown");
   assert.match(surface.schedulerModel.read().decisionAttention.summary, /Needs human 99/);
   surface.applySchedulerInbox([item(41, "needs_human", undefined)]);
-  assert.equal(reason(), "Human decision required");
+  assert.equal(reason(), "gwt recorded no reason.");
   assert.equal(detailReason(), reason());
   surface.applySchedulerInbox([item(41, "queued", undefined)]);
   assert.equal(surface.schedulerModel.read().humanAttention.count, 99);
@@ -756,9 +756,9 @@ test("Issues renders the JSON gui_status contract and follows updated limits", a
   surface.applySchedulerStatus({ ...response.gui_status, queue_len: 0, active_count: 2, terminal_queue: [{ number: 44 }, { number: 45 }, { number: 46 }] });
   surface.applySchedulerInbox([44, 45].map(number => ({ issue: { number, title: "Running issue", state: "open" }, state: "launched" })));
   assert.equal(surface.schedulerModel.read().counts.queue, 1, "every task that started has left the line, not only the first");
-  assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Up to 4 at once");
+  assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Tasks at once: 4");
   surface.applySchedulerStatus({ ...response.gui_status, max_active_agents: 5 });
-  assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Up to 5 at once");
+  assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Tasks at once: 5");
   assert.equal(surface.schedulerModel.read().counts.maxActive, 5);
 });
 
@@ -808,7 +808,7 @@ test("Issue #3620: capacity badges follow confirmed manual and automatic limits"
   surface.applySchedulerStatus(capacityStatus({ max_active_agents: 7, max_active_agents_override: 7 }));
   const badge = () => body.querySelector(".knowledge-monitor-capacity-badge");
   assert.match(badge().textContent, /Over recommended.*Details/);
-  assert.match(notices.at(-1).message, /Lower Max active if slow/);
+  assert.match(notices.at(-1).message, /Lower Tasks at once if this computer is slow/);
   assert.match(notices.at(-1).details, /Verification may not finish/);
   const sharedManual = capacityStatus({ max_active_agents: 3, max_active_agents_override: 5 });
   const noticeCount = notices.length;
@@ -894,7 +894,7 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
   assert.equal(badge.dataset.tone, "warning");
   assert.equal(notices.at(-1).key, notices[0].key);
   assert.equal(notices.at(-1).level, "warn");
-  assert.match(notices.at(-1).message, /Wait, or set Max active yourself/);
+  assert.match(notices.at(-1).message, /Wait, or set Tasks at once yourself/);
 });
 
 test("Issue #3620: the Operator strip preserves a zero effective worker cap", () => {
@@ -999,7 +999,7 @@ test("Tasks show the monitor's state for each issue and open it with one press",
   assert.equal(row(42).querySelector(".task-pill").textContent, "Spec");
   assert.equal(row(46), null, "a closed issue is no open task");
   assert.match(reasonOf(row(45)), /untrusted external Issue; PM triage required; use a separate curated execution owner/);
-  assert.equal(stateOf(row(47)), "Needs you");
+  assert.equal(stateOf(row(47)), "Stuck");
   assert.equal(stateOf(row(49)), "Not queued");
   assert.equal(surface.schedulerModel.read().counts.queue, 3);
 
@@ -1203,7 +1203,7 @@ test("the bar on top holds the switch, the counts and the limit", async (t) => {
     entries:[knowledgeEntry(1,"launched"),knowledgeEntry(2,"queued",1),knowledgeEntry(3,"queued",2)],refresh_enabled:true});
   surface.applySchedulerStatus({enabled:true,state:"idle",active_count:1,max_active_agents:3,terminal_queue:[{number:2},{number:3}]});
   assert.deepEqual(["running","queued","done-today"].map(count), ["1","2","6"]);
-  assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Up to 3 at once");
+  assert.equal(body.querySelector('[data-action="monitor-settings"]').textContent, "Tasks at once: 3");
   assert.equal(runNote(body), "Tasks start in the PM's order as places open.");
   assert.equal(body.querySelector('[role="switch"]').getAttribute("aria-checked"), "true");
   // A started task keeps its place in the queue of this computer.
@@ -1422,7 +1422,7 @@ test("Issue #4862 failed launches leave Active despite stale Work and show the c
   surface.applySchedulerInbox(inbox);
   surface.applyKnowledgeReceiveEvent(cached);
   for (const [number, state] of failures) {
-    const row = body.querySelector(`[data-group="${state === "needs_human" ? "needs" : "error"}"][data-issue-number="${number}"]`);
+    const row = body.querySelector(`[data-group="${state === "needs_human" ? "stopped" : "error"}"][data-issue-number="${number}"]`);
     assert.ok(row, "a failed launch with no window must not inherit stale Work activity");
     assert.equal(stateOf(row), "Error");
     assert.match(reasonOf(row), /successor has invalid lineage/);
@@ -1433,12 +1433,12 @@ test("Issue #4862 failed launches leave Active despite stale Work and show the c
   assert.deepEqual([...body.querySelectorAll('[data-key="reason"]')].map(node => node.textContent), ["Agent failed", "Launch failed"], "omitted failure reasons clear the previous diagnosis");
   surface.applySchedulerInbox([{ issue: { number: 43 }, state: "needs_human",
     error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: Launch timed out: no window was created within 120s" }]);
-  const capped = body.querySelector('[data-group="needs"][data-issue-number="43"]');
+  const capped = body.querySelector('[data-group="stopped"][data-issue-number="43"]');
   assert.ok(capped, "a capped launch failure must also ignore stale Work activity");
   assert.match(capped.querySelector('[data-key="recovery"]').textContent, /No agent window opened in time/);
   surface.applySchedulerInbox([{ issue: { number: 43 }, state: "needs_human",
     error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: successor work-43-next is duplicated; use workspace.close" }]);
-  const unclassified = body.querySelector('[data-group="needs"][data-issue-number="43"]');
+  const unclassified = body.querySelector('[data-group="stopped"][data-issue-number="43"]');
   assert.ok(unclassified, "an unclassified capped launch failure must also ignore stale Work activity");
   assert.equal(unclassified.querySelector('[data-key="recovery"]').textContent, "Fix the cause, then return the issue to the queue.");
 });

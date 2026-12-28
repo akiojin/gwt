@@ -169,7 +169,7 @@ function CloseConfirm({ view, actions }) {
       <li>It leaves this list. It still opens from its theme, Search or a link.</li>
     </ul>
     <div className="issue-detail-home">
-      <CompactButton action="close-issue-done" primary disabled={closing.busy} onClick={() => actions.closeIssue("completed")}>Close as done</CompactButton>
+      <CompactButton action="close-issue-done" primary disabled={closing.busy} onClick={() => actions.closeIssue("completed")}>Close as finished</CompactButton>
       <CompactButton action="close-issue-not-needed" disabled={closing.busy} onClick={() => actions.closeIssue("not_needed")}>Close as not needed</CompactButton>
       <CompactButton action="cancel-close-issue" disabled={closing.busy} onClick={() => actions.cancel("close")}>Cancel</CompactButton>
     </div>

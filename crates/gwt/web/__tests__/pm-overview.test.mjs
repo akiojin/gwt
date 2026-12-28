@@ -40,7 +40,7 @@ test("every Project Manager is listed with how it is and the way to it", async (
   assert.match(text(), /Overall PM.*Not in use on this computer/);
   assert.equal(button("Open Home"), undefined);
   assert.match(text(), /AlphaRunning/);
-  assert.match(text(), /BetaWaiting for you in its terminal: Trust this folder\?/);
+  assert.match(text(), /BetaNeeds you in its terminal: Trust this folder\?/);
   assert.match(text(), /GammaIt could not start: the tool is not installed\. Install it\./);
   assert.equal(host.querySelectorAll('[data-kind="error"]').length, 1);
   named("Open the chat with the PM of Beta").click();

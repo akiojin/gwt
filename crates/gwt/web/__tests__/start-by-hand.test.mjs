@@ -180,6 +180,8 @@ test("similar work can be looked at, and the words come back", async () => {
   const page = await sheet({ open: { branch: "feature/kept" } });
   await page.set("request", "Look at the updates");
   await new Promise(resolve => setTimeout(resolve, 320));
+  const place = page.find(".start-similar");
+  assert.ok(place, "its place is there before the answer, so Start does not move");
   const [search] = page.searches;
   assert.equal(search.query, "Look at the updates");
   assert.equal(page.start.applyAdvisory({ id: "launch-wizard", request_id: search.request_id }), false);

@@ -68,7 +68,7 @@ function RunBar({ run, autonomy, actions }) {
       <div className="task-run__counts">
         <span>Running <b data-count="running">{run.running}</b></span>
         <span>Queued <b data-count="queued">{run.queued}</b></span>
-        {run.doneToday == null ? null : <span>Done today <b data-count="done-today">{run.doneToday}</b></span>}
+        {run.doneToday == null ? null : <span>Finished today <b data-count="done-today">{run.doneToday}</b></span>}
         <button type="button" className="task-link" data-action="monitor-settings" title={run.limitTitle} onClick={actions.openSettings}>{run.limit}</button>
         {run.capacity?.attention ? <CapacityButton capacity={run.capacity} onOpen={actions.openCapacity} /> : null}
         {run.failure ? <button type="button" className="task-link" data-action="monitor-diagnostics" data-tone="blocked" aria-haspopup="dialog"

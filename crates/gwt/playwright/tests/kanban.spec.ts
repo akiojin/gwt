@@ -1051,7 +1051,7 @@ test.describe("Issue Bridge load recovery", () => {
     const issueSurface = page.locator(".surface-knowledge");
     await expect(issueSurface).toBeVisible();
     await expect(page.locator(".surface-issue-monitor")).toHaveCount(0);
-    for (const [number, state] of [[3273, "Queued · 1"], [3096, "Needs you"], [3097, "Not queued"]]) {
+    for (const [number, state] of [[3273, "Queued · 1"], [3096, "Stuck"], [3097, "Not queued"]]) {
       await expect(issueSurface.locator(`[data-issue-number="${number}"] .task-row__state`)).toHaveText(String(state));
     }
     await expect(issueSurface.locator('[data-issue-number="3097"]')).toContainText(
@@ -1084,7 +1084,7 @@ test.describe("Issue Bridge load recovery", () => {
     ]) await expect(issueSurface.locator(selector)).toHaveCount(0);
     await showTaskList(issueSurface);
     const gear = issueSurface.locator('.task-run [data-action="monitor-settings"]');
-    await expect(gear).toHaveText("Up to 2 at once");
+    await expect(gear).toHaveText("Tasks at once: 2");
     await gear.click();
     const executionSettings = page.locator('.workspace-window[data-preset="settings"] [data-settings-panel="issues"]');
     await expect(executionSettings).toBeVisible();
@@ -1229,7 +1229,7 @@ test.describe("Issue Bridge load recovery", () => {
         },
       });
     });
-    await expect(bar.locator('[data-action="monitor-settings"]')).toHaveText("Up to 2 at once");
+    await expect(bar.locator('[data-action="monitor-settings"]')).toHaveText("Tasks at once: 2");
     await expect(bar.locator('[data-action="monitor-diagnostics"]')).toBeHidden();
     await expect(bar.locator('[data-action="monitor-settings"]')).toHaveAttribute(
       "title",
