@@ -816,6 +816,47 @@ impl CandidateSnapshot {
             .any(|r| r.scope == crate::issue_cache::MonitorWorkingSetScope::Active)
     }
 
+    /// The merged pull requests of the tasks that gwt runs by itself, whether
+    /// their Issues still read as open or not.
+    pub(crate) fn merges_of_own_work(
+        &self,
+        monitor: &SchedulerState,
+    ) -> Vec<crate::work_results::endings::SeenMerge> {
+        use crate::work_results::endings::SeenMerge;
+        if !monitor.autonomous_mode() {
+            return Vec::new();
+        }
+        let mut merges: Vec<SeenMerge> = Vec::new();
+        for (&issue_number, row) in &self.rows {
+            if monitor.autonomous_record(issue_number).is_none() {
+                continue;
+            }
+            let delivery = (row.evidence.launch.as_ref())
+                .and_then(|launch| launch.value.delivery.as_ref())
+                .map(|(_, delivery)| (delivery.pr_number, delivery.merged_at.clone()));
+            // The list of merged work can be older than the Issue that such a
+            // pull request closed.
+            let linked = (row.evidence.linked_prs.iter())
+                .flat_map(|linked| &linked.value)
+                .filter(|pr| pr.will_close_target && pr.state.eq_ignore_ascii_case("merged"))
+                .filter(|pr| pr.merged_at.is_some())
+                .map(|pr| (pr.number, pr.merged_at.clone()));
+            for (pr_number, merged_at) in delivery.into_iter().chain(linked) {
+                let same = |merge: &SeenMerge| {
+                    (merge.issue_number, merge.pr_number) == (issue_number, pr_number)
+                };
+                if !merges.iter().any(same) {
+                    merges.push(SeenMerge {
+                        issue_number,
+                        pr_number,
+                        merged_at,
+                    });
+                }
+            }
+        }
+        merges
+    }
+
     pub fn reconcile_merges(&self, monitor: &mut SchedulerState) -> SchedulerMergeReconciliation {
         let deliveries = self
             .rows
@@ -4052,6 +4093,23 @@ pub fn reconcile_scheduler_merges(
     // anything acts on it, so `recoverable_merged` reports a delivered Issue
     // that is still Open even when nothing settles it this scan.
     monitor.record_merged_deliveries(&deliveries);
+    // Without the bulk read of the Issues, what is known of a merge is here.
+    let own: Vec<_> = monitor
+        .active_launched_branches()
+        .into_iter()
+        .filter(|(number, _)| {
+            monitor.autonomous_mode() && monitor.autonomous_record(*number).is_some()
+        })
+        .filter_map(|(issue_number, branch)| {
+            let delivery = deliveries.get(&branch)?;
+            Some(crate::work_results::endings::SeenMerge {
+                issue_number,
+                pr_number: delivery.pr_number,
+                merged_at: delivery.merged_at.clone(),
+            })
+        })
+        .collect();
+    crate::work_results::endings::merges_seen(repo_path, &own);
     let mut merged = monitor.reconcile_merged_branches(&merged_branches);
     if !merged.is_empty() {
         tracing::info!(
@@ -5193,6 +5251,14 @@ fn advance_one_autonomous_issue(
                     &merged_head,
                 );
                 if crate::scheduler_authz::merged_sha_matches_reviewed(&reviewed, &merged_head) {
+                    crate::work_results::endings::merges_seen(
+                        repo_path,
+                        &[crate::work_results::endings::SeenMerge {
+                            issue_number,
+                            pr_number: pr,
+                            merged_at: None,
+                        }],
+                    );
                     monitor.record_merged(issue_number);
                 } else {
                     tracing::error!(
@@ -7864,6 +7930,76 @@ pub(crate) mod tests {
             payloads.iter().all(|payload| payload.event != "toast"),
             "toasts must not be emitted while no GUI is connected"
         );
+    }
+
+    /// notification-toast-center AC-056: GitHub closed the Issue in the same
+    /// pass that shows the merge, and the scheduler lets go of a closed Issue.
+    #[test]
+    fn a_closed_issue_still_says_which_merge_ended_the_work_of_gwt() {
+        use crate::issue_cache::{
+            MonitorWorkingSetObserved, MonitorWorkingSetRow, MonitorWorkingSetScope,
+        };
+        let row = |number: u64, prs: serde_json::Value| {
+            let issue = gwt_github::IssueSnapshot {
+                number: IssueNumber(number),
+                author_login: None,
+                title: "Task".into(),
+                body: String::new(),
+                labels: Vec::new(),
+                state: gwt_github::IssueState::Closed,
+                updated_at: gwt_github::UpdatedAt::new("2026-12-28T02:44:10Z"),
+                comments: Vec::new(),
+            };
+            let at = "2026-12-28T02:44:20Z".to_string();
+            let mut row =
+                MonitorWorkingSetRow::from_snapshot(&issue, &at, MonitorWorkingSetScope::Active);
+            row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                value: serde_json::from_value(prs).unwrap(),
+                fetched_at: at.clone(),
+                for_revision: at,
+            });
+            (number, row)
+        };
+        let pr = |number: u64, state: &str, closes: bool| {
+            serde_json::json!({ "number": number, "title": "", "url": "", "state": state,
+                "will_close_target": closes, "merged_at": "2026-12-28T02:44:09Z" })
+        };
+        let snapshot = CandidateSnapshot {
+            rows: [
+                row(
+                    7,
+                    serde_json::json!([
+                        pr(68, "CLOSED", true),
+                        pr(69, "MERGED", false),
+                        pr(70, "MERGED", true)
+                    ]),
+                ),
+                // Nobody but a person worked on this one.
+                row(8, serde_json::json!([pr(80, "MERGED", true)])),
+            ]
+            .into(),
+            ..CandidateSnapshot::default()
+        };
+        let merges = |autonomous_mode| {
+            let config = SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            };
+            let prefs = crate::SchedulerPrefs {
+                autonomous_mode,
+                ..crate::SchedulerPrefs::default()
+            };
+            let mut monitor = test_monitor_with_prefs(config, prefs);
+            monitor.record_attempt(7);
+            snapshot.merges_of_own_work(&monitor)
+        };
+        let ended = crate::work_results::endings::SeenMerge {
+            issue_number: 7,
+            pr_number: 70,
+            merged_at: Some("2026-12-28T02:44:09Z".into()),
+        };
+        assert_eq!(merges(true), [ended]);
+        assert_eq!(merges(false), []);
     }
 
     #[test]

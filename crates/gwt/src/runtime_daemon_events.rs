@@ -186,6 +186,10 @@ impl ProjectStoreIdentity {
         Self::from_project_root(&scope.project_root)
     }
 
+    pub(crate) fn project_root(&self) -> &Path {
+        Path::new(&self.project_root)
+    }
+
     pub fn from_project_root(project_root: &Path) -> Self {
         let project_root =
             dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());

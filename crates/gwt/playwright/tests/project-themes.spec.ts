@@ -2,7 +2,7 @@
  *
  * AC-1: the Tasks screen lists the themes → theme detail → the issues under
  *       it, and an issue opens on the Tasks screen.
- * AC-2: "Done today" is the number the backend counted.
+ * AC-2: "Finished today" is the number the backend counted.
  * AC-3: a project with no themes shows its tasks without theme headings.
  * A-23: deleting a theme asks first and says what happens: its GitHub Issue
  *       is closed, the issues under it stay, and it can be reopened.

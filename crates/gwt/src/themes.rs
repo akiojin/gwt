@@ -3,21 +3,19 @@
 //!
 //! A theme is a GitHub Issue that has sub-issues. How far a theme has come is
 //! GitHub's own sub-issue summary, read each time the screen opens; nothing
-//! about it is stored here. "Completed today" is the one figure built locally:
-//! it counts the closes the Issue cache took in today.
+//! about it is stored here. "Finished today" is the one figure built locally:
+//! it counts the tasks that gwt's own record of finished work has for today.
 //!
 //! The PM records themes from the Home conversation (Issue #7644, SPEC #7007
 //! T-026): a new theme is an Issue with [`THEME_LABEL`], a later decision is a
 //! comment on it, and both name the conversation turn they came from in a
 //! hidden marker so the theme leads back to it.
 
-use std::collections::BTreeSet;
-
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::client::THEME_LABEL;
 use gwt_github::{
     client::{ThemeIssue, ThemeListing},
-    ApiError, Cache, CloseIntakeRecord, IssueClient, IssueNumber, IssueState,
+    ApiError, Cache, IssueClient, IssueNumber, IssueState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +43,10 @@ pub struct ThemesView {
     /// The themes that were stopped or finished, the latest first. A deleted
     /// theme is not among them.
     pub ended: Vec<ThemeView>,
-    /// Issues whose close the cache took in today, in local time.
-    pub completed_today: u64,
+    /// The tasks that finished today, counted as the list of finished tasks and
+    /// the list of projects do ([`crate::work_results::finished_since`]). The
+    /// project's page adds it; unset when it could not be read.
+    pub completed_today: Option<usize>,
     /// The repository has more open Issues than one listing reads.
     pub truncated: bool,
 }
@@ -136,13 +136,12 @@ impl From<ApiError> for ThemeRefusal {
     }
 }
 
-/// Read the themes of the repository and what was completed today.
+/// Read the themes of the repository.
 pub fn load_themes_view(
     client: &dyn IssueClient,
-    cache: &Cache,
     now: UtcTimestamp,
 ) -> Result<ThemesView, ThemeRefusal> {
-    Ok(themes_view(client.list_themes()?, cache, now))
+    Ok(themes_view(client.list_themes()?, now))
 }
 
 /// Delete one theme and answer with the themes that remain. The number must
@@ -175,15 +174,10 @@ pub fn delete_theme(
     // is not work completed today, and the next refresh reads it back closed.
     let _ = cache.remove_issue(IssueNumber(number));
     listing.themes.retain(|theme| theme.number.0 != number);
-    Ok(themes_view(listing, cache, now))
+    Ok(themes_view(listing, now))
 }
 
-fn themes_view(listing: ThemeListing, cache: &Cache, now: UtcTimestamp) -> ThemesView {
-    let completed_today = completed_today(&cache.close_intake_records(), now, |number| {
-        cache
-            .load_entry(IssueNumber(number))
-            .is_none_or(|entry| entry.snapshot.state == IssueState::Closed)
-    });
+fn themes_view(listing: ThemeListing, now: UtcTimestamp) -> ThemesView {
     ThemesView {
         themes: listing
             .themes
@@ -196,7 +190,7 @@ fn themes_view(listing: ThemeListing, cache: &Cache, now: UtcTimestamp) -> Theme
             .map(|theme| theme_view(theme, true, now))
             .filter(|theme| theme.state.is_some())
             .collect(),
-        completed_today,
+        completed_today: None,
         truncated: listing.truncated,
     }
 }
@@ -325,28 +319,6 @@ pub fn parse_theme_source(body: &str) -> Option<ThemeSource> {
     serde_json::from_str(json.trim()).ok()
 }
 
-/// Count the Issues whose close was taken in on the local day of `now`. An
-/// Issue closed twice today counts once, and one reopened since does not
-/// count: `still_closed` answers for the Issue as the cache has it now.
-pub fn completed_today(
-    records: &[CloseIntakeRecord],
-    now: UtcTimestamp,
-    still_closed: impl Fn(u64) -> bool,
-) -> u64 {
-    let today = now.local_datetime().date();
-    records
-        .iter()
-        .filter(|record| {
-            UtcTimestamp::parse_rfc3339(&record.ingested_at)
-                .is_some_and(|at| at.local_datetime().date() == today)
-        })
-        .map(|record| record.number)
-        .collect::<BTreeSet<u64>>()
-        .into_iter()
-        .filter(|number| still_closed(*number))
-        .count() as u64
-}
-
 /// The first paragraph of an Issue body that says something: comments,
 /// headings and blank lines are skipped, and a long paragraph is cut short.
 pub fn theme_summary(body: &str) -> String {
@@ -363,13 +335,6 @@ mod tests {
     use time::Duration;
 
     use super::*;
-
-    fn record(number: u64, at: UtcTimestamp) -> CloseIntakeRecord {
-        CloseIntakeRecord {
-            number,
-            ingested_at: at.to_rfc3339(),
-        }
-    }
 
     fn snapshot(number: u64, state: IssueState) -> IssueSnapshot {
         IssueSnapshot {
@@ -412,30 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn completed_today_counts_each_issue_closed_today_once() {
-        let now = UtcTimestamp::now();
-        let long_ago = now.checked_add(Duration::days(-3)).unwrap();
-        let records = [
-            record(1, now),
-            record(1, now),
-            record(2, now),
-            record(3, long_ago),
-            CloseIntakeRecord {
-                number: 4,
-                ingested_at: "not a time".to_string(),
-            },
-        ];
-
-        assert_eq!(completed_today(&records, now, |_| true), 2);
-        assert_eq!(
-            completed_today(&records, now, |number| number != 2),
-            1,
-            "an Issue reopened since is not completed"
-        );
-        assert_eq!(completed_today(&[], now, |_| true), 0);
-    }
-
-    #[test]
     fn summary_is_the_first_paragraph_without_markup_lines() {
         assert_eq!(
             theme_summary("<!-- a\nb -->\n# Title\n\nFirst line.\nSecond line.\n\nNext."),
@@ -450,25 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn view_carries_github_totals_and_todays_closes() {
-        let temp = tempfile::tempdir().unwrap();
-        let cache = Cache::new(temp.path().to_path_buf());
-        cache
-            .write_snapshot(&snapshot(9, IssueState::Open))
-            .unwrap();
-        cache
-            .write_snapshot(&snapshot(9, IssueState::Closed))
-            .unwrap();
-        // Closed and reopened today: not completed.
-        cache
-            .write_snapshot(&snapshot(10, IssueState::Open))
-            .unwrap();
-        cache
-            .write_snapshot(&snapshot(10, IssueState::Closed))
-            .unwrap();
-        cache
-            .write_snapshot(&snapshot(10, IssueState::Open))
-            .unwrap();
+    fn view_carries_github_totals() {
         let client = FakeIssueClient::new();
         let now = UtcTimestamp::now();
         let mut listed = theme(
@@ -486,9 +409,8 @@ mod tests {
         }
         client.seed_themes(vec![listed]);
 
-        let view = load_themes_view(&client, &cache, now).unwrap();
+        let view = load_themes_view(&client, now).unwrap();
 
-        assert_eq!(view.completed_today, 1);
         assert!(!view.truncated);
         let theme = &view.themes[0];
         assert_eq!(theme.number, 7);
@@ -531,7 +453,6 @@ mod tests {
             .contains(&"set_state:#7:not_planned".to_string()));
         // A theme given up is not an Issue completed today.
         assert!(cache.load_entry(IssueNumber(7)).is_none());
-        assert_eq!(view.completed_today, 0);
     }
 
     #[test]
@@ -677,14 +598,12 @@ mod tests {
 
     #[test]
     fn the_view_says_which_conversation_recorded_a_theme() {
-        let temp = tempfile::tempdir().unwrap();
-        let cache = Cache::new(temp.path().to_path_buf());
         let mut recorded = theme(7, &[]);
         recorded.body = recorded_theme_body("Make Home the place to talk.", &[], &source());
         let client = FakeIssueClient::new();
         client.seed_themes(vec![recorded, theme(9, &[(8, IssueState::Open)])]);
 
-        let view = load_themes_view(&client, &cache, UtcTimestamp::now()).unwrap();
+        let view = load_themes_view(&client, UtcTimestamp::now()).unwrap();
 
         assert_eq!(view.themes[0].recorded_from, Some(source()));
         assert_eq!(view.themes[0].summary, "Make Home the place to talk.");
@@ -710,10 +629,8 @@ mod tests {
             .0
             .contains("down"));
         // No themes is an answer, not a refusal.
-        let temp = tempfile::tempdir().unwrap();
-        let cache = Cache::new(temp.path().to_path_buf());
         let client = FakeIssueClient::new();
-        assert!(load_themes_view(&client, &cache, UtcTimestamp::now())
+        assert!(load_themes_view(&client, UtcTimestamp::now())
             .unwrap()
             .themes
             .is_empty());

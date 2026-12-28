@@ -1551,7 +1551,7 @@ pub struct MonitorWorkingSetRow {
 }
 
 impl MonitorWorkingSetRow {
-    fn from_snapshot(
+    pub(crate) fn from_snapshot(
         snapshot: &IssueSnapshot,
         fetched_at: &str,
         scope: MonitorWorkingSetScope,

@@ -79,8 +79,8 @@ pub(super) fn theme_request(
             .unwrap_or_else(|| gwt::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo)),
     );
     let now = gwt_core::timestamp::UtcTimestamp::now();
-    match request {
-        ThemeRequest::Read => gwt::themes::load_themes_view(client.as_ref(), &cache, now),
+    let mut view = match request {
+        ThemeRequest::Read => gwt::themes::load_themes_view(client.as_ref(), now),
         ThemeRequest::Delete(number) => {
             gwt::themes::delete_theme(client.as_ref(), &cache, *number, now)
         }
@@ -92,5 +92,8 @@ pub(super) fn theme_request(
             change,
             gwt::scheduler::AgentAssignmentDecider::User,
         ),
-    }
+    }?;
+    view.completed_today = gwt::usage_collection::landed_local_today()
+        .and_then(|today| gwt::work_results::finished_since(project_root, today).ok());
+    Ok(view)
 }

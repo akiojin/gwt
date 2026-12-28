@@ -201,6 +201,7 @@ fn close(
         let completed = matches!(settlement, IssueSettlement::Completed(_));
         settle_issue(client, number, settlement)
             .map_err(|error| refused("close the issue", &error))?;
+        crate::work_results::endings::told(project_root, number.0);
         retire_certification(project_root, number.0, completed);
     }
     // The Issue is closed on GitHub from here on, so what follows is repaired

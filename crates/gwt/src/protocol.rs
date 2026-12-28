@@ -900,7 +900,7 @@ pub enum FrontendEvent {
         request_id: u64,
     },
     /// Issue #7643: read the themes of this project (Issues that have
-    /// sub-issues) and what was completed today, for the Themes screen.
+    /// sub-issues) and how many tasks finished today, for the Themes screen.
     LoadThemes {
         request_id: u64,
         /// How many times the person asked to read further.

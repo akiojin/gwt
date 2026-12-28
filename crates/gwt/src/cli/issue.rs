@@ -8087,6 +8087,11 @@ fn run_issue_set_state<E: CliEnv>(
     };
     let completed = matches!(settlement, IssueSettlement::Completed(_));
     crate::scheduler_settlement::settle_issue(env.client(), issue, settlement)?;
+    // A person who closes it has no agent's session. An agent's close is news.
+    let by_pm = super::pm::caller_is_registered_pm(&project_root);
+    if target == IssueState::Closed && (by_pm || super::pm::ambient_session_id().is_none()) {
+        crate::work_results::endings::told(&project_root, number);
+    }
     crate::scheduler_settlement::retire_certification(&project_root, number, completed);
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
@@ -8101,7 +8106,7 @@ fn run_issue_set_state<E: CliEnv>(
     // the UI and the Monitor never read a state this operation already changed.
     let written = refresh_issue_cache(env, issue)?.snapshot;
     reconcile_issue_state(env, &written)?;
-    if target == IssueState::Closed && super::pm::caller_is_registered_pm(&project_root) {
+    if target == IssueState::Closed && by_pm {
         // The person did not see this happen. A gwt that is not open tells it
         // nowhere, and the close itself stands either way.
         let _ = crate::daemon_publisher::publish_event(
