@@ -6181,6 +6181,12 @@ button.workspace-board-ref:focus-visible {
   font: inherit;
   cursor: pointer;
 }
+.workspace-state-notice button:disabled { color: var(--color-text-muted); cursor: not-allowed; }
+.workspace-state-notice__folders { display: grid; gap: var(--space-2); margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.workspace-state-notice__folders li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: var(--space-3); }
+.workspace-state-notice__folders button { grid-row: 1 / span 2; }
+.workspace-state-notice__folders code { font-family: var(--font-mono); }
+.workspace-state-notice__folders span { color: var(--color-text-muted); }
 .workspace-state-notice button:focus-visible { outline: 2px solid var(--color-focus-ring); }
 @media (max-width: 600px) {
   .workspace-state-notice { flex-wrap: wrap; }
@@ -6190,6 +6196,8 @@ button.workspace-board-ref:focus-visible {
     max-height: min(25vh, 4lh);
     overflow-y: auto;
   }
+  /* The choice is the only thing to do here, so all of it shows. */
+  .workspace-state-notice[data-record-repair] > div { max-height: 50vh; }
 }
 
 /* Issue 7643 (SPEC 7007 T-025): Themes screen. */

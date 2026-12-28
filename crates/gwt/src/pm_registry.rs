@@ -4163,6 +4163,81 @@ fn ensure_existing_pm_worktree_owned_by_git_root(
     ))
 }
 
+/// Whether the PM worktree is registered under `common_dir`, where a move of
+/// the whole project left its registration.
+fn pm_worktree_registration_moved_along(common_dir: &Path, worktree: &Path) -> bool {
+    let dot_git = worktree.join(".git");
+    parse_pm_worktree_control_path(&dot_git, Some("gitdir: "))
+        .ok()
+        .and_then(|link| Some(common_dir.join("worktrees").join(link.file_name()?)))
+        .and_then(|admin| parse_pm_worktree_control_path(&admin.join("gitdir"), None).ok())
+        .is_some_and(|back| same_canonical_path(&back, &dot_git))
+}
+
+/// Give this project its PM worktree again after its folder was moved, or after
+/// the project was opened from another copy of its repository.
+///
+/// A moved project only has its links renewed. The worktree of another copy
+/// still belongs to that copy: it is renamed as it is, and the caller makes a
+/// new one. One of another project is left alone, and refused by the ownership
+/// check that follows.
+fn release_pm_worktree_of_another_copy(git_root: &Path, worktree: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(worktree.join(".git")).is_ok_and(|entry| entry.is_file()) {
+        return Ok(());
+    }
+    match gwt_git::worktree::main_worktree_root(worktree) {
+        Ok(owner) => {
+            let project = gwt_core::repo_hash::detect_repo_hash(git_root);
+            if same_canonical_path(git_root, &owner)
+                || project.is_none()
+                || project != gwt_core::repo_hash::detect_repo_hash(&owner)
+            {
+                return Ok(());
+            }
+        }
+        // Only a registration that is not there any more was left behind by a
+        // move. Another failure is for the ownership check to report.
+        Err(_)
+            if gwt_core::repo_hash::resolve_git_dir(worktree).is_some_and(|dir| dir.is_dir()) =>
+        {
+            return Ok(());
+        }
+        Err(_) => {
+            let common_dir = gwt_core::repo_hash::repository_common_dir(git_root);
+            if common_dir
+                .is_some_and(|common| pm_worktree_registration_moved_along(&common, worktree))
+            {
+                let place = worktree.to_string_lossy();
+                let output = gwt_core::process::run_git_logged(
+                    &["worktree", "repair", &place],
+                    Some(git_root),
+                )?;
+                if output.status.success()
+                    && gwt_git::worktree::main_worktree_root(worktree)
+                        .is_ok_and(|owner| same_canonical_path(git_root, &owner))
+                {
+                    tracing::info!(worktree = %worktree.display(), "the PM worktree follows its moved project");
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let kept = worktree.with_file_name(format!("worktree-kept-{}", uuid::Uuid::new_v4().simple()));
+    fs::rename(worktree, &kept)?;
+    tracing::info!(kept = %kept.display(), "the PM worktree of another copy of this project is kept as it was");
+    Ok(())
+}
+
+/// Prepare the PM worktree of a conversation that goes on. The open project
+/// says which repository its own one belongs to, so that it goes on after the
+/// project's folder moved too.
+pub fn refresh_pm_worktree_to_resume(repo_path: &Path, worktree: &Path) -> io::Result<()> {
+    if same_canonical_path(worktree, &pm_worktree_path_for_repo_path(repo_path)) {
+        return refresh_pm_worktree_for_repo_path(repo_path).map(|_| ());
+    }
+    refresh_pm_worktree_at_safe_boundary(worktree).map(|_| ())
+}
+
 fn require_regular_pm_worktree_control_file(path: &Path, label: &str) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
@@ -5127,7 +5202,9 @@ pub fn refresh_pm_worktree_for_repo_path(repo_path: &Path) -> io::Result<PmWorkt
     };
     fs::create_dir_all(&project_dir)?;
     with_pm_worktree_refresh_lock(&project_dir, || {
-        if let Err(error) = ensure_existing_pm_worktree_owned_by_git_root(&git_root, &worktree) {
+        if let Err(error) = release_pm_worktree_of_another_copy(&git_root, &worktree)
+            .and_then(|()| ensure_existing_pm_worktree_owned_by_git_root(&git_root, &worktree))
+        {
             let reason = error.to_string();
             persist_untrusted_pm_worktree_failure(
                 &project_dir,
@@ -7751,7 +7828,10 @@ mod tests {
         assert_eq!(settings.launch_profile_or_default().agent_id, "codex");
         assert!(!load_pm_prefs(&last).unwrap().settings.paused);
         let notice = take_pm_settings_migration_notice(&older).unwrap().unwrap();
-        assert!(notice.contains("claude") && notice.contains("40"));
+        assert_eq!(
+            notice,
+            "All projects now use the same Project Manager settings: those of the project you used last. Another project had different ones; gwt kept a copy of those. You can change the settings for all projects in Settings, under PM."
+        );
         assert!(take_pm_settings_migration_notice(&current)
             .unwrap()
             .is_none());

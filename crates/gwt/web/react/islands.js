@@ -8021,7 +8021,7 @@ function ClosedRow({ project, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__main", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
       gone || opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__facts", children: [
-        gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "unknown", children: "Its folder was moved, renamed or deleted" }) : null,
+        gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "unknown", children: "The project was moved, renamed or deleted" }) : null,
         opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "at", children: opened }) : null
       ] }) : null
     ] }),
@@ -16024,6 +16024,10 @@ const REASONS = {
     copy: "Its folder was moved, renamed or deleted.",
     next: "If you moved or renamed it, open it from where it is now. gwt deleted nothing."
   },
+  no_repository: {
+    copy: "Its folder is there, but the project's Git repository is not in it any more.",
+    next: "If you moved the project, open it from where it is now. gwt deleted nothing."
+  },
   unreachable: {
     copy: "The disk or network drive that holds its folder does not seem to be connected.",
     next: "Connect it, then look again. If the folder is somewhere else now, open it from there."
@@ -16043,7 +16047,7 @@ const REASONS = {
 };
 function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
   const { copy, next } = REASONS[folder.state] || REASONS.failed;
-  const gone = folder.state === "gone";
+  const gone = folder.state === "gone" || folder.state === "no_repository";
   const retry = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button${gone ? "" : " primary"}`, "data-route-retry": "", onClick: onRetry, children: "Look again" }, "retry");
   const open = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: `wizard-button${gone ? " primary" : ""}`, "data-route-open": "", href: openHref, children: "Open its folder…" }, "open");
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", { className: "route-not-found", "data-route-not-found": "", "data-folder-state": folder.state, children: [
@@ -20307,6 +20311,7 @@ var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_time_format = require("../web/time-format.js");
 const selectNotice = (notice) => notice;
+const selectRepair = (health) => health?.record_repair ?? null;
 const moment = (unix) => (0, import_time_format.dateAndClock)(unix * 1e3);
 const Press = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
 function Notice({ notice, send }) {
@@ -20340,8 +20345,54 @@ function Notice({ notice, send }) {
     notice.copy_from && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(true), children: "Go back to a copy…" })
   ] });
 }
-function WorkspaceStateNotice({ store, send }) {
+function Folder({ folder, note, busy, onUse }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, "aria-label": `Use this folder: ${folder.path}`, onClick: onUse, children: "Use this folder" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: folder.path }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+      note,
+      " ",
+      folder.found ? "This project's Git repository is here." : "This project's Git repository is not here now."
+    ] })
+  ] });
+}
+function RecordRepair({ repair, send }) {
+  const [busy, setBusy] = (0, import_react.useState)(false);
+  (0, import_react.useEffect)(() => setBusy(false), [repair]);
+  const keep = (side) => {
+    if (send({ kind: "repair_project_record", id: repair.id, keep: side }) !== "unavailable") setBusy(true);
+  };
+  const { folders, recorded } = repair;
+  const changed = repair.changed_at ? ` on ${(0, import_time_format.dateAndClock)(repair.changed_at)}` : "";
+  if (!folders) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", "data-record-repair": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt's file for this project was changed outside gwt" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        "It was changed",
+        changed,
+        ", and nothing starts here until you restore it. gwt goes back to what it saved itself. The changed version is kept beside it, and your code is not touched."
+      ] }),
+      recorded && !recorded.found ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        "What gwt saved says that the project is in ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: recorded.path }),
+        ". Its Git repository is not there any more."
+      ] }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, onClick: () => keep("recorded"), children: "Restore what gwt saved" })
+  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-state-notice", role: "alert", "data-record-repair": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "Which folder does this project work in?" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "gwt found two folders for this project, so nothing starts here until you choose. gwt then works in that folder. Nothing in the other one is changed or deleted, and both versions of gwt's file are kept." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "workspace-state-notice__folders", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.changed, note: `Set outside gwt${changed}.`, busy, onUse: () => keep("changed") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.recorded, note: "gwt worked here before.", busy, onUse: () => keep("recorded") })
+    ] })
+  ] }) });
+}
+function WorkspaceStateNotice({ store, health, send }) {
   const notice = (0, import_useStoreSelector.useStoreSelector)(store, selectNotice, { frame: true });
+  const repair = (0, import_useStoreSelector.useStoreSelector)(health, selectRepair, { frame: true });
+  if (repair) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RecordRepair, { repair, send }, repair.id);
   return notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { notice, send }) : null;
 }
 });

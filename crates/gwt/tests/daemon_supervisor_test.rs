@@ -596,6 +596,41 @@ fn ensure_running_replaces_a_daemon_that_exited() {
     supervisor.cleanup_test_children();
 }
 
+/// A daemon that nobody can attach to ends right after it started. Starting
+/// the next one at every pass never helped and never stopped.
+#[test]
+fn a_daemon_that_keeps_ending_early_is_not_started_at_every_pass() {
+    let fixture = fixture();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let supervisor = counting_supervisor(Arc::clone(&calls), spawn_immediately_exiting_child);
+    let ensure = || {
+        let outcome = supervisor
+            .ensure_running_with(
+                &fixture.project_root,
+                DaemonEnsureInputs {
+                    gwt_home: fixture.gwt_home.clone(),
+                    is_process_alive: &always_alive,
+                    expected_daemon_version: env!("CARGO_PKG_VERSION"),
+                    retire_stale_daemon: &|_, _| {},
+                },
+            )
+            .expect("ensure");
+        gwt_core::test_support::wait_until("the supervisor reaped its exited child", || {
+            !supervisor.has_live_child_for(&fixture.project_root, &fixture.gwt_home)
+        });
+        outcome
+    };
+    for _ in 0..3 {
+        assert!(matches!(ensure(), DaemonEnsureOutcome::Spawned { .. }));
+    }
+    for _ in 0..3 {
+        assert!(matches!(ensure(), DaemonEnsureOutcome::Paused { .. }));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    supervisor.shutdown();
+    supervisor.cleanup_test_children();
+}
+
 /// A stale endpoint left by a dead daemon must not be mistaken for a live one.
 #[test]
 fn ensure_running_starts_a_daemon_when_the_published_endpoint_owner_is_dead() {

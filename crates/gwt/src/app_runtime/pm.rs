@@ -546,11 +546,13 @@ impl PmWorktreeContinuation {
                     .map(|outcome| outcome.worktree)
                     .map_err(|error| error.to_string())
             }
-            Self::ResumeSession { session, .. } => {
-                pm_registry::refresh_pm_worktree_at_safe_boundary(&session.worktree_path)
-                    .map(|_| session.worktree_path.clone())
-                    .map_err(|error| error.to_string())
-            }
+            Self::ResumeSession {
+                project_root,
+                session,
+                ..
+            } => pm_registry::refresh_pm_worktree_to_resume(project_root, &session.worktree_path)
+                .map(|()| session.worktree_path.clone())
+                .map_err(|error| error.to_string()),
         }
     }
 }

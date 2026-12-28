@@ -1371,6 +1371,22 @@ pub fn restart_wedged_owner(
     crate::owner_recovery::terminate(&captured.target, diagnostics)
 }
 
+/// What the page of a project is told whose record gwt refuses. Nothing of it
+/// runs until a person says which side of the record is right.
+fn refused_record_health(project_key: &str) -> Option<crate::protocol::ProjectOwnerHealthView> {
+    let record_repair = crate::agent_registry::record_repair(project_key)
+        .inspect_err(|error| tracing::warn!(%error, project_key, "could not look for a repair of the project's record"))
+        .ok()
+        .flatten()?;
+    Some(crate::protocol::ProjectOwnerHealthView {
+        recovery_id: None,
+        record_repair: Some(record_repair),
+        project_key: project_key.to_string(),
+        state: crate::protocol::ProjectOwnerHealthState::Degraded,
+        detail: Some("Something other than gwt changed gwt's record of this project, so nothing starts in it. Open the project to put it right.".into()),
+    })
+}
+
 impl DaemonSubscriber {
     /// Observe one project's private execution owner without acquiring a Monitor role.
     pub fn spawn_project_owner_with_resolver<R, H, E>(
@@ -1403,7 +1419,7 @@ impl DaemonSubscriber {
         let quit_delivery_timeout = GUI_QUIT_DELIVERY_BUDGET.resolve();
         let join_handle = thread::Builder::new().name("gwt-project-owner-subscriber".into()).spawn(move || {
             use crate::protocol::{ProjectOwnerHealthState as State, ProjectOwnerHealthView};
-            let publish = |id, identity, state, detail| on_health(id, identity, ProjectOwnerHealthView { recovery_id: if state == State::Wedged { wedged_owners().lock().ok().and_then(|owners| owners.get(&project_key).map(|owner| owner.recovery_id.clone())) } else { None }, project_key: project_key.clone(), state, detail });
+            let publish = |id, identity, state, detail| on_health(id, identity, ProjectOwnerHealthView { record_repair: None, recovery_id: if state == State::Wedged { wedged_owners().lock().ok().and_then(|owners| owners.get(&project_key).map(|owner| owner.recovery_id.clone())) } else { None }, project_key: project_key.clone(), state, detail });
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime,
                 Err(error) => { publish(0, None, State::Degraded, Some(error.to_string())); return; }
@@ -1517,7 +1533,10 @@ impl DaemonSubscriber {
                         publish(connection_id, None, State::Wedged, Some("Owner Health timed out three consecutive times. Diagnostics are being saved. Restart requires confirmation and stops this daemon's agents.".into()));
                     } else {
                         wedged_owners().lock().unwrap_or_else(|e| e.into_inner()).remove(&project_key);
-                        publish(connection_id, None, State::Degraded, Some(error));
+                        let health = refused_record_health(&project_key).unwrap_or_else(|| ProjectOwnerHealthView {
+                            record_repair: None, recovery_id: None, project_key: project_key.clone(), state: State::Degraded, detail: Some(error),
+                        });
+                        on_health(connection_id, None, health);
                     }
                 }
                 runtime.block_on(async {

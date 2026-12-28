@@ -584,6 +584,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("RepairPmRegistration", CHOOSE_PM),
     (
+        "RepairProjectRecord",
+        "Press the button in the notice on the project's page in gwt. Where the notice names two folders, choose the one this project works in.",
+    ),
+    (
         "ReportMergedCheck",
         "Look at it, then press the button beside the check in the task, or tell the PM what you saw.",
     ),

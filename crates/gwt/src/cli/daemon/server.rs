@@ -3988,6 +3988,8 @@ fn load_scheduler_state_for_daemon_attempt(
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + attempt_budget,
     );
+    // Without this the fence cannot be saved, and no GUI finds this daemon.
+    crate::agent_registry::follow_moved_project_at(prefs_path);
     let result = (|| {
         if authority_lease.is_none() {
             authority_lease = Some(Arc::new(crate::scheduler::acquire_scheduler_daemon_lease(

@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { dateAndClock } from "../../../web/time-format.js";
 
 const selectNotice = notice => notice;
+const selectRepair = health => health?.record_repair ?? null;
 const moment = unix => dateAndClock(unix * 1000);
 const Press = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
 
@@ -34,8 +35,54 @@ function Notice({ notice, send }) {
   );
 }
 
-// Persistent project-state load diagnostics, cleared only after a successful retry.
-export function WorkspaceStateNotice({ store, send }) {
+function Folder({ folder, note, busy, onUse }) {
+  return (
+    <li>
+      <Press disabled={busy} aria-label={`Use this folder: ${folder.path}`} onClick={onUse}>Use this folder</Press>
+      <code>{folder.path}</code>
+      <span>{note} {folder.found ? "This project's Git repository is here." : "This project's Git repository is not here now."}</span>
+    </li>
+  );
+}
+
+// gwt refuses a record that something else changed, so nothing runs in the
+// project. It never chooses by itself: only a person knows which side is right.
+function RecordRepair({ repair, send }) {
+  const [busy, setBusy] = useState(false);
+  // An answer that did not work brings the same offer again.
+  useEffect(() => setBusy(false), [repair]);
+  const keep = side => { if (send({ kind: "repair_project_record", id: repair.id, keep: side }) !== "unavailable") setBusy(true); };
+  const { folders, recorded } = repair;
+  const changed = repair.changed_at ? ` on ${dateAndClock(repair.changed_at)}` : "";
+  if (!folders) return (
+    <div className="workspace-state-notice" role="alert" data-record-repair="">
+      <div>
+        <b>gwt's file for this project was changed outside gwt</b>
+        <p>It was changed{changed}, and nothing starts here until you restore it. gwt goes back to what it saved itself. The changed version is kept beside it, and your code is not touched.</p>
+        {recorded && !recorded.found ? <p>What gwt saved says that the project is in <code>{recorded.path}</code>. Its Git repository is not there any more.</p> : null}
+      </div>
+      <Press disabled={busy} onClick={() => keep("recorded")}>Restore what gwt saved</Press>
+    </div>
+  );
+  return (
+    <div className="workspace-state-notice" role="alert" data-record-repair="">
+      <div>
+        <b>Which folder does this project work in?</b>
+        <p>gwt found two folders for this project, so nothing starts here until you choose. gwt then works in that folder. Nothing in the other one is changed or deleted, and both versions of gwt's file are kept.</p>
+        <ul className="workspace-state-notice__folders">
+          <Folder folder={folders.changed} note={`Set outside gwt${changed}.`} busy={busy} onUse={() => keep("changed")} />
+          <Folder folder={folders.recorded} note="gwt worked here before." busy={busy} onUse={() => keep("recorded")} />
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+// Persistent project-state load diagnostics, cleared only after a successful
+// retry. A refused record comes first: nothing else works until it is right.
+export function WorkspaceStateNotice({ store, health, send }) {
   const notice = useStoreSelector(store, selectNotice, { frame: true });
+  const repair = useStoreSelector(health, selectRepair, { frame: true });
+  if (repair) return <RecordRepair key={repair.id} repair={repair} send={send} />;
   return notice ? <Notice notice={notice} send={send} /> : null;
 }

@@ -6,6 +6,10 @@ const REASONS = {
     copy: "Its folder was moved, renamed or deleted.",
     next: "If you moved or renamed it, open it from where it is now. gwt deleted nothing.",
   },
+  no_repository: {
+    copy: "Its folder is there, but the project's Git repository is not in it any more.",
+    next: "If you moved the project, open it from where it is now. gwt deleted nothing.",
+  },
   unreachable: {
     copy: "The disk or network drive that holds its folder does not seem to be connected.",
     next: "Connect it, then look again. If the folder is somewhere else now, open it from there.",
@@ -26,7 +30,7 @@ const REASONS = {
 
 function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
   const { copy, next } = REASONS[folder.state] || REASONS.failed;
-  const gone = folder.state === "gone";
+  const gone = folder.state === "gone" || folder.state === "no_repository";
   const retry = <button type="button" key="retry" className={`wizard-button${gone ? "" : " primary"}`} data-route-retry="" onClick={onRetry}>Look again</button>;
   const open = <a key="open" className={`wizard-button${gone ? " primary" : ""}`} data-route-open="" href={openHref}>Open its folder…</a>;
   return <main className="route-not-found" data-route-not-found="" data-folder-state={folder.state}>
