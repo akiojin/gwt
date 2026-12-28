@@ -257,6 +257,18 @@ pub fn settle_read(project_dir: &Path, ids: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether this message is a reply to a reply. An exchange ends with the reply,
+/// so nobody has to be woken for what comes after it.
+pub fn answers_a_reply(message: &PeerMessage) -> io::Result<bool> {
+    let Some(original) = &message.reply_to else {
+        return Ok(false);
+    };
+    Ok(load()?
+        .messages
+        .iter()
+        .any(|earlier| earlier.id == *original && earlier.kind == PeerKind::Reply))
+}
+
 /// Atomic snapshots need no writer lock. Reading never consumes a message.
 pub fn pending(project_dir: &Path) -> io::Result<Vec<PeerMessage>> {
     Ok(load()?
