@@ -102,6 +102,8 @@ export class TerminalScreen {
       readOnly: true,
     });
     this.cameAt = -Infinity;
+    // They are about to write to the one they see.
+    this.line.onfocus = () => this.shown && !this.justCame() && this.keep();
     this.line.oninput = () => {
       this.keep();
       this.kept.lines.set(this.shown, this.line.value);
