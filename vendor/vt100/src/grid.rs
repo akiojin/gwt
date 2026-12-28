@@ -234,19 +234,25 @@ impl Grid {
         self.scrollback_offset = 0;
     }
 
+    pub(crate) fn has_numbered_row(&self, mark: char) -> bool {
+        self.visible_rows().any(|row| row.is_numbered(mark))
+    }
+
     pub fn write_contents(&self, contents: &mut String) {
+        let mut bytes = std::mem::take(contents).into_bytes();
         let mut wrapping = false;
         for row in self.visible_rows() {
-            row.write_contents(contents, 0, self.size.cols, wrapping);
+            row.write_content_bytes(&mut bytes, 0, self.size.cols, wrapping);
             if !row.wrapped() {
-                contents.push('\n');
+                bytes.push(b'\n');
             }
             wrapping = row.wrapped();
         }
 
-        while contents.ends_with('\n') {
-            contents.truncate(contents.len() - 1);
+        while bytes.ends_with(b"\n") {
+            bytes.pop();
         }
+        *contents = crate::row::text(bytes);
     }
 
     pub fn write_contents_formatted(
