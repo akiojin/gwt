@@ -376,7 +376,7 @@ test.describe("Themes", () => {
     const errors = captureErrors(page);
     const { tasks, screen } = await open(page, THEMES);
     await tasks.locator('[data-open-theme="7007"]').click();
-    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is completed.");
+    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is finished.");
     await screen.getByRole("button", { name: "Edit description and conditions" }).click();
     await expect(screen.getByLabel("What this theme is for")).toBeFocused();
     await screen.getByLabel(/^Done when/).fill("Every screen is rebuilt\nThe old screens are gone");
