@@ -151,13 +151,15 @@ fn note(project_root: &Path, issue_number: u64, event: Event) {
     }
 }
 
-/// The task that a notice of the scheduler says has ended.
-fn ended_task(payload: &SchedulerDaemonPayload) -> Option<u64> {
+/// The task that a notice of the scheduler says has ended, and whether that
+/// notice tells of the closed Issue. The other one tells only of the merge.
+fn ended_task(payload: &SchedulerDaemonPayload) -> Option<(u64, bool)> {
     let text = |key: &str| payload.payload.get(key)?.as_str();
     let number = payload.payload.get("issue_number")?.as_u64()?;
     let said = text("message")?.strip_prefix(&format!("Issue #{number} "))?;
-    let ends = said == "merged autonomously" || said.starts_with("closed after PR #");
-    (payload.event == "toast" && ends).then_some(number)
+    let closed = said.starts_with("closed after PR #");
+    let ends = closed || said == "merged autonomously";
+    (payload.event == "toast" && ends).then_some((number, closed))
 }
 
 /// What an open gwt was told about a project.
@@ -219,14 +221,20 @@ impl Kept {
         }
         let now = UtcTimestamp::now();
         payloads.retain(|payload| {
-            let Some(number) = ended_task(payload) else {
+            let Some((number, closed)) = ended_task(payload) else {
                 return true;
             };
             let told = self.ends.told.get(&number);
             if told.is_some_and(|at| is_news(*at, now)) {
                 return false;
             }
-            self.was_told(project_root, number, now);
+            // A specification stays open for a while after its last pull
+            // request, and its end is told once it is closed.
+            let open = (self.cache(project_root))
+                .and_then(|cache| crate::issue_cache::issue_is_open_in_cache(cache, number));
+            if closed || open != Some(true) {
+                self.was_told(project_root, number, now);
+            }
             true
         });
         let news: Vec<(u64, u64)> = (self.ends.untold.iter())
@@ -240,13 +248,10 @@ impl Kept {
             self.closed.clear();
             return;
         }
-        if self.cache.is_none() {
-            self.cache = crate::issue_cache::issue_cache_root_for_repo_path(project_root);
-        }
-        let Some(cache) = &self.cache else {
+        let Some(cache) = self.cache(project_root).map(Path::to_owned) else {
             return;
         };
-        let is_closed = closed_in(cache);
+        let is_closed = closed_in(&cache);
         let closed: Vec<(u64, u64)> = (news.into_iter())
             .filter(|(number, _)| is_closed(*number))
             .collect();
@@ -269,6 +274,14 @@ impl Kept {
                 }),
             });
         }
+    }
+
+    /// Looked up only when an end is in question.
+    fn cache(&mut self, project_root: &Path) -> Option<&Path> {
+        if self.cache.is_none() {
+            self.cache = crate::issue_cache::issue_cache_root_for_repo_path(project_root);
+        }
+        self.cache.as_deref()
     }
 
     fn was_told(&mut self, project_root: &Path, number: u64, now: UtcTimestamp) {
@@ -421,6 +434,32 @@ mod tests {
         told(&root, 5);
         merged(&root, 5, 50, None);
         assert_eq!(read(&root).unwrap().len(), lines);
+    }
+
+    /// AC-056: a specification is merged first and closed later, by gwt or by
+    /// GitHub. The merge alone is not its end.
+    #[test]
+    fn a_task_that_stays_open_after_its_merge_ends_when_it_is_closed() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let root = project(home.path());
+        for number in [7, 8] {
+            append(&root, number, started()).unwrap();
+            cached(&root, number, "open");
+            merged(&root, number, number * 10, None);
+            let merge = format!("Issue #{number} merged autonomously");
+            assert_eq!(said(&root, vec![toast(number, &merge)]), [merge]);
+        }
+        none(&root);
+        // gwt closes the first one and says so.
+        cached(&root, 7, "closed");
+        assert_eq!(said(&root, vec![toast(7, END)]), [END]);
+        none(&root);
+        // GitHub closes the other one.
+        cached(&root, 8, "closed");
+        assert!(said(&root, vec![]).is_empty());
+        assert_eq!(said(&root, vec![]), ["Issue #8 closed after PR #80 merged"]);
+        none(&root);
     }
 
     /// AC-056: opening gwt again tells no old ends, neither what a scan wrote
