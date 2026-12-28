@@ -11426,7 +11426,7 @@ fn check_launch_refused_by_held_records(
             let hold_session = || {
                 gwt_agent::with_session_path_lease(&sessions, &session.id, |_| {
                     holds.send(()).unwrap();
-                    // The launch must be refused, so this outlasts its own waits.
+                    // test-hygiene: allow-wall-clock-deadline The launch must be refused, so this outlasts its own waits.
                     let _ = freed.recv_timeout(hold);
                     Ok(())
                 })
@@ -11458,10 +11458,8 @@ fn check_launch_refused_by_held_records(
         free.send(()).unwrap();
         holder.join().unwrap();
         // test-hygiene: allow-wall-clock-deadline Compares the shutdown with the much longer hold.
-        assert!(
-            waited < hold / 3,
-            "Quit waited {waited:?} for records held elsewhere"
-        );
+        let quick = waited < hold / 3;
+        assert!(quick, "Quit waited {waited:?} for records held elsewhere");
         let _ = refused.join();
         return;
     }
@@ -11485,6 +11483,8 @@ fn check_launch_refused_by_held_records(
         detail.contains("retry") && detail.contains(gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT),
         "{detail}"
     );
+    // The same text every time, so that the queue waits longer after each repeat.
+    assert!(!detail.contains("holder pid"), "{detail}");
     assert!(
         !sessions.join(format!("{}.toml", session.id)).exists(),
         "the refused launch leaves no Session behind"

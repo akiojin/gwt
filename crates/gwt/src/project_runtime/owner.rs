@@ -69,8 +69,12 @@ fn monitor_launch_failure_detail(detail: &str) -> String {
     let held = detail.contains(gwt_agent::session::SESSION_LEASE_HELD)
         || detail.contains(crate::cli::trusted_store::OWNER_WRITE_LEASE_HELD);
     if held && !gwt_agent::is_transient_launch_failure(detail) {
+        // Who held it and since when differ every time, and only a repeated text
+        // makes the queue wait longer before the next try. The log keeps them.
+        tracing::warn!(target: "gwt.launch.timing", reason = %detail, "launch refused by held records");
         format!(
-            "{detail}. {}",
+            "{}. {}",
+            gwt_agent::session::SESSION_LEASE_HELD,
             gwt_agent::prepare::TRANSIENT_LAUNCH_RETRY_HINT
         )
     } else {
@@ -7641,7 +7645,13 @@ impl OwnerState {
                     .as_ref()
                     .is_some_and(|feedback| feedback.scheduler_delivery_id.is_some())
                 {
-                    error.detail = monitor_launch_failure_detail(&error.detail);
+                    // Why it failed, and not what then held up its cleanup.
+                    let refusal = input.unsettled_genesis.as_ref();
+                    let refusal = refusal.map_or(&error.detail, |unsettled| &unsettled.refusal);
+                    let reported = monitor_launch_failure_detail(refusal);
+                    if reported != *refusal {
+                        error.detail = reported;
+                    }
                 }
             }
             let mut unspawned_runtime_retired = false;
