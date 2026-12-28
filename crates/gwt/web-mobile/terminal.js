@@ -251,6 +251,8 @@ export class TerminalScreen {
       if (pane.size > KEPT_BYTES) {
         pane.parts = [pane.grid];
         pane.size = 0;
+        // The screen that waited is gone too, and the next one comes.
+        if (event.id === this.shown) this.late = false;
         this.connection.resync();
       }
     }

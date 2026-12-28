@@ -375,5 +375,17 @@ test("a new screen waits while the person converts, selects or reads back", asyn
     screen.show("b");
     screen.show("a");
     assert.equal(screen.terminal.text, "latest", `${name}: another terminal ends it`);
+
+    // Too much was written meanwhile: the screen that waited is dropped, and
+    // the terminal stays full until the next one comes.
+    const full = screen.terminal;
+    begin(full);
+    screen.receive(snapshot("a", "waits"));
+    screen.receive(output("a", "o".repeat(600 * 1024)));
+    end(full);
+    await later();
+    assert.equal(screen.terminal, full, `${name}: nothing to draw yet`);
+    screen.receive(snapshot("a", "next"));
+    assert.equal(screen.terminal.text, "next");
   }
 });
