@@ -451,7 +451,7 @@ function openPaste() {
   screen({
     mark: "paste",
     title: "Paste the code",
-    text: `On ${THERE}, choose Copy code under the QR code and send it to this ${HERE === "phone" ? "phone" : "computer"}. It works once, for a few minutes, so do not share it with anyone.`,
+    text: `On ${THERE}, choose Copy code under the QR code and send it to this ${HERE === "phone" ? "phone" : "computer"}. Share it with no one else, and delete the message once you are connected.`,
     actions: [
       ["Connect", () => field.value.trim() && pairWith(field.value)],
       ["Choose a picture of the code", choosePicture, true],

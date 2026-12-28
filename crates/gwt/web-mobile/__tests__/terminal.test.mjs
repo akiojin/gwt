@@ -36,6 +36,9 @@ await writeFile(
     hasSelection() { return Boolean(this.selection); }
     getSelection() { return this.selection; }
     clearSelection() { this.selection = ""; }
+    buffer = { active: { baseY: 0, viewportY: 0 } };
+    onSelectionChange(done) { this.selected = done; }
+    onScroll(done) { this.scrolled = done; }
     focus() { this.focused = true; }
   }`,
 );
@@ -298,27 +301,79 @@ test("at a computer the person types into the terminal itself", () => {
   assert.equal(open().screen.atDesk, false);
 });
 
-test("the copy keys are those of the computer the person sits at", t => {
+test("the copy keys are those of the computer the person sits at", async t => {
   const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   t.after(() => Object.defineProperty(globalThis, "navigator", before));
-  const press = (platform, keys, selection = "") => {
+  const press = async (platform, keys, selection = "", refuse = false) => {
     const copied = [];
-    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform, clipboard: { writeText: async text => copied.push(text) } } });
+    const writeText = async text => (refuse ? Promise.reject(new Error("refused")) : copied.push(text));
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform, clipboard: { writeText } } });
     const { screen } = open(keptWords(), true);
     screen.receive(project("a"));
     const { terminal } = screen;
     terminal.selection = selection;
     const event = { type: "keydown", key: keys.at(-1), ctrlKey: keys.includes("Ctrl"), metaKey: keys.includes("Cmd"), shiftKey: keys.includes("Shift"), altKey: false, preventDefault() {} };
     // What the terminal does not get, the program does not get either.
-    return { toProgram: terminal.press(event), copied, selection: terminal.selection };
+    const toProgram = terminal.press(event);
+    await new Promise(resolve => setTimeout(resolve));
+    return { toProgram, copied, selection: terminal.selection };
   };
   const windows = "Win32", mac = "MacIntel", linux = "Linux x86_64";
-  assert.deepEqual(press(windows, ["Ctrl", "c"], "text"), { toProgram: false, copied: ["text"], selection: "" });
-  assert.deepEqual(press(windows, ["Ctrl", "c"]), { toProgram: true, copied: [], selection: "" }, "it stops the program");
-  assert.deepEqual(press(mac, ["Ctrl", "c"], "text"), { toProgram: true, copied: [], selection: "text" }, "it stops the program on a Mac");
-  assert.deepEqual(press(mac, ["Cmd", "c"], "text").copied, [], "the browser itself copies");
-  assert.equal(press(linux, ["Ctrl", "c"], "text").toProgram, true);
-  assert.deepEqual(press(linux, ["Ctrl", "Shift", "C"], "text").copied, ["text"]);
-  for (const platform of [windows, linux]) assert.equal(press(platform, ["Ctrl", "v"]).toProgram, false, "the browser pastes from here");
-  assert.equal(press(mac, ["Ctrl", "v"]).toProgram, true);
+  assert.deepEqual(await press(windows, ["Ctrl", "c"], "text"), { toProgram: false, copied: ["text"], selection: "" });
+  assert.deepEqual(await press(windows, ["Ctrl", "c"]), { toProgram: true, copied: [], selection: "" }, "it stops the program");
+  assert.deepEqual(await press(windows, ["Ctrl", "c"], "text", true), { toProgram: false, copied: [], selection: "text" }, "the next try copies too");
+  assert.deepEqual(await press(mac, ["Ctrl", "c"], "text"), { toProgram: true, copied: [], selection: "text" }, "it stops the program on a Mac");
+  assert.deepEqual((await press(mac, ["Cmd", "c"], "text")).copied, [], "the browser itself copies");
+  assert.equal((await press(linux, ["Ctrl", "c"], "text")).toProgram, true);
+  assert.deepEqual((await press(linux, ["Ctrl", "Shift", "C"], "text")).copied, ["text"]);
+  for (const platform of [windows, linux]) assert.equal((await press(platform, ["Ctrl", "v"])).toProgram, false, "the browser pastes from here");
+  assert.equal((await press(mac, ["Ctrl", "v"])).toProgram, true);
+});
+
+// The computer sends a terminal's whole screen again whenever much was written.
+test("a new screen waits while the person converts, selects or reads back", async () => {
+  const later = () => new Promise(resolve => setTimeout(resolve, 5));
+  const uses = {
+    convert: [
+      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionstart")),
+      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionend")),
+    ],
+    select: [terminal => (terminal.selection = "text"), terminal => (terminal.clearSelection(), terminal.selected())],
+    "read back": [
+      terminal => (terminal.buffer.active = { baseY: 90, viewportY: 20 }),
+      terminal => ((terminal.buffer.active.viewportY = 90), terminal.scrolled()),
+    ],
+  };
+  for (const [name, [begin, end]] of Object.entries(uses)) {
+    const { screen, connection } = open(keptWords(), true);
+    screen.receive(project("a", "b"));
+    screen.show("a");
+    screen.receive(snapshot("a", "one"));
+    const { terminal } = screen;
+    begin(terminal);
+    screen.receive(snapshot("a", "one two"));
+    screen.receive(output("a", " three"));
+    assert.equal(screen.terminal, terminal, `${name}: the terminal stays`);
+    assert.ok(terminal.text.endsWith(" three"), "and goes on");
+    end(terminal);
+    await later();
+    assert.notEqual(screen.terminal, terminal, `${name}: done`);
+    assert.equal(screen.terminal.text, "one two three");
+    const drawn = screen.terminal;
+    end(drawn);
+    await later();
+    assert.equal(screen.terminal, drawn, "it is drawn once");
+
+    // What was there before the connection was lost may be old.
+    begin(screen.terminal);
+    screen.follows(connection);
+    screen.receive(snapshot("a", "after"));
+    assert.equal(screen.terminal.text, "after", `${name}: a new connection does not wait`);
+
+    begin(screen.terminal);
+    screen.receive(snapshot("a", "latest"));
+    screen.show("b");
+    screen.show("a");
+    assert.equal(screen.terminal.text, "latest", `${name}: another terminal ends it`);
+  }
 });

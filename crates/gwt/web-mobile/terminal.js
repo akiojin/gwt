@@ -113,6 +113,8 @@ export class TerminalScreen {
   /// The same terminals over a new connection, which sends their screens again.
   follows(connection) {
     this.connection = connection;
+    // What was shown may be old: the first screen of a connection never waits.
+    this.anew = true;
     // The computer may have taken a terminal back meanwhile. Its sizes tell.
     for (const pane of this.content.values()) pane.sized = false;
   }
@@ -144,6 +146,14 @@ export class TerminalScreen {
     leaveQuestions(terminal);
     const gate = createTerminalInputCommitGate();
     gate.attach(terminal.textarea);
+    terminal.textarea.addEventListener("compositionstart", () => (this.converting = true));
+    terminal.textarea.addEventListener("compositionend", () => {
+      this.converting = false;
+      // After the terminal passed on what was converted.
+      setTimeout(() => this.drawLate());
+    });
+    terminal.onSelectionChange(() => setTimeout(() => this.drawLate()));
+    terminal.onScroll(() => setTimeout(() => this.drawLate()));
     terminal.onData(data => {
       const { forward, data: typed } = gate.accept(data);
       if (forward && !FOCUS.includes(typed)) this.type(typed);
@@ -153,8 +163,11 @@ export class TerminalScreen {
       if (copy) {
         event.preventDefault();
         if (terminal.hasSelection()) {
-          navigator.clipboard?.writeText(terminal.getSelection()).catch(() => {});
-          if (clearSelectionAfterCopy) terminal.clearSelection();
+          // What was not copied stays selected: the same keys then try again
+          // and do not stop the program.
+          navigator.clipboard?.writeText(terminal.getSelection()).then(() => {
+            if (clearSelectionAfterCopy) terminal.clearSelection();
+          }, () => {});
         }
         return false;
       }
@@ -228,7 +241,7 @@ export class TerminalScreen {
     } else if (event.kind === "terminal_snapshot") {
       pane.parts = [pane.grid, fromBase64(event.data_base64)];
       pane.size = 0;
-      if (event.id === this.shown) this.draw();
+      if (event.id === this.shown) this.drawSoon();
     } else if (event.kind === "terminal_output") {
       const bytes = fromBase64(event.data_base64);
       pane.parts.push(bytes);
@@ -307,7 +320,25 @@ export class TerminalScreen {
     this.draw();
   }
 
+  /// A new screen takes the place of the terminal, and with it a conversion, a
+  /// selection or the place the person reads. It waits until they are done.
+  drawSoon() {
+    this.late = this.isInUse();
+    if (!this.late) this.draw();
+  }
+
+  isInUse() {
+    if (!this.atDesk || !this.terminal || this.anew) return false;
+    const { viewportY, baseY } = this.terminal.buffer.active;
+    return this.converting || this.terminal.hasSelection() || viewportY < baseY;
+  }
+
+  drawLate() {
+    if (this.late) this.drawSoon();
+  }
+
   draw() {
+    this.late = this.converting = this.anew = false;
     // A terminal that is drawn anew keeps the keyboard.
     const typing = Boolean(this.terminal?.textarea) && this.terminal.textarea === document.activeElement;
     this.terminal?.dispose();
