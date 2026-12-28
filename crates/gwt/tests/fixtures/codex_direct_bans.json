@@ -2,6 +2,8 @@
   "denied": {
     "ENV": [
       "cat .env",
+      " cat\t.env ",
+      "cat /abs/x/.env.production",
       "cat ./.env",
       "cat sub/.env",
       "cat .env.local",
@@ -11,12 +13,14 @@
     ],
     "RESET": [
       "git reset --hard",
-      "git reset --hard HEAD"
+      "git reset --hard HEAD",
+      "git\treset  --hard\torigin/develop"
     ],
     "STASH": [
       "git stash drop",
       "git stash drop stash@{0}",
-      "git stash drop 'stash@{0}'"
+      "git stash drop 'stash@{0}'",
+      "git stash drop -q"
     ],
     "CLEAN": [
       "git clean -f",
@@ -24,7 +28,8 @@
       "git clean -df",
       "git clean -df -- trash",
       "git clean -fd",
-      "git clean -fd -- trash"
+      "git clean -fd -- trash",
+      "git clean -fd --"
     ]
   },
   "allowed": [
