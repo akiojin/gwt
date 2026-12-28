@@ -347,6 +347,8 @@ struct MachineProcessResources {
 /// What the saved Session says of where it belongs and what it does.
 #[derive(Clone)]
 struct SavedAttribution {
+    /// As the record names it. Most candidates are ended Sessions, so only
+    /// what the inventory keeps is looked up on the disk.
     project_root: PathBuf,
     repo_hash: Option<String>,
     review: bool,
@@ -359,13 +361,12 @@ fn candidate_attribution(candidates: &[RuntimeCandidate]) -> BTreeMap<String, Sa
             (
                 candidate.session.id.clone(),
                 SavedAttribution {
-                    project_root: normalized(
-                        candidate
-                            .session
-                            .project_state_root
-                            .as_deref()
-                            .unwrap_or(&candidate.session.worktree_path),
-                    ),
+                    project_root: candidate
+                        .session
+                        .project_state_root
+                        .as_ref()
+                        .unwrap_or(&candidate.session.worktree_path)
+                        .clone(),
                     repo_hash: candidate.session.repo_hash.clone(),
                     review: candidate.session.review_dispatch,
                 },
@@ -388,6 +389,7 @@ fn machine_inventory(
                 repo_hash,
                 review: saved_as_review,
             } = attribution[&session.session_id].clone();
+            let project_root = normalized(&project_root);
             let scalars_match = session.child_started_at > 0
                 && resources.scalar_identities.get(&session.child_pid)
                     == Some(&session.child_started_at);
