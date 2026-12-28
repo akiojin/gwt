@@ -20345,11 +20345,15 @@ function Notice({ notice, send }) {
     notice.copy_from && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(true), children: "Go back to a copy…" })
   ] });
 }
-function Folder({ folder, busy, onUse }) {
+function Folder({ folder, note, busy, onUse }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, "aria-label": `Use this folder: ${folder.path}`, onClick: onUse, children: "Use this folder" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: folder.path }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: folder.found ? "This project's Git repository is here." : "This project's Git repository is not here now." })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+      note,
+      " ",
+      folder.found ? "This project's Git repository is here." : "This project's Git repository is not here now."
+    ] })
   ] });
 }
 function RecordRepair({ repair, send }) {
@@ -20361,17 +20365,17 @@ function RecordRepair({ repair, send }) {
   const { folders } = repair;
   if (!folders) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", "data-record-repair": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt's record of this project was changed by something else" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Nothing starts here until it is put right. gwt can go back to the record it saved itself. The changed one is kept next to it, and your code is not affected." })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt's file for this project was changed outside gwt" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Nothing starts here until you restore it. gwt goes back to what it saved itself. The changed version is kept, and your code is not touched." })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, onClick: () => keep("recorded"), children: "Go back to gwt's own record" })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, onClick: () => keep("recorded"), children: "Restore what gwt saved" })
   ] });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-state-notice", role: "alert", "data-record-repair": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "Which folder does this project work in?" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "gwt's record of it names two folders, so nothing starts here until you choose. gwt then works in that folder and leaves the other one as it is." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "gwt found two folders for this project, so nothing starts here until you choose. gwt then works in that folder. Nothing in the other one is changed or deleted." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "workspace-state-notice__folders", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.changed, busy, onUse: () => keep("changed") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.recorded, busy, onUse: () => keep("recorded") })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.changed, note: "Set outside gwt.", busy, onUse: () => keep("changed") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Folder, { folder: folders.recorded, note: "gwt worked here before.", busy, onUse: () => keep("recorded") })
     ] })
   ] }) });
 }

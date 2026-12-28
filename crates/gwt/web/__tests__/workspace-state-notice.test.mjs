@@ -76,9 +76,9 @@ test("a record that names two folders asks which one, and an answer that failed 
   await show(repair);
   const [banner, ...others] = document.querySelectorAll("[role=alert]");
   assert.equal(others.length, 0, "the two notices never share one place");
-  assert.match(banner.textContent, /Which folder does this project work in\?.*leaves the other one as it is/);
+  assert.match(banner.textContent, /Which folder does this project work in\?.*Nothing in the other one is changed or deleted/);
   assert.deepEqual([...banner.querySelectorAll("li")].map(row => row.querySelector("code").textContent + "|" + row.querySelector("span").textContent), [
-    "~/Workspace/gwt|This project's Git repository is not here now.", "E:\\<b>gwt|This project's Git repository is here."]);
+    "~/Workspace/gwt|Set outside gwt. This project's Git repository is not here now.", "E:\\<b>gwt|gwt worked here before. This project's Git repository is here."]);
   const buttons = () => [...document.querySelectorAll("[role=alert] button")];
   buttons()[1].click();
   await settle();
@@ -90,7 +90,7 @@ test("a record that names two folders asks which one, and an answer that failed 
   assert.deepEqual(sent.at(-1), { kind: "repair_project_record", id: "offer-1", keep: "changed" });
 
   await show({ id: "offer-2" });
-  assert.match(document.querySelector("[role=alert]").textContent, /changed by something else.*kept next to it/);
+  assert.match(document.querySelector("[role=alert]").textContent, /changed outside gwt.*changed version is kept/);
   buttons()[0].click();
   assert.deepEqual(sent.at(-1), { kind: "repair_project_record", id: "offer-2", keep: "recorded" });
   await show(undefined);
