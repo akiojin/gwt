@@ -1365,7 +1365,7 @@ mod tests {
     fn a_task_that_only_reads_owes_no_product() {
         for prompt in [
             // The work is to read. The only verb gwt found was the name to register.
-            "【specs/gui】の仕様を、今のコードとテストと読み比べてください。読むだけです。ファイルの変更、コミット、push、GitHubへの書き込みはしないでください。作業名を求められたら「仕様と実装の照合（読むだけ）」で登録してください。",
+            "【specs】の仕様を、今のコードとテストと読み比べてください。読むだけです。ファイルの変更、コミット、push、GitHubへの書き込みはしないでください。作業名を求められたら「仕様と実装の照合（読むだけ）」で登録してください。",
             "仕様とテストを読み比べて、結果の表を作ってください。読むだけで、コードは変えないでください",
             "テストの抜けを調べて、一覧を作成してください。ファイルは変更しないでください",
             "Read-only: compare the specs with the tests and create a table of the gaps.",
