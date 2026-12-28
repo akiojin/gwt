@@ -306,6 +306,7 @@ for (const [what, act, sent] of [
   ["a key", one => one.screen.type("l"), [["pm", "l"], ["pm", "\r"]]],
   ["unsent words", one => one.write("rm notes"), [["pm", "\r"]]],
   ["a tap", one => one.screen.view.onclick(), [["pm", "\r"]]],
+  ["the open keyboard", one => one.screen.line.onfocus(), [["pm", "\r"]]],
 ]) {
   test(`${what} keeps the terminal it was meant for`, t => {
     const one = emptyInFront(t);
