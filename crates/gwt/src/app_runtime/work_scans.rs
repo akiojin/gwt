@@ -1600,7 +1600,11 @@ mod tests {
             (git.clone(), everywhere()),
             (one.parent().unwrap().to_path_buf(), everywhere()),
         ] {
-            assert_eq!(rescan(&[path.clone()], true), scopes, "{path:?}");
+            assert_eq!(
+                rescan(std::slice::from_ref(&path), true),
+                scopes,
+                "{path:?}"
+            );
         }
         assert!(healthy.load(Ordering::SeqCst));
         // Without a folder, or where a watch may lack new folders, all counts.
