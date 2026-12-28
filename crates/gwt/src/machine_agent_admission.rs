@@ -1,6 +1,11 @@
 //! Serialize machine-wide Monitor admission through durable child publication.
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::Duration,
+};
 
 use gwt_core::operation_deadline::{NamedFileLock, ScopedOperationDeadline};
 
@@ -123,7 +128,7 @@ fn with_inventory<T>(
             .uncertainties
             .iter()
             .map(uncertainty_label)
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         let more = reasons.len().saturating_sub(SHOWN_UNCERTAINTIES);
         let mut reasons = reasons
             .into_iter()
@@ -145,24 +150,67 @@ fn with_inventory<T>(
             .filter(|session| counted(session.role))
             .count()
     };
+    let is_review = match scope {
+        AdmissionScope::Monitor { review, .. } => review,
+        AdmissionScope::AutomaticReviewRestore => true,
+    };
     if let Some(limit) = workers {
         let working = live(|role| role != MachineSessionRole::Pm);
         // The makers can hold every place while they wait for a review, so one
         // review starts above the number (work-slots FR-014).
-        let above = matches!(scope, AdmissionScope::Monitor { review: true, .. })
-            && live(|role| role == MachineSessionRole::Review) == 0;
+        let above = is_review && live(|role| role == MachineSessionRole::Review) == 0;
         if working >= limit && !above {
             return Err(format!("{LIMIT_HOLD_PREFIX} {working}/{limit} live workers across projects. The Issue starts when one finishes, or when the limit is raised in Settings."));
         }
     }
     if let Some(limit) = budget {
         let running = live(|_| true);
-        if running >= limit {
+        if running >= limit
+            && !(limit > 0
+                && is_review
+                && live(|role| role == MachineSessionRole::Review) == 0
+                && crate::agent_capacity::has_room_beside(running)
+                && every_maker_waits_for_review(&inventory))
+        {
             return Err(format!("{AUTO_CAPACITY_HOLD_PREFIX} {running}/{limit} live processes across projects. Wait for a process to exit."));
         }
     }
 
     spawn()
+}
+
+/// Whether nothing that runs would make room by itself: every session that
+/// does a task waits for its review. One that a person started by hand, or
+/// whose task is not known, counts as working. Read only when a review is about
+/// to be refused.
+fn every_maker_waits_for_review(inventory: &MachineSessionInventory) -> bool {
+    let mut waiting = BTreeMap::new();
+    inventory
+        .sessions
+        .iter()
+        .filter(|session| session.role != MachineSessionRole::Pm)
+        .all(|session| {
+            let issues = waiting
+                .entry(session.project_root.as_path())
+                .or_insert_with(|| issues_waiting_for_review(&session.project_root));
+            (session.session.issue_number).is_some_and(|issue| issues.contains(&issue))
+        })
+}
+
+fn issues_waiting_for_review(project_root: &Path) -> BTreeSet<u64> {
+    let path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    match crate::load_scheduler_prefs(&path) {
+        Ok(prefs) => prefs
+            .autonomous_records
+            .iter()
+            .filter(|record| record.waits_for_review())
+            .map(|record| record.issue_number)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "A review waits: the tasks of a project cannot be read");
+            BTreeSet::new()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -446,6 +494,222 @@ mod tests {
             let refusal = start(running, review).unwrap_err();
             assert!(is_manual_capacity_hold(&refusal), "{refusal}");
         }
+    }
+
+    /// What the last sample of this computer says.
+    fn measured(budget: usize, ram: usize, disk: usize, memory_critical: bool) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let path = gwt_core::paths::gwt_home().join("machine-state/agent-capacity.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let constraint = |resource: &str, capacity: usize| {
+            serde_json::json!({
+                "resource": resource,
+                "capacity": capacity,
+                "binding": capacity == budget,
+                "reason": ""
+            })
+        };
+        let sample = serde_json::json!({
+            "observed_at": now,
+            "expires_at": now + 30,
+            "memory_critical": memory_critical,
+            "machine_budget": budget,
+            "constraints": [
+                constraint("cpu", budget),
+                constraint("ram", ram),
+                constraint("disk", disk),
+            ],
+        });
+        fs::write(path, sample.to_string()).unwrap();
+    }
+
+    /// What the scheduler of `project` keeps of its tasks.
+    fn tasks(project: &str, records: Vec<crate::AutonomousIssueRecord>) {
+        let path = crate::scheduler_prefs_path_for_repo_path(Path::new(project));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let prefs = crate::scheduler::SchedulerPrefs {
+            autonomous_records: records,
+            ..Default::default()
+        };
+        crate::scheduler::save_scheduler_prefs(&path, &prefs).unwrap();
+    }
+
+    fn task(issue: u64, phase: crate::AutonomousPhase) -> crate::AutonomousIssueRecord {
+        let mut record = crate::AutonomousIssueRecord::new(issue);
+        record.phase = phase;
+        record
+    }
+
+    fn on_issue(project: &str, role: MachineSessionRole, issue: u64) -> MachineSessionObservation {
+        let mut session = worker(project, role);
+        session.session.issue_number = Some(issue);
+        session
+    }
+
+    fn unattended(
+        running: &[MachineSessionObservation],
+        review: bool,
+    ) -> Result<&'static str, String> {
+        with_inventory(
+            AdmissionScope::Monitor {
+                unattended: true,
+                review,
+            },
+            || MachineSessionInventory {
+                sessions: running.to_vec(),
+                ..Default::default()
+            },
+            || Ok("started"),
+        )
+    }
+
+    /// work-slots FR-014 and AC-008: the Project Managers and the makers use
+    /// up what the load of the computer leaves, and every maker waits for its
+    /// review. One review starts above it, never a second one, and the number
+    /// is the old one again when it ended.
+    #[test]
+    fn one_review_starts_above_the_measured_room_while_every_maker_waits() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        crate::machine_agent_settings::set_workers(Some(8), Some(true), "now").unwrap();
+        use crate::AutonomousPhase::{Implementing, Reviewing};
+        use MachineSessionRole::{Implementation, Pm, Review};
+        let mut held = task(20, Implementing);
+        held.review_dispatch_hold = Some(crate::scheduler::AutonomousReviewDispatchHold {
+            reason: "max_active reached".into(),
+            since: "now".into(),
+            maker_waits: true,
+        });
+        tasks("project-a", vec![task(10, Reviewing)]);
+        tasks("project-b", vec![held]);
+        let full = vec![
+            worker("project-a", Pm),
+            on_issue("project-a", Implementation, 10),
+            on_issue("project-b", Implementation, 20),
+        ];
+        let assert_full = |running: &[MachineSessionObservation], review, shown: &str| {
+            let refusal = unattended(running, review).unwrap_err();
+            assert!(is_auto_capacity_hold(&refusal), "{refusal}");
+            assert!(refusal.contains(shown), "{refusal}");
+        };
+
+        measured(3, 9, 9, false);
+        assert_full(&full, false, "3/3");
+        assert_eq!(unattended(&full, true), Ok("started"));
+        let mut above = full.clone();
+        above.push(on_issue("project-a", Review, 10));
+        assert_full(&above, true, "4/3");
+        assert_full(&above, false, "4/3");
+        // It ended: the number is the old one, and the next review has its turn.
+        assert_full(&full, false, "3/3");
+        assert_eq!(unattended(&full, true), Ok("started"));
+        // A review that was open when gwt ended comes back by the same rule.
+        let restore = |running: &[MachineSessionObservation]| {
+            with_inventory(
+                AdmissionScope::AutomaticReviewRestore,
+                || MachineSessionInventory {
+                    sessions: running.to_vec(),
+                    ..Default::default()
+                },
+                || Ok("restored"),
+            )
+        };
+        assert_eq!(restore(&full), Ok("restored"));
+        assert!(is_auto_capacity_hold(&restore(&above).unwrap_err()));
+        // One more Project Manager was opened, which no limit holds back.
+        let mut more = full.clone();
+        more.push(worker("project-b", Pm));
+        assert_eq!(unattended(&more, true), Ok("started"));
+        assert_full(&more, false, "4/3");
+        // The number a person set still holds for everything but a review.
+        crate::machine_agent_settings::set_workers(Some(2), Some(true), "later").unwrap();
+        measured(9, 9, 9, false);
+        assert!(is_manual_capacity_hold(
+            &unattended(&full, false).unwrap_err()
+        ));
+        assert!(is_manual_capacity_hold(
+            &unattended(&above, true).unwrap_err()
+        ));
+    }
+
+    /// work-slots FR-014: what still works ends by itself and makes room, and
+    /// a computer without room takes nothing on.
+    #[test]
+    fn no_review_starts_above_the_measured_room_while_a_maker_works_or_the_room_is_gone() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        crate::machine_agent_settings::set_workers(Some(8), Some(true), "now").unwrap();
+        use crate::AutonomousPhase::{Delivering, Implementing, NeedsHuman, Reviewing};
+        use MachineSessionRole::{Implementation, Pm};
+        let running = |other: Option<u64>| {
+            let mut second = worker("project-b", Implementation);
+            second.session.issue_number = other;
+            [
+                worker("project-a", Pm),
+                on_issue("project-a", Implementation, 10),
+                second,
+            ]
+        };
+        let hold = |maker_waits| crate::scheduler::AutonomousReviewDispatchHold {
+            reason: "held".into(),
+            since: "now".into(),
+            maker_waits,
+        };
+        let mut failed_review = task(20, Implementing);
+        failed_review.review_dispatch_hold = Some(hold(false));
+        let mut passed = task(20, Reviewing);
+        passed.review_passed = Some(true);
+        let mut moved_on = task(20, Delivering);
+        moved_on.review_dispatch_hold = Some(hold(true));
+        tasks("project-a", vec![task(10, Reviewing)]);
+        measured(3, 9, 9, false);
+        for record in [
+            task(20, Implementing),
+            task(20, NeedsHuman),
+            failed_review,
+            passed,
+            moved_on,
+        ] {
+            let phase = record.phase;
+            tasks("project-b", vec![record]);
+            assert!(
+                is_auto_capacity_hold(&unattended(&running(Some(20)), true).unwrap_err()),
+                "{phase:?}"
+            );
+        }
+        tasks("project-b", vec![task(20, Reviewing)]);
+        // Started by hand, and one that no scheduler knows.
+        assert!(unattended(&running(None), true).is_err());
+        assert!(unattended(&running(Some(21)), true).is_err());
+        let path = crate::scheduler_prefs_path_for_repo_path(Path::new("project-b"));
+        let readable = fs::read(&path).unwrap();
+        fs::write(&path, "{").unwrap();
+        assert!(unattended(&running(Some(20)), true).is_err());
+        fs::write(&path, readable).unwrap();
+
+        for (budget, ram, disk, critical) in [
+            (3, 3, 9, false),
+            (3, 9, 3, false),
+            (3, 9, 9, true),
+            (0, 9, 9, false),
+        ] {
+            measured(budget, ram, disk, critical);
+            assert!(
+                is_auto_capacity_hold(&unattended(&running(Some(20)), true).unwrap_err()),
+                "{budget} {ram} {disk} {critical}"
+            );
+        }
+        measured(3, 4, 4, false);
+        assert_eq!(unattended(&running(Some(20)), true), Ok("started"));
     }
 
     #[test]

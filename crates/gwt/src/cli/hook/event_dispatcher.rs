@@ -2502,6 +2502,7 @@ mod tests {
                 reason: "max_active reached (3/3: 3 implementation launches + 0 review windows)"
                     .into(),
                 since: "2026-10-22T03:35:00Z".into(),
+                maker_waits: true,
             });
             prefs.autonomous_records[0].last_heartbeat =
                 Some(format!("2026-10-22T03:35:{scan:02}Z"));

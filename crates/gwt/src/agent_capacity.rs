@@ -83,22 +83,36 @@ impl AgentCapacity {
     /// nobody can read is no reason to work as if the computer were idle.
     /// `None` without any current measurement.
     pub(crate) fn measured_worker_limit(&self) -> Option<usize> {
+        let budget = self.measured_budget();
+        if self.measurement_complete && self.is_fresh() {
+            return Some(self.recommended_worker_limit);
+        }
+        Some(workers_within(
+            budget?.saturating_sub(self.other_live_agents),
+            self.own_pm_agents,
+            self.own_untracked_workers,
+        ))
+    }
+
+    /// The processes this computer has room for, by the parts that could be
+    /// measured. `None` without any current measurement.
+    pub(crate) fn measured_budget(&self) -> Option<usize> {
         if !self.is_fresh() {
             return None;
         }
         if self.measurement_complete {
-            return Some(self.recommended_worker_limit);
+            return self.machine_budget;
         }
-        let budget = self
-            .constraints
-            .iter()
+        (self.constraints.iter())
             .filter_map(|row| row.capacity)
-            .min()?;
-        Some(workers_within(
-            budget.saturating_sub(self.other_live_agents),
-            self.own_pm_agents,
-            self.own_untracked_workers,
-        ))
+            .min()
+    }
+
+    /// Who works on this computer outside the tasks of this project.
+    pub(crate) fn workers_outside(&self) -> usize {
+        self.other_live_agents
+            .saturating_sub(self.other_pm_agents)
+            .saturating_add(self.own_untracked_workers)
     }
 }
 
@@ -603,6 +617,21 @@ pub(crate) fn fresh_machine_budget() -> Option<usize> {
         .flatten()
         .filter(|snapshot| snapshot.inventory.uncertainties.is_empty())
         .and_then(|snapshot| snapshot.machine_budget)
+}
+
+/// Whether memory and disk have room for one more process beside `running`.
+/// The processor is left out: agents that only wait do not use it.
+pub(crate) fn has_room_beside(running: usize) -> bool {
+    let Some(snapshot) = read_current_machine_snapshot().ok().flatten() else {
+        return false;
+    };
+    !snapshot.memory_critical
+        && ["ram", "disk"].iter().all(|resource| {
+            (snapshot.constraints.iter())
+                .find(|row| row.resource == *resource)
+                .and_then(|row| row.capacity)
+                .is_some_and(|capacity| capacity > running)
+        })
 }
 
 /// The current machine sample: when it was taken, and whether memory was about
