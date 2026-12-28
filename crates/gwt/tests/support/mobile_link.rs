@@ -77,6 +77,8 @@ pub struct GitHubState {
     /// whose `METHOD /path` starts like this. A string is sent as it is,
     /// and in place of `null` the connection breaks after the status.
     pub answers: Vec<(&'static str, u16, Value)>,
+    /// Calls that start like this get no answer until it is taken away.
+    pub stalled: Option<&'static str>,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
     pub frozen: Option<u64>,
     /// Bumped by every write: the answer to `If-None-Match`.
@@ -186,9 +188,16 @@ async fn admit(
             Some(StatusCode::NOT_FOUND)
         }
     };
+    let call = format!("{method} {path}");
+    let stalls = || {
+        let stalled = github.lock().stalled;
+        stalled.is_some_and(|start| call.starts_with(start))
+    };
+    while stalls() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let scripted = {
         let mut state = github.lock();
-        let call = format!("{method} {path}");
         let at = state
             .answers
             .iter()
@@ -512,6 +521,11 @@ impl Pc {
         } else {
             std::fs::remove_file(marker).unwrap();
         }
+    }
+
+    /// Where gwt keeps the phones' keys and those to withdraw.
+    pub fn kept_keys(&self) -> std::path::PathBuf {
+        self.home.path().join(".gwt/mobile/host/link.json")
     }
 
     /// The times that gwt keeps of when a phone was connected last.

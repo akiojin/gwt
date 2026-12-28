@@ -80,6 +80,8 @@ pub enum PanelAction {
     },
     /// Look at GitHub again now, after a problem there.
     LookAgain {},
+    /// The person looked at GitHub for keys it refused to withdraw.
+    KeysChecked {},
     /// Use one UDP port, for a router that the person lets it through.
     FixedPort {
         on: bool,
@@ -163,6 +165,12 @@ impl MobileHost {
             PanelAction::LookAgain {} => {
                 if let Some(link) = self.link() {
                     link.look_again((context.launcher.clock())());
+                }
+            }
+            PanelAction::KeysChecked {} => {
+                let off = self.while_off(context);
+                if let Some(link) = self.link().or(off.as_ref()) {
+                    link.keys_checked();
                 }
             }
             PanelAction::FixedPort { on } => self

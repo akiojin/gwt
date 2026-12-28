@@ -12144,7 +12144,18 @@ function Phones({ devices, presence, link, enabled = false, now, actions }) {
       device.device_id
     )),
     allowed.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Withdrawals, { link, enabled, now })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Withdrawals, { link, enabled, now }),
+    link.keys_unconfirmed > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+      import_SettingsRow.SettingsRow,
+      {
+        title: "Check your phones’ access at GitHub",
+        help: "GitHub refused to withdraw a key that no phone uses here any more. It may be gone already. To be sure, revoke gwt there; every phone then needs a new code.",
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Outside, { href: "https://github.com/settings/apps/authorizations", children: "Open on GitHub" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.keysChecked, children: "Done" })
+        ]
+      }
+    )
   ] });
 }
 function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, actions }) {
@@ -12214,7 +12225,7 @@ function PhoneConnection({ store, actions }) {
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: error }),
     !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : view.stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stopped, { stopped: view.stopped, actions }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
-      view.devices.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
+      (view.devices.length > 0 || view.link.keys_unconfirmed > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
   ] });
 }
