@@ -499,6 +499,30 @@ async fn drive(
     }
 }
 
+/// Between two routers that let in only answers, each side's first packet opens
+/// its own router. A PC that waits for the phone's packet never gets one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pc_sends_first_without_hearing_from_the_phone() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let phone = Phone::new(stage.code().await);
+    let line = Line::prepare().await;
+    let body = phone.offer(&line.offer, line.connection_id, unix_now());
+    stage.write_offer(&phone.code, &body).await.unwrap();
+    stage.answer(&phone.code, line.connection_id).await.unwrap();
+
+    let (_, socket, _, _) = line.prepared.as_ref().unwrap();
+    let mut datagram = [0; 2048];
+    // Well before the 30 seconds after which the PC gives the phone up.
+    // test-hygiene: allow-wall-clock-deadline Hang guard only; the received datagram decides.
+    let heard = tokio::time::timeout(PATIENCE / 3, socket.recv_from(&mut datagram));
+    heard
+        .await
+        .expect("the PC sent nothing on its own")
+        .unwrap();
+    assert_eq!(datagram[..2], [0, 1], "a STUN binding request");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
     let stage = stage(unix_now).await;
