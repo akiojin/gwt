@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::scheduler_worker::LaunchEvidenceError;
+
 const DETACHED_REPO_CACHE_DIR: &str = "__detached__";
 const ISSUE_CACHE_REFRESH_META_FILE: &str = "refresh-meta.json";
 #[cfg(test)]
@@ -2188,11 +2190,7 @@ pub(crate) fn refresh_monitor_working_set_with(
                             .push(format!("linked PRs #{number}: unobserved"));
                         continue;
                     };
-                    let mut seen = BTreeMap::new();
-                    if prs.iter().any(|pr| {
-                        !matches!(pr.state.as_str(), "OPEN" | "MERGED" | "CLOSED")
-                            || seen.insert(pr.number, pr).is_some_and(|old| old != pr)
-                    }) {
+                    if !is_one_timeline(&prs) {
                         pass.failures
                             .push(format!("linked PRs #{number}: conflicting timeline"));
                         continue;
@@ -2222,6 +2220,15 @@ pub(crate) fn refresh_monitor_working_set_with(
         publish_pass(cache_root, &mut set, now, &mut pass, on_publish)?;
     }
     Ok(pass)
+}
+
+/// Whether every linked pull request has one known state.
+fn is_one_timeline(prs: &[crate::cli::LinkedPrSummary]) -> bool {
+    let mut seen = BTreeMap::new();
+    prs.iter().all(|pr| {
+        matches!(pr.state.as_str(), "OPEN" | "MERGED" | "CLOSED")
+            && seen.insert(pr.number, pr).is_none_or(|old| old == pr)
+    })
 }
 
 fn publish_pass(
@@ -2389,14 +2396,54 @@ pub fn refresh_monitor_working_set(
             pass.changed_while_read.push(*number);
             continue;
         }
-        let result = crate::scheduler_worker::read_launch_evidence(
-            repo_path,
-            repository,
-            snapshot,
-            &linked.value,
-            prefs,
-            branches,
-        );
+        let read = |prs: &[_], branches: &_| {
+            crate::scheduler_worker::read_launch_evidence(
+                repo_path,
+                repository,
+                snapshot.clone(),
+                prs,
+                prefs,
+                branches,
+            )
+        };
+        let mut result = read(&linked.value, branches);
+        if matches!(result, Err(LaunchEvidenceError::Conflict(_))) {
+            // A pull request was merged, closed or opened after these lists
+            // were read, which is no failure. What GitHub says now decides,
+            // and a list that still disagrees is one.
+            let branches = gwt_git::pr_status::reread_open_pr_inventory_for_monitor(repo_path);
+            let prs = crate::scheduler_worker::fetch_linked_prs_for_working_set(
+                repository,
+                std::slice::from_ref(number),
+            )
+            .and_then(|mut linked| {
+                let prs = linked.remove(number).ok_or("linked PRs: unobserved")?;
+                is_one_timeline(&prs)
+                    .then_some(prs)
+                    .ok_or_else(|| "linked PRs: conflicting timeline".to_owned())
+            });
+            result = match (&branches, prs) {
+                (Ok(branches), Ok(prs)) => {
+                    let result = read(&prs, branches);
+                    // An older verdict was reached with the older ones.
+                    row.evidence.launch = None;
+                    row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                        value: prs,
+                        fetched_at: now.to_rfc3339_seconds(),
+                        for_revision: row.updated_at.clone(),
+                    });
+                    result
+                }
+                (Err(error), _) => Err(error.to_string().into()),
+                (_, Err(error)) => Err(error.into()),
+            };
+            if result.is_ok() {
+                merged = Some(gwt_git::pr_status::reread_merged_pr_deliveries_for_monitor(
+                    repo_path,
+                ));
+            }
+            inventory = Some(branches);
+        }
         match result {
             Ok(mut value) => {
                 let deliveries = merged.get_or_insert_with(|| {

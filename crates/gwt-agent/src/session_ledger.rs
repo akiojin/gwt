@@ -507,7 +507,9 @@ pub struct SessionLedgerRead {
     directory: PathBuf,
     sessions: Vec<Arc<crate::Session>>,
     watch: Option<DirectoryWatch>,
-    files: Vec<(OsString, FileStamp)>,
+    /// The records that somebody replaced lately. The sweep itself vouched for
+    /// the others, which are nearly all of them.
+    recent: Vec<(OsString, FileStamp)>,
 }
 
 // Directory timestamps alone can miss additions on the same clock tick.
@@ -587,11 +589,12 @@ impl DirectoryWatch {
 impl SessionLedgerRead {
     pub fn load(directory: &Path) -> std::io::Result<Self> {
         let mut watch = DirectoryWatch::start(directory);
-        let mut files = Vec::new();
+        let mut recent = Vec::new();
+        let now = SystemTime::now();
         let sessions = sweep_shared(directory, true, |entry| {
             if let Some((name, stamp)) = entry {
-                if watch.is_some() {
-                    files.push((name.to_owned(), stamp));
+                if watch.is_some() && !stamp.is_settled(now) {
+                    recent.push((name.to_owned(), stamp));
                 }
             } else {
                 watch = None;
@@ -601,7 +604,7 @@ impl SessionLedgerRead {
             directory: directory.to_owned(),
             sessions,
             watch,
-            files,
+            recent,
         })
     }
 
@@ -616,19 +619,13 @@ impl SessionLedgerRead {
     pub fn into_current(self) -> std::io::Result<Vec<Arc<crate::Session>>> {
         // Directory changes cover membership, not in-place writes. Match
         // the regular loader's no-follow, mtime and size contract as well.
-        let now = SystemTime::now();
         if self
             .watch
             .as_ref()
             .is_some_and(|watch| watch.unchanged(&self.directory))
-            && self
-                .files
-                .iter()
-                // The sweep itself vouched for the older ones.
-                .filter(|(_, stamp)| !stamp.is_settled(now))
-                .all(|(name, stamp)| {
-                    candidate_metadata(None, &self.directory.join(name)) == Some(*stamp)
-                })
+            && self.recent.iter().all(|(name, stamp)| {
+                candidate_metadata(None, &self.directory.join(name)) == Some(*stamp)
+            })
             && self
                 .watch
                 .as_ref()
