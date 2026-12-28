@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { phoneStorage } from "./phone-storage.mjs";
-import { addComputer, endComputer, forgetComputer, loadComputers, nameComputer, placeOf, useComputer } from "../store.js";
+import { addComputer, endComputer, forgetComputer, loadComputers, noteComputer, placeOf, useComputer } from "../store.js";
 
 const computer = (hostId, project, change = {}) => ({
   hostId, hostFingerprint: `print of ${hostId}`, project, deviceId: `${hostId}-${project}`, expiresAt: 1_000, hostName: hostId,
@@ -57,7 +57,7 @@ test("a name of the person's own changes only that", async () => {
   const storage = phone();
   await addComputer(computer("6th", "gwt"));
   await addComputer(computer("7th", "gwt"));
-  await nameComputer(computer("6th", "gwt"), "Office");
+  await noteComputer(computer("6th", "gwt"), { label: "Office" });
   assert.equal(storage.kept.get("current").hostId, "7th");
   assert.deepEqual((await loadComputers()).map(({ label }) => label).sort(), ["Office", undefined]);
 });
@@ -67,7 +67,7 @@ test("a tab that knows less changes nothing of what another one did", async () =
   const known = computer("6th", "gwt");
   const find = async () => (await loadComputers())[0];
   await addComputer(known);
-  await nameComputer(known, "Office");
+  await noteComputer(known, { label: "Office" });
   await useComputer(known, { lastUsedAt: 5 });
   assert.deepEqual(await find(), { ...known, label: "Office", lastUsedAt: 5 }, "the name stays when it is used");
 
@@ -82,7 +82,7 @@ test("a tab that knows less changes nothing of what another one did", async () =
   // Taken away in another tab, while this one still connects.
   await forgetComputer(again);
   await useComputer(again, { lastUsedAt: 7 });
-  await nameComputer(again, "Lab");
+  await noteComputer(again, { label: "Lab" });
   assert.equal(storage.kept.size, 0);
 });
 

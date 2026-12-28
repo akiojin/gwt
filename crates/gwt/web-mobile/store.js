@@ -128,6 +128,7 @@ export const endComputer = computer => changeKnown(computer, (store, now, isLast
   if (isLast) store.delete(LAST);
 });
 
-/// Change what the person calls it, without making it the one used last.
-export const nameComputer = (computer, label) =>
-  changeKnown(computer, (store, now) => store.put({ ...now, label }, entryOf(computer)));
+/// Change what is known of it, such as what the person calls it, without making
+/// it the one used last.
+export const noteComputer = (computer, news) =>
+  changeKnown(computer, (store, now) => store.put({ ...now, ...news }, entryOf(computer)));

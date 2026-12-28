@@ -278,3 +278,40 @@ test("Enter sends where a keyboard is at hand, and never in the middle of a conv
     assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "Go on" }]);
   }
 });
+
+// mobile-remote-access FR-045, AC-045
+test("beside other computers an answer stays with its own, whatever moves meanwhile", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const first = open(), { document } = globalThis;
+  const asked = [];
+  const second = new ProjectScreen(first.screen.element, { ask: async ask => void asked.push(ask), now: () => NOW });
+  const typed = change => question({ options: [], ...change });
+  document.body.append(second.questions);
+  second.briefly(true);
+  second.receive(view({ questions: [typed(), typed({ id: "q2", question: "Which color?" }), typed({ id: "q3", later: true })] }));
+  assert.equal(second.waiting, 2);
+  assert.equal(second.questions.querySelectorAll(".card").length, 2, "what was put off is not shown here");
+
+  // Both computers have a question named q1, and the person writes at one.
+  let active = second.questions.querySelector("textarea");
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => active });
+  first.screen.kept.answers.set("q1", "");
+  let taken = 0;
+  document.defaultView.HTMLElement.prototype.focus = function () { taken += first.screen.questions.contains(this); };
+  first.screen.receive(view());
+  assert.equal(taken, 0, "the other one does not take the keyboard");
+
+  // The first question goes, and the next one comes under the finger.
+  const press = () => {
+    const event = new document.defaultView.Event("click", { bubbles: true, cancelable: true });
+    second.questions.querySelector("button").dispatchEvent(event);
+    return !event.defaultPrevented;
+  };
+  now = 5_000;
+  second.receive(view({ questions: [typed({ id: "q2", question: "Which color?" })] }));
+  now += 300;
+  assert.equal(press(), false);
+  now += 500;
+  assert.equal(press(), true);
+});
