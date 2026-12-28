@@ -526,9 +526,9 @@ fn what_waits_goes_out_when_a_pm_ends_its_turn_and_only_once() {
     settle(&mut runtime);
     assert!(waits(), "no PM ended its turn");
 
+    // No tick comes between: only the end of the turn hands them out.
     hears(&mut runtime, &session, "Stop");
-    runtime.scan_overall_pm();
-    runtime.scan_overall_pm();
+    hears(&mut runtime, &session, "Stop");
     settle(&mut runtime);
     assert!(!waits());
     look(&mut runtime);

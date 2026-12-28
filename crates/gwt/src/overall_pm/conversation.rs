@@ -545,11 +545,19 @@ pub fn note_decision(key: &str, question: &str, answer: &str) -> io::Result<()> 
     })
 }
 
-/// Another PM's message arrived. Wake its reader (FR-029).
-pub fn peer_message_arrived(key: &str) -> io::Result<()> {
+/// Another PM's message arrived. Wake its reader (FR-029), except for a reply to
+/// a reply: that one is read with the reader's next turn, so that two PMs do not
+/// keep each other awake.
+pub fn peer_message_arrived(message: &gwt_core::pm_peer::PeerMessage) -> io::Result<()> {
+    let Some(key) = message.to.project_dir.file_name() else {
+        return Ok(());
+    };
+    if gwt_core::pm_peer::answers_a_reply(message)? {
+        return Ok(());
+    }
     with_lock(|| {
         delivery::push_notice(
-            key,
+            &key.to_string_lossy(),
             "Another PM sent you a message. It is in this turn's context.",
             None,
         )

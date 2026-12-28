@@ -927,14 +927,7 @@ pub(super) fn run<E: CliEnv>(
             if message.unavailable.is_none() && crate::overall_pm::enabled() {
                 // The message itself is safe; a PM that is not woken reads it
                 // with its next turn.
-                if let Err(error) = message
-                    .to
-                    .project_dir
-                    .file_name()
-                    .map(|key| key.to_string_lossy())
-                    .map_or(Ok(()), |key| {
-                        crate::overall_pm::conversation::peer_message_arrived(&key)
-                    })
+                if let Err(error) = crate::overall_pm::conversation::peer_message_arrived(&message)
                 {
                     tracing::warn!(%error, "the recipient PM could not be woken");
                 }

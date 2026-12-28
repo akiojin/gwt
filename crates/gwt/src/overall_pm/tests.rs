@@ -616,6 +616,65 @@ fn nobody_is_woken_for_a_message_that_was_answered_meanwhile() {
     assert!(delivery::waiting().unwrap().is_empty());
 }
 
+/// FR-029: a request and its answer wake their reader. Two PMs that go on
+/// answering each other do not, and nothing they wrote is lost.
+#[test]
+fn a_reply_to_a_reply_wakes_nobody() {
+    use gwt_core::pm_peer::{self, PeerKind, PeerMessage, PeerProject, PeerSend};
+    let fixture = Fixture::on(&["a", "b"]);
+    let project = |name: &str| PeerProject {
+        project: fixture.root(name).display().to_string(),
+        project_dir: gwt_core::paths::gwt_projects_dir().join(fixture.key(name)),
+    };
+    let tell = |from: &str, to: &str, kind, reply_to: Option<&PeerMessage>| {
+        let message = pm_peer::send(
+            PeerSend {
+                from: project(from),
+                to: project(to),
+                kind,
+                text: "About the shared part.".into(),
+                reply_to: reply_to.map(|message| message.id.clone()),
+                timeout_seconds: 600,
+                unavailable: None,
+            },
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+        .unwrap();
+        conversation::peer_message_arrived(&message).unwrap();
+        let woken: Vec<_> = deliver().into_iter().map(|(who, _)| who).collect();
+        (message, woken)
+    };
+
+    let (request, woken) = tell("a", "b", PeerKind::Request, None);
+    assert_eq!(woken, [fixture.key("b")]);
+    let (mut last, woken) = tell("b", "a", PeerKind::Reply, Some(&request));
+    assert_eq!(woken, [fixture.key("a")], "the answer reaches who asked");
+    for turn in 0..6 {
+        let (from, to) = if turn % 2 == 0 {
+            ("a", "b")
+        } else {
+            ("b", "a")
+        };
+        let (next, woken) = tell(from, to, PeerKind::Reply, Some(&last));
+        assert!(woken.is_empty(), "{woken:?}");
+        let waits = pm_peer::pending(&project(to).project_dir).unwrap();
+        assert_eq!(
+            waits,
+            std::slice::from_ref(&next),
+            "it is in the next turn's context"
+        );
+        last = next;
+    }
+
+    // What is new is heard as before: a request, news, and the owner.
+    let (_, woken) = tell("a", "b", PeerKind::Request, None);
+    assert_eq!(woken, [fixture.key("b")]);
+    let (_, woken) = tell("b", "a", PeerKind::Notice, None);
+    assert_eq!(woken, [fixture.key("a")]);
+    conversation::say("How is everything?", None).unwrap();
+    assert_eq!(deliver()[0].0, home());
+}
+
 /// FR-027: a PM that works on and on is told once in a turn who waits for it.
 #[test]
 fn a_busy_pm_is_told_once_in_a_turn_that_something_waits() {
