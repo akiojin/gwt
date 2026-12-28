@@ -206,19 +206,32 @@ pub fn directory_trust_prompt_fingerprint(
 }
 
 /// The same question as Codex asks it since 0.156: "Folder access", the
-/// folder, "Trust this folder?" and two choices.
+/// folder, "Trust this folder?" and two choices. A folder the person marked as
+/// untrusted is asked about in other words.
 fn folder_access_prompt_fingerprint(screen: &str) -> Option<u64> {
+    [
+        ("trustthisfolder?", "1.trustandcontinue"),
+        ("config,hooks,andexecpolicies", "1.openrestricted"),
+    ]
+    .into_iter()
+    .find_map(|(title, accept)| folder_access_question(screen, title, accept))
+}
+
+fn folder_access_question(screen: &str, title: &str, accept: &str) -> Option<u64> {
     const HEADING: &str = "folderaccess";
-    const TITLE: &str = "trustthisfolder?";
-    const ACCEPT: &str = "1.trustandcontinue";
-    const REJECT: &str = "2.quit";
-    const FOOTERS: &[&str] = &["entercontinue·escquit", "pressentertocontinue"];
+    // The second one since 0.180.
+    const REJECTS: &[&str] = &["2.quit", "2.backtoagentcommandcenter"];
+    const FOOTERS: &[&str] = &[
+        "entercontinue·escquit",
+        "entercontinue·escback",
+        "pressentertocontinue",
+    ];
 
     let lines = screen.lines().collect::<Vec<_>>();
     let normalized_line = |line: &&str| normalize_directory_trust_screen(line);
     let title_line = lines
         .iter()
-        .rposition(|line| normalized_line(line).starts_with(TITLE))?;
+        .rposition(|line| normalized_line(line).starts_with(title))?;
     let heading_line = lines[..title_line]
         .iter()
         .rposition(|line| normalized_line(line) == HEADING)?;
@@ -229,15 +242,18 @@ fn folder_access_prompt_fingerprint(screen: &str) -> Option<u64> {
     }
     let block = lines[title_line..].join("\n");
     let normalized = normalize_directory_trust_screen(&block);
-    let accept = normalized.find(ACCEPT)?;
-    let reject_end = accept
-        + ACCEPT.len()
-        + normalized[accept + ACCEPT.len()..]
-            .strip_prefix(REJECT)
-            .map(|_| REJECT.len())?;
-    let rest = &normalized[reject_end..];
+    let accepted = normalized.find(accept)? + accept.len();
+    let reject = REJECTS
+        .iter()
+        .find(|reject| normalized[accepted..].starts_with(**reject))?;
+    let reject_end = accepted + reject.len();
+    // A key that quits may follow.
+    let rest = normalized[reject_end..]
+        .rsplit_once('·')
+        .filter(|(before, last)| before.contains("·esc") && last.ends_with("quit"))
+        .map_or(&normalized[reject_end..], |(before, _)| before);
     if !(rest.is_empty() || FOOTERS.contains(&rest))
-        || !has_selected_choice_in_latest_block(&block, TITLE, &normalized[..reject_end])
+        || !has_selected_choice_in_latest_block(&block, title, &normalized[..reject_end])
     {
         return None;
     }
@@ -1093,6 +1109,47 @@ Press enter to confirm or esc to cancel
             directory_trust_prompt_fingerprint(ApprovalPromptProvider::ClaudeCode, prompt),
             None
         );
+    }
+
+    /// The other wordings in Codex 0.180: a folder the person marked as
+    /// untrusted, and a start from its list of agents. Taken from its texts, not
+    /// from a screen.
+    #[test]
+    fn codex_folder_access_prompt_has_other_wordings() {
+        let codex = |screen: &str| {
+            directory_trust_prompt_fingerprint(ApprovalPromptProvider::Codex, screen)
+        };
+        let trust =
+            "Trust this folder? Codex can read, edit, and run files here, subject to your\n\
+            \x20 permission settings.\n\n\
+            › 1. Trust and continue\n";
+        let restricted = "Config, hooks, and exec policies from untrusted folders stay disabled.\n\
+            \x20 Opening will not change saved trust.\n\n\
+            › 1. Open restricted\n";
+        let quit = "  2. Quit\n\n  enter continue · esc quit";
+        let back = "  2. Back to Agent Command Center\n\n  enter continue · esc back · ctrl+c quit";
+        let mut seen = std::collections::BTreeSet::new();
+        for (body, end) in [
+            (trust, quit),
+            (trust, back),
+            (restricted, quit),
+            (restricted, back),
+        ] {
+            let prompt = format!("  Folder access\n  /w/work/20261227-1127\n\n  {body}{end}");
+            let fingerprint = codex(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+            assert!(seen.insert(fingerprint), "a question of its own: {prompt}");
+            let moved = prompt.replace("› 1.", "  1.").replace("  2.", "› 2.");
+            assert_eq!(codex(&moved), Some(fingerprint), "{moved}");
+            let (unfinished, _) = prompt.split_once("  2. ").unwrap();
+            for other in [
+                unfinished.to_string(),
+                prompt.replace('›', " "),
+                format!("{prompt}\nCodex works on the task."),
+                prompt.replace("Folder access", "The docs say"),
+            ] {
+                assert_eq!(codex(&other), None, "{other}");
+            }
+        }
     }
 
     #[test]
