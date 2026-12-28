@@ -302,7 +302,7 @@ impl AppRuntime {
                 project_key: key.to_string(),
                 folder: Some(gwt::ProjectFolderView {
                     title,
-                    path: path.display().to_string(),
+                    path: gwt::home_path::shown(path),
                     detail: (state == gwt::ProjectFolderState::Failed).then_some(error),
                     state,
                 }),

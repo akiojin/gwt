@@ -88,6 +88,7 @@ pub fn build_mobile_snapshot(
         project_key: tab.project_key.clone(),
         title: tab.title.clone(),
         project_root: tab.project_root.clone(),
+        place_names: Vec::new(),
         project_scope: tab.project_scope.clone(),
         kind: tab.kind,
         workspace: WorkspaceView {
@@ -1948,6 +1949,7 @@ mod tests {
             project_key: project.to_string(),
             title: "Project".into(),
             project_root: "/project".into(),
+            place_names: Vec::new(),
             project_scope: project.to_string(),
             kind: ProjectKind::Git,
             workspace: WorkspaceView {

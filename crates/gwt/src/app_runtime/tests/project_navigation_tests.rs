@@ -535,7 +535,7 @@ fn project_picker_selected_error_and_stale_results_preserve_request_identity() {
     assert_eq!(selected.len(), 1);
     assert!(
         matches!(&selected[0].event, BackendEvent::PickerSelected { purpose, path, .. }
-        if purpose == "clone_parent" && path == &temp.path().display().to_string())
+        if purpose == "clone_parent" && path == "~")
     );
     let next = runtime.open_project_dialog_events("client");
     let BackendEvent::PickerStarted {
@@ -724,6 +724,68 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
             .is_empty(),
         "a completion is single-use"
     );
+}
+
+/// project-data-directory AC-020: `~/Workspace` leads to another disk.
+#[test]
+fn a_project_opens_from_the_home_folder_as_the_same_one_as_from_its_real_place() {
+    let temp = tempdir().expect("tempdir");
+    let place = dunce::canonicalize(temp.path()).expect("real place");
+    let (home, disk) = (place.join("home"), place.join("disk/Workspace"));
+    let project = disk.join("shop");
+    fs::create_dir_all(&home).expect("home folder");
+    fs::create_dir_all(&project).expect("project");
+    gwt_core::test_support::link_folder(&disk, &home.join("Workspace"));
+    let _gwt_home = ScopedGwtHome::set(&home);
+    let (mut runtime, recorded_events) = sample_runtime_with_events(&home, Vec::new(), None);
+    let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = blocking_tasks;
+
+    for written in [
+        "~/Workspace/shop",
+        "~\\Workspace\\shop",
+        project.to_str().unwrap(),
+    ] {
+        runtime.handle_frontend_event_in_scope(
+            "client-1".to_string(),
+            FrontendEvent::ReopenRecentProject {
+                path: written.to_string(),
+                request_id: None,
+                accounts: None,
+                base_branch: None,
+                stopped: false,
+            },
+            &ClientScope::Hub,
+        );
+        drain_queued_blocking_tasks(&queued_tasks);
+        let prepared = take_project_navigation_completion(&recorded_events);
+        runtime.handle_project_navigation_prepared(prepared);
+
+        let roots: Vec<_> = runtime.tabs.iter().map(|tab| &tab.project_root).collect();
+        assert_eq!(
+            roots,
+            [&project],
+            "one project at its real place: {written}"
+        );
+        let recent: Vec<_> = runtime
+            .recent_projects
+            .iter()
+            .map(|entry| &entry.path)
+            .collect();
+        assert_eq!(recent, [&project], "{written}");
+    }
+    let hub = runtime.hub_state_view();
+    let shown: Vec<_> = hub
+        .projects
+        .iter()
+        .map(|open| open.path.as_str())
+        .chain(
+            hub.recent_projects
+                .iter()
+                .map(|recent| recent.path.as_str()),
+        )
+        .collect();
+    assert_eq!(shown, ["~/Workspace/shop", "~/Workspace/shop"]);
 }
 
 #[test]

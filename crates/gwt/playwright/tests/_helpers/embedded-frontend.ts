@@ -163,6 +163,7 @@ const ROOT_MODULES = new Set([
   "developer-mode.js",
   "team-settings.js",
   "pm-overview.js",
+  "home-path.js",
   "project-cleanup.js",
   "project-containers.js",
   // SPEC-2809 — Console window per-kind tab live tail.

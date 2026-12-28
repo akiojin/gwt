@@ -3430,6 +3430,7 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
         project_key: value["project_key"].as_str().unwrap().into(),
         title: value["title"].as_str().unwrap().into(),
         project_root: value["project_root"].as_str().unwrap().into(),
+        place_names: serde_json::from_value(value["place_names"].clone()).unwrap(),
         project_scope: value["project_scope"].as_str().unwrap().into(),
         execution: serde_json::from_value(value["execution"].clone()).unwrap(),
         kind: serde_json::from_value(value["kind"].clone()).unwrap(),

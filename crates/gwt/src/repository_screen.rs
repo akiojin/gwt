@@ -338,7 +338,7 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
         .ok();
 
     Ok(RepositoryView {
-        path: folder.display().to_string(),
+        path: crate::home_path::shown(&folder),
         base: base.map(ToString::to_string),
         branches,
         github,
@@ -502,7 +502,7 @@ fn issue_of_branch(branch: &str) -> Option<u64> {
 fn place(folder: &Path, root: &Path, listed: &Path) -> String {
     match root.strip_prefix(folder) {
         Ok(relative) if !relative.as_os_str().is_empty() => slashed(relative),
-        _ => listed.display().to_string(),
+        _ => crate::home_path::shown(listed),
     }
 }
 

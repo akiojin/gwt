@@ -276,6 +276,25 @@ pub use gwt_config::home::{gwt_home_override, ScopedGwtHome};
 // code reads it through `gwt_core::env::var` / `var_os`.
 pub use gwt_config::env::ScopedEnvOverride;
 
+/// Make `link` lead to the folder `target`.
+#[cfg(unix)]
+pub fn link_folder(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("link a folder");
+}
+
+/// Make `link` lead to the folder `target`: a junction, which needs no right
+/// that a test runner may lack.
+#[cfg(windows)]
+pub fn link_folder(target: &Path, link: &Path) {
+    let made = crate::process::hidden_command("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("run mklink");
+    assert!(made.status.success(), "{made:?}");
+}
+
 /// Open a directory so that a test can set its times.
 #[cfg(windows)]
 pub fn open_directory_for_times(path: &Path) -> std::io::Result<std::fs::File> {

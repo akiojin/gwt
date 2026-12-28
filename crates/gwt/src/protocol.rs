@@ -2316,6 +2316,9 @@ pub struct ProjectTabView {
     pub project_key: String,
     pub title: String,
     pub project_root: String,
+    /// How the folders below are written on the screen; their paths are keys.
+    #[serde(default)]
+    pub place_names: Vec<crate::home_path::PlaceName>,
     pub project_scope: String,
     pub kind: ProjectKind,
     pub workspace: WorkspaceView,

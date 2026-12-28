@@ -37,6 +37,8 @@ pub fn project_folders(place: Option<PathBuf>, known: &[KnownProject]) -> Vec<Fo
         .filter_map(|(path, ..)| path.parent().map(Path::to_path_buf));
     let mut seen = std::collections::HashSet::new();
     let mut found: Vec<_> = place
+        // As the projects are recorded, so that no folder is listed twice.
+        .map(|place| crate::home_path::physical(&place))
         .into_iter()
         .chain(beside)
         .filter(|place| seen.insert(place.clone()))
@@ -67,7 +69,7 @@ pub fn project_folders(place: Option<PathBuf>, known: &[KnownProject]) -> Vec<Fo
                 name,
                 project_key: project.map(|(_, key, _)| key.clone()),
                 open: project.is_some_and(|(.., open)| *open),
-                path: path.display().to_string(),
+                path: crate::home_path::shown(&path),
                 updated_at: changed
                     .and_then(UtcTimestamp::from_unix_seconds)
                     .map(UtcTimestamp::to_rfc3339),

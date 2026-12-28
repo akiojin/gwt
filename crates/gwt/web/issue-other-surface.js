@@ -2,6 +2,7 @@ import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-c
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { dateAndClock, dateOf } from "./time-format.js";
+import { shownPath } from "./home-path.js";
 
 // Work that belongs to no Issue, under the Issue list: which work there is, and
 // what is said about it. React draws it (`IssueOther.jsx`).
@@ -267,8 +268,8 @@ function formatLifecycleStageLabel(stage) {
 }
 
 function compactPath(value) {
-  const text = compactText(value);
-  if (!text) return "";
+  const text = shownPath(compactText(value));
+  if (!text || text.startsWith("~")) return text;
   const parts = text.split(/[\\/]+/).filter(Boolean);
   if (parts.length <= 3) return text;
   return `${parts[parts.length - 3]}/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;

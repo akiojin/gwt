@@ -27,6 +27,7 @@ import { monitorDiagnostic } from "./agent-completion-notifications.js";
 
 // - launchPending: shared Resume/Launch pending controller.
 import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
+import { shownPath } from "./home-path.js";
 
 const MONITOR_STATE_VIEWS = Object.freeze({
   queued: Object.freeze({ label: "Queued", tone: "idle" }),
@@ -3092,7 +3093,7 @@ export function createKnowledgeKanbanSurface({
             && (own.manual_close_allowed === true || own.close_blocked_reason);
           return {
             id: work.id, title: work.title || "Untitled work", status: work.status_category || "",
-            branch: work.branch, path: work.worktree_path,
+            branch: work.branch, path: shownPath(work.worktree_path),
             close: closable ? { blocked: own.manual_close_allowed === true ? undefined : closeBlockedText(own.close_blocked_reason),
               pending: Boolean(launchPending?.isPending(workClosePendingKey(work.id))) } : null,
             agents: (Array.isArray(work.agents) ? work.agents : []).map(agent => {

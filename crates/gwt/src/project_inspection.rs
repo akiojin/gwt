@@ -49,7 +49,7 @@ impl ProjectSource {
                             .to_owned()
                     })
             }
-            (None, Some(path)) => Ok(Self::Folder(path.into())),
+            (None, Some(path)) => Ok(Self::Folder(crate::home_path::read(&path))),
             _ => Err("Choose a GitHub repository or a folder.".into()),
         }
     }

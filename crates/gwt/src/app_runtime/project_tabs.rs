@@ -499,7 +499,7 @@ impl AppRuntime {
                 let selected = BackendEvent::PickerSelected {
                     request_id,
                     purpose: purpose_name,
-                    path: path.display().to_string(),
+                    path: gwt::home_path::shown(&path),
                 };
                 if matches!(purpose, PickerPurpose::Open) {
                     events.extend(self.open_project_path_with_request_events(
@@ -670,7 +670,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client_id = client_id.to_string();
         let url = trimmed_url.to_string();
-        let parent = PathBuf::from(trimmed_parent);
+        let parent = gwt::home_path::read(trimmed_parent);
         let project_key = gwt_core::repo_hash::compute_repo_hash(trimmed_url);
         let projects = self.projects_here();
         let worker_client_id = client_id.clone();

@@ -12837,7 +12837,7 @@ impl AppRuntime {
                 base_branch,
                 stopped,
             } => self.open_project_path_with_request_events(
-                PathBuf::from(path),
+                gwt::home_path::read(&path),
                 request_id,
                 project_tabs::OpeningChoices {
                     accounts,
@@ -13624,7 +13624,7 @@ impl AppRuntime {
                 base_branch,
                 stopped,
             } => self.open_project_path_with_request_events(
-                PathBuf::from(path),
+                gwt::home_path::read(&path),
                 request_id,
                 project_tabs::OpeningChoices {
                     accounts,
@@ -15765,7 +15765,7 @@ impl AppRuntime {
                         project_key: self.project_key_for_tab(&tab.id)?.to_string(),
                         title: tab.title.clone(),
                         kind: tab.kind,
-                        path: tab.project_root.display().to_string(),
+                        path: gwt::home_path::shown(&tab.project_root),
                     })
                 })
                 .collect(),
@@ -15773,7 +15773,7 @@ impl AppRuntime {
                 .recent_projects
                 .iter()
                 .map(|project| gwt::RecentProjectView {
-                    path: project.path.display().to_string(),
+                    path: gwt::home_path::shown(&project.path),
                     title: project.title.clone(),
                     kind: project.kind,
                     opened_at: project.opened_at.clone(),
@@ -15861,6 +15861,7 @@ impl AppRuntime {
                 .to_string(),
             title: tab.title.clone(),
             project_root: tab.project_root.display().to_string(),
+            place_names: gwt::home_path::names(),
             project_scope: self
                 .project_log_scope_for_tab(&tab.id)
                 .map(|scope| scope.as_str().to_string())
