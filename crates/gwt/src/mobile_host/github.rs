@@ -169,6 +169,19 @@ impl PairingStep {
     }
 }
 
+/// An approval that led to no key gwt can use. Has no Debug implementation.
+pub struct Unfinished {
+    pub stopped: PairingError,
+    /// The key GitHub gave out all the same. The caller must take it back.
+    pub key: Option<Zeroizing<String>>,
+}
+
+impl From<PairingError> for Unfinished {
+    fn from(stopped: PairingError) -> Self {
+        Self { stopped, key: None }
+    }
+}
+
 /// What GitHub counts apart. A wait it asks of one says nothing of the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Allowance {
@@ -454,11 +467,9 @@ impl GitHub {
         }
     }
 
-    /// Create it. Only after the person agreed on this PC (FR-014).
+    /// Create it. Only after the person agreed on this PC (FR-014), and only
+    /// where [`Self::find_repository`] found none.
     pub async fn create_repository(&self) -> Result<LinkRepository, GitHubError> {
-        if let Some(found) = self.find_repository().await? {
-            return Ok(found);
-        }
         let created: RepositoryView = self
             .own(
                 Method::POST,
@@ -614,14 +625,15 @@ impl GitHub {
     }
 
     /// Wait for the approval, then return a token proven to reach the
-    /// connection repository and nothing else. Any other token is revoked.
+    /// connection repository and nothing else. Any other token comes back with
+    /// the error, to be revoked.
     pub async fn finish_approval(
         &self,
         app: &MobileApp,
         approval: DeviceApproval,
         repository: &LinkRepository,
         cancel: &AtomicBool,
-    ) -> Result<Zeroizing<String>, PairingError> {
+    ) -> Result<Zeroizing<String>, Unfinished> {
         let failed = |error| PairingStep::Key.failed(error);
         let repository_id = repository.id.to_string();
         let mut interval = approval.interval;
@@ -631,7 +643,7 @@ impl GitHub {
         loop {
             tokio::time::sleep(Duration::from_secs(interval)).await;
             if tokio::time::Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
-                return Err(failed(GitHubError::NotApproved));
+                return Err(failed(GitHubError::NotApproved).into());
             }
             let request = self
                 .client
@@ -644,7 +656,11 @@ impl GitHub {
                     ("repository_id", repository_id.as_str()),
                 ]);
             let answer = match self.send(Allowance::Approval, request).await {
-                Ok(response) => read::<TokenView>(response).await.map_err(failed)?,
+                Ok(response) => read::<TokenView>(response).await,
+                Err(error) => Err(error),
+            };
+            let answer = match answer {
+                Ok(answer) => answer,
                 // The standard's status for these names is 400, GitHub's
                 // documented one 200: the name counts, not the status.
                 Err(error @ GitHubError::Refused(_, Reason::Named(name))) => {
@@ -661,7 +677,7 @@ impl GitHub {
                     tracing::info!(step = %PairingStep::Key, %error, troubles, "asking GitHub again");
                     continue;
                 }
-                Err(error) => return Err(failed(error)),
+                Err(error) => return Err(failed(error).into()),
             };
             if let Some(token) = answer.access_token.map(Zeroizing::new) {
                 let checked = match answer.expires_in {
@@ -673,11 +689,13 @@ impl GitHub {
                         .await
                         .map_err(|error| PairingStep::Reach.failed(error)),
                 };
-                if let Err(error) = checked {
-                    let _ = self.revoke_token(&token).await;
-                    return Err(error);
-                }
-                return Ok(token);
+                return match checked {
+                    Ok(()) => Ok(token),
+                    Err(stopped) => Err(Unfinished {
+                        stopped,
+                        key: Some(token),
+                    }),
+                };
             }
             let name = answer.error.unwrap_or_default();
             let refused = GitHubError::Refused(200, Reason::of_name(&name));
@@ -761,8 +779,13 @@ async fn check(allowance: Allowance, response: Response) -> Result<Response, Git
         Some(error) => return Err(error),
     }
     let status = response.status().as_u16();
+    // One key's refusal must not keep the next key waiting for its words.
+    if allowance == Allowance::Withdrawal {
+        return Err(GitHubError::Refused(status, Reason::Missing));
+    }
     let reason = match read(response).await {
         Ok(answer) => Reason::of_answer(&answer),
+        Err(GitHubError::Unreachable) => return Err(GitHubError::Unreachable),
         Err(_) => Reason::NotJson,
     };
     Err(GitHubError::Refused(status, reason))

@@ -1214,6 +1214,7 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
         ),
     ] {
         stage.github.lock().answers = vec![(call, status, body); times];
+        let before = log().len();
         stage.pc.panel(pair.clone()).unwrap();
         let shown = stage.pairing("failed").await;
         assert_eq!(
@@ -1222,7 +1223,7 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
             "{call}"
         );
         let step = reason.split(" while gwt was ").nth(1).unwrap();
-        assert!(log().contains(step), "{step}");
+        assert!(log()[before..].contains(step), "{call}: {step}");
         let state = stage.github.lock();
         assert!(state.answers.is_empty(), "{call} was made");
         assert!(state.tokens.is_empty(), "no key outlives a refusal");
@@ -1250,6 +1251,9 @@ async fn githubs_words_for_not_yet_count_whatever_the_status() {
     stage.github.lock().answers = vec![
         (key, 400, json!({"message": "told nothing"})),
         (key, 502, json!({})),
+        (key, 200, Value::Null),
+        (key, 400, json!({"error": "authorization_pending"})),
+        (key, 400, Value::Null),
         (key, 400, json!({"message": "told nothing"})),
         (key, 400, json!({"error": "authorization_pending"})),
         (key, 400, json!({"message": "told nothing"})),
@@ -1666,6 +1670,38 @@ async fn a_key_is_withdrawn_once_github_takes_it_again() {
     stage.github.lock().withdrawals_limited = None;
     line.ended().await;
     wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_no_phone_got_is_withdrawn_until_github_took_it() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    for refused in ["GET /user/installations", "POST /repos/"] {
+        {
+            let mut state = stage.github.lock();
+            state.answers = vec![(refused, 400, json!({}))];
+            state.withdrawals_limited = Some(3);
+        }
+        stage
+            .pc
+            .panel(json!({"action": "pair", "project": PROJECT, "create_repository": true}))
+            .unwrap();
+        stage.pairing("failed").await;
+        let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+        assert_eq!(view["link"]["keys_left"], 1, "{refused}: {view}");
+        let left = stage.github.lock().tokens.clone();
+        assert_eq!(left.len(), 1);
+
+        // It is on the PC's disk, not only in its memory.
+        stage.pc.turn_off_and_on().await;
+        stage.github.lock().withdrawals_limited = None;
+        wait_for(|| stage.github.lock().revoked.contains(&left[0])).await;
+        stage
+            .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+            .await;
+    }
+    let state = stage.github.lock();
+    assert!(state.tokens.is_empty() && state.mailboxes.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

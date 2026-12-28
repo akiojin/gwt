@@ -74,7 +74,8 @@ pub struct GitHubState {
     /// The person has not approved the phone at GitHub yet.
     pub undecided: bool,
     /// Answers given once each instead of the usual one, to the first call
-    /// whose `METHOD /path` starts like this. A string is sent as it is.
+    /// whose `METHOD /path` starts like this. A string is sent as it is,
+    /// and in place of `null` the connection breaks after the status.
     pub answers: Vec<(&'static str, u16, Value)>,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
     pub frozen: Option<u64>,
@@ -198,6 +199,11 @@ async fn admit(
         (Some((_, status, body)), _) => {
             let status = StatusCode::from_u16(status).unwrap();
             match body {
+                Value::Null => {
+                    let broken = std::io::Error::other("the connection broke");
+                    let body = futures_util::stream::iter([Ok("{"), Err(broken)]);
+                    (status, axum::body::Body::from_stream(body)).into_response()
+                }
                 Value::String(text) => (status, text).into_response(),
                 body => (status, Json(body)).into_response(),
             }

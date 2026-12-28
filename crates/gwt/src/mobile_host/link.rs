@@ -183,11 +183,20 @@ struct Phone {
 }
 
 /// A mailbox whose phone lost its access. Kept until GitHub confirmed both.
+/// A key that never got a mailbox has the issue 0, which GitHub never gives
+/// out, and its own number as the comment. Earlier versions of gwt read this,
+/// too, and find nothing to close.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Withdrawn {
     slot: Slot,
     token: Option<Token>,
+}
+
+impl Withdrawn {
+    fn has_mailbox(&self) -> bool {
+        self.slot.issue != 0
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -827,6 +836,25 @@ impl Link {
         self.wake.notify_one();
     }
 
+    /// Take back a key that no phone got. It is on the list first, so that it
+    /// is tried again until GitHub took it.
+    async fn withdraw_unused(&self, key: Zeroizing<String>) {
+        let (number, _) = Uuid::new_v4().as_u64_pair();
+        let slot = Slot {
+            issue: 0,
+            comment: number >> 11,
+        };
+        locked(&self.stored).withdrawn.push(Withdrawn {
+            slot,
+            token: Some(Token(key)),
+        });
+        if let Err(error) = self.save() {
+            tracing::warn!(%error, "could not save the key to withdraw");
+        }
+        let _ = self.withdraw_keys().await;
+        self.wake.notify_one();
+    }
+
     async fn sign_in(&self) -> Option<GitHub> {
         let read = self.setup.token.clone();
         let token = tokio::task::spawn_blocking(move || read())
@@ -857,7 +885,7 @@ impl Link {
             match github.revoke_token(&token.0).await {
                 Ok(()) => self.settle(one.slot, |entry| {
                     entry.token = None;
-                    true
+                    entry.has_mailbox()
                 }),
                 Err(error) if error.ends_the_round() => return Err(error),
                 Err(error) => problem = problem.and(Err(error)),
@@ -1670,12 +1698,20 @@ async fn prepare(
     };
     let token = github
         .finish_approval(&link.setup.app, approval, &repository, cancel)
-        .await
-        .map_err(stopped)?;
+        .await;
+    let token = match token {
+        Ok(token) => token,
+        Err(unfinished) => {
+            if let Some(key) = unfinished.key {
+                link.withdraw_unused(key).await;
+            }
+            return Err(stopped(unfinished.stopped));
+        }
+    };
     let slot = match github.open_slot(&repository).await {
         Ok(slot) => slot,
         Err(error) => {
-            let _ = github.revoke_token(&token).await;
+            link.withdraw_unused(token).await;
             return Err(at(PairingStep::Mailbox)(error));
         }
     };
@@ -1684,8 +1720,10 @@ async fn prepare(
         token: Token(token.clone()),
         device_id: None,
     });
-    link.save()
-        .map_err(|error| PairingFailure(error.to_string()))?;
+    if let Err(error) = link.save() {
+        link.withdraw_slot(slot);
+        return Err(PairingFailure(error.to_string()));
+    }
     Ok(Prepared::Ready {
         repository,
         slot,
