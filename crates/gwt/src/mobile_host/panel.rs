@@ -78,6 +78,9 @@ pub enum PanelAction {
     Revoke {
         device_id: Uuid,
     },
+    /// End every phone's access here, and take the keys of all the person's
+    /// phones back at GitHub, whichever computer they are for.
+    RemoveKeys {},
     /// Look at GitHub again now, after a problem there.
     LookAgain {},
     /// The person looked at GitHub for keys it refused to withdraw.
@@ -162,6 +165,7 @@ impl MobileHost {
             PanelAction::Refuse { request_id } => {
                 self.refuse_phone(&request_id).map_err(words)?;
             }
+            PanelAction::RemoveKeys {} => self.remove_keys(context)?,
             PanelAction::LookAgain {} => {
                 if let Some(link) = self.link() {
                     link.look_again((context.launcher.clock())());
@@ -178,17 +182,9 @@ impl MobileHost {
                 .ok_or("Turn on phone connections first.")?
                 .use_fixed_port(on)
                 .map_err(words)?,
-            PanelAction::Revoke { device_id } => match self.while_off(context) {
-                Some(link) => link
-                    .revoke_while_off(&device_id.to_string())
-                    .map_err(words)?,
-                None => {
-                    let revoked = self.revoke_device(device_id);
-                    if self.stopped().is_none() {
-                        revoked.map_err(|error| error.to_string())?;
-                    }
-                }
-            },
+            PanelAction::Revoke { device_id } => {
+                self.end_access(&device_id.to_string(), context)?;
+            }
         }
         // Off, the phones stay listed, so that their access can be ended.
         let off = self.while_off(context);
@@ -209,6 +205,43 @@ impl MobileHost {
             },
             presence: link.map(|link| link.presence()).unwrap_or_default(),
         })
+    }
+
+    fn remove_keys(&mut self, context: &PanelContext<'_>) -> Result<(), String> {
+        let off = self.while_off(context);
+        let Some(link) = off.or_else(|| self.link().cloned()) else {
+            return Ok(());
+        };
+        link.cancel_pairing();
+        for device in link.device_summaries().map_err(|error| error.to_string())? {
+            if device.revoked {
+                continue;
+            }
+            self.end_access(&device.device_id, context)?;
+            if self.stopped().is_some() {
+                break;
+            }
+        }
+        let removed = link.remove_all_keys();
+        // What stopped gwt is shown instead.
+        if self.stopped().is_none() {
+            removed.map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn end_access(&mut self, device_id: &str, context: &PanelContext<'_>) -> Result<(), String> {
+        if let Some(link) = self.while_off(context) {
+            return link
+                .revoke_while_off(device_id)
+                .map_err(|error| error.to_string());
+        }
+        let device_id = Uuid::parse_str(device_id).map_err(|_| "Unknown phone.")?;
+        let revoked = self.revoke_device(device_id);
+        if self.stopped().is_none() {
+            revoked.map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     fn while_off(&mut self, context: &PanelContext<'_>) -> Option<Arc<Link>> {

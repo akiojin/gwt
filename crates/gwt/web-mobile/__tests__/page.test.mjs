@@ -100,9 +100,15 @@ test("the code being pasted stays when the person comes back from another app", 
 // mobile-remote-access FR-043, AC-043
 test("each computer is asked with its own key only, and one that is gone changes no other", async () => {
   const [a, b] = [await createDeviceKey(), await createDeviceKey()];
+  const host = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const hostKey = await crypto.subtle.exportKey("raw", host.publicKey);
+  const hostFingerprint = Buffer.from(await crypto.subtle.digest("SHA-256", hostKey)).toString("hex");
+  const words = JSON.stringify(["gwt-mobile-ended-v1", "7th", "https://phone.example", 1]);
+  const sig = toBase64Url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, host.privateKey, Buffer.from(words)));
+  const ended = JSON.stringify({ body: JSON.stringify({ v: 1, type: "ended", host_key: toBase64Url(hostKey), sig }) });
   const { page, storage, calls, press, comeBack, rows } = await phone(
-    [["current", computer("6th", "gwt", { key: a })], entry("7th", "gwt", { key: b })],
-    token => (token === "token-7th" ? new Response("{}", { status: 404 }) : new Response('{"body":""}')),
+    [["current", computer("6th", "gwt", { key: a })], entry("7th", "gwt", { key: b, hostFingerprint })],
+    token => new Response(token === "token-7th" ? ended : '{"body":""}'),
   );
   assert.deepEqual(rows().map(([name]) => name), ["6th", "7th"], "the person chooses");
   assert.equal(calls.length, 0, "nothing is asked for the choice");
@@ -133,6 +139,29 @@ test("each computer is asked with its own key only, and one that is gone changes
   const kept = [...storage.kept.values()];
   assert.equal(kept.find(({ hostId, key }) => hostId === "6th" && key)?.key, a);
   assert.ok(!kept.some(({ hostId, key }) => hostId === "7th" && key));
+});
+
+// mobile-remote-access FR-043, AC-049
+test("a key GitHub no longer takes removes nothing of the computer from this phone", async () => {
+  let taken = false;
+  const { page, storage, calls, press, comeBack, rows } = await phone(
+    await Promise.all(["6th", "7th", "8th"].map(async name => entry(name, "gwt", { quiet: true, key: await createDeviceKey() }))),
+    token => (taken || token === "token-8th" ? new Promise(() => {}) : new Response("{}", { status: 401 })),
+  );
+  assert.match(rows()[0].join(), /Needs a new code/);
+  assert.match(rows()[1].join(), /Needs a new code/);
+  assert.match(rows()[2].join(), /Connecting/);
+  const asked = calls.length;
+  await comeBack();
+  assert.equal(calls.length, asked, "it does not go on asking with a key that is refused");
+
+  await press("6th");
+  assert.match(page.textContent, /no longer lets this phone reach 6th.*Nothing was removed/);
+  taken = true;
+  await press("Try again");
+  assert.match(page.textContent, /Connecting to 6th/);
+  assert.equal(calls.at(-1).token, "token-6th", "the key is still there");
+  assert.ok([...storage.kept.values()].every(({ ended, mailbox }) => !ended && mailbox));
 });
 
 test("a phone whose answer is still open asks again when the person says so", async () => {

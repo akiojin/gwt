@@ -104,6 +104,10 @@ async function computer(change = {}) {
     const body = { v: 1, type: "answer", connection_id: offer.connection_id, host_key: toBase64Url(hostKey), sdp: answerSdp, sig };
     comment = JSON.stringify({ ...body, ...change.answer });
   };
+  const endedWord = async (words = ["gwt-mobile-ended-v1", HOST_ID, ORIGIN, 3], by = host) => {
+    const sig = toBase64Url(await crypto.subtle.sign(SIGN, by.privateKey, Buffer.from(JSON.stringify(words))));
+    return JSON.stringify({ v: 1, type: "ended", host_key: toBase64Url(hostKey), sig });
+  };
   const fetch = async (url, init) => {
     seen.calls.push([init.method, url, init.headers.authorization]);
     if (change.status) return new Response("{}", { status: change.status });
@@ -111,6 +115,7 @@ async function computer(change = {}) {
       const offer = JSON.parse(JSON.parse(init.body).body);
       seen.offers.push(offer);
       await answer(offer);
+      if (change.word) comment = await change.word(endedWord, comment);
       return new Response("{}");
     }
     return new Response(JSON.stringify({ body: comment }), { headers: { etag: `"${seen.offers.length}"` } });
@@ -182,7 +187,7 @@ async function computer(change = {}) {
     if (stage === "approve") change.pairing(peer, ...told);
   };
   const start = () => connect(stored, { fetch, PeerConnection, origin: ORIGIN, stun: [], onStage });
-  return { start, seen, key, stored, peer: () => peer };
+  return { start, seen, key, stored, peer: () => peer, leave: async word => (comment = await word(endedWord, comment)) };
 }
 
 test("reconnects with its key, only to GitHub's API, and signs for this connection", async () => {
@@ -256,9 +261,35 @@ test("signs no challenge that names something else", async () => {
   }
 });
 
-test("says when its access has ended or GitHub is away", async () => {
-  await assert.rejects((await computer({ status: 401 })).start(), failsAs("ended"));
-  await assert.rejects((await computer({ status: 404 })).start(), failsAs("ended"));
+// mobile-remote-access FR-043, AC-049
+test("takes only the computer's own signed word that its access has ended", async () => {
+  await assert.rejects((await computer({ word: ended => ended() })).start(), failsAs("ended"));
+  const before = await computer();
+  await before.leave(ended => ended());
+  await assert.rejects(before.start(), failsAs("ended"));
+  assert.deepEqual(before.seen.offers, [], "it was there already");
+
+  // Whoever has another key of the person's can write into this mailbox, too.
+  const stranger = await crypto.subtle.generateKey(P256, true, ["sign", "verify"]);
+  for (const word of [
+    ended => ended(["gwt-mobile-ended-v1", HOST_ID, ORIGIN, 4]),
+    ended => ended(["gwt-mobile-ended-v1", "another computer", ORIGIN, 3]),
+    ended => ended(undefined, stranger),
+    () => '{"v":1,"type":"ended"}',
+    () => '{"v":1,"type":"ended","host_key":7,"sig":"?"}',
+    () => "{}",
+  ]) {
+    const forged = await computer();
+    await forged.leave(word);
+    const { connection } = await forged.start();
+    assert.ok(connection, "it connects all the same");
+  }
+});
+
+test("says when GitHub does not take its key or is away", async () => {
+  for (const status of [401, 404, 410]) {
+    await assert.rejects((await computer({ status })).start(), failsAs("key"));
+  }
   await assert.rejects((await computer({ status: 503 })).start(), failsAs("github"));
 });
 

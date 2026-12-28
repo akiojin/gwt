@@ -270,6 +270,7 @@ const TROUBLES = {
   computer: "Did not answer",
   direct: "No direct connection",
   invalid: "Could not be trusted",
+  key: "Needs a new code",
 };
 
 /// When the person added it, which tells computers of one name apart.
@@ -304,7 +305,9 @@ const together = new Together({
   end,
   failed: (link, error) => takeNote(link.computer, error),
   changed: showStates,
-  computers: () => (computers ?? []).filter(computer => computer.quiet && !isOver(computer)),
+  // GitHub shuts out who asks again and again with a key it does not take, so
+  // that one waits for the person.
+  computers: () => (computers ?? []).filter(computer => computer.quiet && !isOver(computer) && troubles.get(placeOf(computer))?.kind !== "key"),
   // Another window in front is no reason to begin anew at a computer.
   restMs: atDesk ? 10 * 60_000 : undefined,
 });
@@ -661,7 +664,7 @@ async function comeBack(asked) {
     } catch (error) {
       if (control.signal.aborted) return;
       failure = error;
-      if (["ended", "invalid"].includes(error?.kind)) break;
+      if (["ended", "key", "invalid"].includes(error?.kind)) break;
       if (!turn.signal.aborted) await new Promise(resolve => setTimeout(resolve, 1_000));
     } finally {
       document.removeEventListener("visibilitychange", again);
@@ -670,7 +673,7 @@ async function comeBack(asked) {
   } while (Date.now() < asked.until * 1000);
   // Only GitHub's or the computer's own word ends it. Otherwise the person may
   // have allowed this phone, and it tries again when they ask.
-  if (!["ended", "invalid"].includes(failure?.kind)) return explain(failure);
+  if (!["ended", "key", "invalid"].includes(failure?.kind)) return explain(failure);
   await forgetAsked().catch(() => {});
   explain(failure.kind === "invalid" ? failure : new LinkFailure("declined"), true);
 }
@@ -816,7 +819,7 @@ async function resume(tries = RETRY_MS) {
       if (control.signal.aborted) return;
       failure = error;
       // Trying again cannot change these.
-      if (["ended", "computer", "invalid"].includes(error.kind)) break;
+      if (["ended", "key", "computer", "invalid"].includes(error.kind)) break;
     }
   }
   explain(failure);
@@ -1052,6 +1055,13 @@ const FAILURES = {
     tips: [`Show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`, `Update gwt on ${THERE}`],
     scan: true,
   },
+  // The record stays: only the computer's own word ends it, and GitHub's
+  // answer does not say who took the key back.
+  key: {
+    title: name => `GitHub no longer lets this ${HERE} reach ${name}`,
+    text: `${There} may have ended this ${HERE}’s access, or its key was taken back for another reason. Nothing was removed from this ${HERE}.`,
+    tips: [`If it stays like this, show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`],
+  },
   page: {
     title: `gwt could not open on this ${HERE}`,
     text: `This is a problem with this page, not with ${THERE}.`,
@@ -1082,7 +1092,7 @@ function explain(error, pairing = false) {
   // Only a check that failed may say that the computer cannot be trusted.
   const known = FAILURES[error?.kind] ?? FAILURES.page;
   // GitHub refusing a code just read means that the code is no longer good.
-  const failure = pairing && error?.kind === "ended" ? FAILURES.expired : known;
+  const failure = pairing && ["ended", "key"].includes(error?.kind) ? FAILURES.expired : known;
   const computer = remembered;
   if (computer && failure !== FAILURES.expired) {
     takeNote(computer, error);

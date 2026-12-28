@@ -1,7 +1,8 @@
 //! A local GitHub stand-in and a PC whose phone connections use it
 //! (Issue #6476). The stand-in answers only the calls the feature makes and
 //! refuses what GitHub would refuse: an unknown token, a phone's token outside
-//! the connection repository, and anything after a revocation.
+//! the connection repository, and anything after a revocation. As GitHub does,
+//! it ends every phone's token when one is revoked.
 
 use axum::{
     body::Bytes,
@@ -378,7 +379,9 @@ async fn revoke(State(github): State<GitHub>, Json(body): Json<Value>) -> Status
     let mut state = github.lock();
     for token in body["credentials"].as_array().unwrap() {
         let token = token.as_str().unwrap().to_owned();
-        state.tokens.retain(|known| *known != token);
+        if state.tokens.contains(&token) {
+            state.tokens.clear();
+        }
         state.revoked.push(token);
     }
     StatusCode::ACCEPTED
