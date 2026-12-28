@@ -2,7 +2,9 @@
 // connect to one of them whenever it is opened.
 
 import { LinkFailure, connect, createDeviceKey, readPairingCode, returning } from "./link.js";
-import { endComputer, forgetAsked, forgetComputer, loadAsked, loadComputers, nameComputer, placeOf, saveAsked, saveComputer } from "./store.js";
+import {
+  addComputer, endComputer, endedOf, forgetAsked, forgetComputer, loadAsked, loadComputers, nameComputer, placeOf, saveAsked, useComputer,
+} from "./store.js";
 import { readPicture, scan } from "./camera.js";
 import { Asks, ProjectScreen, timeLabel, wordsFor } from "./project.js";
 
@@ -195,6 +197,7 @@ function askToInstall() {
 }
 
 const samePlace = (a, b) => placeOf(a) === placeOf(b);
+const sameComputer = (a, b) => a.hostId === b.hostId && a.hostFingerprint === b.hostFingerprint;
 const nameOf = computer => computer?.label || computer?.hostName || "Your computer";
 const fullNameOf = computer => [nameOf(computer), computer.projectName && `(${computer.projectName})`].filter(Boolean).join(" ");
 const isOver = ({ ended, expiresAt }) => Boolean(ended) || Date.now() >= expiresAt * 1000;
@@ -257,15 +260,18 @@ const TROUBLES = {
   invalid: "Could not be trusted",
 };
 
+/// When the person added it, which tells computers of one name apart.
+const addedAt = ({ expiresAt }) => `Added ${timeLabel(expiresAt * 1000 - PAIRED_MS)}`;
+const hasTwin = computer => computers.some(other => nameOf(other) === nameOf(computer) && !sameComputer(other, computer));
+
 /// One line about a computer, and the mark before it.
-function stateOf(computer, twin) {
-  if (isOver(computer)) return ["ended", "Access has ended. Scan a new code."];
+function stateOf(computer) {
+  const added = hasTwin(computer) ? ` · ${addedAt(computer)}` : "";
+  if (isOver(computer)) return ["ended", `Access has ended. Scan a new code.${added}`];
   const trouble = troubles.get(placeOf(computer));
-  if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}`];
-  // Two that look the same are told apart by when the person added them.
-  const { lastUsedAt, expiresAt } = computer;
-  if (twin || !lastUsedAt) return ["", `Added ${timeLabel(expiresAt * 1000 - PAIRED_MS)}`];
-  return ["", `Last used ${timeLabel(lastUsedAt)}`];
+  if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}${added}`];
+  const { lastUsedAt } = computer;
+  return ["", added || !lastUsedAt ? addedAt(computer) : `Last used ${timeLabel(lastUsedAt)}`];
 }
 
 /// Every computer of this phone. Only one is connected at a time, and none
@@ -273,12 +279,27 @@ function stateOf(computer, twin) {
 function showComputers() {
   stop();
   use(null);
-  const looks = computer => `${nameOf(computer)}\n${computer.projectName ?? ""}`;
-  const sorted = [...computers].sort((a, b) => looks(a).localeCompare(looks(b), undefined, { numeric: true }));
-  const rows = sorted.map(computer => {
+  drawComputers();
+  const list = root.querySelector("main");
+  const before = JSON.stringify(computers);
+  // Another tab may have added or removed one. Without an answer of the
+  // storage the list stays as it is.
+  loadComputers().then(stored => {
+    if (root.querySelector("main") !== list || JSON.stringify(computers) !== before) return;
+    const same = JSON.stringify(sortedOf(stored)) === JSON.stringify(sortedOf(computers));
+    computers = stored;
+    if (!stored.length) askToScan();
+    else if (!same) drawComputers();
+  }, () => {});
+}
+
+const looks = computer => `${nameOf(computer)}\n${computer.projectName ?? ""}\n${placeOf(computer)}`;
+const sortedOf = list => [...list].sort((a, b) => looks(a).localeCompare(looks(b), undefined, { numeric: true }));
+
+function drawComputers() {
+  const rows = sortedOf(computers).map(computer => {
     const name = nameOf(computer);
-    const twin = sorted.some(other => other.hostId !== computer.hostId && nameOf(other) === name);
-    const [state, words] = stateOf(computer, twin);
+    const [state, words] = stateOf(computer);
     const open = element(
       "button",
       { type: "button", className: "open" },
@@ -306,10 +327,11 @@ function editComputer(computer) {
   const name = nameOf(computer);
   const field = element("input", { type: "text", ariaLabel: "Name", value: name, maxLength: 64, autocomplete: "off", spellcheck: false });
   const save = () => {
-    const label = field.value.trim();
+    const written = field.value.trim();
     // The name is the computer's, whichever of its projects it was given at.
-    for (const { label: _before, ...plain } of computers.filter(({ hostId }) => hostId === computer.hostId)) {
-      nameComputer(keep(label && label !== plain.hostName ? { ...plain, label } : plain)).catch(() => {});
+    for (const each of computers.filter(other => sameComputer(other, computer))) {
+      const label = written && written !== each.hostName ? written : undefined;
+      nameComputer(keep({ ...each, label }), label).catch(() => {});
     }
     showComputers();
   };
@@ -329,6 +351,7 @@ function editComputer(computer) {
 
 function askToRemove(computer) {
   hold();
+  const { signal } = attempt;
   screen({
     tone: "warn",
     mark: "!",
@@ -344,11 +367,13 @@ function askToRemove(computer) {
         try {
           await forgetComputer(computer);
         } catch {
-          return explain(new LinkFailure("page"));
+          return signal.aborted ? undefined : explain(new LinkFailure("page"));
         }
         computers = computers.filter(other => !samePlace(other, computer));
         kept.delete(placeOf(computer));
         troubles.delete(placeOf(computer));
+        // The storage can be slow, and the person somewhere else by now.
+        if (signal.aborted) return;
         if (computers.length) showComputers();
         else askToScan();
       }],
@@ -493,7 +518,7 @@ async function comeBack(asked) {
       const { connection } = await connect(computer, { signal: turn.signal });
       if (control.signal.aborted) return connection.close();
       const paired = keep(await known(computer));
-      await saveComputer(paired);
+      await addComputer(paired);
       await forgetAsked().catch(() => {});
       return await enter(paired, connection, control);
     } catch (error) {
@@ -517,7 +542,7 @@ async function comeBack(asked) {
 async function known(computer) {
   computers ??= await loadComputers().catch(() => null);
   const { projectName } = computers?.find(other => samePlace(other, computer)) ?? {};
-  const { label } = computers?.find(({ hostId, label }) => label && hostId === computer.hostId) ?? {};
+  const { label } = computers?.find(other => other.label && sameComputer(other, computer)) ?? {};
   troubles.delete(placeOf(computer));
   return { ...computer, ...(label && { label }), ...(projectName && { projectName }) };
 }
@@ -559,7 +584,7 @@ async function pairWith(text) {
     });
     const { secret: _spent, ...lasting } = computer;
     const paired = keep(await known({ ...lasting, deviceId, expiresAt }));
-    await saveComputer(paired);
+    await addComputer(paired);
     await forgetAsked().catch(() => {});
     await enter(paired, connection, control);
   } catch (error) {
@@ -616,7 +641,7 @@ async function resume(tries = RETRY_MS) {
   control.signal.addEventListener("abort", () => clearTimeout(hold), { once: true });
   const progress = now => {
     step = now;
-    if (held) return;
+    if (held || control.signal.aborted) return;
     screen({
       tone: "run",
       mark: "…",
@@ -668,11 +693,11 @@ async function enter(computer, connection, control) {
 function present(computer, connection, TerminalScreen) {
   use(computer);
   troubles.delete(placeOf(computer));
-  const words = wordsFor(kept, computer);
+  const words = wordsFor(kept, placeOf(computer));
   const remember = change => {
     computer = keep({ ...computer, ...change });
-    saveComputer(computer).catch(() => {});
-    shown?.project.named(nameOf(computer), computer.projectName);
+    useComputer(computer, change).catch(() => {});
+    shown?.project.named(nameOf(computer), [computer.projectName, hasTwin(computer) && addedAt(computer)].filter(Boolean).join(" · "));
   };
   const asks = new Asks(frame => connection.send(frame));
   if (shown) {
@@ -723,7 +748,8 @@ function present(computer, connection, TerminalScreen) {
     }
     view.receive(event);
     arrived(event);
-    const projectName = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
+    const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
+    const projectName = typeof title === "string" && title.slice(0, 128);
     if (projectName && projectName !== computer.projectName) remember({ projectName });
   };
   connection.onAway = is => {
@@ -842,8 +868,7 @@ function explain(error, pairing = false) {
   const computer = remembered;
   if (computer && failure === FAILURES.ended) {
     // Only this one: the others know nothing of it.
-    const { hostId, project, hostName, projectName, label } = computer;
-    keep({ hostId, project, hostName, projectName, label, ended: true });
+    keep(endedOf(computer));
     endComputer(computer).catch(() => {});
   } else if (computer && TROUBLES[error?.kind]) {
     troubles.set(placeOf(computer), { kind: error.kind, at: Date.now() });
@@ -882,6 +907,7 @@ if (window.top === window.self) {
     // The storage may not answer after the phone changed networks.
     if (remembered) resume();
     else if (!computers || computers.length === 1) begin();
+    else if (root.querySelector(".computers")) showComputers();
   });
   newest = renew();
   begin();

@@ -14,8 +14,9 @@ const ENTRY = "computer:";
 /// iOS can leave this unanswered for as long as the page is open.
 const ANSWER_MS = 4_000;
 
-/// What the person allowed: one project of one computer.
-export const placeOf = ({ hostId, project }) => JSON.stringify([hostId, project]);
+/// What the person allowed: one project of one computer. A computer is known by
+/// its key.
+export const placeOf = ({ hostId, hostFingerprint, project }) => JSON.stringify([hostId, hostFingerprint, project]);
 const entryOf = computer => ENTRY + placeOf(computer);
 
 function open() {
@@ -67,46 +68,66 @@ export const forgetAsked = () => run("readwrite", store => store.delete(ASKED));
 /// Kept apart, so that a phone that is not allowed keeps its earlier computers.
 export const saveAsked = asked => run("readwrite", store => store.put(asked, ASKED));
 
-/// Make room for another computer in the place of the last one, which may have
-/// no entry yet.
+/// Look at what is kept of this computer now, and change it in the same
+/// transaction: another tab may have changed it meanwhile. `act` gets that, and
+/// whether it is the one used last. Another computer used last gets an entry
+/// first, as it may have none yet.
 function change(store, computer, act) {
-  const read = store.get(LAST);
-  read.onsuccess = () => {
-    const last = read.result;
-    if (!last || entryOf(last) === entryOf(computer)) return act(last);
-    const entry = store.get(entryOf(last));
-    entry.onsuccess = () => {
-      if (isNewer(last, entry.result)) store.put(merged(last, entry.result), entryOf(last));
-      act(null);
-    };
+  const read = (key, next) => {
+    const request = store.get(key);
+    request.onsuccess = () => next(request.result);
   };
+  const own = entryOf(computer);
+  read(LAST, last => read(own, entry => {
+    if (!last) return act(entry, false);
+    if (entryOf(last) === own) return act(isNewer(last, entry) ? merged(last, entry) : entry, true);
+    read(entryOf(last), other => {
+      if (isNewer(last, other)) store.put(merged(last, other), entryOf(last));
+      act(entry, false);
+    });
+  }));
 }
+/// Change what is kept, only while it is still what the caller knows. A computer
+/// that was added again has another device, and one that was removed is gone.
+const changeKnown = (computer, act) => run("readwrite", store => change(store, computer, (now, isLast) => {
+  if (now && now.deviceId === computer.deviceId) act(store, now, isLast);
+}));
 
-/// Keep what later connections need, as the computer used last. The invitation
-/// of the first one is spent.
-export async function saveComputer({ secret: _spent, ...computer }) {
+/// Keep a computer that was just added, as the one used last. Its invitation is
+/// spent.
+export async function addComputer({ secret: _spent, ...computer }) {
   // Without this the browser may clear the pairing when storage runs low.
-  await navigator.storage?.persist?.().catch(() => false);
+  navigator.storage?.persist?.().catch(() => false);
   await run("readwrite", store => change(store, computer, () => {
     store.put(computer, entryOf(computer));
     store.put(computer, LAST);
   }));
 }
 
+/// This computer is used now, and `news` of it changed.
+export const useComputer = (computer, news) => changeKnown(computer, (store, now) => {
+  if (now.ended) return;
+  const next = { ...now, ...news };
+  store.put(next, entryOf(computer));
+  store.put(next, LAST);
+});
+
 /// Take this one computer off this device. What the computer allowed is not
 /// changed by that.
-export const forgetComputer = computer => run("readwrite", store => change(store, computer, last => {
+export const forgetComputer = computer => run("readwrite", store => change(store, computer, (_now, isLast) => {
   store.delete(entryOf(computer));
-  if (last) store.delete(LAST);
+  if (isLast) store.delete(LAST);
 }));
 
-/// Keep the name of a computer that lets this device in no more, and nothing
-/// that could still open a door.
-export const endComputer = ({ hostId, project, hostName, projectName, label }) =>
-  run("readwrite", store => change(store, { hostId, project }, last => {
-    store.put({ hostId, project, hostName, projectName, label, ended: true }, entryOf({ hostId, project }));
-    if (last) store.delete(LAST);
-  }));
+/// What stays of a computer that lets this device in no more: nothing that
+/// could still open a door.
+export const endedOf = ({ hostId, hostFingerprint, project, deviceId, hostName, projectName, label, expiresAt }) =>
+  ({ hostId, hostFingerprint, project, deviceId, hostName, projectName, label, expiresAt, ended: true });
+export const endComputer = computer => changeKnown(computer, (store, now, isLast) => {
+  store.put(endedOf(now), entryOf(computer));
+  if (isLast) store.delete(LAST);
+});
 
 /// Change what the person calls it, without making it the one used last.
-export const nameComputer = computer => run("readwrite", store => change(store, computer, () => store.put(computer, entryOf(computer))));
+export const nameComputer = (computer, label) =>
+  changeKnown(computer, (store, now) => store.put({ ...now, label }, entryOf(computer)));

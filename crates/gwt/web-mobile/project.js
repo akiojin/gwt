@@ -83,8 +83,7 @@ export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), no
 
 /// What was typed for this project of this computer, or nothing yet. Each of
 /// the person's computers and projects has its own in `kept`.
-export function wordsFor(kept, { hostId, project }) {
-  const place = JSON.stringify([hostId, project]);
+export function wordsFor(kept, place) {
   if (!kept.has(place)) kept.set(place, keptWords());
   return kept.get(place);
 }

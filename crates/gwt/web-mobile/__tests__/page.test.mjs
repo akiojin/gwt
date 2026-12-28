@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { createDeviceKey, fromBase64 } from "../link.js";
+import { createDeviceKey, fromBase64, toBase64Url } from "../link.js";
 import { placeOf } from "../store.js";
 import { phoneStorage } from "./phone-storage.mjs";
 
@@ -10,7 +10,7 @@ const LATER = Math.floor(Date.now() / 1_000) + 1_000_000;
 let pages = 0;
 
 const computer = (hostId, project = "gwt", change = {}) => ({
-  hostId, project, projectName: project, hostName: hostId, deviceId: `device of ${hostId}`, expiresAt: LATER, hostFingerprint: "00",
+  hostId, project, projectName: project, hostName: hostId, deviceId: `device of ${hostId}`, expiresAt: LATER, hostFingerprint: `print of ${hostId}`,
   mailbox: { repository: "owner/gwt-mobile-link", issue: 1, comment: 2, token: `token-${hostId}` }, ...change,
 });
 
@@ -49,7 +49,7 @@ async function phone(entries, github = () => new Promise(() => {})) {
     fetch: async (url, init) => {
       const token = init.headers.authorization.replace("Bearer ", "");
       calls.push({ token, body: init.body && JSON.parse(JSON.parse(init.body).body) });
-      return github(token);
+      return github(token, init);
     },
   });
   const page = document.getElementById("page");
@@ -150,16 +150,83 @@ test("a phone whose answer is still open asks again when the person says so", as
   assert.match(page.textContent, /6th.*7th/);
 });
 
+test("an answer that is still being checked says nothing over another computer", async t => {
+  const P256 = { name: "ECDSA", namedCurve: "P-256" };
+  const host = await crypto.subtle.generateKey(P256, true, ["sign", "verify"]);
+  const hostKey = await crypto.subtle.exportKey("raw", host.publicKey);
+  const hex = async data => Buffer.from(await crypto.subtle.digest("SHA-256", typeof data === "string" ? Buffer.from(data) : data)).toString("hex");
+  const { verify } = crypto.subtle;
+  t.after(() => delete crypto.subtle.verify);
+  let checked;
+  const checking = new Promise(resolve => {
+    crypto.subtle.verify = async (...of) => {
+      await new Promise(go => resolve((checked = go)));
+      return verify.apply(crypto.subtle, of);
+    };
+  });
+  let offer;
+  const { page, press } = await phone(
+    [entry("6th", "gwt", { key: await createDeviceKey(), hostFingerprint: await hex(hostKey) }), entry("7th", "gwt", { key: await createDeviceKey() })],
+    async (token, { body }) => {
+      if (token === "token-7th") return new Promise(() => {});
+      if (body) offer = JSON.parse(JSON.parse(body).body);
+      if (!offer) return new Response('{"body":""}');
+      const sdp = `v=0\r\na=fingerprint:sha-256 ${Array(32).fill("CD").join(":")}\r\n`;
+      const signed = JSON.stringify(["gwt-mobile-answer-v1", "6th", "https://phone.example", 1, offer.connection_id, await hex(offer.sdp), await hex(sdp)]);
+      const sig = toBase64Url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, host.privateKey, Buffer.from(signed)));
+      return new Response(JSON.stringify({ body: JSON.stringify({ v: 1, type: "answer", connection_id: offer.connection_id, host_key: toBase64Url(hostKey), sdp, sig }) }));
+    },
+  );
+  await press("6th");
+  await checking;
+  await press("Cancel");
+  await press("7th");
+  checked();
+  await settle(100);
+  assert.match(page.textContent, /Connecting to 7th/);
+});
+
+test("a removal that takes long does not take the person away from where they went", async () => {
+  const { page, press, rows } = await phone([entry("6th"), entry("7th")]);
+  await press("Edit 6th (gwt)");
+  await press("Remove from this phone");
+  const { open } = indexedDB;
+  let answer;
+  indexedDB.open = (...of) => {
+    const request = {};
+    answer = () => Object.assign(open(...of), { onsuccess() { request.result = this.result; request.onsuccess(); } });
+    return request;
+  };
+  await press("Remove");
+  indexedDB.open = open;
+  await press("Keep");
+  await press("7th");
+  answer();
+  await settle();
+  assert.match(page.textContent, /Connecting to 7th/);
+  await press("Cancel");
+  assert.deepEqual(rows().map(([name]) => name), ["7th"]);
+});
+
+test("the list shows what another tab did", async () => {
+  const { storage, rows, comeBack } = await phone([entry("6th"), entry("7th")]);
+  storage.kept.set(...entry("8th"));
+  storage.kept.delete(entry("6th")[0]);
+  await comeBack();
+  assert.deepEqual(rows().map(([name]) => name), ["7th", "8th"]);
+});
+
 test("computers that look the same can be told apart", async () => {
   const day = 24 * 60 * 60;
   const { rows, press, page } = await phone([
     entry("1", "gwt", { hostName: "MacBook-Pro", expiresAt: LATER, lastUsedAt: Date.now() }),
-    entry("2", "gwt", { hostName: "MacBook-Pro", expiresAt: LATER - 3 * day, lastUsedAt: Date.now() }),
+    entry("2", "gwt", { hostName: "MacBook-Pro", expiresAt: LATER - 3 * day, ended: true }),
     entry("3", "shop", { hostName: "開発用のとても長い名前のコンピューター", lastUsedAt: Date.now() }),
     entry("3", "gwt", { hostName: "開発用のとても長い名前のコンピューター", lastUsedAt: Date.now() }),
   ]);
   const shown = rows().map(row => row.join("|"));
   assert.equal(new Set(shown).size, 4, shown.join("\n"));
+  assert.match(shown.find(row => row.includes("ended")), /Added/);
   await press("Edit MacBook-Pro (gwt)");
   page.querySelector("input").value = "Office";
   await press("Save");

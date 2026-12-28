@@ -146,11 +146,11 @@ test("what was typed and where the person was outlive a lost connection", () => 
 
 test("words typed for one project never turn up in another", () => {
   const kept = new Map();
-  const first = wordsFor(kept, { hostId: "pc", project: "a" });
+  const first = wordsFor(kept, "a of this one");
   first.message = "For project A";
-  assert.equal(wordsFor(kept, { hostId: "pc", project: "b" }).message, "");
-  assert.equal(wordsFor(kept, { hostId: "other", project: "a" }).message, "");
-  assert.equal(wordsFor(kept, { hostId: "pc", project: "a" }), first, "the same project again, also after another one");
+  assert.equal(wordsFor(kept, "b of this one").message, "");
+  assert.equal(wordsFor(kept, "a of the other").message, "");
+  assert.equal(wordsFor(kept, "a of this one"), first, "the same project again, also after another one");
 });
 
 test("an answer outlives a list that could not be read", () => {

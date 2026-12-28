@@ -101,8 +101,9 @@ async function serveKnown(page: Page) {
   const script = (body: string) => ({ contentType: "text/javascript", body });
   await page.route(`${ORIGIN}/store.js`, route => route.fulfill(script(`
     const nothing = async () => {};
-    export const [loadAsked, forgetAsked, saveAsked, saveComputer, forgetComputer, endComputer, nameComputer] = Array(7).fill(nothing);
+    export const [loadAsked, forgetAsked, saveAsked, addComputer, useComputer, forgetComputer, endComputer, nameComputer] = Array(8).fill(nothing);
     export const placeOf = ({ hostId, project }) => JSON.stringify([hostId, project]);
+    export const endedOf = computer => ({ ...computer, ended: true });
     export const loadComputers = async () => [{ hostId: "computer", project: "example", expiresAt: 4e9 }];
   `)));
   await page.route(`${ORIGIN}/link.js`, async route => {
@@ -358,8 +359,9 @@ test("Try again needs no word from the phone's storage", async ({ page }) => {
     contentType: "text/javascript",
     body: `
       const nothing = async () => {};
-      export const [forgetAsked, saveAsked, saveComputer, forgetComputer, endComputer, nameComputer] = Array(6).fill(nothing);
+      export const [forgetAsked, saveAsked, addComputer, useComputer, forgetComputer, endComputer, nameComputer] = Array(7).fill(nothing);
       export const placeOf = ({ hostId, project }) => JSON.stringify([hostId, project]);
+    export const endedOf = computer => ({ ...computer, ended: true });
       let asked = 0;
       const once = value => (asked++ < 2 ? Promise.resolve(value) : new Promise(() => {}));
       export const loadAsked = () => once(null);
@@ -461,7 +463,7 @@ test("a phone chooses between several computers, and nothing of one shows in ano
   await page.evaluate(async () => {
     const at = Date.UTC(2026, 11, 28, 3);
     const computer = (hostId: string, project: string, hostName: string, more = {}) =>
-      ({ hostId, project, projectName: project, hostName, deviceId: `${hostId} ${project}`, expiresAt: 4e9, lastUsedAt: at, mailbox: {}, ...more });
+      ({ hostId, hostFingerprint: hostId, project, projectName: project, hostName, deviceId: `${hostId} ${project}`, expiresAt: 4e9, lastUsedAt: at, mailbox: {}, ...more });
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("gwt-mobile", 1);
       request.onupgradeneeded = () => request.result.createObjectStore("computers");
@@ -476,7 +478,7 @@ test("a phone chooses between several computers, and nothing of one shows in ano
       computer("7th", "a-project-with-a-long-name-that-has-no-place-to-break-it", "7th"),
       computer("windows", "gwt", "Windows"),
       computer("long", "開発の記録", "開発用のとても長い名前のコンピューター", { ended: true }),
-    ]) store.put(kept, `computer:${JSON.stringify([kept.hostId, kept.project])}`);
+    ]) store.put(kept, `computer:${JSON.stringify([kept.hostId, kept.hostFingerprint, kept.project])}`);
     await new Promise(resolve => (transaction.oncomplete = resolve));
     database.close();
   });
