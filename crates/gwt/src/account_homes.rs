@@ -512,7 +512,9 @@ fn ask_claude_in_the_background(home: Option<&Path>, used: &Path) {
     }
     asked.insert(used.to_path_buf(), Instant::now());
     let home = home.map(Path::to_path_buf);
-    std::thread::spawn(move || sign_in_state("claude", home.as_deref()));
+    gwt_core::named_thread::spawn("gwt-sign-in-look", move || {
+        sign_in_state("claude", home.as_deref())
+    });
 }
 
 /// Whether nothing in the files of `account` says that it is signed in. A

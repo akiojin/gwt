@@ -24,7 +24,6 @@ use gwt_core::timestamp::UtcTimestamp;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 
 use gwt::BranchCleanupOperationStore;
 
@@ -155,7 +154,7 @@ pub(super) fn spawn_workspace_cleanup_async(proxy: AppEventProxy, task: Workspac
         operations,
         options,
     } = task;
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-task-cleanup", move || {
         let events =
             match list_branch_entries_with_active_sessions(&project_root, &active_session_branches)
             {
@@ -344,7 +343,7 @@ fn spawn_branch_cleanup_async(proxy: AppEventProxy, task: BranchCleanupAsyncTask
     } = task;
     #[cfg(test)]
     let fixture_home = gwt_core::test_support::gwt_home_override();
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-branch-cleanup", move || {
         #[cfg(test)]
         let _fixture_home = fixture_home
             .as_ref()

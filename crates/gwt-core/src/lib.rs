@@ -33,6 +33,7 @@ pub mod logging;
 pub mod migration;
 #[cfg(windows)]
 pub mod named_pipe;
+pub mod named_thread;
 pub mod operation_deadline;
 pub mod pane_health;
 pub mod paths;
