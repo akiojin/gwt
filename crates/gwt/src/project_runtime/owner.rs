@@ -1542,6 +1542,7 @@ pub(crate) struct OwnerState {
     pub(crate) events: broadcast::Sender<OwnerEvent>,
     stopping: bool,
     gui_presence: GuiPresence,
+    quit_note: super::quit_note::QuitNote,
     next_gui_presence_id: u64,
     residency: tokio::sync::watch::Sender<ResidencySnapshot>,
     shutdown_replies: Vec<oneshot::Sender<()>>,
@@ -1599,6 +1600,7 @@ impl OwnerState {
                     .map(|registry| registry.persisted().clone())
             })
             .unwrap_or_else(crate::persistence::empty_workspace_state);
+        let quit_note = super::quit_note::QuitNote::of(&project_key);
         let state = Self {
             #[cfg(test)]
             test_continue_before_receive: None,
@@ -1643,6 +1645,7 @@ impl OwnerState {
             pending_transport: VecDeque::new(),
             stopping: false,
             gui_presence: GuiPresence::new(startup_intent, std::time::Instant::now()),
+            quit_note,
             next_gui_presence_id: 0,
             residency,
             shutdown_replies: Vec::new(),
@@ -1691,7 +1694,11 @@ impl OwnerState {
             for seat in taken_over {
                 state.install_taken_over_seat(seat);
             }
-            if let Err(error) = state.initialize_shared_registry() {
+            state.hear_quit_note();
+            // Whoever quit meanwhile needs nothing that is prepared here.
+            if state.gui_presence.quit_requested() {
+                tracing::info!(target: "gwt.owner.recovery", project_key = %state.project_key, "gwt quit during the start");
+            } else if let Err(error) = state.initialize_shared_registry() {
                 tracing::warn!(%error, "owner startup waits for shared Agent registry recovery");
             }
             let writers = state.pty_writers.clone();
@@ -1763,6 +1770,15 @@ impl OwnerState {
         Ok(())
     }
 
+    /// A GUI that quit before this owner could hear it left a note.
+    fn hear_quit_note(&mut self) {
+        if !self.runtimes.is_empty() {
+            super::quit_note::has_agents();
+        }
+        if self.gui_presence.waits_for_gui() && self.quit_note.is_for_this_process() {
+            self.gui_presence.quit_while_away();
+        }
+    }
     fn start_initial_gui_attach_grace(&mut self) {
         // Startup recovery and name migration may outlast the attach budget.
         // Begin the unchanged GUI grace only when attachment can be served.
@@ -1775,6 +1791,7 @@ impl OwnerState {
         loop {
             let now = std::time::Instant::now();
             if now >= next_project_policy_check {
+                self.hear_quit_note();
                 self.reconcile_project_execution_stop();
                 self.leave_notes_with_seat_hosts();
                 continue_active = None;
@@ -1803,6 +1820,12 @@ impl OwnerState {
                 .chain(self.next_policy_deadline())
                 .chain(self.next_monitor_deadline())
                 .chain(self.next_switch_drive)
+                // A Quit note does not wake this owner by itself.
+                .chain(
+                    self.gui_presence
+                        .waits_for_gui()
+                        .then_some(next_project_policy_check),
+                )
                 .chain(self.reconciliation.retry_at)
                 .chain(
                     (!self.stopping)
@@ -2304,6 +2327,7 @@ impl OwnerState {
                         self.next_gui_presence_id += 1;
                         let id = self.next_gui_presence_id;
                         self.gui_presence.attach(id, instance);
+                        super::quit_note::served();
                         if reply.send(Ok(id)).is_err() {
                             self.gui_presence.detach(id, std::time::Instant::now());
                         }
@@ -4795,6 +4819,7 @@ impl OwnerState {
         let result = match request.command {
             OwnerCommand::PromoteStandalone => {
                 self.gui_presence.promote();
+                super::quit_note::served();
                 self.residency.send_replace(ResidencySnapshot {
                     startup_intent: self.gui_presence.intent(),
                     exit_started: false,
@@ -15196,6 +15221,7 @@ fn owner_fixture(
         stopping: false,
         gui_presence: GuiPresence::default(),
         next_gui_presence_id: 0,
+        quit_note: crate::project_runtime::quit_note::QuitNote::of("test"),
         residency: tokio::sync::watch::channel(ResidencySnapshot::default()).0,
         shutdown_replies: Vec::new(),
         retiring: 0,
@@ -18875,6 +18901,7 @@ mod tests {
             stopping: false,
             gui_presence: GuiPresence::default(),
             next_gui_presence_id: 0,
+            quit_note: crate::project_runtime::quit_note::QuitNote::of("test"),
             residency: tokio::sync::watch::channel(ResidencySnapshot::default()).0,
             shutdown_replies: Vec::new(),
             retiring: 0,

@@ -124,12 +124,12 @@ impl RealOwnerFixture {
             Self::spawn_daemon(&self.home, &self.repo, &self.endpoint_path, startup_intent);
     }
 
-    fn spawn_daemon(
+    /// Ask for a daemon, without waiting until it serves.
+    fn command(
         home: &std::path::Path,
         repo: &std::path::Path,
-        path: &std::path::Path,
         startup_intent: Option<gwt_core::daemon::DaemonStartIntent>,
-    ) -> (ChildGuard, Value, Instant) {
+    ) -> ChildGuard {
         let mut command = gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwtd"));
         command
             .stdin(Stdio::piped())
@@ -170,6 +170,16 @@ impl RealOwnerFixture {
         .unwrap()
         .write_all(format!("{}\n", json!({"schema_version":1,"operation":"daemon.start","params":startup_intent.map(|intent| json!({"startup_intent":intent})).unwrap_or(json!({}))})).as_bytes())
         .unwrap();
+        child
+    }
+
+    fn spawn_daemon(
+        home: &std::path::Path,
+        repo: &std::path::Path,
+        path: &std::path::Path,
+        startup_intent: Option<gwt_core::daemon::DaemonStartIntent>,
+    ) -> (ChildGuard, Value, Instant) {
+        let child = Self::command(home, repo, startup_intent);
         let deadline = Instant::now() + Duration::from_secs(15); // test-hygiene: allow-wall-clock-deadline Bounds observable process or IPC progress; success depends on the actual owner receipt.
         let endpoint: Value = loop {
             if let Ok(bytes) = fs::read(path) {
@@ -466,6 +476,150 @@ fn restored_sessions_wait_for_a_daemon_that_is_replacing_an_exited_owners_fence(
         results.iter().all(Result::is_ok),
         "every restored Session must start: {results:?}"
     );
+}
+
+/// runtime-daemon AC-084: how the GUI of `fixture` quits when nobody hears it.
+fn leave_quit_note(home: &std::path::Path, scope: &RuntimeScope) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let dir = scope.daemon_dir(&home.join(".gwt"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("gui-quit"), now.as_millis().to_string()).unwrap();
+}
+
+/// Well within the time a daemon waits for a GUI that does not come.
+const SOON: Duration = Duration::from_secs(12);
+
+fn ends_soon(child: &mut ChildGuard, since: Instant) -> std::process::ExitStatus {
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            since.elapsed() < SOON, // test-hygiene: allow-wall-clock-deadline The contract is the time the daemon stays after a Quit.
+            "the daemon stays although GWT quit"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_quit_that_no_daemon_could_hear_ends_it_soon() {
+    use gwt_core::daemon::DaemonStartIntent;
+    // It serves already, but no GUI has reached it.
+    let mut fixture = RealOwnerFixture::start(Some(DaemonStartIntent::GuiManaged));
+    leave_quit_note(&fixture.home, &fixture.scope);
+    let status = ends_soon(&mut fixture.child, Instant::now());
+    assert!(status.success(), "{}", fixture.owner_log());
+    assert!(
+        fixture.owner_log().contains("gui_quit"),
+        "it ends in order: {}",
+        fixture.owner_log()
+    );
+    assert!(!fixture.endpoint_path.exists());
+
+    // Started just after its GUI quit.
+    let mut late = RealOwnerFixture::command(
+        &fixture.home,
+        &fixture.repo,
+        Some(DaemonStartIntent::GuiManaged),
+    );
+    assert!(ends_soon(&mut late, Instant::now()).success());
+    assert!(!fixture.endpoint_path.exists());
+
+    // One that a person started stays.
+    leave_quit_note(&fixture.home, &fixture.scope);
+    fixture.restart(Some(DaemonStartIntent::Standalone));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(fixture.child.0.try_wait().unwrap().is_none());
+}
+
+/// GWT was opened again before the daemon it had left behind ended.
+#[test]
+fn a_daemon_that_serves_the_next_window_stays_after_an_earlier_quit() {
+    use gwt::project_runtime::client::ProjectRuntimeClient;
+    use gwt_core::daemon::DaemonStartIntent;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut stayed = 0;
+    // The owner itself may hear a Quit first. Then it ends in order.
+    for turn in 0..4 {
+        let mut fixture = RealOwnerFixture::start(Some(DaemonStartIntent::GuiManaged));
+        std::thread::sleep(Duration::from_millis(150 * turn));
+        leave_quit_note(&fixture.home, &fixture.scope);
+        std::thread::sleep(Duration::from_millis(300));
+        let note = fixture.scope.daemon_dir(&fixture.home.join(".gwt"));
+        fs::remove_file(note.join("gui-quit")).unwrap();
+        runtime.block_on(async {
+            let Ok(client) = ProjectRuntimeClient::from_current_project(
+                &fixture.repo,
+                &fixture.home.join(".gwt"),
+            )
+            .await
+            else {
+                return;
+            };
+            let Ok(_window) = client.gui_events().await else {
+                return;
+            };
+            // Longer than a start that a Quit cuts off may take.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(
+                fixture.child.0.try_wait().unwrap().is_none(),
+                "it ended although a window uses it: {}",
+                fixture.owner_log()
+            );
+            stayed += 1;
+        });
+    }
+    assert!(stayed > 0, "no window reached a daemon");
+}
+
+#[test]
+fn a_quit_ends_a_daemon_that_waits_in_the_middle_of_its_start() {
+    use gwt_core::daemon::DaemonStartIntent;
+    let mut fixture = RealOwnerFixture::start(Some(DaemonStartIntent::Standalone));
+    fixture.child.0.kill().unwrap();
+    fixture.child.0.wait().unwrap();
+    fs::remove_file(&fixture.endpoint_path).unwrap();
+    // Another process holds the project's records, so the start waits.
+    let records = fixture
+        .home
+        .join(".gwt/projects")
+        .join(&fixture.scope.repo_hash)
+        .join("project-state/issue-monitor.lock");
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&records)
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&held).unwrap();
+    let mut child = RealOwnerFixture::command(
+        &fixture.home,
+        &fixture.repo,
+        Some(DaemonStartIntent::GuiManaged),
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "it waits for the records"
+    );
+    leave_quit_note(&fixture.home, &fixture.scope);
+    let status = ends_soon(&mut child, Instant::now());
+    drop(held);
+    assert!(status.success(), "{}", fixture.owner_log());
+
+    // Nothing it left behind keeps the next one from starting.
+    fs::remove_file(
+        fixture
+            .scope
+            .daemon_dir(&fixture.home.join(".gwt"))
+            .join("gui-quit"),
+    )
+    .unwrap();
+    fixture.restart(Some(DaemonStartIntent::GuiManaged));
+    assert_eq!(fixture.endpoint["startup_intent"], "gui_managed");
 }
 
 #[test]

@@ -21,6 +21,7 @@ mod output_wire;
 pub(crate) mod owner;
 pub mod pm_delivery;
 pub(crate) mod presence;
+pub(crate) mod quit_note;
 pub mod runtime_events;
 pub(crate) mod seat_takeover;
 pub mod startup;

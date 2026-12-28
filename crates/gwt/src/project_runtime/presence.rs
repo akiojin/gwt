@@ -103,6 +103,17 @@ impl GuiPresence {
         self.updating = true;
         self.detach_for_quit(id, now);
     }
+    /// The GUI quit without this owner hearing it.
+    pub(crate) fn quit_while_away(&mut self) {
+        if self.connections.is_empty() && self.intent == DaemonStartIntent::GuiManaged {
+            self.updating = false;
+            self.quit_requested = true;
+        }
+    }
+    /// Whether this owner lives for a GUI and none is there.
+    pub(crate) fn waits_for_gui(&self) -> bool {
+        self.deadline.is_some() && self.connections.is_empty()
+    }
     /// Whether the requested end is that of an update.
     pub(crate) fn update_requested(&self) -> bool {
         self.updating && self.quit_requested()
