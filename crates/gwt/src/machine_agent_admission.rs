@@ -181,10 +181,12 @@ fn with_inventory<T>(
 
 /// Whether nothing that runs would make room by itself: every session that
 /// does a task waits for its review. One that a person started by hand, or
-/// whose task is not known, counts as working. Read only when a review is about
-/// to be refused.
+/// whose task is not known, counts as working. So does a second one on the same
+/// task: a task has one maker, so it is something else, such as a review that
+/// nothing marks as one. Read only when a review is about to be refused.
 fn every_maker_waits_for_review(inventory: &MachineSessionInventory) -> bool {
     let mut waiting = BTreeMap::new();
+    let mut makers = BTreeSet::new();
     inventory
         .sessions
         .iter()
@@ -193,7 +195,11 @@ fn every_maker_waits_for_review(inventory: &MachineSessionInventory) -> bool {
             let issues = waiting
                 .entry(session.project_root.as_path())
                 .or_insert_with(|| issues_waiting_for_review(&session.project_root));
-            (session.session.issue_number).is_some_and(|issue| issues.contains(&issue))
+            session.monitor_owned
+                && (session.session.issue_number).is_some_and(|issue| {
+                    issues.contains(&issue)
+                        && makers.insert((session.project_root.as_path(), issue))
+                })
         })
 }
 
@@ -546,6 +552,7 @@ mod tests {
     fn on_issue(project: &str, role: MachineSessionRole, issue: u64) -> MachineSessionObservation {
         let mut session = worker(project, role);
         session.session.issue_number = Some(issue);
+        session.monitor_owned = true;
         session
     }
 
@@ -653,6 +660,8 @@ mod tests {
         let running = |other: Option<u64>| {
             let mut second = worker("project-b", Implementation);
             second.session.issue_number = other;
+            // Only what no scheduler started has no task here.
+            second.monitor_owned = other.is_some();
             [
                 worker("project-a", Pm),
                 on_issue("project-a", Implementation, 10),
@@ -709,7 +718,40 @@ mod tests {
             );
         }
         measured(3, 4, 4, false);
-        assert_eq!(unattended(&running(Some(20)), true), Ok("started"));
+        let mut started = running(Some(20)).to_vec();
+        assert_eq!(unattended(&started, true), Ok("started"));
+        // A person opened a conversation on a task that waits for its review.
+        measured(3, 9, 9, false);
+        let mut by_hand = on_issue("project-b", Implementation, 20);
+        by_hand.monitor_owned = false;
+        let mut with_person = started.clone();
+        with_person.push(by_hand.clone());
+        assert!(unattended(&with_person, true).is_err());
+        started[2] = by_hand;
+        assert!(unattended(&started, true).is_err());
+        // A review that nothing marks as one is no second maker of its task.
+        started[2] = on_issue("project-b", Implementation, 20);
+        assert_eq!(unattended(&started, true), Ok("started"));
+        started.push(on_issue("project-b", Implementation, 20));
+        assert!(unattended(&started, true).is_err());
+        // Neither the process nor the saved Session of one can be read.
+        let refusal = with_inventory(
+            AdmissionScope::Monitor {
+                unattended: true,
+                review: true,
+            },
+            || MachineSessionInventory {
+                sessions: started[..3].to_vec(),
+                uncertainties: vec![SessionObservationUncertainty {
+                    runtime_path: PathBuf::from("1/unread.json"),
+                    session_id: None,
+                    reason: "session_unreadable".into(),
+                }],
+            },
+            || Ok("started"),
+        )
+        .unwrap_err();
+        assert!(is_auto_capacity_hold(&refusal), "{refusal}");
     }
 
     #[test]
