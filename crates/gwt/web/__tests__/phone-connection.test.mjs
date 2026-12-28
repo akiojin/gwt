@@ -200,6 +200,27 @@ test("ends one phone's access after a second press", async () => {
   assert.match(screen.container.textContent, /still withdrawing its key/);
 });
 
+test("asks to look at GitHub for a key it refused to withdraw, until that is done", async () => {
+  for (const enabled of [true, false]) {
+    const screen = setUp(state({ enabled, link: { keys_unconfirmed: 1 } }));
+    await screen.open();
+    const text = () => screen.container.textContent;
+    assert.match(text(), /GitHub refused to withdraw a key/);
+    assert.equal([...screen.container.querySelectorAll("a")].find(link => link.textContent === "Open on GitHub").href,
+      "https://github.com/settings/apps/authorizations");
+    screen.answer(state({ enabled, link: { keys_unconfirmed: 0 } }));
+    await screen.press("Done");
+    assert.deepEqual(screen.asked.at(-1), { action: "keys_checked" });
+    assert.ok(!text().includes("refused to withdraw"));
+  }
+});
+
+test("shows a key still to withdraw although no phone was ever allowed", async () => {
+  const screen = setUp(state({ enabled: false, link: { revocations_left: 1, keys_left: 1 } }));
+  await screen.open();
+  assert.match(screen.container.textContent, /still withdrawing its key/);
+});
+
 test("shows gwt's reason and keeps the last state when something fails", async () => {
   const screen = setUp(state({ link: { github_problem: "GitHub could not be reached" } }));
   await screen.open();

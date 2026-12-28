@@ -80,6 +80,7 @@ export function createPhoneConnection({ window, project }) {
     refuse: requestId => act({ action: "refuse", request_id: requestId }),
     endAccess: deviceId => act({ action: "revoke", device_id: deviceId }),
     lookAgain: () => act({ action: "look_again" }),
+    keysChecked: () => act({ action: "keys_checked" }),
     fixedPort: on => act({ action: "fixed_port", on }),
     copyCode: () => window.navigator.clipboard.writeText(code),
   });

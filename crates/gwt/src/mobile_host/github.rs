@@ -169,6 +169,13 @@ impl PairingStep {
     }
 }
 
+/// The key GitHub gave out for one phone, not checked yet. The caller must
+/// take back what [`GitHub::check_key`] refuses. Has no Debug implementation.
+pub struct PhoneKey {
+    pub token: Zeroizing<String>,
+    expires: bool,
+}
+
 /// What GitHub counts apart. A wait it asks of one says nothing of the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Allowance {
@@ -199,6 +206,10 @@ impl GitHubWaits {
             now,
             until: Arc::default(),
         }
+    }
+
+    pub(super) fn now(&self) -> u64 {
+        (self.now)()
     }
 
     /// Unix time when gwt may call again, while it may not.
@@ -454,11 +465,9 @@ impl GitHub {
         }
     }
 
-    /// Create it. Only after the person agreed on this PC (FR-014).
+    /// Create it. Only after the person agreed on this PC (FR-014), and only
+    /// where [`Self::find_repository`] found none.
     pub async fn create_repository(&self) -> Result<LinkRepository, GitHubError> {
-        if let Some(found) = self.find_repository().await? {
-            return Ok(found);
-        }
         let created: RepositoryView = self
             .own(
                 Method::POST,
@@ -613,15 +622,14 @@ impl GitHub {
         })
     }
 
-    /// Wait for the approval, then return a token proven to reach the
-    /// connection repository and nothing else. Any other token is revoked.
+    /// Wait for the approval, then return the phone's key.
     pub async fn finish_approval(
         &self,
         app: &MobileApp,
         approval: DeviceApproval,
         repository: &LinkRepository,
         cancel: &AtomicBool,
-    ) -> Result<Zeroizing<String>, PairingError> {
+    ) -> Result<PhoneKey, PairingError> {
         let failed = |error| PairingStep::Key.failed(error);
         let repository_id = repository.id.to_string();
         let mut interval = approval.interval;
@@ -644,7 +652,11 @@ impl GitHub {
                     ("repository_id", repository_id.as_str()),
                 ]);
             let answer = match self.send(Allowance::Approval, request).await {
-                Ok(response) => read::<TokenView>(response).await.map_err(failed)?,
+                Ok(response) => read::<TokenView>(response).await,
+                Err(error) => Err(error),
+            };
+            let answer = match answer {
+                Ok(answer) => answer,
                 // The standard's status for these names is 400, GitHub's
                 // documented one 200: the name counts, not the status.
                 Err(error @ GitHubError::Refused(_, Reason::Named(name))) => {
@@ -664,26 +676,32 @@ impl GitHub {
                 Err(error) => return Err(failed(error)),
             };
             if let Some(token) = answer.access_token.map(Zeroizing::new) {
-                let checked = match answer.expires_in {
-                    // The phone cannot renew a token, so an App set up to
-                    // expire them would silently stop working in hours.
-                    Some(_) => Err(failed(GitHubError::Invalid)),
-                    None => self
-                        .check_reach(&token, repository)
-                        .await
-                        .map_err(|error| PairingStep::Reach.failed(error)),
-                };
-                if let Err(error) = checked {
-                    let _ = self.revoke_token(&token).await;
-                    return Err(error);
-                }
-                return Ok(token);
+                return Ok(PhoneKey {
+                    token,
+                    expires: answer.expires_in.is_some(),
+                });
             }
             let name = answer.error.unwrap_or_default();
             let refused = GitHubError::Refused(200, Reason::of_name(&name));
             interval += still_waiting(&name, refused).map_err(failed)?;
             troubles = 0;
         }
+    }
+
+    /// A key must reach the connection repository, nothing else, and last.
+    pub async fn check_key(
+        &self,
+        key: &PhoneKey,
+        repository: &LinkRepository,
+    ) -> Result<(), PairingError> {
+        // The phone cannot renew a token, so an App set up to expire them
+        // would silently stop working in hours.
+        if key.expires {
+            return Err(PairingStep::Key.failed(GitHubError::Invalid));
+        }
+        self.check_reach(&key.token, repository)
+            .await
+            .map_err(|error| PairingStep::Reach.failed(error))
     }
 
     /// GitHub silently ignores a `repository_id` the App cannot reach, so the
@@ -761,8 +779,13 @@ async fn check(allowance: Allowance, response: Response) -> Result<Response, Git
         Some(error) => return Err(error),
     }
     let status = response.status().as_u16();
+    // One key's refusal must not keep the next key waiting for its words.
+    if allowance == Allowance::Withdrawal {
+        return Err(GitHubError::Refused(status, Reason::Missing));
+    }
     let reason = match read(response).await {
         Ok(answer) => Reason::of_answer(&answer),
+        Err(GitHubError::Unreachable) => return Err(GitHubError::Unreachable),
         Err(_) => Reason::NotJson,
     };
     Err(GitHubError::Refused(status, reason))

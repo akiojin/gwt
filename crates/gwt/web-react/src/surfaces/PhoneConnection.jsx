@@ -148,6 +148,11 @@ function Phones({ devices, presence, link, enabled = false, now, actions }) {
       label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
     {allowed.length === 0 && <Help>None yet.</Help>}
     <Withdrawals link={link} enabled={enabled} now={now} />
+    {link.keys_unconfirmed > 0 && <Row title="Check your phones’ access at GitHub"
+      help="GitHub refused to withdraw a key that no phone uses here any more. It may be gone already. To be sure, revoke gwt there; every phone then needs a new code.">
+      <Outside href="https://github.com/settings/apps/authorizations">Open on GitHub</Outside>
+      <Press onClick={actions.keysChecked}>Done</Press>
+    </Row>}
   </>;
 }
 
@@ -211,7 +216,7 @@ export function PhoneConnection({ store, actions }) {
       : !view.enabled ? <><Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
           <Press primary onClick={actions.turnOn}>Turn on</Press>
         </Row>
-        {view.devices.length > 0 && <Phones devices={view.devices} presence={view.presence} link={view.link} now={now} actions={actions} />}</>
+        {(view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_unconfirmed > 0) && <Phones devices={view.devices} presence={view.presence} link={view.link} now={now} actions={actions} />}</>
       : <Connections view={view} qr={qr} now={now} actions={actions} />}
   </div>;
 }

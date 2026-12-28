@@ -1214,6 +1214,7 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
         ),
     ] {
         stage.github.lock().answers = vec![(call, status, body); times];
+        let before = log().len();
         stage.pc.panel(pair.clone()).unwrap();
         let shown = stage.pairing("failed").await;
         assert_eq!(
@@ -1222,7 +1223,7 @@ async fn a_refusal_names_its_step_and_githubs_own_word_only() {
             "{call}"
         );
         let step = reason.split(" while gwt was ").nth(1).unwrap();
-        assert!(log().contains(step), "{step}");
+        assert!(log()[before..].contains(step), "{call}: {step}");
         let state = stage.github.lock();
         assert!(state.answers.is_empty(), "{call} was made");
         assert!(state.tokens.is_empty(), "no key outlives a refusal");
@@ -1250,6 +1251,9 @@ async fn githubs_words_for_not_yet_count_whatever_the_status() {
     stage.github.lock().answers = vec![
         (key, 400, json!({"message": "told nothing"})),
         (key, 502, json!({})),
+        (key, 200, Value::Null),
+        (key, 400, json!({"error": "authorization_pending"})),
+        (key, 400, Value::Null),
         (key, 400, json!({"message": "told nothing"})),
         (key, 400, json!({"error": "authorization_pending"})),
         (key, 400, json!({"message": "told nothing"})),
@@ -1666,6 +1670,169 @@ async fn a_key_is_withdrawn_once_github_takes_it_again() {
     stage.github.lock().withdrawals_limited = None;
     line.ended().await;
     wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_no_phone_got_is_withdrawn_until_github_took_it() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    for refused in ["GET /user/installations", "POST /repos/"] {
+        {
+            let mut state = stage.github.lock();
+            state.answers = vec![(refused, 400, json!({}))];
+            state.withdrawals_limited = Some(3);
+        }
+        stage
+            .pc
+            .panel(json!({"action": "pair", "project": PROJECT, "create_repository": true}))
+            .unwrap();
+        stage.pairing("failed").await;
+        let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+        assert_eq!(view["link"]["keys_left"], 1, "{refused}: {view}");
+        let left = stage.github.lock().tokens.clone();
+        assert_eq!(left.len(), 1);
+
+        // It is on the PC's disk, not only in its memory.
+        stage.pc.turn_off_and_on().await;
+        stage.github.lock().withdrawals_limited = None;
+        wait_for(|| stage.github.lock().revoked.contains(&left[0])).await;
+        stage
+            .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+            .await;
+    }
+    let state = stage.github.lock();
+    assert!(state.tokens.is_empty() && state.mailboxes.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_key_is_on_the_list_until_it_is_a_phones() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    // Another key to withdraw, so that gwt goes through the list meanwhile.
+    let (first, mut line) = stage.paired().await;
+    line.shows("ready$ ").await;
+    let (second, mut second_line) = stage.paired().await;
+    second_line.shows("ready$ ").await;
+    stage.github.lock().stalled = Some("GET /user/installations");
+    let pair = json!({"action": "pair", "project": PROJECT, "create_repository": true});
+    stage.pc.panel(pair).unwrap();
+    wait_for(|| stage.github.lock().tokens.len() == 3).await;
+    let new = stage.github.lock().tokens[2].clone();
+    let kept = || std::fs::read(stage.pc.kept_keys()).unwrap();
+    let has = |bytes: &[u8], list: &str| {
+        let kept: Value = serde_json::from_slice(bytes).unwrap();
+        kept[list].to_string().contains(&new)
+    };
+    wait_for(|| has(&kept(), "withdrawn")).await;
+    let ended_here = kept();
+
+    let end = json!({"action": "revoke", "device_id": first.device_id});
+    stage.pc.panel(end).unwrap();
+    wait_for(|| stage.github.lock().revoked.contains(&first.code.token)).await;
+    let view = stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then(|| view.clone()))
+        .await;
+    assert_eq!(view["link"]["keys_left"], 0, "nothing the person must know");
+
+    stage.github.lock().stalled = None;
+    stage.pairing("scan").await;
+    assert!(has(&kept(), "phones") && !has(&kept(), "withdrawn"));
+    stage.pc.panel(json!({"action": "look_again"})).unwrap();
+    let seen = stage.list_calls();
+    wait_for(|| stage.list_calls() > seen + 1).await;
+    assert_eq!(
+        stage.github.lock().revoked,
+        std::slice::from_ref(&first.code.token)
+    );
+    second_line.type_in("still here\r", 0);
+    second_line.shows("still here").await;
+
+    // Had gwt ended there instead, it would withdraw that key, and only that.
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    wait_for(|| stage.github.lock().revoked.contains(&new)).await;
+    {
+        let mut state = stage.github.lock();
+        state.tokens.push(new.clone());
+        state.revoked.clear();
+    }
+    stage.pc.turn_off_and_on().await;
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    std::fs::write(stage.pc.kept_keys(), &ended_here).unwrap();
+    stage.pc.turn_on().await;
+    wait_for(|| stage.github.lock().revoked.contains(&new)).await;
+    let state = stage.github.lock();
+    assert!(!state.revoked.contains(&second.code.token));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_github_keeps_refusing_is_left_to_the_person() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    let revoke = "POST /credentials/revoke";
+    // Trouble on the way says nothing of the key and is never counted.
+    let mut answers = vec![(revoke, 502, json!({})); 3];
+    answers.extend(vec![(revoke, 422, json!({})); 3]);
+    answers.extend(vec![(revoke, 404, json!({})); 5]);
+    stage.github.lock().answers = answers;
+    let end = json!({"action": "revoke", "device_id": phone.device_id});
+    stage.pc.panel(end).unwrap();
+    line.ended().await;
+    let view = stage
+        .view(|view| (view["link"]["keys_unconfirmed"] == 1).then(|| view.clone()))
+        .await;
+    assert_eq!(view["link"]["keys_left"], 0);
+    // The mailbox is closed all the same, and nobody asks again.
+    wait_for(|| !stage.github.lock().mailboxes[0].open).await;
+    let left = stage.github.lock().answers.len();
+    assert_eq!(left, 2, "six refusals, and three troubles on the way");
+    let kept = std::fs::read_to_string(stage.pc.kept_keys()).unwrap();
+    assert!(!kept.contains(&phone.code.token));
+
+    // gwt ended before the list without the key was saved: no new count, and
+    // the person is not told twice.
+    let counted = stage.pc.refused_keys();
+    wait_for(|| {
+        let kept: Value = serde_json::from_slice(&std::fs::read(&counted).unwrap()).unwrap();
+        kept["keys"] == json!([])
+    })
+    .await;
+    let before = std::fs::read(stage.pc.kept_keys()).unwrap();
+    let mut before: Value = serde_json::from_slice(&before).unwrap();
+    let slot = json!({"issue": 1, "comment": 9_001});
+    before["withdrawn"] = json!([{"slot": slot, "token": phone.code.token}]);
+    stage.pc.turn_off_and_on().await;
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    let told = json!({"unconfirmed": 1, "keys": [{"slot": slot, "times": 6, "again": 0}]});
+    std::fs::write(stage.pc.kept_keys(), before.to_string()).unwrap();
+    std::fs::write(&counted, told.to_string()).unwrap();
+    stage.pc.turn_on().await;
+    stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+        .await;
+    assert_eq!(stage.github.lock().answers.len(), left, "not asked again");
+
+    // It stays until the person looked, also after gwt starts again.
+    stage.pc.turn_off_and_on().await;
+    let status = json!({"action": "status"});
+    let view = stage.pc.panel(status.clone()).unwrap();
+    assert_eq!(view["link"]["keys_unconfirmed"], 1);
+    // What cannot be saved is not taken as done.
+    let checked = json!({"action": "keys_checked"});
+    stage.pc.refuse_writes(true);
+    assert!(stage.pc.panel(checked.clone()).is_err());
+    stage.pc.refuse_writes(false);
+    let view = stage.pc.panel(status.clone()).unwrap();
+    assert_eq!(view["link"]["keys_unconfirmed"], 1);
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    let view = stage.pc.panel(checked).unwrap();
+    assert_eq!(view["link"]["keys_unconfirmed"], 0);
+    stage.pc.turn_on().await;
+    assert_eq!(
+        stage.pc.panel(status).unwrap()["link"]["keys_unconfirmed"],
+        0
+    );
+    assert_eq!(stage.github.lock().answers.len(), left);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

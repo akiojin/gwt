@@ -74,8 +74,11 @@ pub struct GitHubState {
     /// The person has not approved the phone at GitHub yet.
     pub undecided: bool,
     /// Answers given once each instead of the usual one, to the first call
-    /// whose `METHOD /path` starts like this. A string is sent as it is.
+    /// whose `METHOD /path` starts like this. A string is sent as it is,
+    /// and in place of `null` the connection breaks after the status.
     pub answers: Vec<(&'static str, u16, Value)>,
+    /// Calls that start like this get no answer until it is taken away.
+    pub stalled: Option<&'static str>,
     /// A mailbox GitHub refuses to change, as for a locked conversation.
     pub frozen: Option<u64>,
     /// Bumped by every write: the answer to `If-None-Match`.
@@ -185,9 +188,16 @@ async fn admit(
             Some(StatusCode::NOT_FOUND)
         }
     };
+    let call = format!("{method} {path}");
+    let stalls = || {
+        let stalled = github.lock().stalled;
+        stalled.is_some_and(|start| call.starts_with(start))
+    };
+    while stalls() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let scripted = {
         let mut state = github.lock();
-        let call = format!("{method} {path}");
         let at = state
             .answers
             .iter()
@@ -198,6 +208,11 @@ async fn admit(
         (Some((_, status, body)), _) => {
             let status = StatusCode::from_u16(status).unwrap();
             match body {
+                Value::Null => {
+                    let broken = std::io::Error::other("the connection broke");
+                    let body = futures_util::stream::iter([Ok("{"), Err(broken)]);
+                    (status, axum::body::Body::from_stream(body)).into_response()
+                }
                 Value::String(text) => (status, text).into_response(),
                 body => (status, Json(body)).into_response(),
             }
@@ -506,6 +521,16 @@ impl Pc {
         } else {
             std::fs::remove_file(marker).unwrap();
         }
+    }
+
+    /// Where gwt keeps the phones' keys and those to withdraw.
+    pub fn kept_keys(&self) -> std::path::PathBuf {
+        self.home.path().join(".gwt/mobile/host/link.json")
+    }
+
+    /// How often GitHub refused to withdraw which key.
+    pub fn refused_keys(&self) -> std::path::PathBuf {
+        self.home.path().join(".gwt/mobile/host/refused-keys.json")
     }
 
     /// The times that gwt keeps of when a phone was connected last.
