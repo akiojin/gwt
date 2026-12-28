@@ -6412,9 +6412,6 @@ fn ensure_active_for_source(source: &ProjectKey) -> io::Result<()> {
 fn ensure_active(source: Option<&ProjectKey>) -> io::Result<()> {
     let key = source.map(ToString::to_string);
     let current_path = key.as_deref().map(prefs_path).transpose()?;
-    if let Some(key) = &key {
-        follow_moved_project(key)?;
-    }
     let observed_registry = load()?;
     if let Some(current_path) = current_path.as_ref().filter(|_| {
         observed_registry.as_ref().is_some_and(|registry| {
@@ -6425,12 +6422,17 @@ fn ensure_active(source: Option<&ProjectKey>) -> io::Result<()> {
         })
     }) {
         fs::create_dir_all(current_path.parent().expect("project state parent"))?;
-        let _source = NamedFileLock::acquire(
-            &current_path.with_extension("lock"),
-            "Agent registry enrollment",
-        )?;
-        let _registry = RegistryWrite::acquire(current_path)?;
-        return Ok(());
+        let settle = || {
+            let _source = NamedFileLock::acquire(
+                &current_path.with_extension("lock"),
+                "Agent registry enrollment",
+            )?;
+            RegistryWrite::acquire(current_path).map(|_| ())
+        };
+        return match (settle(), &key) {
+            (Err(_), Some(key)) if follow_moved_project(key)? => settle(),
+            (settled, _) => settled,
+        };
     }
     if gwt_agent::current_thread_holds_session_lease() {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, format!(

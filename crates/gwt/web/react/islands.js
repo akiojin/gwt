@@ -20347,9 +20347,9 @@ function Notice({ notice, send }) {
 }
 function Folder({ folder, busy, onUse }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, "aria-label": `Use this folder: ${folder.path}`, onClick: onUse, children: "Use this folder" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: folder.path }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: folder.found ? "This project's Git repository is here." : "This project's Git repository is not here now." }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: busy, "aria-label": `Use this folder: ${folder.path}`, onClick: onUse, children: "Use this folder" })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: folder.found ? "This project's Git repository is here." : "This project's Git repository is not here now." })
   ] });
 }
 function RecordRepair({ repair, send }) {

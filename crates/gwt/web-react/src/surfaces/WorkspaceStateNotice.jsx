@@ -38,9 +38,9 @@ function Notice({ notice, send }) {
 function Folder({ folder, busy, onUse }) {
   return (
     <li>
+      <Press disabled={busy} aria-label={`Use this folder: ${folder.path}`} onClick={onUse}>Use this folder</Press>
       <code>{folder.path}</code>
       <span>{folder.found ? "This project's Git repository is here." : "This project's Git repository is not here now."}</span>
-      <Press disabled={busy} aria-label={`Use this folder: ${folder.path}`} onClick={onUse}>Use this folder</Press>
     </li>
   );
 }
