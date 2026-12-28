@@ -32,6 +32,11 @@ jobs:
   create-tag:
     name: Create Tag
     runs-on: ubuntu-latest
+    # It takes about a minute. One run waited 58 minutes for a `git fetch` that
+    # got no answer, and every later push waited behind it. The tag is pushed in
+    # the last step, so a run that is cut off leaves no tag, or a whole one
+    # without a release, which the next candidate counts past.
+    timeout-minutes: 15
     # main: only release branch merges or a manual trigger (merge commit and
     # workflow_dispatch). develop: every push; the candidate step below decides
     # whether this push publishes one.

@@ -182,6 +182,28 @@ fn develop_pushes_publish_a_prerelease_candidate() {
     );
 }
 
+/// A tagging run that hangs must not hold up the pushes behind it, and one that
+/// is cut off must leave nothing half done: the tag comes last, and nothing that
+/// runs before it writes to the repository's refs.
+#[test]
+fn tagging_is_cut_off_before_it_blocks_later_pushes() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&release_workflow()).unwrap();
+    let job = &workflow["jobs"]["create-tag"];
+    assert_eq!(job["timeout-minutes"].as_u64(), Some(15));
+    let pushes: Vec<bool> = job["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("git push"))
+        })
+        .collect();
+    assert_eq!(pushes.iter().filter(|push| **push).count(), 1);
+    assert_eq!(pushes.last(), Some(&true), "the tag is pushed last");
+}
+
 /// Issue #8213: v9.187.0-rc.4 and rc.9 were left as drafts with no assets.
 /// Both runs created the draft in `create-tag` and then lost a build job, so
 /// `upload-release` was skipped and nothing removed the draft. A draft created
