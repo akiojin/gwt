@@ -427,6 +427,23 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     assert!(told().unwrap().contains("someone interrupted its turn"));
     policy_owner_screen(&owner, &pane, "› ");
     assert_eq!(probe().status, WindowProcessStatus::Idle);
+
+    let at = |time: &str, event: &gwt::RuntimeHookEvent| {
+        let mut event = event.clone();
+        event.occurred_at = format!("2026-12-29T00:{time}Z");
+        policy_owner_tell(&owner, &pane, &event);
+        probe().status
+    };
+    let session = &pane.session.as_ref().unwrap().id;
+    let works = runtime_hook_state_for_event("running", "PreToolUse", session);
+    let works = policy_owner_event_now(&pane, works);
+    // The clock of the PC was set back. What comes now is news all the same.
+    assert_eq!(at("10:00", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:03", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:04.200", &failure), WindowProcessStatus::Waiting);
+    // It went on within that second, and the same news comes once more.
+    assert_eq!(at("05:04", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:04.200", &failure), WindowProcessStatus::Running);
     super::pane_control_tests::control_close(&owner, &pane);
 }
 

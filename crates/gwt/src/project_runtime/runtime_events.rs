@@ -492,7 +492,7 @@ pub struct RuntimePolicyState {
     /// When to look whether an agent that is shown as working, and whose hooks
     /// are quiet, ended its turn without the owner having heard of it.
     pub untold_state_due: Option<std::time::Instant>,
-    /// When the newest state that a hook told of was so.
+    /// When the state that a hook told of last was so.
     pub state_heard_of: Option<gwt_core::timestamp::UtcTimestamp>,
     /// When the turn ended whose error was told last. Heard once more, it is
     /// no news.

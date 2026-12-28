@@ -11610,7 +11610,7 @@ impl OwnerState {
                 // again later. The agent may work again by then.
                 let at = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&event.occurred_at);
                 let policy = &runtime.policy;
-                let known = policy.turn_failure.is_some() && policy.refusal_heard_of >= at;
+                let known = policy.refusal_heard_of == at;
                 if at.is_some() && (known || policy.state_heard_of > at) {
                     return;
                 }
@@ -11713,7 +11713,9 @@ impl OwnerState {
         runtime.policy.rests_unheard = false;
         runtime.policy.untold_state_due = None;
         let at = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&event.occurred_at);
-        runtime.policy.state_heard_of = runtime.policy.state_heard_of.max(at);
+        // The hooks of a Session come in their order, and the clock of the PC
+        // can be set back.
+        runtime.policy.state_heard_of = at;
         runtime.policy.recoverable_error = false;
         runtime.policy.quota_hold = None;
         runtime.policy.quota_candidate_since = None;
@@ -17222,7 +17224,8 @@ mod tests {
             .join(std::process::id().to_string())
             .join(format!("{}.json", snapshot.id));
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        let leave = |event: crate::RuntimeHookEvent, refused: Option<&crate::RuntimeHookEvent>| {
+        let leave = |event: Option<crate::RuntimeHookEvent>,
+                     refused: Option<&crate::RuntimeHookEvent>| {
             std::fs::write(
                 &record,
                 serde_json::to_vec(&json!({
@@ -17255,7 +17258,7 @@ mod tests {
             )));
             assert_eq!(shown(&state), Running);
             state.look_for_untold_states(began);
-            leave(event("PreToolUse", "Running"), None);
+            leave(Some(event("PreToolUse", "Running")), None);
             state.observe_owner_screen_policy(
                 &id,
                 gwt_core::timestamp::UtcTimestamp::now(),
@@ -17275,37 +17278,43 @@ mod tests {
         }
         assert!(lost.is_empty(), "no longer seen to wait: {lost:?}");
 
-        // A turn that an error ended, whose hooks were not heard either.
-        state.handle_transport_event(TransportEvent::RuntimeHook(event("PostToolUse", "Running")));
-        state.look_for_untold_states(began);
-        let worked = event("PreToolUse", "Running");
-        let refused = crate::RuntimeHookEvent {
-            kind: crate::RuntimeHookEventKind::Forward,
-            status: None,
-            turn_failure: Some(Box::new(crate::daemon_runtime::HookTurnFailure {
-                cause: "billing_error".into(),
-                said: Some("Payment required".into()),
-            })),
-            ..event(crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT, "")
-        };
-        leave(worked, Some(&refused));
-        began += look;
-        state.look_for_untold_states(began);
-        for _ in 0..2 {
-            let Some(OwnerMessage::Transport(told)) = found() else {
-                panic!("the error is picked up");
+        // A turn that an error ended: first none of its hooks was heard, then
+        // only the one that told the error was not.
+        for untold in [2, 1] {
+            let worked = event("PostToolUse", "Running");
+            state.handle_transport_event(TransportEvent::RuntimeHook(worked));
+            assert_eq!(shown(&state), Running);
+            state.look_for_untold_states(began);
+            let worked = (untold == 2).then(|| event("PreToolUse", "Running"));
+            let refused = crate::RuntimeHookEvent {
+                kind: crate::RuntimeHookEventKind::Forward,
+                status: None,
+                turn_failure: Some(Box::new(crate::daemon_runtime::HookTurnFailure {
+                    cause: "billing_error".into(),
+                    said: Some("Payment required".into()),
+                })),
+                ..event(crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT, "")
             };
-            state.handle_transport_event(told);
+            leave(worked, Some(&refused));
+            began += look;
+            state.look_for_untold_states(began);
+            for _ in 0..untold {
+                let Some(OwnerMessage::Transport(told)) = found() else {
+                    panic!("the error is picked up");
+                };
+                state.handle_transport_event(told);
+            }
+            assert_eq!(shown(&state), Waiting);
+            assert!(state.runtimes[&id]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("Payment required")));
+            began += look;
+            state.look_for_untold_states(began);
+            assert!(found().is_none(), "it is told once");
         }
-        assert_eq!(shown(&state), Waiting);
-        assert!(state.runtimes[&id]
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("Payment required")));
-        began += look;
-        state.look_for_untold_states(began);
-        assert!(found().is_none(), "it is told once");
-        state.handle_transport_event(TransportEvent::RuntimeHook(event("PostToolUse", "Running")));
+        let worked = event("PostToolUse", "Running");
+        state.handle_transport_event(TransportEvent::RuntimeHook(worked));
         state.look_for_untold_states(began);
 
         let stop = crate::RuntimeHookEvent {
@@ -17313,7 +17322,7 @@ mod tests {
             project_root: Some("/pm/runtime".into()),
             ..event("Stop", "Idle")
         };
-        leave(stop, None);
+        leave(Some(stop), None);
         state.look_for_untold_states(began + look / 2);
         assert!(found().is_none(), "it does not look all the time");
         state.look_for_untold_states(began + look);

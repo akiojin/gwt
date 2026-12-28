@@ -8,7 +8,10 @@ use std::{
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
-use super::{RuntimeHookEvent, RuntimeHookEventKind, TURN_REFUSED_SOURCE_EVENT};
+use super::{
+    RuntimeHookEvent, RuntimeHookEventKind, PM_STATUS_CHANGED_SOURCE_EVENT,
+    TURN_REFUSED_SOURCE_EVENT,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookLiveDeliveryHealth {
@@ -106,8 +109,12 @@ fn deliver_journaled(
     let refused = event.source_event.as_deref() == Some(TURN_REFUSED_SOURCE_EVENT);
     let kept = refused || event.kind == RuntimeHookEventKind::RuntimeState;
     // After any other hook the agent goes on, also when the state it told of
-    // was not sent.
-    state.refused = refused.then(|| event.clone());
+    // was not sent. A command that ran on beside it says nothing about it.
+    if refused {
+        state.refused = Some(event.clone());
+    } else if event.source_event.as_deref() != Some(PM_STATUS_CHANGED_SOURCE_EVENT) {
+        state.refused = None;
+    }
     if kept {
         if !refused {
             state.pending = Some(event.clone());
@@ -140,10 +147,11 @@ fn deliver_journaled(
 }
 
 /// Hand the owner what the hooks of this Session could not tell it: its newest
-/// state, and after that the error that ended the turn since. A hook gives up long before a busy owner is free again, and the
-/// last one of a turn has none after it that would send the state once more.
-/// While a hook is sending there is nothing to hand over, and none can send a
-/// newer one before `tell` is done with this one.
+/// state, and after that the error that ended the turn since. A hook gives up
+/// long before a busy owner is free again, and the last one of a turn has none
+/// after it that would send the state once more. While a hook is sending there
+/// is nothing to hand over, and none can send a newer one before `tell` is done
+/// with this one.
 pub(crate) fn tell_untold_state(
     runtime_path: &Path,
     tell: impl FnOnce(Vec<RuntimeHookEvent>),
@@ -401,6 +409,15 @@ mod tests {
         deliver(&path, &refused, |_| Ok(())).unwrap();
         tell_untold_state(&path, |_| panic!("it was heard")).unwrap();
 
+        // A command that ran on beside the agent is no sign that it goes on.
+        offline(&refused);
+        let mut beside = event(RuntimeHookEventKind::CoordinationEvent, None);
+        beside.source_event = Some(PM_STATUS_CHANGED_SOURCE_EVENT.into());
+        offline(&beside);
+        handed.clear();
+        tell_untold_state(&path, |news| handed.extend(news)).unwrap();
+        assert_eq!(handed, std::slice::from_ref(&refused));
+
         // An agent that works again was not refused, as far as anyone knows.
         for next in [&working, &event(RuntimeHookEventKind::Forward, None)] {
             offline(&refused);
@@ -410,7 +427,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert_eq!(sent, [next.clone()]);
+            assert_eq!(sent, std::slice::from_ref(next));
             tell_untold_state(&path, |_| panic!("the agent went on")).unwrap();
         }
     }
