@@ -9,8 +9,12 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, PoisonError, RwLock,
     },
-    time::{Duration, Instant, SystemTime},
+    time::SystemTime,
 };
+
+mod worktree_status;
+
+pub(super) use worktree_status::WorktreeStatusCache;
 
 use notify::Watcher;
 use sha2::{Digest, Sha256};
@@ -62,18 +66,23 @@ pub(super) struct WorkScanInputs {
 struct StatusChanges {
     latest: u64,
     everywhere: u64,
+    unknown: u64,
     worktrees: HashMap<PathBuf, u64>,
     /// By branch: a commit moves what the worktrees on it are compared with.
     heads: HashMap<String, u64>,
     /// Roots that were moved or removed: their watch may have ended.
     lost: BTreeSet<PathBuf>,
-    /// What the newest change that counts `everywhere` was, for the log.
+    /// What the newest `everywhere` or `unknown` change was, for the log.
     reason: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum StatusScope {
+    /// Something that counts for every worktree changed.
     Everywhere,
+    /// Something may have changed, and it is not known where: what each
+    /// worktree shows tells which of them to ask about.
+    Unknown,
     Worktree(PathBuf),
     Head(String),
 }
@@ -87,6 +96,7 @@ impl StatusChanges {
         for scope in scopes {
             match scope {
                 StatusScope::Everywhere => self.everywhere = self.latest,
+                StatusScope::Unknown => self.unknown = self.latest,
                 StatusScope::Worktree(path) => {
                     self.worktrees.insert(path, self.latest);
                 }
@@ -98,127 +108,15 @@ impl StatusChanges {
     }
 
     fn moved_since(&self, worktree: &Path, head: Option<&str>, position: u64) -> bool {
+        self.unknown > position || self.surely_moved_since(worktree, head, position)
+    }
+
+    /// Without the changes that are only known to be somewhere.
+    fn surely_moved_since(&self, worktree: &Path, head: Option<&str>, position: u64) -> bool {
         let later = |change: Option<&u64>| change.is_some_and(|change| *change > position);
         self.everywhere > position
             || later(self.worktrees.get(worktree))
             || later(head.and_then(|head| self.heads.get(head)))
-    }
-}
-
-/// The last `git status` verdict of each worktree. One seat at work changes one
-/// worktree, and a host keeps hundreds of finished ones (Issue #8121).
-#[derive(Default)]
-pub(super) struct WorktreeStatusCache {
-    verdicts: HashMap<PathBuf, StatusVerdict>,
-    /// Whether the scan asked about a worktree that nobody watches. No later
-    /// scan can tell from the watch that the answer is still the same.
-    asked_unwatched: bool,
-    /// How many worktrees the scan asked Git about, and how many it did not.
-    asked: usize,
-    reused: usize,
-    /// `StatusChanges::reason` when the scan began.
-    reason: Option<String>,
-}
-
-/// A scan that asks Git about more worktrees than this says why in the log.
-const MANY_QUESTIONS: usize = 8;
-
-/// How long a verdict counts without a notice. It is long, because a scan looks
-/// at every change it is told of; each worktree has its own, so that they do not
-/// all fall due in one scan.
-fn verdict_lifetime(worktree: &Path) -> Duration {
-    const HOUR: u64 = 60 * 60;
-    let digest = Sha256::digest(worktree.as_os_str().as_encoded_bytes());
-    let spread = u64::from(u16::from_be_bytes([digest[0], digest[1]])) % (6 * HOUR);
-    Duration::from_secs(6 * HOUR + spread)
-}
-
-struct StatusVerdict {
-    /// The watch it was measured under; another watch numbers changes anew.
-    changes: Arc<Mutex<StatusChanges>>,
-    position: u64,
-    head: Option<String>,
-    dirty: bool,
-    due: Option<Instant>,
-}
-
-impl WorktreeStatusCache {
-    pub(super) fn dirty(
-        &mut self,
-        inputs: &WorkScanInputs,
-        worktree: &Path,
-        measure: impl FnOnce() -> gwt_core::Result<bool>,
-    ) -> gwt_core::Result<bool> {
-        // Before the measurement, so that a change during it counts as later.
-        let Some((worktree, position)) = inputs.status_position(worktree) else {
-            self.asked_unwatched = true;
-            self.asked += 1;
-            return measure();
-        };
-        if let Some(known) = self.verdicts.get(&worktree) {
-            if known.due.is_some_and(|due| Instant::now() < due)
-                && Arc::ptr_eq(&known.changes, &inputs.changes)
-                && !inputs.status_changes().moved_since(
-                    &worktree,
-                    known.head.as_deref(),
-                    known.position,
-                )
-            {
-                self.reused += 1;
-                return Ok(known.dirty);
-            }
-        }
-        self.verdicts.remove(&worktree);
-        let head = inputs.checked_out_branch(&worktree);
-        self.asked += 1;
-        let dirty = measure()?;
-        if let Some(head) = head {
-            let due = Instant::now().checked_add(verdict_lifetime(&worktree));
-            self.verdicts.insert(
-                worktree,
-                StatusVerdict {
-                    changes: Arc::clone(&inputs.changes),
-                    position,
-                    head,
-                    dirty,
-                    due,
-                },
-            );
-        }
-        Ok(dirty)
-    }
-
-    /// Whether the watch covers every answer since `begin_scan`.
-    pub(super) fn is_watched(&self) -> bool {
-        !self.asked_unwatched
-    }
-
-    /// Says in the log why this scan cost many Git processes, if it did.
-    pub(super) fn end_scan(&self) {
-        if self.asked <= MANY_QUESTIONS {
-            return;
-        }
-        let reason = match &self.reason {
-            _ if self.asked_unwatched => "nothing watches them",
-            Some(reason) => reason,
-            None => "no earlier answer stands",
-        };
-        let (asked, reused) = (self.asked, self.reused);
-        tracing::info!(asked, reused, reason, "Git was asked about many worktrees");
-    }
-
-    /// Forget worktrees that are no longer scanned.
-    pub(super) fn begin_scan(&mut self, inputs: &WorkScanInputs) {
-        self.asked_unwatched = false;
-        (self.asked, self.reused) = (0, 0);
-        self.reason = inputs.status_changes().reason.take();
-        let watched = |worktree: &PathBuf| {
-            let roots = inputs.roots.as_ref();
-            roots.is_some_and(|roots| roots.worktrees.contains(worktree))
-        };
-        self.verdicts.retain(|worktree, verdict| {
-            Arc::ptr_eq(&verdict.changes, &inputs.changes) && watched(worktree)
-        });
     }
 }
 
@@ -262,8 +160,9 @@ impl WorkScanInputs {
             }
             self.external = Some(inputs);
             self.revision.fetch_add(1, Ordering::SeqCst);
+            // The answers know the settings they were given under.
             let mut changes = self.status_changes();
-            changes.note(vec![StatusScope::Everywhere]);
+            changes.note(vec![StatusScope::Unknown]);
             changes.reason = Some("a Git setting changed, or was read first".to_owned());
         }
         self.current_revision()
@@ -284,18 +183,39 @@ impl WorkScanInputs {
         watched.then(|| (worktree, self.status_changes().latest))
     }
 
-    /// The branch a watched worktree is on; `Some(None)` for a detached one.
-    fn checked_out_branch(&self, worktree: &Path) -> Option<Option<String>> {
-        let git_dir = self.roots.as_ref()?.git_dirs.get(worktree)?;
-        let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
-        let Some(reference) = head.trim().strip_prefix("ref:") else {
-            return Some(None);
-        };
-        // A reference elsewhere is not followed, so its verdict is not kept.
-        reference
-            .trim()
-            .strip_prefix("refs/heads/")
-            .map(|branch| Some(branch.to_owned()))
+    /// The settings that count for every worktree, in short. `None` while Git
+    /// does not tell them.
+    fn settings_digest(&self) -> Option<String> {
+        let roots = self.roots.as_ref()?;
+        // What one worktree has for itself is looked at with that worktree.
+        let own = roots.common.join("worktrees");
+        let worktrees: HashSet<_> = roots.worktrees.iter().map(PathBuf::as_path).collect();
+        let external = self.external.as_ref()?;
+        let mut shared: Vec<_> = external.files.iter().collect();
+        shared.retain(|(path, _)| {
+            let name = path.file_name();
+            let told = name.is_some_and(|name| name == "HEAD" || name == "packed-refs");
+            let inside = path.ancestors().any(|folder| worktrees.contains(folder));
+            !told && !path.starts_with(&own) && (!inside || path.starts_with(&roots.common))
+        });
+        shared.sort();
+        let mut digest = Sha256::new();
+        for (path, content) in shared {
+            digest.update(path.as_os_str().as_encoded_bytes());
+            digest.update([0]);
+            digest.update(content.map_or([0; 33], |content| {
+                let mut known = [1; 33];
+                known[1..].copy_from_slice(&content);
+                known
+            }));
+        }
+        for (name, value) in &external.environment {
+            for text in [name, value] {
+                digest.update(text.as_encoded_bytes());
+                digest.update([0]);
+            }
+        }
+        Some(format!("{:x}", digest.finalize()))
     }
 
     fn observe_roots(&mut self, project_root: &Path, worktree_paths: &[PathBuf]) -> Option<u64> {
@@ -440,10 +360,11 @@ impl WorkScanInputs {
             // Whoever reads the new revision finds what changed with it.
             let mut changes = changes.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(scopes) = record_change(event, &roots, &revision, &healthy) {
-                if scopes.contains(&StatusScope::Everywhere) {
+                let wide = [StatusScope::Everywhere, StatusScope::Unknown];
+                if wide.iter().any(|scope| scopes.contains(scope)) {
                     changes.reason = Some(match about {
                         Some((true, path)) => format!("the system dropped changes in {path:?}"),
-                        Some((false, path)) => format!("a change that counts for all: {path:?}"),
+                        Some((false, path)) => format!("a change that may count for all: {path:?}"),
                         None => "the watch failed".to_owned(),
                     });
                 }
@@ -1010,7 +931,8 @@ impl WatchRoots {
             .git
             .iter()
             .flat_map(|root| ["HEAD", "config", "config.worktree"].map(|name| root.join(name)));
-        of_each.chain(["packed-refs", "info/exclude"].map(|name| self.common.join(name)))
+        let shared = ["packed-refs", "info/exclude", "info/attributes"];
+        of_each.chain(shared.map(|name| self.common.join(name)))
     }
 
     fn index(&self) -> RootIndex {
@@ -1027,8 +949,10 @@ impl WatchRoots {
         }
         let roots = self.git.iter().chain(&self.worktrees);
         let above = roots.flat_map(|root| root.ancestors().skip(1));
+        let main = self.git_dirs.iter().filter(|(_, git)| **git == self.common);
         RootIndex {
             common: self.common.clone(),
+            main: main.map(|(checkout, _)| checkout.clone()).collect(),
             linked,
             checkouts: self.git_dirs.keys().cloned().collect(),
             worktrees: self.worktrees.iter().cloned().collect(),
@@ -1041,6 +965,8 @@ impl WatchRoots {
 /// keeps a thousand worktrees, and one checkout writes thousands of files.
 struct RootIndex {
     common: PathBuf,
+    /// The checkouts that have it as their own Git directory.
+    main: Vec<PathBuf>,
     /// The other Git directories, each with the checkouts that use it.
     linked: HashMap<PathBuf, Vec<PathBuf>>,
     checkouts: HashSet<PathBuf>,
@@ -1057,8 +983,9 @@ impl RootIndex {
     /// The `git status` answers that a change at `path`, which is `relevant`,
     /// can alter. Whatever is not known to be local counts for all of them.
     fn status_scopes(&self, path: &Path) -> Vec<StatusScope> {
-        if path == self.common || self.above.contains(path) {
-            return vec![StatusScope::Everywhere];
+        if path == self.common || path == self.common.join("worktrees") || self.above.contains(path)
+        {
+            return vec![StatusScope::Unknown];
         }
         let worktree = |checkout: &PathBuf| StatusScope::Worktree(checkout.clone());
         let linked: Vec<_> = path
@@ -1073,6 +1000,12 @@ impl RootIndex {
             let relative = relative.to_string_lossy().replace('\\', "/");
             if let Some(branch) = relative.strip_prefix("refs/heads/") {
                 return vec![StatusScope::Head(branch.to_owned())];
+            }
+            // The checkout that is the repository itself keeps these here.
+            if relative.starts_with("modules/")
+                || matches!(relative.as_str(), "HEAD" | "index" | "info/sparse-checkout")
+            {
+                return self.main.iter().map(worktree).collect();
             }
             // Objects are immutable, and these refs are nobody's checkout. The
             // Git directory of a worktree that is not watched is not either.
@@ -1089,7 +1022,11 @@ impl RootIndex {
                 // Compared by what they say; see `git_input_files`.
                 || matches!(
                     relative.as_str(),
-                    "config" | "packed-refs" | "packed-refs.new" | "info/exclude"
+                    "config"
+                        | "packed-refs"
+                        | "packed-refs.new"
+                        | "info/exclude"
+                        | "info/attributes"
                 )
                 // What gwt keeps here itself, such as who holds a lock.
                 || relative.starts_with("gwt-")
@@ -1113,7 +1050,7 @@ impl RootIndex {
             return Vec::new();
         }
         if below("refs") {
-            return vec![StatusScope::Everywhere];
+            return vec![StatusScope::Unknown];
         }
         self.status_scopes(path)
     }
@@ -1223,7 +1160,7 @@ fn record_change_where(
     healthy: &AtomicBool,
     rescans_are_local: bool,
 ) -> Option<Vec<StatusScope>> {
-    let everywhere = || Some(vec![StatusScope::Everywhere]);
+    let unknown = || Some(vec![StatusScope::Unknown]);
     let changed = match event {
         Ok(event) if event.kind.is_access() => None,
         // Windows reports directory timestamp/attribute refreshes caused by
@@ -1241,12 +1178,15 @@ fn record_change_where(
             if event.need_rescan() && rescans_are_local && !event.paths.is_empty() {
                 let scopes = event.paths.iter().map(|path| roots.rescan_scopes(path));
                 let scopes: Vec<_> = scopes.flatten().collect();
-                (!scopes.is_empty()).then_some(scopes)
+                // A remote branch is no input of a status, but of the merge
+                // check, so the scan runs again with the answers it has.
+                let relevant = event.paths.iter().any(|path| roots.relevant(path));
+                (relevant || !scopes.is_empty()).then_some(scopes)
             } else {
                 if event.need_rescan() {
                     healthy.store(false, Ordering::SeqCst);
                 }
-                everywhere()
+                unknown()
             }
         }
         Ok(event) => {
@@ -1258,7 +1198,7 @@ fn record_change_where(
         }
         Err(_) => {
             healthy.store(false, Ordering::SeqCst);
-            everywhere()
+            unknown()
         }
     };
     if changed.is_some() {
@@ -1418,10 +1358,10 @@ mod tests {
                 environment: Vec::new(),
                 files: Vec::new(),
             });
-            cache.begin_scan(&inputs);
+            cache.begin_scan(&inputs, &repo);
             let mut measured = Vec::new();
             for worktree in worktrees {
-                let answer = cache.dirty(&inputs, worktree, || {
+                let answer = cache.dirty(&inputs, worktree, false, || {
                     measured.push(worktree.file_name().unwrap().to_owned());
                     Ok(false)
                 });
@@ -1438,7 +1378,7 @@ mod tests {
         fs::rename(&two, temp.path().join("old")).unwrap();
         fs::create_dir(&two).unwrap();
         fs::copy(temp.path().join("old/.git"), two.join(".git")).unwrap();
-        assert_eq!(scan(&[&one, &two]), ["one", "two"]);
+        assert_eq!(scan(&[&one, &two]), ["two"]);
     }
 
     /// Issue #8121: its own files went with it, and all the others were asked
@@ -1472,31 +1412,6 @@ mod tests {
         // The ones that stay still count.
         fs::write(repo.join(".git/worktrees/one/config.worktree"), "[a]\n").unwrap();
         assert!(!inputs.follow(&contexts, &roots));
-    }
-
-    #[test]
-    fn a_verdict_is_measured_again_once_it_is_due() {
-        let temp = tempfile::tempdir().unwrap();
-        let _gwt_home = ScopedGwtHome::set(temp.path());
-        let repo = repository(temp.path());
-        let mut inputs = WorkScanInputs::default();
-        inputs.observe_roots(&repo, std::slice::from_ref(&repo));
-        inputs.external = Some(ExternalGitInputs {
-            contexts: Vec::new(),
-            environment: Vec::new(),
-            files: Vec::new(),
-        });
-        let mut cache = WorktreeStatusCache::default();
-        assert!(!cache.dirty(&inputs, &repo, || Ok(false)).unwrap());
-        assert!(!cache.dirty(&inputs, &repo, || Ok(true)).unwrap());
-        for verdict in cache.verdicts.values_mut() {
-            verdict.due = Some(Instant::now());
-        }
-        assert!(cache.dirty(&inputs, &repo, || Ok(true)).unwrap());
-        assert_ne!(
-            verdict_lifetime(Path::new("one")),
-            verdict_lifetime(Path::new("two"))
-        );
     }
 
     #[test]
@@ -1594,9 +1509,10 @@ mod tests {
             .expect("watch worktrees");
         let mut cache = WorktreeStatusCache::default();
         let mut scan = |inputs: &WorkScanInputs| {
+            cache.begin_scan(inputs, &repo);
             let mut measured = Vec::new();
             for worktree in &worktrees {
-                let answer = cache.dirty(inputs, worktree, || {
+                let answer = cache.dirty(inputs, worktree, false, || {
                     measured.push(worktree.file_name().unwrap().to_owned());
                     Ok(false)
                 });
@@ -1605,13 +1521,12 @@ mod tests {
             measured
         };
         assert_eq!(scan(&inputs).len(), 2);
-        assert_eq!(scan(&inputs).len(), 2, "external inputs are not known yet");
         inputs.external = Some(ExternalGitInputs {
             contexts: Vec::new(),
             environment: Vec::new(),
             files: Vec::new(),
         });
-        assert_eq!(scan(&inputs).len(), 2);
+        assert_eq!(scan(&inputs).len(), 2, "the settings were not known before");
         assert!(scan(&inputs).is_empty());
 
         // As the watch reports it; the tests above prove that it does.
@@ -1637,13 +1552,27 @@ mod tests {
             notice(path.clone());
             assert!(scan(&inputs).is_empty(), "{path:?}");
         }
-        notice(repo.join(".git/info/attributes"));
+        notice(repo.join(".git/shallow"));
         assert_eq!(scan(&inputs).len(), 2);
+        // It is not said what changed, and no worktree shows a change.
+        notice(repo.join(".git"));
+        assert!(scan(&inputs).is_empty());
 
         // Another watch cannot vouch for what happened before it.
+        fs::write(repo.join(".git/refs/heads/two"), "second\n").unwrap();
         inputs.clear();
         inputs.observe_roots(&repo, &worktrees).unwrap();
-        assert_eq!(scan(&inputs).len(), 2);
+        assert_eq!(scan(&inputs), ["two"]);
+        let mut settings = |content| {
+            let file = repo.join(".git/info/attributes");
+            inputs.external = Some(ExternalGitInputs {
+                contexts: Vec::new(),
+                environment: Vec::new(),
+                files: vec![(file, Some([content; 32]))],
+            });
+            scan(&inputs).len()
+        };
+        assert_eq!((settings(1), settings(1), settings(2)), (2, 0, 2));
     }
 
     /// FSEvents asks to look a folder through when much changed in it at once,
@@ -1657,7 +1586,7 @@ mod tests {
         let watched = [one.clone(), two.clone()];
         let roots = WatchRoots::capture(&repo, &watched).unwrap().index();
         let git = repo.join(".git");
-        let everywhere = || Some(vec![StatusScope::Everywhere]);
+        let unknown = || Some(vec![StatusScope::Unknown]);
         let only = |path: &Path| Some(vec![StatusScope::Worktree(path.to_owned())]);
         let (revision, healthy) = (AtomicU64::new(0), AtomicBool::new(true));
         let rescan = |paths: &[PathBuf], local: bool| {
@@ -1671,13 +1600,14 @@ mod tests {
             (one.join(".gwt/work"), only(&one)),
             (two.clone(), only(&two)),
             (git.join("worktrees/two"), only(&two)),
-            (git.join("objects"), None),
-            (git.join("refs/remotes/origin"), None),
-            (git.join("refs/heads/work"), everywhere()),
-            (git.join("refs"), everywhere()),
-            (git.join("worktrees"), everywhere()),
-            (git.clone(), everywhere()),
-            (one.parent().unwrap().to_path_buf(), everywhere()),
+            (git.join("objects"), Some(Vec::new())),
+            (git.join("refs/remotes/origin"), Some(Vec::new())),
+            (repo.with_file_name("elsewhere"), None),
+            (git.join("refs/heads/work"), unknown()),
+            (git.join("refs"), unknown()),
+            (git.join("worktrees"), unknown()),
+            (git.clone(), unknown()),
+            (one.parent().unwrap().to_path_buf(), unknown()),
         ] {
             assert_eq!(
                 rescan(std::slice::from_ref(&path), true),
@@ -1687,9 +1617,9 @@ mod tests {
         }
         assert!(healthy.load(Ordering::SeqCst));
         // Without a folder, or where a watch may lack new folders, all counts.
-        assert_eq!(rescan(&[], true), everywhere());
+        assert_eq!(rescan(&[], true), unknown());
         assert!(!healthy.swap(true, Ordering::SeqCst));
-        assert_eq!(rescan(&[one.join("src")], false), everywhere());
+        assert_eq!(rescan(&[one.join("src")], false), unknown());
         assert!(!healthy.load(Ordering::SeqCst));
     }
 
@@ -1750,16 +1680,16 @@ mod tests {
                 environment: Vec::new(),
                 files: Vec::new(),
             });
-            cache.begin_scan(&inputs);
+            cache.begin_scan(&inputs, &repo);
             let mut measured = Vec::new();
             for worktree in [&one, &two] {
-                let answer = cache.dirty(&inputs, worktree, || {
+                let answer = cache.dirty(&inputs, worktree, false, || {
                     measured.push(worktree.file_name().unwrap().to_owned());
                     Ok(false)
                 });
                 answer.unwrap();
             }
-            (measured, cache.is_watched())
+            (measured, cache.is_settled())
         };
         assert_eq!(scan(), (vec!["one".into(), "two".into()], false));
         assert_eq!(scan(), (vec!["two".into()], false));
@@ -1852,7 +1782,7 @@ mod tests {
         let asked = gwt_core::process::thread_git_spawn_count() - before;
         assert!(asked <= 20, "{asked}");
         // A new branch writes the settings again and is no reason to ask.
-        let answers = |inputs: &WorkScanInputs| inputs.status_changes().everywhere;
+        let answers = |inputs: &WorkScanInputs| inputs.status_changes().unknown;
         let before = answers(&inputs);
         git(&["config", "branch.work/new.remote", "origin"], &repo);
         assert!(inputs.observe(&repo, &worktrees).is_some());
@@ -1883,10 +1813,10 @@ mod tests {
                 environment: git_input_environment(),
                 files: Vec::new(),
             });
-            cache.begin_scan(inputs);
+            cache.begin_scan(inputs, &repo);
             let mut measured = Vec::new();
             for worktree in worktrees.iter().filter(|path| path.exists()) {
-                let answer = cache.dirty(inputs, worktree, || {
+                let answer = cache.dirty(inputs, worktree, false, || {
                     measured.push(worktree.file_name().unwrap().to_owned());
                     Ok(false)
                 });
@@ -1995,9 +1925,9 @@ mod tests {
         });
         let mut cache = WorktreeStatusCache::default();
         let refused = || Err(gwt_core::GwtError::Git("status".to_owned()));
-        assert!(cache.dirty(&inputs, &repo, refused).is_err());
-        assert!(cache.dirty(&inputs, &repo, || Ok(true)).unwrap());
-        assert!(cache.dirty(&inputs, &repo, refused).unwrap());
+        assert!(cache.dirty(&inputs, &repo, false, refused).is_err());
+        assert!(cache.dirty(&inputs, &repo, false, || Ok(true)).unwrap());
+        assert!(cache.dirty(&inputs, &repo, false, refused).unwrap());
     }
 
     #[test]
@@ -2024,15 +1954,17 @@ mod tests {
             // A worktree that goes is nothing to the others.
             (git.join("worktrees/one"), worktree(&one)),
             (one.clone(), worktree(&one)),
-            (git.join("worktrees"), vec![StatusScope::Everywhere]),
+            (git.join("worktrees"), vec![StatusScope::Unknown]),
+            (git.join("shallow"), vec![StatusScope::Everywhere]),
             // Every scan compares these by what they say.
             (git.join("config"), Vec::new()),
             (git.join("info/exclude"), Vec::new()),
             (git.join("packed-refs"), Vec::new()),
             (git.join("gwt-pm-session.json"), Vec::new()),
-            (git.join("info/attributes"), vec![StatusScope::Everywhere]),
-            (git.join("index"), vec![StatusScope::Everywhere]),
-            (git.clone(), vec![StatusScope::Everywhere]),
+            (git.join("info/attributes"), Vec::new()),
+            (git.join("index"), worktree(&repo)),
+            (git.join("modules/part/HEAD"), worktree(&repo)),
+            (git.clone(), vec![StatusScope::Unknown]),
         ] {
             assert_eq!(roots.status_scopes(&path), scopes, "{path:?}");
         }
