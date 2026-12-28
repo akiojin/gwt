@@ -5559,7 +5559,7 @@ impl AppRuntime {
         let ticket = reads.request();
         let choices = self.member_tuning_choices(&context.project_root);
         let proxy = self.proxy.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let started = std::time::Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let sessions = reads.load(
@@ -6063,7 +6063,7 @@ impl AppRuntime {
         let response_key = key.clone();
         let response_id = request_id.clone();
         let proxy = self.proxy.for_project(context.clone());
-        match self.blocking_tasks.try_spawn(move || {
+        match self.blocking_tasks.try_spawn_reading(move || {
             let measurement = gwt::usage_collection::landed_metric_for_project(&root);
             let event = BackendEvent::LandedMetric {
                 project_key: response_key.to_string(),
@@ -6309,7 +6309,7 @@ impl AppRuntime {
         }
         let worker_refresh = refresh.clone();
         let proxy = self.proxy.clone();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || loop {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || loop {
             let request = {
                 let mut state = lock_recover(&worker_refresh);
                 let Some(request) = state.pending.take() else {
@@ -6366,7 +6366,7 @@ impl AppRuntime {
                 ..ActiveWorkProjectionProfile::default()
             })
             .unwrap_or_default();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
             let local_activity = settled_local_agent_activity(
                 &input.local_activity_refresh,
                 LOCAL_AGENT_ACTIVITY_SETTLE_TIMEOUT,
@@ -7370,7 +7370,7 @@ impl AppRuntime {
                 .clone(),
         };
         let proxy = self.proxy.clone().for_project(context.clone());
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 watcher::prepare_workspace_projection_patch(input)
             }))
@@ -7567,7 +7567,7 @@ pub(crate) fn run_active_work_projection_refresh(
 
 /// A poisoned projection cache still holds a usable snapshot: the build only
 /// ever reads through it, so recovering beats losing the whole Workspace rail.
-fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

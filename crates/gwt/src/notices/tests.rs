@@ -295,6 +295,51 @@ fn a_standing_failure_is_one_row_that_is_read_when_it_ends() {
     assert!(list.rows()[0].unread, "another failure is not over with it");
 }
 
+/// The text holds inner values and a command for agents.
+#[test]
+fn a_changed_record_is_told_without_its_inner_values_and_is_over_when_put_right() {
+    let mut list = NoticeList::default();
+    let conflict = |revision: u32| {
+        format!(
+            "Agent mirror conflict: project={PROJECT}, phase=Active, revision={revision}, observed=ab12; inspect agent.registry.status, then explicitly quarantine_replay_mirror"
+        )
+    };
+    let standing = |last_error: Option<String>| NoticeSignal::Standing {
+        project_key: PROJECT.into(),
+        last_error,
+        blackout: None,
+    };
+    observe(&mut list, issues("error", &conflict(7), None), 1);
+    observe(&mut list, issues("error", &conflict(8), None), 2);
+    observe(&mut list, standing(Some(conflict(9))), 3);
+    assert_eq!(list.rows().len(), 1, "one cause, whatever its values");
+    assert_eq!(list.rows()[0].message, RECORD_CONFLICT);
+    assert!(list.rows()[0].unread && !list.rows()[0].resolved);
+    // A task whose start met it is another row, and ends with it.
+    observe(&mut list, issues("error", &conflict(9), Some(42)), 4);
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Running, None),
+        5,
+    );
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Error, Some(&conflict(9))),
+        6,
+    );
+    let told = serde_json::to_string(list.rows()).unwrap();
+    for inner in ["quarantine", "revision", "ab12", "registry"] {
+        assert!(!told.contains(inner), "{inner} is not for a person");
+    }
+
+    observe(&mut list, standing(None), 7);
+    let over: Vec<_> = (list.rows().iter())
+        .filter(|row| row.message == RECORD_CONFLICT)
+        .collect();
+    assert_eq!(over.len(), 2);
+    assert!(over.iter().all(|row| row.resolved && !row.unread));
+}
+
 #[test]
 fn every_page_gets_the_list_once_and_then_only_what_changed() {
     let mut list = NoticeList::default();

@@ -1995,7 +1995,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
             "thread-project-a-after-switch",
         ),
         (
-            BlockingTaskSpawner::tokio(worker_runtime.handle().clone()),
+            BlockingTaskSpawner::tokio(worker_runtime.handle().clone(), Arc::default()),
             "tokio-project-a-after-switch",
         ),
     ] {

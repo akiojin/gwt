@@ -1951,9 +1951,9 @@ impl AppRuntime {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         state.startup_pm_wait_until = Some(deadline);
         #[cfg(not(test))]
-        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks;
+        let super::BlockingTaskSpawner::Tokio(handle, _) = &self.blocking_tasks;
         #[cfg(test)]
-        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks
+        let super::BlockingTaskSpawner::Tokio(handle, _) = &self.blocking_tasks
         else {
             return true;
         };

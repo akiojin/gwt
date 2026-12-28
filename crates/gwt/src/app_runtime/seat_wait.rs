@@ -44,9 +44,9 @@ impl AppRuntime {
         };
         self.ask_for_running_seats(context);
         #[cfg(not(test))]
-        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks;
+        let super::BlockingTaskSpawner::Tokio(handle, _) = &self.blocking_tasks;
         #[cfg(test)]
-        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks
+        let super::BlockingTaskSpawner::Tokio(handle, _) = &self.blocking_tasks
         else {
             return true;
         };

@@ -32,7 +32,7 @@ impl AppRuntime {
         let installed = self.installed_tools();
         let cache = self.launch_wizard_cache.clone();
         let active = self.active_session_branches_for_tab(&context.tab_id);
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let (_, tools) = wizard::issue_plan_tools(
                 &project_root,
                 issue_number.unwrap_or(0),

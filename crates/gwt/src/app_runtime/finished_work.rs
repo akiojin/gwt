@@ -31,7 +31,7 @@ impl AppRuntime {
             )
         };
         let client = client_id.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let read = gwt::work_results::finished_work(&project_root);
             proxy.send(UserEvent::Dispatch(vec![reply(&client, read)]));
         });

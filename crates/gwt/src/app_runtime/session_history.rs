@@ -37,7 +37,7 @@ impl AppRuntime {
         let proxy = self.proxy.for_project(context.clone());
         let reply_client = client_id.clone();
         let reply_session = session_id.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let history = project_session(&sessions_dir, &context, &session_id).map(|session| {
                 SessionHistoryView {
                     record: SessionRecordView::new(&session, running, not_resumed, || {
@@ -106,7 +106,7 @@ impl AppRuntime {
         let proxy = self.proxy.for_project(context.clone());
         let worker_reply = reply.clone();
         let worker_session = session_id.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let work = project_session(&sessions_dir, &context, &worker_session)
                 .and_then(|session| {
                     reader

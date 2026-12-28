@@ -20,6 +20,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use gwt_core::timestamp::UtcTimestamp;
@@ -212,6 +213,50 @@ pub fn running_instance(gwt_home: &Path) -> Result<Option<TrayLockFile>, TrayLoc
     }
 }
 
+/// Names the running instance that a person has already quit. It ends within
+/// seconds, but holds its locks until then.
+fn closing_path(gwt_home: &Path, user_id: &str) -> PathBuf {
+    gwt_home.join("run").join(format!("tray-{user_id}.closing"))
+}
+
+/// Say that this process is on its way out, so that a gwt opened now takes its
+/// place instead of leaving it to an instance that is about to be gone.
+pub fn mark_closing(gwt_home: &Path) {
+    let path = closing_path(gwt_home, &current_user_id());
+    if let Err(error) = fs::write(&path, std::process::id().to_string()) {
+        tracing::warn!(target: "gwt_tray_lock", path = %path.display(), %error,
+            "could not say that this gwt is closing");
+    }
+}
+
+fn is_closing(gwt_home: &Path, running: &TrayLockFile) -> bool {
+    fs::read_to_string(closing_path(gwt_home, &current_user_id()))
+        .is_ok_and(|pid| pid.trim().parse() == Ok(running.pid))
+}
+
+/// Wait for a running instance that is quitting to be gone, at most `limit`.
+/// Returns whether there was one. An instance that stays is left alone.
+pub fn wait_for_closing_instance(gwt_home: &Path, limit: Duration) -> bool {
+    let started = Instant::now();
+    let mut waited = false;
+    while started.elapsed() < limit {
+        match running_instance(gwt_home) {
+            Ok(Some(running)) if is_closing(gwt_home, &running) => {
+                if !waited {
+                    tracing::info!(target: "gwt::startup", closing_pid = running.pid,
+                        "another gwt is quitting; waiting to take its place");
+                }
+                waited = true;
+            }
+            // Its record goes a moment before its lock does.
+            Err(_) if waited => {}
+            _ => break,
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    waited
+}
+
 /// Inner acquisition with the `GWT_FORCE_NEW_INSTANCE` decision injected so
 /// the override behaviour is unit-testable without mutating process env.
 ///
@@ -264,6 +309,10 @@ fn acquire_inner(
                 url: existing.url,
             });
         }
+    }
+    if !force_new_instance {
+        // A process id is used again, so an old mark must not name this one.
+        let _ = fs::remove_file(closing_path(gwt_home, &user_id));
     }
     let mut file = open_private_lock_file(&path).map_err(|source| TrayLockError::Io {
         path: path.clone(),
@@ -490,6 +539,53 @@ mod tests {
         let own_guard = forced.guard_path.clone();
         drop(forced);
         assert!(!own_guard.exists(), "a PID-scoped guard does not pile up");
+    }
+
+    #[test]
+    fn a_gwt_opened_during_quit_waits_and_takes_the_place() {
+        let temp = TempDir::new().unwrap();
+        let home = temp.path().to_path_buf();
+        let outgoing = acquire_inner(&home, false).unwrap();
+        assert!(
+            !wait_for_closing_instance(&home, Duration::from_secs(30)),
+            "a gwt that stays is not waited for"
+        );
+        mark_closing(&home);
+        let (waiting, waits) = std::sync::mpsc::channel();
+        let successor = {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                waiting.send(()).unwrap();
+                let waited = wait_for_closing_instance(&home, Duration::from_secs(30));
+                (waited, acquire_inner(&home, false))
+            })
+        };
+        waits.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!successor.is_finished(), "the outgoing gwt is still there");
+        drop(outgoing);
+        let (waited, handle) = successor.join().unwrap();
+        assert!(waited);
+        let _handle = handle.expect("the opened gwt runs");
+        assert!(
+            !wait_for_closing_instance(&home, Duration::from_secs(30)),
+            "the mark was for the one that left"
+        );
+    }
+
+    #[test]
+    fn a_gwt_that_never_finishes_quitting_is_waited_for_only_so_long() {
+        let temp = TempDir::new().unwrap();
+        let _stuck = acquire_inner(temp.path(), false).unwrap();
+        mark_closing(temp.path());
+        assert!(wait_for_closing_instance(
+            temp.path(),
+            Duration::from_millis(250)
+        ));
+        assert!(matches!(
+            acquire_inner(temp.path(), false),
+            Err(TrayLockError::AlreadyRunning { .. })
+        ));
     }
 
     #[test]

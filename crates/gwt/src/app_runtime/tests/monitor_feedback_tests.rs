@@ -3175,6 +3175,7 @@ fn assert_issue5596_unsubmitted_answer_packet_retries(
                 Some(Ok(Outcome::RetainedManualFailure(failure))) => {
                     ("retained_manual_failure", Some(failure.detail.as_str()))
                 }
+                Some(Ok(Outcome::Withdrawn)) => ("withdrawn", None),
                 Some(Ok(Outcome::MonitorFailureClosed { detail })) => {
                     ("monitor_failure_closed", Some(detail.as_str()))
                 }

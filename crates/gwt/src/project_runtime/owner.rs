@@ -437,6 +437,7 @@ struct DeferredReadinessClose {
 
 pub(crate) struct AgentPrepared {
     monitor_failure_committed: bool,
+    launch_withdrawn: bool,
     launch_failure: Option<super::events::OwnerLaunchFailure>,
     restore: Option<super::installation::OwnerSavedSessionRestore>,
     retirement_reason: Option<String>,
@@ -7999,7 +8000,18 @@ impl OwnerState {
                                     tracing::warn!(%error, "unclaimed Monitor admission row cleanup remains unconfirmed");
                                 }
                             },
-                            Ok(None) => {}
+                            Ok(None) => {
+                                if monitor_launch_was_withdrawn(
+                                    &root,
+                                    admission_feedback.as_ref(),
+                                    &error.detail,
+                                ) && cleanup_monitor_window_record()
+                                    .inspect_err(|error| tracing::warn!(%error, "withdrawn launch row cleanup remains unconfirmed"))
+                                    .is_ok()
+                                {
+                                    admission = MonitorAdmissionSettlement::Withdrawn;
+                                }
+                            }
                             Err(error) => {
                                 tracing::warn!(%error, "unclaimed Monitor admission settlement remains unconfirmed");
                             }
@@ -8057,6 +8069,7 @@ impl OwnerState {
                 }
             }
             let mut monitor_failure_committed = admission.is_committed();
+            let launch_withdrawn = matches!(admission, MonitorAdmissionSettlement::Withdrawn);
             if let Some(error) = result.as_ref().err().filter(|_| {
                 admission.reports_failure()
                     && restore
@@ -8311,6 +8324,7 @@ impl OwnerState {
             }
             let completion = AgentPrepared {
                 monitor_failure_committed,
+                launch_withdrawn,
                 launch_failure,
                 restore,
                 retirement_reason,
@@ -8511,6 +8525,7 @@ impl OwnerState {
     fn agent_prepared(&mut self, prepared: AgentPrepared) {
         let AgentPrepared {
             monitor_failure_committed,
+            launch_withdrawn,
             launch_failure,
             restore,
             retirement_reason,
@@ -8563,11 +8578,13 @@ impl OwnerState {
                     // A pending review only exists in the requesting GUI.
                     // Its exact RPC receipt identifies the launch operation.
                     if !review_capacity_deferred {
-                        let _ = self.events.send(OwnerEvent::LaunchFailed {
-                            id: id.clone(),
-                            incarnation,
-                            detail: super::monitor::launch_failure_message(&error.detail),
-                        });
+                        if !launch_withdrawn {
+                            let _ = self.events.send(OwnerEvent::LaunchFailed {
+                                id: id.clone(),
+                                incarnation,
+                                detail: super::monitor::launch_failure_message(&error.detail),
+                            });
+                        }
                         let _ = self.events.send(OwnerEvent::WindowRemoved {
                             id: id.clone(),
                             incarnation,
@@ -8579,7 +8596,9 @@ impl OwnerState {
                         Ok(json!({
                             "id": id, "incarnation": incarnation, "host_pid": std::process::id(),
                             "host_instance_id": self.host_instance_id,
-                            "monitor_failure_closed": { "detail": error.detail },
+                            "monitor_failure_closed": {
+                                "detail": error.detail, "withdrawn": launch_withdrawn,
+                            },
                         })),
                     );
                     return;
@@ -15134,6 +15153,8 @@ enum MonitorAdmissionSettlement {
     Unsettled,
     Deferred,
     Failed,
+    /// The queue took the launch back, as when a person stops the project.
+    Withdrawn,
 }
 
 impl MonitorAdmissionSettlement {
@@ -15142,7 +15163,7 @@ impl MonitorAdmissionSettlement {
     }
 
     fn reports_failure(self) -> bool {
-        !matches!(self, Self::Deferred)
+        !matches!(self, Self::Deferred | Self::Withdrawn)
     }
 }
 
@@ -15160,6 +15181,28 @@ fn retry_unclaimed_monitor_capacity(
         monitor.record_transient_launch_retry(issue, detail.to_string(), now);
         true
     })
+}
+
+/// Whether the queue no longer has the delivery that this launch came for.
+/// Somebody took it back while the launch was being prepared: nothing failed,
+/// and there is nothing left to settle.
+fn monitor_launch_was_withdrawn(
+    root: &Path,
+    feedback: Option<&super::launch_payload::LaunchFeedbackContext>,
+    detail: &str,
+) -> bool {
+    detail == crate::scheduler::MONITOR_DELIVERY_CLAIM_REFUSAL
+        && feedback
+            .and_then(|feedback| feedback.scheduler_delivery_id.as_deref())
+            .is_some_and(|delivery_id| {
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+                    .is_ok_and(|prefs| {
+                        !prefs
+                            .pending_launch_deliveries
+                            .iter()
+                            .any(|pending| pending.delivery_id == delivery_id)
+                    })
+            })
 }
 
 /// Issue #7274: a non-transient admission failure before any materializer
@@ -15596,6 +15639,9 @@ mod worker_tests {
         // Capacity requeue, stale cleanup and review capacity wait.
         assert!(Deferred.is_committed());
         assert!(!Deferred.reports_failure());
+        // A person stopped the project while the launch was being prepared.
+        assert!(Withdrawn.is_committed());
+        assert!(!Withdrawn.reports_failure());
         assert!(Failed.is_committed());
         assert!(Failed.reports_failure());
     }
@@ -18124,6 +18170,7 @@ mod tests {
             .sender
             .send(OwnerMessage::AgentPrepared(Box::new(AgentPrepared {
                 monitor_failure_committed: false,
+                launch_withdrawn: false,
                 launch_failure: None,
                 restore: None,
                 registry_cleanup: None,
@@ -18533,6 +18580,7 @@ mod tests {
             .sender
             .send(OwnerMessage::AgentPrepared(Box::new(AgentPrepared {
                 monitor_failure_committed: false,
+                launch_withdrawn: false,
                 launch_failure: None,
                 restore: None,
                 registry_cleanup: None,

@@ -49,7 +49,7 @@ impl AppRuntime {
         };
         let proxy = self.proxy.clone();
         let client = client_id.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             proxy.send(UserEvent::Dispatch(vec![reply(&client, read(&roots))]));
         });
         match spawn {

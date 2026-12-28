@@ -115,7 +115,7 @@ impl AppRuntime {
             })
             .collect();
         let sessions_dir = self.sessions_dir.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let mut projects: Vec<_> = projects
                 .into_iter()
                 .map(
@@ -365,7 +365,7 @@ impl AppRuntime {
             .collect();
         let proxy = self.proxy.clone();
         let reply_client = client_id.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             // The overall PM's own question waits like those of a project.
             let own = gwt::overall_pm::enabled()
                 .then(gwt::overall_pm::home_root)

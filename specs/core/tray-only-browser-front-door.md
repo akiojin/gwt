@@ -2,7 +2,7 @@
 id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on:
@@ -128,6 +128,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
   - キューは、中身か報告の記録が変わった時だけ読む。答えた時はすぐ、ほかのプロセスが足した時は15秒ごとの確認で反映する。
 - **FR-018**: single-instance lock の持ち主は、guard ファイルのロックを持つプロセスで決める。通常の guard ファイルは終了時も消さない（消すと、入れ替わりで先にロックを取った次の gwt の guard を消すことがある）。プロセスごとの guard（`GWT_FORCE_NEW_INSTANCE`）だけは終了時に消す。動いているかを確かめるだけの一瞬のロックを、起動中の別の gwt と見なさない。
 - **FR-019（ログアウトの合図でも正常に終わる）**: macOS と Linux では、gwt は SIGHUP（ログアウト、起動した terminal を閉じたとき）でも、SIGINT・SIGTERM と同じ手順で正常に終わる。どの合図で終わったかをログに残す。`nohup` のように SIGHUP を無視する設定で起動されたときは、その設定を変えない。
+- **FR-020（終わりかけの gwt の後に開く）**: Quit を選んだ gwt は、終わる途中であることを、同じ場所を使う次の gwt に分かるように残す。その間に開いた gwt は、すでに動いている gwt に譲って終わらず、前の gwt が終わるのを待ってから自分が動く。待つのは10秒までで、それでも終わらない時は、これまで通り「すでに動いている」として扱う。終わる途中でない gwt が動いている時は、待たない。更新で入れ替わる時の動きは変えない。新しい gwt が起きた後の動きは、macOS、Windows、Linux で同じ。macOS でアイコンから開く時に、終わりかけの gwt を前に出すだけで新しい gwt を起こさないかどうかは macOS が決め、gwt は変えられない。後片付けが済んだ後、裏で動いている仕事のうち、人が頼んだ事を書いている途中かもしれない物（GitHub へのタスクの追加など）は、終わるのを4秒まで待つ。読むだけの物と、作り直せる控えを作る物は、0.5秒までしか待たない。どちらか決めていない物は、待つ側とする。待っても終わらない物があれば、それがどれかを記録に残す。残すと決めた記録の書き込みは、その記録の持ち主が待つ。
 
 ### Issue #8132 — macOS メニューバーアイコン
 
@@ -180,6 +181,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **AC-030**: Acceptance for this maintenance slice is tracked by Issue #4306 AC-1 through AC-4: both Windows binaries build with 0.100, the error API and Clippy pass, existing autostart tests pass without adding behavior tests, and the separate dependency PRs #4301/#4304 are redundant or green after landing（原典 2026-09-14 Windows dependency compatibility 節の Acceptance、Issue #4306。元は ID なし、転記時に付番）。
 - **AC-031**: 終わる gwt が後片付けをしている間に次の gwt が guard のロックを取っても、guard ファイルは残り、動いているかの確認は「動いている」と答える（FR-018）。
 - **AC-032**: SIGHUP・SIGTERM・SIGINT のそれぞれで、Quit と同じ終了の手順が始まり、合図の名前がログに残る。（検証方法：自動テスト。FR-019）
+- **AC-033**: Quit の途中でもう一度 gwt を開くと、前の gwt が終わった後に、新しい gwt が動いている。前の gwt が終わらない時は、決めた時間で待つのをやめる。読むだけの裏の仕事が動いていても、後片付けが済めば、見張りの5秒を待たずに終わる。Quit の直前に人が頼んだ事は、4秒以内に書き終わるなら失われない。（検証方法：自動テスト、本物のプログラムでの確認。FR-020）
 
 ## 非機能要件
 
@@ -226,3 +228,4 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v9 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、置き換えの印を付けた（AC-012、AC-015）。元の文面は変えていない。
 - v9 r3（2026-12-27、#2920）：意味を変えない補足。FR-009 の `gwt.desktop` が、リポジトリの `dist/` にあるだけで配布物に入っていなかったので、配布の `tar.gz` に入れることを明記した。
 - v10 r1（2026-12-27、#7007、使う人の目での2回目の通し歩き）：意味変更。メニューバーの件数に、取り込まれた後に本人だけが確かめるタスクを入れ、画面の件数と同じにした（FR-017）。
+- v11 r1（2026-12-28、Windows の実機で見つけた事）：意味変更。Quit の途中で開いた gwt が、終わりかけの gwt に譲って消えず、待ってから動くようにした（FR-020・AC-033）。どちらの gwt も残らなかった。終わる時に、裏の仕事を限りなく待たないようにもした。人が頼んだ事を書く仕事だけは待つ。

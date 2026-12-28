@@ -27,6 +27,7 @@
     "The project did not start. Sign in to Codex again.": "Something gwt did for the tasks failed: The project did not start. Sign in to Codex again.",
     "Issue #2 could not be read from GitHub: launch evidence #2: Git error: no pull requests found.": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
     "Could not read /home/me/project/agents.json now": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
+    "Agent mirror conflict: project=0123, phase=Active, revision=7, observed=ab; inspect agent.registry.status, then explicitly quarantine_replay_mirror": "gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.",
     "Launch refused by agent_capacity for this issue": "Something gwt did for the tasks failed. Open the details to see what went wrong."
   }
 }

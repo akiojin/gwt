@@ -141,7 +141,7 @@ impl AppRuntime {
             return false;
         }
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let keys = projects
                 .into_iter()
                 .map(|project| {

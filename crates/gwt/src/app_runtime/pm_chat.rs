@@ -635,7 +635,7 @@ impl AppRuntime {
         let pending_update = self.pending_update.clone();
         let window_id = window_id.to_owned();
         let proxy = self.proxy.for_project(context.clone());
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // Keep reads and completion enqueue ordered across concurrent viewers.
             let mut reader = reader
                 .lock()
@@ -1019,7 +1019,7 @@ impl AppRuntime {
         let window_id = window_id.to_owned();
         let session_id = id.to_owned();
         let proxy = self.proxy.for_project(context.clone());
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // Serialize reads and their completion enqueue so multiple viewers
             // cannot replay an older snapshot after a newer append.
             let mut reader = reader
