@@ -29,7 +29,9 @@ use str0m::{
     net::{Protocol, Receive},
     Candidate, Event, IceConnectionState, Input, Output, Rtc,
 };
-use support::{hex_digest, own_repository, unix_now, GitHub, Pc, PAGE_ORIGIN, PANE, PROJECT};
+use support::{
+    hex_digest, own_repository, unix_now, GitHub, Pc, NEW_NAME, PAGE_ORIGIN, PANE, PROJECT,
+};
 use tokio::{
     net::UdpSocket,
     sync::{mpsc, oneshot},
@@ -951,6 +953,63 @@ async fn another_sign_in_takes_nothing_for_gone() {
     first.told_the_end(&phone.code).await;
     first.resting(2).await;
     assert!(second.dial(&other).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_name_at_github_keeps_the_same_repository() {
+    let first = stage(unix_now).await;
+    first.pc.panel(json!({"action": "enable"})).unwrap();
+    let second = first.another(unix_now);
+    let (phone, _) = first.paired().await;
+    let (_other, _) = second.paired().await;
+    first.github.lock().renamed = true;
+
+    // The mailbox is found at the new address, by a PC that knew the old one.
+    first.end_access(&phone);
+    first.told_the_end(&phone.code).await;
+    first.resting(1).await;
+    let view = first.pc.panel(json!({"action": "status"})).unwrap();
+    let address = format!("{NEW_NAME}/gwt-mobile-link");
+    assert_eq!(view["link"]["repository"], address);
+    assert!(first.github.lock().revoked.is_empty());
+
+    // A new phone is added there, by the other PC, too.
+    for stage in [&first, &second] {
+        let (added, _) = stage.paired().await;
+        assert_eq!(added.code.repository, address);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_at_an_old_address_is_not_taken_for_closed() {
+    let first = stage(unix_now).await;
+    first.pc.panel(json!({"action": "enable"})).unwrap();
+    let second = first.another(unix_now);
+    let (phone, _) = first.paired().await;
+    let (_other, _) = second.paired().await;
+    {
+        let mut state = first.github.lock();
+        state.renamed = true;
+        state.name_taken = true;
+    }
+    first.end_access(&phone);
+    first.told_the_end(&phone.code).await;
+    first.resting(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_that_was_moved_away_holds_up_nothing() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (moved, _) = stage.paired().await;
+    let (stays, _) = stage.paired().await;
+    let (ends, _) = stage.paired().await;
+    stage.github.lock().transferred = Some(moved.code.issue);
+    stage.end_access(&moved);
+    stage.end_access(&ends);
+    stage.told_the_end(&ends.code).await;
+    stage.resting(2).await;
+    assert!(stage.dial(&stays).await.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

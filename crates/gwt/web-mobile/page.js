@@ -279,19 +279,19 @@ const hasTwin = computer => computers.some(other => nameOf(other) === nameOf(com
 
 const needYou = count => count > 0 && (count === 1 ? "1 needs you" : `${count > 99 ? "99+" : count} need you`);
 
-/// One line about a computer, and the mark before it.
+/// One line about a computer, and the mark before it. It never takes a second
+/// line, so that news of one computer moves none of the others.
 function stateOf(computer) {
-  const added = hasTwin(computer) ? ` · ${addedAt(computer)}` : "";
-  if (isOver(computer)) return ["ended", `Access has ended. Add it again.${added}`];
+  if (isOver(computer)) return ["ended", "Access has ended. Add it again."];
   const { lastUsedAt, os } = computer;
   const link = together.get(placeOf(computer));
   if (link) {
-    const state = link.connection && !link.away ? ["Connected", link.project.view ? needYou(link.project.waiting) : "Checking…"] : [link.away ? "Reconnecting…" : "Connecting…"];
-    return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ") + added];
+    const state = link.connection && !link.away ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [link.away ? "Reconnecting…" : "Connecting…"];
+    return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ")];
   }
   const trouble = troubles.get(placeOf(computer));
-  if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}${added}`];
-  const when = added || !lastUsedAt ? addedAt(computer) : `Last used ${timeLabel(lastUsedAt)}`;
+  if (trouble) return ["trouble", `${TROUBLES[trouble.kind]} · ${timeLabel(trouble.at)}`];
+  const when = lastUsedAt ? `Last used ${timeLabel(lastUsedAt)}` : !hasTwin(computer) && addedAt(computer);
   // A computer with an earlier gwt does not say what it runs on, and cannot
   // tell from here what waits. Silence must not look like nothing does.
   return ["", [SYSTEMS[os], computers.some(({ quiet }) => quiet) && "Not checked", when].filter(Boolean).join(" · ")];
@@ -371,13 +371,14 @@ function drawComputers() {
   const boxes = [];
   const rows = sortedOf(computers).map(computer => {
     const name = nameOf(computer);
-    const state = element("small");
+    const state = element("small", { className: "now" });
     const open = element(
       "button",
       { type: "button", className: "open" },
       element("span", { className: "mark", ariaHidden: "true" }, drawing("computer")),
       element("b", {}, name),
       ...(computer.projectName ? [element("span", {}, computer.projectName)] : []),
+      ...(hasTwin(computer) ? [element("small", {}, addedAt(computer))] : []),
       state,
     );
     open.onclick = () => choose(computer);
@@ -388,15 +389,20 @@ function drawComputers() {
     drawn.set(placeOf(computer), { computer, state, box });
     return element("li", {}, open, edit);
   });
+  const add = element("button", { type: "button", className: "add" }, "Add a computer");
+  add.onclick = askToScan;
+  // What is pressed to choose a computer comes first and keeps its place. The
+  // questions, which come later and by themselves, only push what is below them.
   put(
     element(
       "main",
       { className: "computers" },
-      element("section", { className: "waits", hidden: true }, element("h2", {}, "Needs you"), ...boxes),
       element("h1", { tabIndex: -1 }, "Your computers"),
       element("ul", {}, ...rows),
+      add,
+      element("section", { className: "waits", hidden: true }, element("h2", {}, "Needs you"), ...boxes),
     ),
-    [["Add a computer", askToScan]],
+    [],
   );
   showStates();
 }
@@ -423,7 +429,8 @@ function showStates() {
   let any = false;
   for (const [place, { computer, state, box }] of drawn) {
     const [className, words] = stateOf(nowOf(computer));
-    if (state.className !== className) state.className = className;
+    state.classList.toggle("trouble", className === "trouble");
+    state.classList.toggle("ended", className === "ended");
     if (state.textContent !== words) state.textContent = words;
     const link = together.get(place);
     const project = link?.project;
@@ -434,6 +441,8 @@ function showStates() {
     }
     const waits = Boolean(project?.waiting || project?.view?.problem);
     if (box.hidden === waits) {
+      // One that begins to wait comes after those the person already reads.
+      if (waits) box.parentNode.append(box);
       box.hidden = !waits;
       moved();
     }
@@ -627,14 +636,15 @@ function showNumber(code) {
     mark: "…",
     title: `Allow this ${HERE} on ${THERE}`,
     text: [
-      `gwt on ${THERE} now shows this ${HERE}. Allow it only if both show the same number.`,
-      `If you need this ${HERE} for that, leave this page and come back once you have allowed it.`,
+      element("b", { className: "number", ariaLabel: `Number ${[...code].join(" ")}` }, `${code.slice(0, 3)} ${code.slice(3)}`),
+      `Two steps are left, both on ${THERE}.`,
     ],
-    checks: [
-      ["done", "Code", "Read"],
-      ["done", There, "Answered"],
-      ["now", "Number on both screens", `${code.slice(0, 3)} ${code.slice(3)}`],
+    steps: [
+      "If gwt there shows the same number, press Allow.",
+      "gwt then opens one more window. Press Allow this phone in it. If you do not see it, look on the other screens or press gwt in the taskbar.",
     ],
+    heading: `If you need this ${HERE} for that`,
+    tips: ["Leave this page, and come back once you have allowed it."],
     actions: [["Cancel", askToScan, true]],
   });
 }
@@ -888,7 +898,7 @@ function linkTo(computer) {
         link.view.resize();
         return link.view.focus();
       }
-      link.view.show(window);
+      link.view.pick(window);
       link.view.use();
       link.view.focus();
     },

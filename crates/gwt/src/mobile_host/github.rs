@@ -43,6 +43,8 @@ pub enum GitHubError {
     NotFound,
     #[error("This computer's GitHub account cannot see the repository your phones use; sign in to GitHub with the account that has it")]
     OtherAccount,
+    #[error("The connection repository has a new address at GitHub")]
+    Moved,
     #[error("GitHub asked gwt to wait {0} seconds")]
     Limited(u64),
     #[error("GitHub refused the request (HTTP {0}, {1})")]
@@ -63,7 +65,11 @@ impl GitHubError {
     pub(super) fn ends_the_round(self) -> bool {
         matches!(
             self,
-            Self::Unreachable | Self::Unauthorized | Self::OtherAccount | Self::Limited(_)
+            Self::Unreachable
+                | Self::Unauthorized
+                | Self::OtherAccount
+                | Self::Moved
+                | Self::Limited(_)
         )
     }
 }
@@ -263,6 +269,7 @@ impl MobileApp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkRepository {
+    /// Which repository it is: this stays when the person's name changes.
     pub id: u64,
     /// `owner/name`.
     pub full_name: String,
@@ -797,6 +804,10 @@ async fn check(allowance: Allowance, response: Response) -> Result<Response, Git
         // Neither a sign-in nor the repository takes part in asking for a key.
         Some(GitHubError::Unauthorized | GitHubError::NotFound)
             if allowance == Allowance::Approval => {}
+        // The person has another name at GitHub now. gwt follows no redirect.
+        Some(GitHubError::Refused(301 | 307 | 308, _)) if allowance == Allowance::Person => {
+            return Err(GitHubError::Moved)
+        }
         Some(GitHubError::Refused(..)) => {}
         Some(error) => return Err(error),
     }

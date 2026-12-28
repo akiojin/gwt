@@ -141,6 +141,9 @@ test("a new list of terminals keeps the ones that stay, their screens and their 
   assert.equal(screen.line.value, "");
   write("ls");
   send();
+  assert.deepEqual(sent, [], "not at once: the press may have been for the last one");
+  screen.cameAt -= 1_000;
+  send();
   assert.deepEqual(sent, [["c", "ls\r"]]);
   assert.equal(screen.line.value, "");
   screen.receive(project());
@@ -250,6 +253,118 @@ test("the terminal in use here gets this screen's size, once, and gives it up to
   await later.turn(45, 30);
   assert.deepEqual(later.sizes, [], "it is not taken back");
   later.screen.dispose();
+});
+
+// mobile-remote-access FR-034, AC-050
+test("a window without a screen gives its place to a terminal that has one, or says why", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const words = ({ screen }) => screen.view.querySelector(".blank")?.textContent;
+  const late = () => t.mock.timers.tick(2_000);
+  const one = open();
+  one.screen.receive(project());
+  assert.match(words(one), /No terminal is open in this project.*Open one in gwt/);
+
+  // Only the PM's window is there, and the PM does not run.
+  one.screen.receive(project("pm"));
+  assert.equal(words(one), undefined, "it may still come");
+  one.screen.receive(snapshot("pm", "\x1b[?25h\x1b[m\x1b[H\x1b[J"));
+  late();
+  assert.match(words(one), /Window pm has nothing to show/);
+
+  // The person opens a terminal on the computer.
+  one.screen.receive(project("new", "pm"));
+  one.screen.receive(snapshot("new", "$ "));
+  late();
+  assert.equal(one.screen.shown, "new");
+  assert.equal(one.screen.terminal.text, "$ ");
+  assert.equal(words(one), undefined);
+
+  // What they choose themselves stays, and shows once it runs.
+  one.screen.pick("pm");
+  one.screen.receive(output("new", "more"));
+  late();
+  assert.equal(one.screen.shown, "pm");
+  assert.match(words(one), /Window pm has nothing to show/);
+  one.screen.receive(output("pm", "Hello"));
+  assert.equal(words(one), undefined);
+  one.screen.dispose();
+});
+
+/// An empty window in front of a terminal that has something to show.
+function emptyInFront(t, kept) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const one = open(kept);
+  one.screen.receive(project("agent", "pm"));
+  one.screen.receive(snapshot("pm", "\x1b[H\x1b[J"));
+  one.screen.receive(snapshot("agent", "hello"));
+  return one;
+}
+
+// What is typed is meant for the terminal on the screen, never for one that
+// came to its place by itself (FR-034, AC-050).
+for (const [what, act, sent] of [
+  ["a key", one => one.screen.type("l"), [["pm", "l"], ["pm", "\r"]]],
+  ["unsent words", one => one.write("rm notes"), [["pm", "\r"]]],
+  ["a tap", one => one.screen.view.onclick(), [["pm", "\r"]]],
+  ["the open keyboard", one => one.screen.line.onfocus(), [["pm", "\r"]]],
+]) {
+  test(`${what} keeps the terminal it was meant for`, t => {
+    const one = emptyInFront(t);
+    act(one);
+    t.mock.timers.tick(2_000);
+    assert.equal(one.screen.shown, "pm");
+    one.screen.type("\r");
+    assert.deepEqual(one.sent, sent);
+    one.screen.dispose();
+  });
+}
+
+test("a terminal that came by itself takes nothing at once", t => {
+  const one = emptyInFront(t);
+  t.mock.timers.tick(2_000);
+  assert.equal(one.screen.shown, "agent");
+  one.screen.type("\r");
+  one.screen.view.onclick();
+  one.write("ls");
+  one.send();
+  assert.deepEqual(one.sent, []);
+  assert.equal(one.screen.line.value, "ls", "the words stay");
+  one.screen.cameAt -= 1_000;
+  one.send();
+  assert.deepEqual(one.sent, [["agent", "ls\r"]]);
+
+  // Also in the place of one that closed.
+  one.screen.receive(project("pm"));
+  one.screen.type("\r");
+  assert.equal(one.sent.length, 1);
+  one.screen.dispose();
+});
+
+test("a terminal that goes on writing does not put off the look at an empty one", t => {
+  const one = emptyInFront(t);
+  for (let each = 0; each < 7; each++) {
+    t.mock.timers.tick(300);
+    one.screen.receive(output("agent", "x"));
+  }
+  assert.equal(one.screen.shown, "agent");
+  one.screen.dispose();
+});
+
+test("the terminal chosen on an earlier visit is waited for", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const kept = keptWords();
+  const before = open(kept);
+  before.screen.receive(project("agent", "mine"));
+  before.screen.pick("mine");
+  before.screen.dispose();
+  const now = open(kept);
+  now.screen.receive(project("mine", "agent"));
+  now.screen.receive(snapshot("agent", "hello"));
+  t.mock.timers.tick(2_000);
+  assert.equal(now.screen.shown, "mine");
+  now.screen.receive(snapshot("mine", "late"));
+  assert.equal(now.screen.terminal.text, "late");
+  now.screen.dispose();
 });
 
 test("a terminal nobody chose here keeps its size", async () => {
