@@ -52,7 +52,7 @@ function standing(rig) {
   const who = new Map(rig.lines("typed.jsonl").map(row => [row.session, row.cwd.slice(-40)])), hooks = Map.groupBy(rig.lines("hooks.jsonl"), row => row.session);
   const records = existsSync(rig.at(untold)) ? readdirSync(rig.at(untold), { recursive: true }).filter(name => name.endsWith(".json")) : [];
   return ["--- the last each one was told, and its last hooks",
-    ...[...who].flatMap(([session, cwd]) => [`${session.slice(0, 8)} ${cwd}`, ...rig.lines("typed.jsonl").filter(row => row.session === session).slice(-2).map(row => `  ${row.at} told: ${short(row.text)}`), ...(hooks.get(session) ?? []).slice(-3).map(row => `  ${row.at} ${row.event} ${row.code} ${short(row.stderr)}`)]),
+    ...[...who].flatMap(([session, cwd]) => [`${session.slice(0, 8)} ${cwd}`, ...rig.lines("typed.jsonl").filter(row => row.session === session).slice(-2).map(row => `  ${row.at} told: ${short(row.text)}`), ...(hooks.get(session) ?? []).slice(-6).map(row => `  ${row.at} ${row.event} ${row.code} after ${row.ms} ms ${short(row.stderr)}`)]),
     "--- what gwt last showed of each window",
     ...new Map(rig.messages.filter(said => said.kind === "terminal_status").map(said => [said.id, `${new Date(said.received).toISOString()} ${said.id.slice(-24)} ${said.status} ${short(said.detail)}`])).values(),
     "--- hooks that could not tell gwt", ...records.map(name => [name, read(`${untold}/${name}`, {})]).filter(([, { pending, health }]) => pending || health?.consecutive_failures).map(([name, { pending, health }]) => `${name.slice(-20)} pending=${pending?.source_event} ${short(health?.last_failure_at)} ${short(health?.last_error, 200)}`),
@@ -251,17 +251,23 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       assert.equal(new Set(rig.told(HOW)).size, 3, "the overall PM and both others got the person's exact words");
       assert.equal(rig.told(HOW).length, 3, "and each got them once");
     });
-    // Nothing comes after the end of a turn that would tell it once more, and
-    // the answers wait for a PM that is free.
-    await step("the answers also come when gwt did not hear that the overall PM's turn ended", async () => {
-      const again = "How is every project doing now? Change nothing.", from = (await rig.all()).messages.length;
-      const forwards = () => rig.lines("operations.jsonl").filter(row => row.operation === "pm.forward"), before = forwards().length;
-      rig.weather({ unheard: "Stop" });
-      await rig.tell(again, "");
-      await rig.until("its turn ended unheard", () => { const [own] = forwards().slice(before); return own && rig.lines("hooks.jsonl").some(row => row.session === own.session && row.unheard); }, 60_000);
+    // Asked once more while something goes wrong around the overall PM: both
+    // projects answer all the same.
+    const despite = async (words, wrong, happened) => {
+      const from = (await rig.all()).messages.length, hooks = rig.lines("hooks.jsonl").length;
+      rig.weather(wrong);
+      await rig.tell(words, "");
+      await rig.until("it went wrong", () => rig.lines("hooks.jsonl").slice(hooks).some(happened), 60_000);
       rig.weather({});
       await rig.until("both projects are in the chat again", async () => { const { messages } = await rig.all(); return ["greeter", "clock"].every(name => messages.slice(from).some(row => row.author === "pm" && row.text.includes(`From ${name}: ${name}: `))); }, 120_000, 2000);
-    });
+      assert.equal(rig.told(words).length, 3, "each got the words once");
+    };
+    // Nothing comes after the end of a turn that would tell it once more, and
+    // the answers wait for a PM that is free.
+    await step("the answers also come when gwt did not hear that the overall PM's turn ended", () => despite("How is every project doing now? Change nothing.", { unheard: "Stop" }, row => row.unheard));
+    // The PM has to know which message its turn answers, however long the
+    // record takes.
+    await step("the answers also come when the record was in use as the question came", () => despite("How is every project doing today? Change nothing.", { crowded: "UserPromptSubmit" }, row => row.crowded));
     await step("a question in one project's channel stays there", async () => {
       const asked = "How is this project doing?";
       await rig.tell(asked, clock);

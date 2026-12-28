@@ -564,6 +564,33 @@ fn a_prompt_taken_up_in_the_middle_of_a_turn_is_answered_too() {
     assert_eq!(record::conversation().unwrap().outcomes[0].answers, [id]);
 }
 
+/// FR-030: its prompt hook could not note down which message the turn answers,
+/// so the PM took the words for nothing of its own.
+#[test]
+fn a_message_the_turn_was_not_told_of_gets_a_turn_of_its_own() {
+    let _fixture = Fixture::on(&["a"]);
+    let id = conversation::say("How is everything?", None).unwrap().id;
+    deliver();
+    let nothing = |took_up: bool| {
+        let answer = gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
+        end_turn(&Role::Overall, PM, answer, |_, _| took_up).unwrap();
+        deliver()
+    };
+    let woken = nothing(true);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert_eq!(woken[0].0, home());
+    assert!(woken[0].1.contains("has no answer yet"));
+    let told = begin_turn(&Role::Overall, PM, &woken[0].1)
+        .unwrap()
+        .unwrap();
+    assert!(told.contains(&id), "{told}");
+    // It is asked once. What it leaves open then stays with its next turn.
+    assert!(nothing(true).is_empty());
+    answer(&Role::Overall, PM, "All is well.");
+    let conversation = record::conversation().unwrap();
+    assert_eq!(conversation.messages.last().unwrap().answers, [id]);
+}
+
 /// FR-027: a PM that works on and on is told once in a turn who waits for it.
 #[test]
 fn a_busy_pm_is_told_once_in_a_turn_that_something_waits() {
