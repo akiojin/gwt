@@ -24,6 +24,7 @@ use crate::{
 use gwt_core::repo_hash::ProjectKey;
 use sha2::{Digest as _, Sha256};
 use std::{
+    net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex, RwLock, RwLockWriteGuard},
     time::{Duration, Instant},
 };
@@ -39,6 +40,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wait for each reply the phone gives without a person.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 const HANG_UP_TIME: Duration = Duration::from_millis(500);
+/// Addresses of one phone this PC tries by itself. str0m sends about ten small
+/// checks to each within 20 seconds, and no more than 20 a second in all.
+const MAX_PHONE_ADDRESSES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum HandshakeError {
@@ -213,17 +217,51 @@ pub fn check_code(signing_payload: &[u8]) -> String {
     format!("{:06}", number % 1_000_000)
 }
 
-/// Phones hide their local address behind an mDNS name this PC does not
-/// resolve, and one such line makes the whole SDP unreadable to str0m. The
-/// phone still reaches this PC, which learns its address from that.
-fn without_named_candidates(sdp: &str) -> String {
+/// Whether this PC sends to an address only because the phone named it. Not to
+/// loopback, to many at once, or to the ports of well-known services: a phone
+/// is at none of them, and one that sends first is answered anyway.
+fn worth_trying(ip: IpAddr, port: u16) -> bool {
+    let ip = match ip {
+        IpAddr::V6(ip) => match ip.segments() {
+            // An IPv4 address written as an IPv6 one, plain or for a translator.
+            [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
+                Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)).into()
+            }
+            _ => IpAddr::V6(ip),
+        },
+        ip => ip,
+    };
+    let here_or_many = ip.is_loopback() || ip.is_unspecified() || ip.is_multicast();
+    port >= 1024
+        && !here_or_many
+        && match ip {
+            // Nothing is at 0.x.x.x, nor from 240.0.0.0 on.
+            IpAddr::V4(ip) => !ip.is_link_local() && (1..240).contains(&ip.octets()[0]),
+            IpAddr::V6(ip) => !ip.is_unicast_link_local(),
+        }
+}
+
+/// The phone's offer with only the addresses this PC tries by itself. Phones
+/// hide their local address behind an mDNS name this PC does not resolve, and
+/// one such line makes the whole SDP unreadable to str0m. The phone still
+/// reaches this PC, which learns its address from that.
+fn with_addresses_to_try(sdp: &str) -> String {
+    let mut left = MAX_PHONE_ADDRESSES;
     sdp.split_inclusive('\n')
         .filter(|line| {
-            !line.starts_with("a=candidate:")
-                || line
-                    .split_ascii_whitespace()
-                    .nth(4)
-                    .is_some_and(|address| address.parse::<std::net::IpAddr>().is_ok())
+            if !line.starts_with("a=candidate:") {
+                return true;
+            }
+            // The same fields as str0m reads.
+            let fields: Vec<_> = line.split(' ').collect();
+            let [_, _, protocol, _, ip, port, ..] = fields[..] else {
+                return false;
+            };
+            let usable = protocol.eq_ignore_ascii_case("udp")
+                && matches!((ip.parse(), port.parse()), (Ok(ip), Ok(port)) if worth_trying(ip, port))
+                && left > 0;
+            left -= usize::from(usable);
+            usable
         })
         .collect()
 }
@@ -282,7 +320,7 @@ impl Handshake {
                 }
             }
         }
-        let sdp = without_named_candidates(&offer.sdp);
+        let sdp = with_addresses_to_try(&offer.sdp);
         let (peer, answer) = HostWebRtcPeer::accept_offer_at(
             host,
             offer.connection_id,
@@ -638,7 +676,7 @@ fn text(challenge: AuthenticationChallenge) -> Result<String, HandshakeError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_code, without_named_candidates};
+    use super::{check_code, with_addresses_to_try, MAX_PHONE_ADDRESSES};
 
     #[test]
     fn both_screens_derive_the_same_number() {
@@ -649,8 +687,52 @@ mod tests {
     #[test]
     fn only_candidates_hidden_behind_a_name_are_left_out() {
         let sdp = "v=0\r\na=candidate:1 1 udp 2113937151 0b1a2c3d.local 54400 typ host\r\na=candidate:2 1 udp 1677729535 203.0.113.7 54400 typ srflx raddr 0.0.0.0 rport 0\r\na=candidate:3 1 udp 2113937151 2001:db8::7 54401 typ host\r\n";
-        let kept = without_named_candidates(sdp);
+        let kept = with_addresses_to_try(sdp);
         assert!(!kept.contains(".local"));
         assert_eq!(kept.lines().count(), 3);
+    }
+
+    #[test]
+    fn the_pc_tries_only_a_bounded_number_of_addresses_a_phone_can_be_at() {
+        let line = |ip: &str, port: u16, protocol: &str| {
+            format!("a=candidate:1 1 {protocol} 1677729535 {ip} {port} typ host\r\n")
+        };
+        // Another device of the same network, and the same PC's own browser.
+        for ip in ["203.0.113.7", "192.168.1.20", "10.0.0.5", "fd00::7"] {
+            let offered = line(ip, 54400, "udp");
+            assert_eq!(with_addresses_to_try(&offered), offered);
+        }
+        for offered in [
+            line("127.0.0.1", 54400, "udp"),
+            line("::1", 54400, "udp"),
+            line("::ffff:127.0.0.1", 54400, "udp"),
+            line("0.0.0.0", 54400, "udp"),
+            line("169.254.169.254", 54400, "udp"),
+            line("fe80::7", 54400, "udp"),
+            line("224.0.0.251", 5353, "udp"),
+            line("ff02::fb", 5353, "udp"),
+            line("255.255.255.255", 54400, "udp"),
+            line("0.1.2.3", 54400, "udp"),
+            line("240.0.0.1", 54400, "udp"),
+            line("::127.0.0.1", 54400, "udp"),
+            line("64:ff9b::7f00:1", 54400, "udp"),
+            line("203.0.113.7", 53, "udp"),
+            line("203.0.113.7", 54400, "tcp"),
+            "a=candidate:1 1 udp\r\n".to_owned(),
+        ] {
+            assert_eq!(with_addresses_to_try(&offered), "", "{offered}");
+        }
+        // One space ends a field, and nothing else does.
+        for between in ["\t", "  ", "\u{b}", "\u{a0}"] {
+            let first = format!("1 1 udp 1 203.0.113.7 54400 {between}").replace(' ', between);
+            let offered = line("127.0.0.1", 54400, "udp").replacen('1', &first, 1);
+            assert_eq!(with_addresses_to_try(&offered), "", "{offered}");
+        }
+        let many: String = (0..100)
+            .map(|n| line("203.0.113.7", 2000 + n, "udp"))
+            .collect();
+        let kept = with_addresses_to_try(&many);
+        assert_eq!(kept.lines().count(), MAX_PHONE_ADDRESSES);
+        assert!(many.starts_with(&kept));
     }
 }
