@@ -17849,6 +17849,7 @@ impl AppRuntime {
                     }
                     return self.queue_owner_inventory(context, Some(connection_id), None, None);
                 }
+                self.observe_pm_turn_end(context, &event);
                 Vec::new()
             }
         }

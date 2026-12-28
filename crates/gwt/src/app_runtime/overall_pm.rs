@@ -118,6 +118,23 @@ impl AppRuntime {
         self.tabs.iter().filter(|tab| !tab.is_overall_pm_home())
     }
 
+    /// A PM that ended its turn is free for what waits for it, and may have
+    /// left something for another one. This word comes only when the turn
+    /// really ended: a pane that rests can still be sent on by a Stop check.
+    pub(super) fn observe_pm_turn_end(
+        &self,
+        context: &ProjectContext,
+        event: &gwt::RuntimeHookEvent,
+    ) {
+        if event.kind == gwt::RuntimeHookEventKind::CoordinationEvent
+            && event.source_event.as_deref() == Some("Stop")
+            && event.gwt_session_id.is_some()
+            && self.pm_session_for_root(&context.project_root) == event.gwt_session_id.as_ref()
+        {
+            self.scan_overall_pm();
+        }
+    }
+
     /// Look for a changed switch and for deliveries. Runs on the convergence
     /// tick and when a PM finished a turn. A machine that never used the
     /// overall PM stops at the first check.

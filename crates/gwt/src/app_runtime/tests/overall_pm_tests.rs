@@ -485,6 +485,60 @@ fn a_project_pm_gets_the_message_when_it_is_free_and_only_once() {
     ));
 }
 
+/// The end of a PM's turn hands out what waits, and not the next tick. The tick
+/// may look in the same moment: the words are still handed over once.
+#[test]
+fn what_waits_goes_out_when_a_pm_ends_its_turn_and_only_once() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let session = probe.session.as_ref().unwrap().id.clone();
+    turn_on();
+    look(&mut runtime);
+    let key = context.project_key.to_string();
+    let said = conversation::say("Fix the login", None).unwrap();
+    let to = Sent {
+        project: key.clone(),
+        part: None,
+        theme: None,
+    };
+    conversation::forward(vec![said.id], vec![to], |_| false).unwrap();
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    let identity = runtime
+        .project_state(&context)
+        .unwrap()
+        .project_owner_identity
+        .clone()
+        .unwrap();
+    let hears = |runtime: &mut AppRuntime, session: &str, source: &str| {
+        let mut event = runtime_hook_coordination_event(session);
+        event.source_event = Some(source.into());
+        let event = gwt::project_runtime::events::OwnerEvent::Hook { event };
+        runtime.handle_project_owner_event(&context, 1, &identity, event);
+    };
+    let waits = || delivery::owner_waits_for(&key);
+
+    hears(&mut runtime, &session, "PostToolUse");
+    hears(&mut runtime, "another-agent", "Stop");
+    // The pane rests, and a Stop check may still send the PM on.
+    runtime.handle_runtime_hook_event(runtime_hook_state_for_event("idle", "Stop", &session));
+    settle(&mut runtime);
+    assert!(waits(), "no PM ended its turn");
+
+    // No tick comes between: only the end of the turn hands them out.
+    hears(&mut runtime, &session, "Stop");
+    hears(&mut runtime, &session, "Stop");
+    settle(&mut runtime);
+    assert!(!waits());
+    look(&mut runtime);
+    let later = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::hours(1);
+    let handed = delivery::due(later).unwrap().unseen;
+    let handed: Vec<_> = handed.iter().filter(|entry| entry.to == key).collect();
+    assert_eq!(handed.len(), 1);
+    assert_eq!(handed[0].handouts, 1);
+}
+
 #[test]
 fn home_records_a_message_and_lets_the_owner_put_it_right() {
     let temp = tempdir().unwrap();
