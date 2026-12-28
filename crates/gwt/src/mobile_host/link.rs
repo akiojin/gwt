@@ -13,7 +13,8 @@
 
 use super::{
     github::{
-        Allowance, Endpoints, GitHub, GitHubError, GitHubWaits, LinkRepository, MobileApp, Slot,
+        Allowance, Endpoints, GitHub, GitHubError, GitHubWaits, LinkRepository, MobileApp,
+        PairingError, PairingStep, Slot,
     },
     handshake::{Handshake, HandshakeError, PairingDesk, Purpose, WaitingPhone},
     host_key::HostKey,
@@ -1023,16 +1024,20 @@ enum Offer {
 /// A finished preparation and the flag it was started with.
 type Preparation = (Arc<AtomicBool>, Result<Prepared, PairingFailure>);
 
-impl From<GitHubError> for PairingFailure {
-    fn from(error: GitHubError) -> Self {
-        Self(match error {
-            GitHubError::NotFound => {
+impl From<PairingError> for PairingFailure {
+    fn from(stopped: PairingError) -> Self {
+        Self(match stopped.error {
+            GitHubError::NotFound if stopped.step == PairingStep::Reach => {
                 "The gwt app cannot reach the connection repository yet. Install it for that repository, then try again."
                     .into()
             }
             // When it can be tried again is shown beside it.
             GitHubError::Limited(_) => "GitHub asked gwt to wait.".into(),
-            error => error.to_string(),
+            // These say what to do or what happened without the step.
+            GitHubError::ForeignRepository
+            | GitHubError::TokenTooBroad
+            | GitHubError::NotApproved => stopped.error.to_string(),
+            _ => stopped.to_string(),
         })
     }
 }
@@ -1627,16 +1632,36 @@ async fn prepare(
     now: fn() -> u64,
     cancel: &AtomicBool,
 ) -> Result<Prepared, PairingFailure> {
-    let github = link.sign_in().await.ok_or(GitHubError::Unauthorized)?;
-    let repository = match github.find_repository().await? {
+    // Neither the step nor the error holds a key, a code or a GitHub answer.
+    let stopped = |stopped: PairingError| {
+        tracing::warn!(step = %stopped.step, error = %stopped.error, "a phone was not added");
+        PairingFailure::from(stopped)
+    };
+    let at = |step: PairingStep| move |error| stopped(step.failed(error));
+    let github = link
+        .sign_in()
+        .await
+        .ok_or(GitHubError::Unauthorized)
+        .map_err(at(PairingStep::Repository))?;
+    let repository = match github
+        .find_repository()
+        .await
+        .map_err(at(PairingStep::Repository))?
+    {
         Some(found) => found,
-        None if create_repository => github.create_repository().await?,
+        None if create_repository => github
+            .create_repository()
+            .await
+            .map_err(at(PairingStep::NewRepository))?,
         None => return Ok(Prepared::NeedsRepository),
     };
     locked(&link.stored).repository = Some(repository.clone());
     link.save()
         .map_err(|error| PairingFailure(error.to_string()))?;
-    let approval = github.start_approval(&link.setup.app).await?;
+    let approval = github
+        .start_approval(&link.setup.app)
+        .await
+        .map_err(at(PairingStep::Code))?;
     *locked(&link.pairing) = Pairing::ApproveAtGithub {
         user_code: approval.user_code.clone(),
         verification_uri: approval.verification_uri.clone(),
@@ -1645,12 +1670,13 @@ async fn prepare(
     };
     let token = github
         .finish_approval(&link.setup.app, approval, &repository, cancel)
-        .await?;
+        .await
+        .map_err(stopped)?;
     let slot = match github.open_slot(&repository).await {
         Ok(slot) => slot,
         Err(error) => {
             let _ = github.revoke_token(&token).await;
-            return Err(error.into());
+            return Err(at(PairingStep::Mailbox)(error));
         }
     };
     locked(&link.stored).phones.push(Phone {
