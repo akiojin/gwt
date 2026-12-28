@@ -1789,13 +1789,43 @@ async fn a_key_github_keeps_refusing_is_left_to_the_person() {
     let kept = std::fs::read_to_string(stage.pc.kept_keys()).unwrap();
     assert!(!kept.contains(&phone.code.token));
 
+    // gwt ended before the list without the key was saved: no new count, and
+    // the person is not told twice.
+    let counted = stage.pc.refused_keys();
+    wait_for(|| {
+        let kept: Value = serde_json::from_slice(&std::fs::read(&counted).unwrap()).unwrap();
+        kept["keys"] == json!([])
+    })
+    .await;
+    let before = std::fs::read(stage.pc.kept_keys()).unwrap();
+    let mut before: Value = serde_json::from_slice(&before).unwrap();
+    let slot = json!({"issue": 1, "comment": 9_001});
+    before["withdrawn"] = json!([{"slot": slot, "token": phone.code.token}]);
+    stage.pc.turn_off_and_on().await;
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    let told = json!({"unconfirmed": 1, "keys": [{"slot": slot, "times": 6, "again": 0}]});
+    std::fs::write(stage.pc.kept_keys(), before.to_string()).unwrap();
+    std::fs::write(&counted, told.to_string()).unwrap();
+    stage.pc.turn_on().await;
+    stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+        .await;
+    assert_eq!(stage.github.lock().answers.len(), left, "not asked again");
+
     // It stays until the person looked, also after gwt starts again.
     stage.pc.turn_off_and_on().await;
     let status = json!({"action": "status"});
     let view = stage.pc.panel(status.clone()).unwrap();
     assert_eq!(view["link"]["keys_unconfirmed"], 1);
+    // What cannot be saved is not taken as done.
+    let checked = json!({"action": "keys_checked"});
+    stage.pc.refuse_writes(true);
+    assert!(stage.pc.panel(checked.clone()).is_err());
+    stage.pc.refuse_writes(false);
+    let view = stage.pc.panel(status.clone()).unwrap();
+    assert_eq!(view["link"]["keys_unconfirmed"], 1);
     stage.pc.panel(json!({"action": "disable"})).unwrap();
-    let view = stage.pc.panel(json!({"action": "keys_checked"})).unwrap();
+    let view = stage.pc.panel(checked).unwrap();
     assert_eq!(view["link"]["keys_unconfirmed"], 0);
     stage.pc.turn_on().await;
     assert_eq!(

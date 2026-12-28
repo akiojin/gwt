@@ -905,7 +905,8 @@ impl Link {
     /// No phone gets the held key: withdraw it, now or later.
     async fn let_go(&self, held: Slot) {
         locked(&self.held).retain(|one| *one != held);
-        let _ = self.withdraw_keys().await;
+        // Only this one: the person waits to be told why.
+        let _ = self.withdraw_keys(Some(held)).await;
         self.wake.notify_one();
     }
 
@@ -926,8 +927,9 @@ impl Link {
 
     /// Take back the keys of earlier withdrawals. Needs no sign-in. Every key
     /// is tried, whatever becomes of another; the first problem is returned.
-    async fn withdraw_keys(&self) -> Result<(), GitHubError> {
-        let withdrawn = self.withdrawn();
+    async fn withdraw_keys(&self, only: Option<Slot>) -> Result<(), GitHubError> {
+        let mut withdrawn = self.withdrawn();
+        withdrawn.retain(|entry| only.is_none_or(|only| entry.slot == only));
         let github = GitHub::signed_out(
             self.setup.endpoints.clone(),
             self.setup.meter.clone(),
@@ -936,8 +938,13 @@ impl Link {
         let mut problem = Ok(());
         for one in withdrawn {
             let Some(token) = one.token else { continue };
-            if self.key_waits(one.slot) {
-                continue;
+            match self.refusals(one.slot) {
+                Some(key) if key.times >= KEY_REFUSALS => {
+                    self.give_up(one.slot);
+                    continue;
+                }
+                Some(key) if self.waits(&key) => continue,
+                _ => {}
             }
             match github.revoke_token(&token.0).await {
                 Ok(()) => {
@@ -980,7 +987,7 @@ impl Link {
     /// Both steps once, for a caller that cannot come back to them. What stays
     /// is tried again while the feature is on.
     async fn finish_withdrawals(&self) {
-        let _ = self.withdraw_keys().await;
+        let _ = self.withdraw_keys(None).await;
         if let Some(github) = self.sign_in().await {
             let _ = self.close_withdrawn(&github).await;
         }
@@ -1027,25 +1034,37 @@ impl Link {
 
     /// What is to be withdrawn, without the key of a pairing that goes on.
     fn withdrawn(&self) -> Vec<Withdrawn> {
-        let held = locked(&self.held).clone();
+        // Kept locked, so that no key is held in between and missed.
+        let held = locked(&self.held);
         let mut withdrawn = locked(&self.stored).withdrawn.clone();
         withdrawn.retain(|entry| !held.contains(&entry.slot));
         withdrawn
     }
 
-    fn key_is_gone(&self, slot: Slot) {
+    fn key_is_gone(&self, slot: Slot) -> bool {
         self.settle(slot, |entry| {
             entry.token = None;
             entry.has_mailbox()
-        });
+        })
     }
 
-    fn key_waits(&self, slot: Slot) -> bool {
-        let now = self.setup.github_waits.now();
+    fn refusals(&self, slot: Slot) -> Option<RefusedKey> {
+        let refused = locked(&self.refused_keys);
+        refused.keys.iter().find(|key| key.slot == slot).cloned()
+    }
+
+    fn waits(&self, key: &RefusedKey) -> bool {
+        let left = key.again.saturating_sub(self.setup.github_waits.now());
         // A longer wait is not believed: the clock was set back.
-        locked(&self.refused_keys).keys.iter().any(|key| {
-            key.slot == slot && (1..=MAX_BACKOFF.as_secs()).contains(&key.again.saturating_sub(now))
-        })
+        (1..=MAX_BACKOFF.as_secs()).contains(&left)
+    }
+
+    /// The person was told. The count stays until the key is off the list on
+    /// disk, too, so that no restart begins again.
+    fn give_up(&self, slot: Slot) {
+        if self.key_is_gone(slot) {
+            self.forget_refusals(slot);
+        }
     }
 
     /// Count one refusal. True once gwt gave up: the key left the list, and
@@ -1060,25 +1079,22 @@ impl Link {
             .map_or(0, |key| key.times);
         next.keys.retain(|key| key.slot != slot);
         let stop = times >= KEY_REFUSALS;
-        if stop {
-            next.unconfirmed += 1;
-        } else {
-            let wait = backoff(self.setup.waits[1], times);
-            next.keys.push(RefusedKey {
-                slot,
-                times,
-                again: self.setup.github_waits.now() + wait.as_secs(),
-            });
-        }
+        next.unconfirmed += usize::from(stop);
+        let wait = backoff(self.setup.waits[1], times);
+        next.keys.push(RefusedKey {
+            slot,
+            times,
+            again: self.setup.github_waits.now() + wait.as_secs(),
+        });
         // What cannot be told after a restart is asked about further on.
-        if !self.save_refused(&next) && stop {
+        if self.save_refused(&next).is_err() && stop {
             return false;
         }
         *refused = next;
         drop(refused);
         if stop {
             tracing::warn!("GitHub kept refusing to withdraw a phone's key");
-            self.key_is_gone(slot);
+            self.give_up(slot);
         }
         stop
     }
@@ -1088,34 +1104,40 @@ impl Link {
         let before = refused.keys.len();
         refused.keys.retain(|key| key.slot != slot);
         if refused.keys.len() < before {
-            self.save_refused(&refused);
+            let _ = self.save_refused(&refused);
         }
     }
 
     /// The person looked at GitHub for the keys gwt stopped asking about.
-    pub fn keys_checked(&self) {
+    pub fn keys_checked(&self) -> Result<(), LinkError> {
         let mut refused = locked(&self.refused_keys);
-        refused.unconfirmed = 0;
-        self.save_refused(&refused);
+        let mut next = refused.clone();
+        next.unconfirmed = 0;
+        self.save_refused(&next)?;
+        *refused = next;
+        Ok(())
     }
 
-    fn save_refused(&self, refused: &RefusedKeys) -> bool {
+    fn save_refused(&self, refused: &RefusedKeys) -> Result<(), LinkError> {
         let saved = serde_json::to_vec(refused)
             .map_err(|_| LinkError::InvalidSettings)
             .and_then(|bytes| Ok(write_private(&self.store, REFUSED_FILE, &bytes)?));
         if let Err(error) = &saved {
             tracing::warn!(%error, "could not save which keys GitHub refused");
         }
-        saved.is_ok()
+        saved
     }
 
-    fn settle(&self, slot: Slot, keep: impl Fn(&mut Withdrawn) -> bool) {
+    /// True once it is saved.
+    fn settle(&self, slot: Slot, keep: impl Fn(&mut Withdrawn) -> bool) -> bool {
         locked(&self.stored)
             .withdrawn
             .retain_mut(|entry| entry.slot != slot || keep(entry));
-        if let Err(error) = self.save() {
+        let saved = self.save();
+        if let Err(error) = &saved {
             tracing::warn!(%error, "could not save the settled mobile mailbox");
         }
+        saved.is_ok()
     }
 }
 
@@ -1406,7 +1428,7 @@ impl Runner {
                 .is_none_or(|(_, again, _)| Instant::now() >= *again);
         // The keys first: they need no sign-in.
         let keys = if withdraw {
-            self.link.withdraw_keys().await
+            self.link.withdraw_keys(None).await
         } else {
             Ok(())
         };

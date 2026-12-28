@@ -170,7 +170,7 @@ impl MobileHost {
             PanelAction::KeysChecked {} => {
                 let off = self.while_off(context);
                 if let Some(link) = self.link().or(off.as_ref()) {
-                    link.keys_checked();
+                    link.keys_checked().map_err(words)?;
                 }
             }
             PanelAction::FixedPort { on } => self

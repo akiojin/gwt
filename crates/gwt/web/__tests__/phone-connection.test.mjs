@@ -215,6 +215,12 @@ test("asks to look at GitHub for a key it refused to withdraw, until that is don
   }
 });
 
+test("shows a key still to withdraw although no phone was ever allowed", async () => {
+  const screen = setUp(state({ enabled: false, link: { revocations_left: 1, keys_left: 1 } }));
+  await screen.open();
+  assert.match(screen.container.textContent, /still withdrawing its key/);
+});
+
 test("shows gwt's reason and keeps the last state when something fails", async () => {
   const screen = setUp(state({ link: { github_problem: "GitHub could not be reached" } }));
   await screen.open();

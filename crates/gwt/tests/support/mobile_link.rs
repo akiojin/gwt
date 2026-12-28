@@ -528,6 +528,11 @@ impl Pc {
         self.home.path().join(".gwt/mobile/host/link.json")
     }
 
+    /// How often GitHub refused to withdraw which key.
+    pub fn refused_keys(&self) -> std::path::PathBuf {
+        self.home.path().join(".gwt/mobile/host/refused-keys.json")
+    }
+
     /// The times that gwt keeps of when a phone was connected last.
     pub fn kept_times(&self) -> std::path::PathBuf {
         self.home
