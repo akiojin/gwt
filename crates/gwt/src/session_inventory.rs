@@ -344,6 +344,8 @@ struct MachineProcessResources {
     tokens_are_epoch: bool,
 }
 
+/// The project of each candidate as its record names it. Most candidates are
+/// ended Sessions, so only what the inventory keeps is looked up on the disk.
 fn candidate_attribution(
     candidates: &[RuntimeCandidate],
 ) -> BTreeMap<String, (PathBuf, Option<String>)> {
@@ -353,13 +355,12 @@ fn candidate_attribution(
             (
                 candidate.session.id.clone(),
                 (
-                    normalized(
-                        candidate
-                            .session
-                            .project_state_root
-                            .as_deref()
-                            .unwrap_or(&candidate.session.worktree_path),
-                    ),
+                    candidate
+                        .session
+                        .project_state_root
+                        .as_ref()
+                        .unwrap_or(&candidate.session.worktree_path)
+                        .clone(),
                     candidate.session.repo_hash.clone(),
                 ),
             )
@@ -377,6 +378,7 @@ fn machine_inventory(
         .into_iter()
         .map(|session| {
             let (project_root, repo_hash) = attribution[&session.session_id].clone();
+            let project_root = normalized(&project_root);
             let scalars_match = session.child_started_at > 0
                 && resources.scalar_identities.get(&session.child_pid)
                     == Some(&session.child_started_at);

@@ -3583,7 +3583,9 @@ fn spawn_scheduler_worker(
                     }
                     let previous_limit = monitor.effective_max_active_agents();
                     let previous_policy = monitor.max_active_agents_policy();
-                    monitor.refresh_agent_capacity(&scope.project_root);
+                    // Each step names the same project again.
+                    use gwt_core::repo_hash::with_repo_identity_memo;
+                    with_repo_identity_memo(|_| monitor.refresh_agent_capacity(&scope.project_root));
                     #[cfg(test)]
                     if let Some(refresh) = &test_hooks.capacity_override {
                         refresh(&mut monitor);
@@ -3601,7 +3603,10 @@ fn spawn_scheduler_worker(
                     let waiting = monitor.waiting_for_a_place(
                         &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
                     );
-                    if let Err(error) = crate::work_turns::report(&scope.project_root, waiting) {
+                    let turn = with_repo_identity_memo(|_| {
+                        crate::work_turns::report(&scope.project_root, waiting)
+                    });
+                    if let Err(error) = turn {
                         tracing::warn!(%error, "the turn of this project could not be saved");
                     }
                     publish_scheduler_tick(&hub, &mut monitor, &project_store);
@@ -12285,7 +12290,6 @@ fn refresh_scheduler_agent_status(hub: &BroadcastHub, monitor: &crate::Scheduler
     // that reads healthy.
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let mut status = monitor.agent_status_at(&now);
-    crate::cli::issue::attach_github_budget(&mut status);
     crate::cli::issue::attach_verification_capacity(&mut status);
     hub.set_scheduler_status(serde_json::to_value(status).expect("Issues agent status serializes"));
 }
@@ -12635,7 +12639,10 @@ async fn handle_connection(
                     uptime_seconds: started_at.elapsed().as_secs(),
                     broadcast_channels: hub.channel_count(),
                     connections: connection_guard.snapshot(),
-                    scheduler: hub.wait_for_scheduler_status().await,
+                    scheduler: hub
+                        .wait_for_scheduler_status()
+                        .await
+                        .map(crate::cli::issue::with_github_budget),
                 };
                 if out_tx.send(DaemonFrame::Status(snapshot)).is_err() {
                     break;

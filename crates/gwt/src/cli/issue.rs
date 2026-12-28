@@ -718,14 +718,38 @@ fn scheduler_project_root<E: CliEnv>(
 /// machine-local ledger every gwt process on this host writes to. Attached at
 /// the surface rather than in the daemon projection so it is current at read
 /// time and answers with or without a live daemon.
-pub(crate) fn attach_github_budget(status: &mut crate::SchedulerAgentStatus) {
+type GithubBudget =
+    std::collections::BTreeMap<String, gwt_core::github_budget::ResourceBudgetStatus>;
+
+fn github_budget_now() -> GithubBudget {
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let ledger = gwt_core::github_budget::BudgetLedger::global();
-    let budget = gwt_core::github_budget::status_by_resource(
+    gwt_core::github_budget::status_by_resource(
         &ledger.snapshot(now),
         &gwt_core::github_budget::ThrottlePolicy::current(),
         now,
-    );
+    )
+}
+
+/// A daemon's published status with the budget as it is when somebody asks.
+/// Every daemon read the ledger every five seconds for a field that only the
+/// answer to a request carries (Issue #8631).
+pub(crate) fn with_github_budget(mut status: serde_json::Value) -> serde_json::Value {
+    let budget = serde_json::to_value(github_budget_now()).expect("the budget serializes");
+    if let Some(gui_status) = status
+        .get_mut("gui_status")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        gui_status.insert("github_budget".to_owned(), budget.clone());
+    }
+    if let Some(status) = status.as_object_mut() {
+        status.insert("github_budget".to_owned(), budget);
+    }
+    status
+}
+
+fn attach_github_budget(status: &mut crate::SchedulerAgentStatus) {
+    let budget = github_budget_now();
     if let Some(gui_status) = status.gui_status.as_mut() {
         gui_status.github_budget = Some(budget.clone());
     }

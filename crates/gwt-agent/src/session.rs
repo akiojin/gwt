@@ -3528,9 +3528,18 @@ fn hook_event_status(event: &str) -> Option<AgentStatus> {
 /// same few files several times every few seconds (Issue #8121). Every load
 /// compares the file's stamp again, so a write by any process is read.
 #[derive(Default)]
-struct LoadedSessions(std::collections::HashMap<PathBuf, (FileVersion, Session)>);
+struct LoadedSessions {
+    recent: LoadedFiles,
+    /// The generation before, whose used files move on to `recent`. Forgetting
+    /// all of them at the limit parsed every file on each round once a host
+    /// had a few more than that.
+    earlier: LoadedFiles,
+}
 
-const LOADED_SESSIONS: usize = 256;
+type LoadedFiles = std::collections::HashMap<PathBuf, (FileVersion, Session)>;
+
+/// Files of one generation.
+const LOADED_SESSIONS: usize = 1024;
 
 fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
     static LOADED: std::sync::LazyLock<std::sync::Mutex<LoadedSessions>> =
@@ -3541,18 +3550,26 @@ fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
 }
 
 impl LoadedSessions {
-    fn get(&self, path: &Path, stamp: &FileVersion) -> Option<Session> {
-        self.0
+    fn get(&mut self, path: &Path, stamp: &FileVersion) -> Option<Session> {
+        if let Some((path, known)) = self.earlier.remove_entry(path) {
+            self.keep(path, known);
+        }
+        self.recent
             .get(path)
             .filter(|(known, _)| known == stamp)
             .map(|(_, session)| session.clone())
     }
 
     fn insert(&mut self, path: &Path, stamp: FileVersion, session: Session) {
-        if self.0.len() >= LOADED_SESSIONS && !self.0.contains_key(path) {
-            self.0.clear();
+        self.earlier.remove(path);
+        self.keep(path.to_path_buf(), (stamp, session));
+    }
+
+    fn keep(&mut self, path: PathBuf, loaded: (FileVersion, Session)) {
+        if self.recent.len() >= LOADED_SESSIONS && !self.recent.contains_key(&path) {
+            self.earlier = std::mem::take(&mut self.recent);
         }
-        self.0.insert(path.to_path_buf(), (stamp, session));
+        self.recent.insert(path, loaded);
     }
 }
 
@@ -3611,6 +3628,34 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         assert!(Session::load(&path).is_err());
+    }
+
+    /// One file more than a generation holds parsed all of them on each round.
+    #[test]
+    fn a_round_over_many_session_files_keeps_them_parsed() {
+        let mut loaded = LoadedSessions::default();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("any");
+        std::fs::write(&file, "one").unwrap();
+        let stamp = FileVersion::read(&file).unwrap();
+        let session = Session::new("/tmp/wt", "main", AgentId::Codex);
+        let path = |index: usize| PathBuf::from(format!("{index}.toml"));
+        for index in 0..=LOADED_SESSIONS {
+            loaded.insert(&path(index), stamp.clone(), session.clone());
+        }
+        for _ in 0..2 {
+            for index in 0..=LOADED_SESSIONS {
+                assert!(loaded.get(&path(index), &stamp).is_some(), "{index}");
+            }
+        }
+        std::fs::write(&file, "changed").unwrap();
+        let changed = FileVersion::read(&file).unwrap();
+        assert!(loaded.get(&path(0), &changed).is_none());
+        for index in 0..3 * LOADED_SESSIONS {
+            loaded.insert(&path(index), stamp.clone(), session.clone());
+        }
+        let kept = loaded.recent.len() + loaded.earlier.len();
+        assert!(kept <= 2 * LOADED_SESSIONS);
     }
 
     #[test]

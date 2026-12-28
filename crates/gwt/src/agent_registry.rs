@@ -7,7 +7,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
+use gwt_core::{
+    file_version::FileVersion, operation_deadline::NamedFileLock, repo_hash::ProjectKey,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -916,7 +918,14 @@ pub(crate) fn fingerprint(raw: &str) -> String {
     hex::encode(Sha256::digest(raw.as_bytes()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static RAW_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn raw(path: &Path) -> io::Result<Option<String>> {
+    #[cfg(test)]
+    RAW_READS.with(|reads| reads.set(reads.get() + 1));
     match fs::read_to_string(path) {
         Ok(raw) => Ok(Some(raw)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -5323,11 +5332,56 @@ pub(crate) fn read_settled_project(path: &Path) -> Option<SchedulerPrefs> {
 // Only fully published projects are retained, one generation each. The read
 // fence still runs on every call, including checks of the canonical mirror and
 // recovery floor.
+#[derive(Clone)]
 struct ProvenProjectRead {
     path: PathBuf,
     generation: (String, Option<String>),
     mirror: String,
     prefs: SchedulerPrefs,
+    files: Option<GenerationFiles>,
+}
+
+/// The four files of one project's generation, by what a look at them says. The
+/// host and every daemon ask for each open project all day, and reading them
+/// whole only to compare the text was most of that (Issue #8631).
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct GenerationFiles {
+    core: FileVersion,
+    record: Option<FileVersion>,
+    mirror: FileVersion,
+    floor: FileVersion,
+}
+
+impl GenerationFiles {
+    /// For what a caller derived from the preferences at `path`: it stands while
+    /// this stays the same. Look before reading them.
+    pub(crate) fn of_project(path: &Path) -> Option<Self> {
+        let files = Self::look(path, &source_key(path)?)?;
+        final_storage::require_ready().is_ok().then_some(files)
+    }
+
+    /// `None` while one of them cannot be looked at, or could still be written
+    /// again under the same version.
+    fn look(path: &Path, key: &str) -> Option<Self> {
+        let settled = |path: &Path| FileVersion::read(path).filter(FileVersion::is_settled);
+        let core = settled(&self::path())?;
+        let record_path = record_path(key);
+        let record = match record_path.try_exists() {
+            Ok(false) => None,
+            _ => Some(settled(&record_path)?),
+        };
+        let files = Self {
+            mirror: settled(path)?,
+            floor: settled(&path.with_extension("committed.json"))?,
+            core,
+            record,
+        };
+        // Core and record again, as the read itself does: a commit in between
+        // replaces at least one of them.
+        let again = FileVersion::read(&self::path()).as_ref() == Some(&files.core)
+            && FileVersion::read(&record_path) == files.record;
+        again.then_some(files)
+    }
 }
 
 /// Proven reads, least recently used first.
@@ -5383,6 +5437,23 @@ fn read_project_generation(
     let Some(key) = source_key(path) else {
         return Ok(None);
     };
+    let files = GenerationFiles::look(path, &key);
+    #[cfg(test)]
+    let files = files.filter(|_| {
+        // An observer waits for the read itself.
+        READ_PROJECT_AFTER_SOURCE.with(|slot| slot.borrow().is_none())
+            && READ_PROJECT_UNLOCKED_ATTEMPT.with(|slot| slot.borrow().is_none())
+    });
+    if files.is_some() {
+        final_storage::require_ready()?;
+        let previous = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path);
+        if let Some(previous) = previous.filter(|previous| previous.files == files) {
+            return Ok(Some((previous.prefs.clone(), true)));
+        }
+    }
     let deadline = gwt_core::operation_deadline::current()
         .unwrap_or_else(|| gwt_core::operation_deadline::now() + std::time::Duration::from_secs(5));
     // Issue #7851: writers committing back to back can starve a lock-free
@@ -5456,6 +5527,17 @@ fn read_project_generation(
                 && observed.as_ref() == Some(&previous.mirror)
                 && floor.as_ref() == Some(&previous.mirror)
         }) {
+            // The same text in other files, or in files that settled since.
+            if files.is_some() {
+                let read = ProvenProjectRead {
+                    files,
+                    ..ProvenProjectRead::clone(&previous)
+                };
+                cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(read);
+            }
             return Ok(Some((previous.prefs.clone(), true)));
         }
         let (core, record) = after;
@@ -5493,6 +5575,7 @@ fn read_project_generation(
                         generation: (core, record),
                         mirror,
                         prefs: prefs.clone(),
+                        files,
                     });
             }
             return Ok(Some((prefs, settled)));
@@ -10196,6 +10279,56 @@ mod tests {
         assert_eq!(read(&paths[2]), first[2]);
     }
 
+    /// Issue #8631: the host and each daemon read them whole every few seconds
+    /// to find that they are the same.
+    #[test]
+    fn an_unchanged_generation_is_not_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let key = source_key(&path).unwrap();
+        let floor = path.with_extension("committed.json");
+        let files = [super::path(), record_path(&key), path.clone(), floor];
+        let age = |file: &PathBuf| {
+            let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            if let Ok(file) = fs::File::options().write(true).open(file) {
+                file.set_modified(hour_ago).unwrap();
+            }
+        };
+        let cache = Mutex::default();
+        let read = || {
+            RAW_READS.with(|reads| reads.set(0));
+            let prefs = read_project_with_cache(&path, &cache);
+            (prefs, RAW_READS.with(std::cell::Cell::get))
+        };
+        files.iter().for_each(age);
+        let (first, reads) = read();
+        assert!(reads > 0);
+        let (second, reads) = read();
+        assert_eq!((second.unwrap(), reads), (first.unwrap(), 0));
+
+        // The same length and, once aged, the same times: another file.
+        for file in files.iter().filter(|file| file.exists()) {
+            let text = fs::read(file).unwrap();
+            let written = file.with_extension("new");
+            fs::write(&written, text).unwrap();
+            fs::rename(&written, file).unwrap();
+            age(file);
+            assert!(read().1 > 0, "{file:?}");
+            assert_eq!(read().1, 0, "{file:?}");
+        }
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            prefs.merged_issues.push(8631);
+            Ok(())
+        })
+        .unwrap();
+        let (changed, _) = read();
+        assert!(changed.unwrap().unwrap().merged_issues.contains(&8631));
+        fs::write(&path, "{").unwrap();
+        assert!(read().0.is_err());
+    }
+
     #[test]
     fn proven_reads_drop_the_project_read_longest_ago() {
         let mut reads = ProvenReads::default();
@@ -10206,6 +10339,7 @@ mod tests {
                 generation: (String::new(), None),
                 mirror: String::new(),
                 prefs: SchedulerPrefs::default(),
+                files: None,
             });
         };
         for index in 0..PROVEN_PROJECT_READS {

@@ -7,6 +7,7 @@ use std::{
     time::SystemTime,
 };
 
+use gwt_core::file_version::KeptReads;
 use serde::{Deserialize, Serialize};
 
 use crate::scheduler::{
@@ -59,13 +60,13 @@ impl Policy {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct AppliedControl {
     change: SchedulerMaxActiveChange,
     previous_policy: Policy,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct StoredPolicy {
     #[serde(flatten)]
     policy: Policy,
@@ -98,7 +99,10 @@ pub fn load() -> io::Result<Option<Policy>> {
 /// for it. Without a readable copy the error stays: an unknown limit is not
 /// permission to launch.
 fn load_stored() -> io::Result<Option<StoredPolicy>> {
-    match read_stored(&path()) {
+    // Everything that reads a project's settings asks for this one file too.
+    static KEPT: KeptReads<Option<StoredPolicy>> = KeptReads::new();
+    let path = path();
+    match KEPT.get(&path, || read_stored(&path)) {
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             match read_stored(&last_good_path()) {
                 Ok(Some(stored)) => {

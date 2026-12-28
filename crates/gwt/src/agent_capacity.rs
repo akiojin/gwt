@@ -145,6 +145,14 @@ impl CapacityUpdate {
         let capacity = read_capacity(project_root);
         let fresh = capacity.is_fresh();
         let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+        let kept = KeptMonitor::stamp(&prefs_path);
+        if let Some(limits) = KeptMonitor::limits(&prefs_path, kept.as_ref(), &capacity) {
+            return Self {
+                capacity,
+                limits: Some(limits),
+                fresh,
+            };
+        }
         let monitor = match crate::load_scheduler_prefs(&prefs_path).and_then(|prefs| {
             let roster_owned = prefs.agent_roster.is_some();
             let policy = crate::machine_agent_settings::ensure_migrated()?;
@@ -170,10 +178,11 @@ impl CapacityUpdate {
                 }
             }
             monitor.set_agent_capacity_for_project(project_root, capacity.clone());
-            (
-                monitor.effective_max_active_agents(),
-                monitor.max_active_agents_policy().0,
-            )
+            let limits = limits_of(&monitor);
+            if let Some(stamp) = kept.filter(|_| roster_owned) {
+                KeptMonitor::keep(prefs_path, stamp, monitor);
+            }
+            limits
         });
         Self {
             capacity,
@@ -193,6 +202,77 @@ impl CapacityUpdate {
         before.observed_at = self.capacity.observed_at;
         before.expires_at = self.capacity.expires_at;
         self.fresh != previous.fresh || self.limits != previous.limits || self.capacity != before
+    }
+}
+
+fn limits_of(monitor: &crate::SchedulerState) -> (usize, Option<usize>) {
+    (
+        monitor.effective_max_active_agents(),
+        monitor.max_active_agents_policy().0,
+    )
+}
+
+/// A project's settings as this process last read them for its limits. The
+/// machine is measured again all the time; the settings change when somebody
+/// changes them, and reading a long history for each measurement was a good part
+/// of an idle host's work (Issue #8631).
+struct KeptMonitor {
+    path: PathBuf,
+    stamp: MonitorStamp,
+    monitor: crate::SchedulerState,
+}
+
+#[derive(PartialEq)]
+struct MonitorStamp {
+    files: crate::agent_registry::GenerationFiles,
+    policy: crate::machine_agent_settings::Policy,
+}
+
+static KEPT_MONITORS: Mutex<Vec<KeptMonitor>> = Mutex::new(Vec::new());
+
+impl KeptMonitor {
+    const PROJECTS: usize = 32;
+
+    fn all() -> std::sync::MutexGuard<'static, Vec<Self>> {
+        KEPT_MONITORS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn stamp(path: &Path) -> Option<MonitorStamp> {
+        Some(MonitorStamp {
+            files: crate::agent_registry::GenerationFiles::of_project(path)?,
+            policy: crate::machine_agent_settings::load().ok()??,
+        })
+    }
+
+    fn limits(
+        path: &Path,
+        stamp: Option<&MonitorStamp>,
+        capacity: &AgentCapacity,
+    ) -> Option<(usize, Option<usize>)> {
+        let mut kept = Self::all();
+        let known = kept.iter_mut().find(|known| known.path == path)?;
+        if Some(&known.stamp) != stamp {
+            return None;
+        }
+        // With a list of agents the measurement lowers no saved number, so
+        // there is no reduction to report here.
+        known.monitor.set_agent_capacity(capacity.clone());
+        Some(limits_of(&known.monitor))
+    }
+
+    fn keep(path: PathBuf, stamp: MonitorStamp, monitor: crate::SchedulerState) {
+        let mut kept = Self::all();
+        kept.retain(|known| known.path != path);
+        if kept.len() >= Self::PROJECTS {
+            kept.remove(0);
+        }
+        kept.push(Self {
+            path,
+            stamp,
+            monitor,
+        });
     }
 }
 
@@ -291,6 +371,73 @@ mod notification_tests {
             unknown.limits, None,
             "an unreadable policy is not confirmed Auto"
         );
+    }
+
+    /// Issue #8631: a measurement every few seconds read the whole history of
+    /// every project for two numbers that only a change of settings moves.
+    #[test]
+    fn limits_follow_the_settings_and_the_measurement_without_reading_the_history_again() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let member = |name: &str, last: u8| {
+            serde_json::json!({
+                "agent_member_id": format!("00000000-0000-4000-8000-00000000673{last}"),
+                "name": name, "enabled": true, "agent_id": "codex",
+                "created_at": "2026-11-04T00:00:00Z"
+            })
+        };
+        let roster = serde_json::json!({
+            "schema_version": 1, "revision": 1,
+            "members": [member("Ada", 2), member("Bob", 3)]
+        });
+        let prefs = crate::SchedulerPrefs {
+            agent_roster: Some(serde_json::from_value(roster).unwrap()),
+            ..Default::default()
+        };
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        crate::agent_registry::ensure_active_for_project(&root).unwrap();
+        let source = crate::scheduler::SchedulerMaxActiveChangeSource::Gui;
+        crate::machine_agent_settings::set(Some(1), source, "2026-11-04T00:00:00Z").unwrap();
+        // A file that was written a moment ago is read again.
+        while KeptMonitor::stamp(&path).is_none() {
+            std::thread::yield_now();
+        }
+        let sample = |limit| AgentCapacity {
+            measurement_complete: true,
+            recommended_worker_limit: limit,
+            ..Default::default()
+        };
+        let limits = |limit| CapacityUpdate::read_with(&root, None, |_| sample(limit)).limits;
+        let kept = |path: &Path| {
+            let stamp = KeptMonitor::stamp(path);
+            KeptMonitor::limits(path, stamp.as_ref(), &sample(2)).is_some()
+        };
+        let first = limits(2);
+        assert_eq!(first, Some((1, Some(1))));
+        assert!(kept(&path));
+        assert_eq!(limits(2), first);
+
+        crate::machine_agent_settings::set_workers(Some(2), Some(true), "2026-11-04T00:00:01Z")
+            .unwrap();
+        assert!(!kept(&path));
+        assert_eq!(limits(2), Some((2, None)));
+        assert_eq!(
+            limits(1),
+            Some((1, None)),
+            "a lower measurement counts at once"
+        );
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            prefs.merged_issues.push(8631);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!kept(&path));
     }
 }
 
@@ -1120,7 +1267,10 @@ impl RuntimeProbe {
             }
         }
         let bytes = serde_json::to_vec(&snapshot).map_err(io::Error::other)?;
-        gwt_github::cache::write_atomic(&snapshot_path(), &bytes)
+        // It is out of date in 30 seconds and written again in five, so nobody
+        // needs it to outlast a crash of the system.
+        use gwt_github::cache::{write_atomic_with_durability, Durability::RenameOnly};
+        write_atomic_with_durability(&snapshot_path(), &bytes, RenameOnly)
     }
 
     fn sample_machine(
