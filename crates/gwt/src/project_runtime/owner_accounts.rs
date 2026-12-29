@@ -132,6 +132,7 @@ impl AccountSwitchState {
         {
             if self.replay.is_none() {
                 self.replay = self.input.submitted.clone();
+                self.replay_ends_with = None;
             } else if submits {
                 self.hold_what_was_asked_next();
             }
@@ -1259,6 +1260,7 @@ impl OwnerState {
             attempts: old.attempts,
             task_files: old.task_files,
             replay: old.replay,
+            replay_ends_with: old.replay_ends_with,
             ..Default::default()
         };
         self.account_switches.insert(id.into(), state);
@@ -2479,7 +2481,8 @@ mod tests {
         state.account_switches.insert(
             "waits".into(),
             AccountSwitchState {
-                replay: Some("go on".into()),
+                replay: Some("go on\n\nin English".into()),
+                replay_ends_with: Some("in English".into()),
                 retired: Some(super::RetiredAccountPane {
                     source,
                     cols: 80,
@@ -2494,7 +2497,13 @@ mod tests {
         assert!(!state.account_switches.contains_key("waits"));
         assert!(state.stands_at_a_limit("opened"));
         let opened = state.account_switches.get_mut("opened").unwrap();
-        assert_eq!(opened.take_replay(7).as_deref(), Some("go on"));
+        // What was asked last is not asked twice.
+        opened.input.submitted = Some("in English".into());
+        opened.hold_what_was_asked_next();
+        assert_eq!(
+            opened.take_replay(7).as_deref(),
+            Some("go on\n\nin English")
+        );
     }
 
     #[test]

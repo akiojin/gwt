@@ -2041,6 +2041,62 @@ mod tests {
         }
     }
 
+    /// The seat that a limit just took its task from, waiting in its window.
+    fn limited_seat() -> Fixture {
+        let mut fixture = Fixture::new();
+        fixture.monitor.claim_identities.insert(
+            ISSUE,
+            SchedulerClaimIdentity {
+                issue_number: ISSUE,
+                claim_id: CLAIM.into(),
+                owner: "host/session".into(),
+            },
+        );
+        fixture.row.at_limit = true;
+        fixture.save_rows();
+        assert_eq!(
+            fixture.monitor.try_hold_provider_usage_limit(
+                ISSUE,
+                &fixture.window(),
+                "Codex",
+                "usage limit reached",
+                Some(&fixture.at(5000)),
+                None,
+                &fixture.at(-1000),
+            ),
+            SchedulerProviderUsageLimitOutcome::Held
+        );
+        fixture
+    }
+
+    /// Only the agent that the limit took the task from gets it back.
+    #[test]
+    fn a_task_that_went_on_without_its_limited_seat_is_not_given_back() {
+        for case in [
+            "the hold ended",
+            "the claim was given up",
+            "another start is on its way",
+        ] {
+            let mut fixture = limited_seat();
+            let monitor = &mut fixture.monitor;
+            match case {
+                "the hold ended" => assert!(monitor.clear_retry_hold(ISSUE)),
+                "the claim was given up" => monitor.release_confirmed_claim_for_issue(ISSUE),
+                _ => {
+                    monitor.active_launches.push(ISSUE);
+                    let now = plus(fixture.start, -5);
+                    monitor.launching_claimed_at.insert(ISSUE, now);
+                }
+            }
+            fixture.save_monitor();
+            assert_eq!(
+                fixture.restore().as_deref(),
+                Some("no_monitor_row"),
+                "{case}"
+            );
+        }
+    }
+
     /// The window shows as starting before the restore is matched again.
     #[test]
     fn issue_8938_a_starting_window_does_not_skip_the_second_match() {
