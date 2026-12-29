@@ -202,6 +202,7 @@ pub fn run_maintenance(
                 }
             }
         };
+        let (program, args) = without_cmd(program, args);
         let output = execute(&program, &args, &environment, cwd, INSTALL_TIMEOUT)?;
         if !output.success() {
             if let Some(source) = update_source {
@@ -222,6 +223,12 @@ pub fn run_maintenance(
                 process_failure(&output)
             ));
         }
+        // The installer may have made its folder, or added it to the `PATH`.
+        let environment = LaunchEnvironment::from_active_profile(
+            config_path,
+            gwt_agent::LaunchRuntimeTarget::Host,
+        )?
+        .into_parts();
         let after = AgentDetector::detect_by_command_with_environment(
             agent_id,
             &environment.0,
@@ -752,6 +759,31 @@ fn shell_command(command: String) -> (String, Vec<String>) {
     (program.into(), vec![flag.into(), command])
 }
 
+/// Starts PowerShell itself where `cmd` would. `cmd` hands the quotes around the
+/// script on, and PowerShell then prints the script instead of running it.
+pub(crate) fn without_cmd(program: String, args: Vec<String>) -> (String, Vec<String>) {
+    let direct = args
+        .last()
+        .filter(|_| program == "cmd")
+        .and_then(|command| {
+            command
+                .strip_prefix("powershell ")?
+                .strip_suffix('"')?
+                .split_once('"')
+        })
+        .map(|(options, script)| {
+            options
+                .split_whitespace()
+                .chain([script])
+                .map(str::to_owned)
+                .collect()
+        });
+    match direct {
+        Some(args) => ("powershell".into(), args),
+        None => (program, args),
+    }
+}
+
 /// Compare vendor CLI version output with registry metadata, including prereleases.
 pub fn update_available(installed: &str, latest: &str) -> bool {
     match (parse_version(installed), parse_version(latest)) {
@@ -1029,6 +1061,46 @@ mod tests {
         assert_eq!(install_plan("agy").unwrap().source, "antigravity.google");
         assert!(install_plan("hermes").unwrap().also_installs.is_some());
         assert_eq!(install_plan("someone-elses"), None);
+    }
+
+    #[test]
+    fn powershell_gets_the_script_of_an_installer_as_one_argument() {
+        for tool in ["agy", "hermes", "muse"] {
+            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool).unwrap();
+            let command = descriptor.distribution.install_shell_command_on(true);
+            let (program, args) = without_cmd("cmd".into(), vec!["/C".into(), command.unwrap()]);
+            assert_eq!(program, "powershell");
+            assert_eq!(args[..args.len() - 1], ["-NoProfile", "-Command"]);
+            let script = args.last().unwrap();
+            assert!(
+                script.contains("https://") && !script.contains('"'),
+                "{script}"
+            );
+        }
+        let other = ("npm".to_owned(), vec!["install".to_owned()]);
+        assert_eq!(without_cmd(other.0.clone(), other.1.clone()), other);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_script_of_an_installer_runs_on_windows() {
+        let folder = tempfile::tempdir().unwrap();
+        let (program, args) = shell_command(
+            r#"powershell -NoProfile -Command "'ran' | Set-Content made.txt""#.to_owned(),
+        );
+        let (program, args) = without_cmd(program, args);
+        let environment = (std::env::vars().collect(), Vec::new());
+        let output = execute(
+            &program,
+            &args,
+            &environment,
+            folder.path(),
+            INSTALL_TIMEOUT,
+        )
+        .unwrap();
+        assert!(output.success(), "{}", process_failure(&output));
+        let made = std::fs::read_to_string(folder.path().join("made.txt")).unwrap();
+        assert_eq!(made.trim(), "ran");
     }
 
     #[test]
