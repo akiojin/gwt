@@ -41,15 +41,6 @@ fn applies_to(kind: WindowKind, model: &str) -> bool {
     }
 }
 
-fn length_minutes(window: &UsageWindow) -> Option<f64> {
-    let known = match window.kind {
-        WindowKind::FiveHour => Some(300),
-        WindowKind::Unknown => None,
-        _ => Some(10_080),
-    };
-    window.window_minutes.or(known).map(f64::from)
-}
-
 /// The room `model` has under these limits, or `None` when none of them says.
 /// The tightest limit decides: a plan with weekly room left cannot start a
 /// Fable session once Fable's own week is used up, while Opus still can.
@@ -73,7 +64,7 @@ pub(crate) fn room(windows: &[UsageWindow], model: &str, now: UtcTimestamp) -> O
             let left = 100.0 - window.used_percent;
             // Without a reset time, nothing says the limit comes back soon.
             let time_left = seconds
-                .zip(length_minutes(window))
+                .zip(window.length_minutes().map(f64::from))
                 .map_or(100.0, |(seconds, length)| {
                     (seconds as f64 / 60.0 / length * 100.0).min(100.0) as f32
                 });
