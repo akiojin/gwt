@@ -304,7 +304,8 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await expect(rowsText).not.toContainText("ready for you");
   await page.evaluate(() => { (window as any).phone.without = null; });
   await turn("failed");
-  await page.clock.runFor(500);
+  // It was lost for the third time in a row, which has a short pause.
+  await page.clock.runFor(2_500);
   await expect(rowsText).toContainText("ready for you");
 
   // Longer than most: how it goes is said instead, and nothing old is left.
@@ -326,6 +327,51 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await turn("failed");
   await expect(page.getByRole("heading", { name: "This phone’s access has ended" })).toBeVisible();
   await expect(rowsText).toHaveCount(0);
+});
+
+// mobile-remote-access FR-042, AC-042
+test("a connection that breaks again and again is made anew less and less often", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.clock.install();
+  await page.goto(`${ORIGIN}/`);
+  const rowsText = page.locator(".xterm-rows");
+  const connects = () => page.evaluate(() => (window as any).phone.connects);
+  const lose = () => page.evaluate(() => (window as any).phone.turn("failed"));
+  const isBack = async (after: number, times: number) => {
+    await page.clock.runFor(after);
+    await expect.poll(connects).toBe(times);
+    await page.clock.runFor(500);
+    await expect(rowsText).toContainText("ready for you");
+  };
+  await isBack(500, 1);
+  await lose();
+  await isBack(100, 2);
+  await lose();
+  await isBack(100, 3);
+  await lose();
+  await page.clock.runFor(1_500);
+  expect(await connects(), "the third time it waits").toBe(3);
+  await isBack(1_000, 4);
+  await lose();
+  await isBack(5_500, 5);
+
+  // A longer pause is said, and the person need not wait for it.
+  await lose();
+  await page.clock.runFor(9_000);
+  await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
+  await expect(page.getByText("The connection keeps breaking.")).toBeVisible();
+  expect(await connects()).toBe(5);
+  const shot = info.outputPath("phone-pause-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-pause-390", { path: shot, contentType: "image/png" });
+  await page.getByRole("button", { name: "Try now" }).click();
+  await isBack(100, 6);
+
+  // One that stayed for a minute comes back at once.
+  await page.clock.runFor(61_000);
+  await lose();
+  await isBack(100, 7);
 });
 
 test("a page that cannot open does not blame the computer", async ({ page }, info) => {
