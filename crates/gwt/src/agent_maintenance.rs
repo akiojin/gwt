@@ -88,6 +88,8 @@ pub fn keep_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
         None
     } else if descriptor.id == AgentId::OpenClaw {
         Some(format!("An earlier {name} may not read what a newer one saved, so gwt does not go back to one."))
+    } else if descriptor.id == AgentId::QwenCode {
+        Some(format!("{name} moves to its newest version by itself, also from an earlier one, so gwt cannot keep it on one."))
     } else {
         Some(format!(
             "The maker of {name} gives gwt no way to install an earlier version."
@@ -151,8 +153,15 @@ fn offered_versions(times: &str) -> Option<Vec<AgentVersion>> {
     )
 }
 
+/// A copy on its way, and the one it takes the place of. Neither is a version,
+/// so nothing starts from them.
+const ARRIVING_COPY: &str = ".new";
+const REPLACED_COPY: &str = ".old";
+
 /// Puts one version of a tool in gwt's own folder and checks that it runs. The
-/// installed tool is left as it is.
+/// installed tool is left as it is, and so is a copy already there until another
+/// one runs: agents may be working on it, and it may only have failed to answer
+/// just now.
 pub fn prepare_kept_version(
     agent_id: &str,
     version: &str,
@@ -168,9 +177,9 @@ pub fn prepare_kept_version(
     let environment =
         LaunchEnvironment::from_active_profile(config_path, gwt_agent::LaunchRuntimeTarget::Host)?
             .into_parts();
-    let runs = || {
+    let runs = |copy: &Path| {
         let mut env = environment.0.clone();
-        gwt_agent::use_kept_version(&mut env, agent_id, version)
+        gwt_agent::use_copy(&mut env, agent_id, copy.to_path_buf())
             && AgentDetector::detect_by_command_with_environment(
                 agent_id,
                 &env,
@@ -181,19 +190,20 @@ pub fn prepare_kept_version(
             .and_then(|found| parse_version(&found))
             .is_some_and(|found| semver::Version::parse(version).is_ok_and(|asked| asked == found))
     };
-    if runs() {
+    if runs(&directory) {
         return Ok(());
     }
+    let arriving = directory.with_file_name(ARRIVING_COPY);
     // What an interrupted download left would be in npm's way.
-    let _ = std::fs::remove_dir_all(&directory);
+    let _ = std::fs::remove_dir_all(&arriving);
     // npm looks for `lib` in the prefix before it makes it.
-    std::fs::create_dir_all(directory.join("lib"))
+    std::fs::create_dir_all(arriving.join("lib"))
         .map_err(|error| format!("Cannot make a folder for this version: {error}"))?;
     let args = [
         "install".to_string(),
         "--global".into(),
         "--prefix".into(),
-        directory.to_string_lossy().into_owned(),
+        arriving.to_string_lossy().into_owned(),
         // npm 12 leaves the maker's own install step out unless it is named.
         format!("--allow-scripts={}", route.package),
         format!("{}@{version}", route.package),
@@ -201,20 +211,39 @@ pub fn prepare_kept_version(
     let installed = execute("npm", &args, &environment, cwd, INSTALL_TIMEOUT).and_then(|output| {
         if !output.success() {
             Err(redact_output(&process_failure(&output), &environment.0))
-        } else if !runs() {
+        } else if !runs(&arriving) {
             Err(format!(
                 "{} {version} was downloaded but does not run on this computer.",
                 descriptor.display_name
             ))
         } else {
-            Ok(())
+            replace_copy(&arriving, &directory)
+                .map_err(|error| format!("The copy of this version is in use: {error}"))
         }
     });
     if installed.is_err() {
         // Only the folder made here.
-        let _ = std::fs::remove_dir_all(&directory);
+        let _ = std::fs::remove_dir_all(&arriving);
     }
     installed
+}
+
+/// Puts `arriving` where `directory` is, or leaves `directory` as it was.
+fn replace_copy(arriving: &Path, directory: &Path) -> std::io::Result<()> {
+    let replaced = directory.with_file_name(REPLACED_COPY);
+    let _ = std::fs::remove_dir_all(&replaced);
+    let had_one = directory.exists();
+    if had_one {
+        std::fs::rename(directory, &replaced)?;
+    }
+    if let Err(error) = std::fs::rename(arriving, directory) {
+        if had_one {
+            std::fs::rename(&replaced, directory)?;
+        }
+        return Err(error);
+    }
+    let _ = std::fs::remove_dir_all(&replaced);
+    Ok(())
 }
 
 /// Takes away gwt's copies of a tool, except the one it keeps now.
@@ -224,7 +253,8 @@ pub fn remove_other_kept_versions(agent_id: &str, keep: Option<&str>) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_copy = semver::Version::parse(&name).is_ok()
+        let is_copy = (semver::Version::parse(&name).is_ok()
+            || [ARRIVING_COPY, REPLACED_COPY].contains(&name.as_str()))
             && entry.file_type().is_ok_and(|kind| kind.is_dir());
         if is_copy && keep != Some(name.as_str()) {
             if let Err(error) = std::fs::remove_dir_all(entry.path()) {

@@ -20,8 +20,8 @@ pub struct KeptRoute {
     pub update_off: Option<(&'static str, &'static str)>,
 }
 
-/// `None` for a tool whose earlier versions gwt cannot install, or that may not
-/// read what a newer version saved.
+/// `None` for a tool whose earlier versions gwt cannot install, that leaves them
+/// by itself, or that may not read what a newer version saved.
 pub fn kept_route(descriptor: &BuiltinAgentDescriptor) -> Option<KeptRoute> {
     let update_off = match descriptor.id {
         AgentId::ClaudeCode => Some(("DISABLE_AUTOUPDATER", "1")),
@@ -33,7 +33,11 @@ pub fn kept_route(descriptor: &BuiltinAgentDescriptor) -> Option<KeptRoute> {
                 update_off: Some(("COPILOT_AUTO_UPDATE", "false")),
             })
         }
-        AgentId::Codex | AgentId::QwenCode => None,
+        // It only offers its update, and gwt starts it without the offer.
+        AgentId::Codex => None,
+        // Qwen Code too: any copy of it fetches the newest version when it
+        // starts and runs that one from then on. Its maker names only a setting
+        // of the person's to stop that.
         _ => return None,
     };
     descriptor
@@ -61,8 +65,12 @@ pub fn kept_directory(tool: &str, version: &str) -> Option<PathBuf> {
 /// Makes `env` start `version` of `tool` where it starts that tool. Nothing
 /// changes when gwt has no copy of it.
 pub fn use_kept_version(env: &mut HashMap<String, String>, tool: &str, version: &str) -> bool {
-    let route = crate::builtin_agent_descriptor_for_command(tool).and_then(kept_route);
-    let (Some(route), Some(prefix)) = (route, kept_directory(tool, version)) else {
+    kept_directory(tool, version).is_some_and(|prefix| use_copy(env, tool, prefix))
+}
+
+/// [`use_kept_version`] for the copy in `prefix`, wherever that is.
+pub fn use_copy(env: &mut HashMap<String, String>, tool: &str, prefix: PathBuf) -> bool {
+    let Some(route) = crate::builtin_agent_descriptor_for_command(tool).and_then(kept_route) else {
         return false;
     };
     // Where `npm install --global --prefix` puts the commands.
@@ -132,7 +140,7 @@ mod tests {
         for descriptor in crate::builtin_agent_descriptors() {
             let expected = !matches!(
                 descriptor.command,
-                "agy" | "openclaw" | "hermes" | "muse" | "zcode"
+                "agy" | "openclaw" | "hermes" | "muse" | "qwen" | "zcode"
             );
             assert_eq!(
                 kept_route(descriptor).is_some(),

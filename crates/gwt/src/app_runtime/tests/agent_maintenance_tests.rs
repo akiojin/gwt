@@ -819,14 +819,32 @@ esac
     assert_eq!(codex["installed_version"], "codex-cli 1.1.0");
     assert_eq!(kept().as_deref(), Some("1.1.0"));
     assert_eq!(held(), ["1.1.0"]);
+
+    // The copy does not answer just now and no other one can be had: it stays
+    // as it is, since an agent may be working on it.
+    let copy = copies.join("1.1.0/bin/codex");
+    let answers = fs::read_to_string(&copy).unwrap();
+    let silent = "#!/bin/sh\nexit 1\n";
+    fs::write(&copy, silent).unwrap();
+    let (result, _) = keep(&mut runtime, Some("1.1.0"));
+    assert_eq!(result["success"], false);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), silent);
+    assert_eq!(kept().as_deref(), Some("1.1.0"));
+    assert_eq!(held(), ["1.1.0"]);
+    // Once one can be had, it takes its place.
     fs::write(bin.join("npm"), npm).unwrap();
+    let (result, _) = keep(&mut runtime, Some("1.1.0"));
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), answers);
+    assert_eq!(held(), ["1.1.0"]);
 
     // gwt stopped while a copy was on its way: what is there is not taken for
     // the version, neither before nor after a new start.
-    let half = gwt_agent::kept_directory("codex", "1.0.7").unwrap();
-    fs::create_dir_all(half.join("bin")).unwrap();
-    fs::create_dir_all(half.join("lib/node_modules/@openai")).unwrap();
-    fs::write(half.join("bin/codex"), "").unwrap();
+    for half in [copies.join(".new"), copies.join("1.0.7")] {
+        fs::create_dir_all(half.join("bin")).unwrap();
+        fs::create_dir_all(half.join("lib/node_modules/@openai")).unwrap();
+        fs::write(half.join("bin/codex"), "").unwrap();
+    }
     assert_eq!(kept().as_deref(), Some("1.1.0"), "saved only once it runs");
     let (result, codex) = keep(&mut runtime, Some("1.0.7"));
     assert_eq!(result["success"], true, "{result}");
@@ -885,6 +903,7 @@ fn a_tool_without_a_way_back_cannot_be_kept() {
     for (tool, reason) in [
         ("agy", "no way"),
         ("openclaw", "may not read"),
+        ("qwen", "by itself"),
         ("nothing", "Unknown"),
         ("codex", "applying an update"),
     ] {

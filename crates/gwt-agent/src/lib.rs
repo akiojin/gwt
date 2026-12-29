@@ -62,7 +62,7 @@ pub use environment::{
     ambient_conversation_id, CodexAuthRoot, CodexAuthRootOrigin, LaunchEnvironment,
 };
 pub use kept_version::{
-    kept_directory, kept_route, kept_versions_directory, use_kept_version, KeptRoute,
+    kept_directory, kept_route, kept_versions_directory, use_copy, use_kept_version, KeptRoute,
 };
 pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,
