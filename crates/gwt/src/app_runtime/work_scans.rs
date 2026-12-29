@@ -1973,17 +1973,34 @@ mod tests {
         assert!(inputs.current_revision().is_some());
     }
 
-    /// Windows does not tell of it, and gives the new folder the creation time
-    /// of the one that stood there: the watch stayed with the old one.
+    /// Windows does not tell of it, and may give the new folder the creation
+    /// time of the one that stood there: the watch stayed with the old one.
     #[test]
     fn another_folder_in_the_place_of_a_root_is_watched() {
         let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
         let repo = repository(temp.path());
         let [one, two] = linked_worktrees(temp.path(), &repo);
         let paths = [one, two.clone()];
         let new = temp.path().join("new");
         fs::create_dir(&new).unwrap();
         fs::copy(two.join(".git"), new.join(".git")).unwrap();
+        // It does so only sometimes.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            let created = fs::metadata(&two).unwrap().created().unwrap();
+            let folder = fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES.0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+                .open(&new)
+                .unwrap();
+            let times = fs::FileTimes::new().set_created(created);
+            folder.set_times(times).unwrap();
+        }
         let mut inputs = WorkScanInputs::default();
         inputs.observe_roots(&repo, &paths).expect("watch");
 
