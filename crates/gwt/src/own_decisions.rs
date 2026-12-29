@@ -141,25 +141,55 @@ pub fn said_in(body: &str) -> Said {
     let body = COMMENT.replace_all(body, "");
     let heading = |line: &str| {
         let title = line.trim_start_matches('#');
-        title.len() < line.len() && title.trim().eq_ignore_ascii_case(PR_HEADING)
+        title.len() < line.len()
+            && title
+                .trim()
+                .trim_end_matches(':')
+                .eq_ignore_ascii_case(PR_HEADING)
     };
+    let words = |line: &str| line.trim_start_matches(['-', '*', '+', ' ']).to_string();
+    // An agent can add its section below the one that says it was missing.
+    let mut inside = false;
     let lines: Vec<&str> = body
         .lines()
-        .skip_while(|line| !heading(line))
-        .skip(1)
-        .take_while(|line| !line.starts_with('#'))
-        .map(|line| line.trim().trim_start_matches(['-', '*', '+', ' ']))
-        .filter(|line| !line.is_empty() && *line != NOT_SAID && !line.ends_with(NOT_LISTED))
-        // The line of the template that nobody filled in.
-        .filter(|line| !line.starts_with('{'))
+        .filter(|line| {
+            // A line across the page sets the signature apart.
+            let ends = line.starts_with('#') || line.trim() == "---";
+            if ends {
+                inside = heading(line);
+            }
+            inside && !ends
+        })
+        .map(str::trim)
+        .filter(|line| {
+            let words = words(line);
+            // "{" opens the line of the template that nobody filled in.
+            !words.is_empty()
+                && words != NOT_SAID
+                && !words.ends_with(NOT_LISTED)
+                && !words.starts_with('{')
+                && !words.starts_with("🤖 Generated with")
+        })
         .collect();
-    let nothing = |line: &&str| {
-        let word = line.trim_end_matches(['.', '。']).to_lowercase();
-        ["none", "n/a", "なし", "ありません"].contains(&word.as_str())
+    let nothing = |line: &str| {
+        // Also with why: "None. Everything follows the spec."
+        let line = words(line).to_lowercase();
+        ["none", "n/a", "特になし", "なし", "ありません"]
+            .iter()
+            .filter_map(|word| line.strip_prefix(word))
+            .any(|rest| {
+                let after = rest.trim_start();
+                after.is_empty()
+                    || after.starts_with(['.', '。', ',', '、', ':', ';', '(', '（', '–', '—'])
+                    || rest.starts_with(" - ")
+            })
     };
     match lines.as_slice() {
         [] => Said::Unsaid,
-        [line] if nothing(line) => Said::None,
+        // The reason can go on over more lines, a list can not.
+        [line, rest @ ..] if nothing(line) && !rest.iter().any(|line| words(line) != *line) => {
+            Said::None
+        }
         _ => Said::Listed,
     }
 }
@@ -292,6 +322,47 @@ mod tests {
         for body in [two, none] {
             assert_eq!(with_section(&body, 1), body);
             assert_eq!(said_in(&body), Said::Unsaid);
+        }
+    }
+
+    /// An answer with its reason is still "none", and a section added below the
+    /// one gwt wrote is read.
+    #[test]
+    fn a_reason_and_a_second_section_are_understood() {
+        let head = format!("## {PR_HEADING}\n\n");
+        for nothing in [
+            "None. All of it is in the Issue.",
+            "- None (nothing was open)",
+            "None - the Issue says it all",
+            "None.\n\nThe Issue named every choice,\nso nothing was left.",
+            "特になし",
+            "なし。仕様のとおりです。",
+        ] {
+            assert_eq!(
+                said_in(&format!("{head}{nothing}\n")),
+                Said::None,
+                "{nothing}"
+            );
+        }
+        for listed in [
+            "None of the old names were kept.",
+            "None-breaking names stay.",
+            "- None.\n- Keep the name. Reason: scripts use it.",
+        ] {
+            assert_eq!(
+                said_in(&format!("{head}{listed}\n")),
+                Said::Listed,
+                "{listed}"
+            );
+        }
+        for signature in ["🤖 Generated with a tool", "---\n_Written by a tool_"] {
+            assert_eq!(said_in(&format!("{head}{signature}\n")), Said::Unsaid);
+            assert_eq!(said_in(&format!("{head}None\n\n{signature}\n")), Said::None);
+        }
+        for recorded in [0, 2] {
+            let body = with_section("## Summary\n\nx\n", recorded);
+            let edited = format!("{body}\n{head}- Keep the name. Reason: scripts use it.\n");
+            assert_eq!(said_in(&edited), Said::Listed);
         }
     }
 }
