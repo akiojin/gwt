@@ -342,7 +342,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     const question = await step("the agent starts and asks", () => rig.question());
     const { window_id: id } = rig.tasks().find(row => row.issue_number === NUMBER);
     await step("it goes on with the second account, and waits there", async () => {
-      rig.sendPage({ kind: "resume_next_pool_account", id });
+      rig.sendPage({ kind: "resume_next_pool_account", id, account_id: basename(second.home) });
       await rig.until("the agent starts on the second account", () => second.starts(isAgent).length === 1, 60_000);
       await sleep(3000);
       assert.equal(second.works(isAgent), 0, "nobody has told it anything");

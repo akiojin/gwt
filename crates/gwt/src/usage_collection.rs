@@ -2452,6 +2452,7 @@ mod tests {
                 }
             }
             poller.codex_owners = codex_owners(runs);
+            poller.transcripts.begin_poll();
             let first = poller.codex_account(&config, now());
             let second = tokio::runtime::Runtime::new()
                 .unwrap()
