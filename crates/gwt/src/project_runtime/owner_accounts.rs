@@ -14,6 +14,25 @@ pub(crate) struct InputCapture {
     pub bytes: Vec<u8>,
     pub typed: bool,
     pub started: Instant,
+    /// Some of it may have reached the agent, even if the write failed.
+    pub began: bool,
+}
+
+/// What an agent that was moved for its limit goes on with.
+const GO_ON: &str = "Please continue the work.\r";
+/// How soon a replay that did not reach the terminal is tried again. Another
+/// input, such as a wake that gwt prepares, holds it for a moment.
+const REPLAY_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Who wrote an input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InputBy {
+    /// A person, or their answer that gwt passes on, as one text.
+    Text,
+    /// Keys in the terminal itself.
+    Keys,
+    /// gwt, to wake the Project Manager.
+    Wake,
 }
 
 #[derive(Default)]
@@ -23,6 +42,10 @@ pub(super) struct AccountSwitchState {
     retired: Option<RetiredAccountPane>,
     replay: Option<String>,
     replay_incarnation: Option<u64>,
+    /// The replay on its way to the terminal, until the write has ended.
+    replay_sent: Option<(u64, String)>,
+    /// A replay that did not get there waits until then.
+    replay_due: Option<Instant>,
     input: SubmittedInput,
     turn_completed_at: Option<Instant>,
     input_writes: usize,
@@ -34,18 +57,22 @@ pub(super) struct AccountSwitchState {
 }
 
 impl AccountSwitchState {
-    fn record_input(&mut self, incarnation: u64, bytes: &[u8], typed: bool, started: Instant) {
+    fn record_input(&mut self, incarnation: u64, bytes: &[u8], by: InputBy, started: Instant) {
         if self
             .turn_completed_at
             .is_some_and(|completed| started <= completed)
         {
             return;
         }
-        if self.replay_incarnation == Some(incarnation) {
+        // A person at the terminal goes on by hand. Nothing else takes the place
+        // of what a person asked before the limit.
+        if self.replay_incarnation == Some(incarnation)
+            && (by == InputBy::Keys || self.replay.as_deref() == Some(GO_ON))
+        {
             self.replay = None;
             self.replay_incarnation = None;
         }
-        if typed {
+        if by != InputBy::Keys {
             if let Ok(text) = std::str::from_utf8(bytes) {
                 let (body, submit) = super::super::agent_dispatch::split_pane_submit(text);
                 if submit.is_some() && !body.trim().is_empty() {
@@ -76,6 +103,22 @@ impl AccountSwitchState {
         }
         self.replay_incarnation = None;
         self.replay.take()
+    }
+
+    /// The write of a replay ended. One the agent got nothing of is given again,
+    /// and any other is not, so that it never comes twice.
+    fn end_replay(&mut self, incarnation: u64, bytes: &[u8], began: bool, now: Instant) {
+        let Some((_, text)) = self
+            .replay_sent
+            .take_if(|(sent_to, text)| *sent_to == incarnation && text.as_bytes() == bytes)
+        else {
+            return;
+        };
+        if !began && self.replay.is_none() {
+            self.replay = Some(text);
+            self.replay_incarnation = Some(incarnation);
+            self.replay_due = Some(now + REPLAY_RETRY);
+        }
     }
 }
 
@@ -306,7 +349,7 @@ impl OwnerState {
         state.replay_incarnation = None;
         if state.replay.is_none() {
             state.replay = if works_on_a_task {
-                Some("Please continue the work.\r".into())
+                Some(GO_ON.into())
             } else {
                 state.input.submitted.clone()
             };
@@ -319,9 +362,13 @@ impl OwnerState {
         id: &str,
         incarnation: u64,
         bytes: &[u8],
-        typed: bool,
+        by: InputBy,
         started: Instant,
     ) {
+        // The pointer over a pane or its focus changing is nobody's input.
+        if by == InputBy::Keys && gwt_terminal::pty::is_terminal_report(bytes) {
+            return;
+        }
         let live_account = self.runtimes.get(id).is_some_and(|runtime| {
             runtime.incarnation == incarnation
                 && runtime
@@ -342,7 +389,34 @@ impl OwnerState {
         self.account_switches
             .entry(id.into())
             .or_default()
-            .record_input(incarnation, bytes, typed, started);
+            .record_input(incarnation, bytes, by, started);
+    }
+
+    /// The write of an input ended, whoever asked for it.
+    pub(super) fn account_input_written(&mut self, input: InputCapture, written: bool) {
+        if let Some(state) = self.account_switches.get_mut(&input.id) {
+            state.end_replay(
+                input.incarnation,
+                &input.bytes,
+                written || input.began,
+                Instant::now(),
+            );
+        }
+        if written {
+            let by = if input.typed {
+                InputBy::Text
+            } else {
+                InputBy::Keys
+            };
+            self.remember_account_input(
+                &input.id,
+                input.incarnation,
+                &input.bytes,
+                by,
+                input.started,
+            );
+        }
+        self.account_input_finished(&input.id);
     }
 
     pub(super) fn complete_account_turn(&mut self, id: &str, now: UtcTimestamp) {
@@ -408,6 +482,15 @@ impl OwnerState {
             .filter_map(|(_, state)| state.next_check)
             .min()
             .map(|at| now + std::time::Duration::try_from(at - wall).unwrap_or_default())
+            .into_iter()
+            .chain(
+                self.account_switches
+                    .values()
+                    .filter(|state| state.replay_incarnation.is_some())
+                    .filter_map(|state| state.replay_due)
+                    .filter(|due| *due > now),
+            )
+            .min()
     }
 
     pub(super) fn drive_account_switches(&mut self, now: UtcTimestamp) {
@@ -442,7 +525,8 @@ impl OwnerState {
             .filter_map(|(id, state)| {
                 let incarnation = state.replay_incarnation?;
                 let runtime = self.runtimes.get(id)?;
-                (runtime.incarnation == incarnation
+                (state.replay_due.is_none_or(|due| due <= Instant::now())
+                    && runtime.incarnation == incarnation
                     && state.input_writes == 0
                     && !self.readiness.contains_key(id)
                     && !self.closing.contains_key(id)
@@ -1102,7 +1186,10 @@ impl OwnerState {
         if !text.ends_with('\r') {
             text.push('\r');
         }
-        let (reply, _) = oneshot::channel();
+        state.replay_due = None;
+        state.replay_sent = Some((incarnation, text.clone()));
+        let bytes = text.clone().into_bytes();
+        let (reply, mut refused) = oneshot::channel();
         self.request(
             super::OwnerRequest {
                 project_key: self.project_key.clone(),
@@ -1114,6 +1201,11 @@ impl OwnerState {
             },
             reply,
         );
+        if matches!(refused.try_recv(), Ok(Err(_))) {
+            if let Some(state) = self.account_switches.get_mut(id) {
+                state.end_replay(incarnation, &bytes, false, Instant::now());
+            }
+        }
     }
 
     fn account_switch_notice(&self, id: &str, message: &str) {
@@ -1355,7 +1447,7 @@ fn ready_to_switch(runtime: &WindowRuntime, request: &SwitchRequest) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountSwitchState, Instant, SubmittedInput};
+    use super::{AccountSwitchState, InputBy, InputCapture, Instant, OwnerState, SubmittedInput};
 
     #[test]
     fn a_quota_refusal_never_moves_from_a_plan_to_an_api_key() {
@@ -2227,14 +2319,114 @@ mod tests {
         assert_eq!(input.submitted.as_deref(), Some("line 1\nline 2"));
     }
 
+    /// A person's question that met the limit gets to the next account, also
+    /// while gwt holds the terminal to wake the Project Manager.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_is_given_again_until_it_reaches_the_terminal() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (_, pane) = unbound_fixture(root.path());
+        let pty = pane.shared_pty();
+        let (mut state, receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state.install_pane("pane".into(), 1, pane, current).unwrap();
+        state.register_owner_writer("pane").unwrap();
+        const QUESTION: &str = "How is this project doing?";
+        let waiting = AccountSwitchState {
+            replay: Some(QUESTION.into()),
+            replay_incarnation: Some(1),
+            ..Default::default()
+        };
+        state.account_switches.insert("pane".into(), waiting);
+        let waits = |state: &OwnerState| {
+            let switch = &state.account_switches["pane"];
+            (switch.replay_incarnation == Some(1))
+                .then(|| switch.replay.as_deref().unwrap().trim_end().to_owned())
+        };
+        let written = |state: &mut OwnerState| loop {
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the write's own message ends the loop.
+            let message = receiver
+                .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
+                .expect("the write ends");
+            if let super::super::OwnerMessage::InputWritten { result, input, .. } = message {
+                state.input_jobs -= 1;
+                let input = input.unwrap();
+                assert_eq!(input.began, result.is_ok());
+                state.account_input_written(input, result.is_ok());
+                return result.is_ok();
+            }
+        };
+
+        // gwt prepares a wake, and gives it up without a word.
+        let wake = pty.reserve_input_transaction().unwrap();
+        state.replay_account_input("pane", 1);
+        assert_eq!(waits(&state), None, "it is on its way");
+        assert!(!written(&mut state), "the terminal is taken");
+        assert_eq!(waits(&state).as_deref(), Some(QUESTION));
+        assert!(state
+            .next_account_switch_deadline(Instant::now(), super::UtcTimestamp::now())
+            .is_some());
+        drop(wake);
+
+        state.replay_account_input("pane", 1);
+        assert!(written(&mut state));
+        assert_eq!(waits(&state), None, "it is given once");
+
+        let again = |state: &mut OwnerState| {
+            let switch = state.account_switches.get_mut("pane").unwrap();
+            (switch.replay, switch.replay_incarnation) = (Some(QUESTION.into()), Some(1));
+        };
+        // The write fails after the agent may have read it: it comes only once.
+        again(&mut state);
+        let switch = state.account_switches.get_mut("pane").unwrap();
+        let text = switch.take_replay(1).unwrap();
+        switch.replay_sent = Some((1, text.clone()));
+        let input = InputCapture {
+            id: "pane".into(),
+            incarnation: 1,
+            bytes: text.into_bytes(),
+            typed: true,
+            started: Instant::now(),
+            began: true,
+        };
+        state.account_input_written(input, false);
+        assert_eq!(waits(&state), None);
+
+        // The pane itself is not there yet.
+        again(&mut state);
+        state.pty_writers.write().unwrap().remove("pane");
+        state.replay_account_input("pane", 1);
+        assert_eq!(waits(&state).as_deref(), Some(QUESTION));
+    }
+
+    #[test]
+    fn only_a_person_at_the_terminal_takes_the_place_of_a_question_that_waits() {
+        let after = |replay: &str, bytes: &[u8], by| {
+            let mut state = AccountSwitchState {
+                replay: Some(replay.into()),
+                replay_incarnation: Some(2),
+                ..Default::default()
+            };
+            state.record_input(2, bytes, by, Instant::now());
+            state.take_replay(2)
+        };
+        let question = Some("a question".to_string());
+        assert_eq!(after("a question", b"wake\r", InputBy::Wake), question);
+        assert_eq!(after("a question", b"another\r", InputBy::Text), question);
+        assert_eq!(after("a question", b"x", InputBy::Keys), None);
+        assert_eq!(after(super::GO_ON, b"an answer\r", InputBy::Text), None);
+    }
+
     #[test]
     fn account_switch_replay_uses_only_the_new_incarnation_and_never_a_completed_turn() {
         let mut state = AccountSwitchState::default();
         let input_started = Instant::now();
-        state.record_input(1, b"finished turn\r", true, input_started);
+        state.record_input(1, b"finished turn\r", InputBy::Text, input_started);
         assert_eq!(state.input.submitted.as_deref(), Some("finished turn"));
         state.mark_turn_completed(input_started);
-        state.record_input(1, b"finished turn\r", true, input_started);
+        state.record_input(1, b"finished turn\r", InputBy::Text, input_started);
         assert!(state.input.submitted.is_none());
 
         state.replay = Some("rejected turn".into());
