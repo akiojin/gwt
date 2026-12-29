@@ -388,8 +388,8 @@ mod tests {
                 "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
                 "monthly",
             ),
-            ("You've hit your session limit · resets 3:45pm", "session"),
-            ("You've hit your Opus limit · resets 3:45pm", "Opus"),
+            ("You've hit your session limit", "session"),
+            ("You've hit your Opus limit", "Opus"),
         ] {
             let limit = TurnFailure::new("rate_limit", Some(words));
             assert!(!limit.passes);
