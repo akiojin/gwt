@@ -101,6 +101,9 @@ including merge strategy, test scope, and verification order.
 Do not stop to wait for a PM reply or say "ready for the next instruction"
 after posting your decision. Record a Board decision as
 `PM default ruling (override available): <choice and rationale>` and continue.
+Write each on a line of its own, for a person who has not read the code: gwt
+shows them when the task ends, and the pull request lists them under
+`## Decided without asking`.
 After receiving a Board ruling, resume the next implementation, verification,
 PR, or settlement step without another `pm.message.send`.
 
@@ -787,7 +790,9 @@ contract supersedes project-local documentation.
 verify 順序など可逆で in-scope の判断を最小の安全な default で決めます。
 PM の返答待ちや自分の decision 投稿後に "ready for the next instruction" で
 停止しません。Board に `PM default ruling (override available): <判断と理由>`
-を記録して続行します。Board 裁定を受けたら追加の `pm.message.send` を待たず
+を記録して続行します。1 件を 1 行に、コードを読んでいない人に分かる言葉で書きます。
+gwt はタスクの終わりにこれを見せ、PR では `## Decided without asking` に並べます。
+Board 裁定を受けたら追加の `pm.message.send` を待たず
 implementation / verification / PR / settlement の次工程へ進みます。
 判断待ちで停止できるのは不可逆な判断または `needs_human` 相当の境界
 （security/credentials、外部副作用、真の scope conflict）だけです。

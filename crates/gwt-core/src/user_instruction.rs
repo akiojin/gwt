@@ -296,6 +296,16 @@ fn record_inner(
 /// project's own, those for every project, and what the user told the overall
 /// PM, when `overall` names its store.
 pub fn standing_context(repo_path: &Path, overall: Option<&Path>) -> Result<String> {
+    standing_context_within(repo_path, overall, usize::MAX)
+}
+
+/// The same in at most `room` characters: first every instruction gets shorter,
+/// then the oldest are left out. It says so, and where all of them are in full.
+pub fn standing_context_within(
+    repo_path: &Path,
+    overall: Option<&Path>,
+    room: usize,
+) -> Result<String> {
     let own = load(repo_path)?;
     let mut everywhere = load_from(&every_project_path())?;
     if let Some(path) = overall {
@@ -305,49 +315,93 @@ pub fn standing_context(repo_path: &Path, overall: Option<&Path>) -> Result<Stri
         .iter()
         .chain(&everywhere)
         .any(|record| record.superseded_by.is_some());
-    let list = |records: Vec<UserInstruction>| -> Vec<String> {
-        records
-            .iter()
-            .filter(|record| record.is_active_standing())
-            .map(|record| {
-                let summary = record.summary.split_whitespace().collect::<Vec<_>>();
-                // What came from a conversation is found whole in memory; what
-                // the settings took is not kept there.
-                let longest = if record.is_added_in_settings() {
-                    LONGEST_ADDED
-                } else {
-                    200
-                };
-                let summary: String = summary.join(" ").chars().take(longest).collect();
-                format!("- {}: {}", record.id, summary)
-            })
-            .collect()
+    let active = |records: Vec<UserInstruction>| -> Vec<UserInstruction> {
+        let standing = UserInstruction::is_active_standing;
+        records.into_iter().filter(standing).collect()
     };
-    let (own, everywhere) = (list(own), list(everywhere));
+    let (own, everywhere) = (active(own), active(everywhere));
     if own.is_empty() && everywhere.is_empty() && !ended {
         return Ok(String::new());
     }
-    let mut text = String::from("# Active user instructions\n\n");
-    if own.is_empty() && everywhere.is_empty() {
-        text.push_str("None.");
-    } else {
-        text.push_str("Follow these standing instructions. Search memory for the full original and cite applicable instruction IDs in Reports.");
-    }
-    if ended {
-        text.push_str(
-            " An earlier standing instruction that is not listed here no longer applies.",
-        );
-    }
-    if !own.is_empty() {
-        text.push_str(&format!("\n\n{}", own.join("\n")));
-    }
+    let mut stores = vec![instructions_path(repo_path)];
     if !everywhere.is_empty() {
-        text.push_str(&format!(
-            "\n\nFor every project. Only the user ends these, in gwt's settings; do not name them in `supersedes`.\n\n{}",
-            everywhere.join("\n")
-        ));
+        stores.push(every_project_path());
+        stores.extend(overall.map(Path::to_path_buf));
     }
-    Ok(text)
+    let mut by_age: Vec<&UserInstruction> = own.iter().chain(&everywhere).collect();
+    by_age.sort_by_key(|record| record.created_at);
+
+    let text = |longest: usize, left_out: usize| {
+        let gone: Vec<&str> = by_age[..left_out].iter().map(|r| r.id.as_str()).collect();
+        let mut cut = false;
+        let mut list = |records: &[UserInstruction]| -> Vec<String> {
+            records
+                .iter()
+                .filter(|record| !gone.contains(&record.id.as_str()))
+                .map(|record| {
+                    let summary = record.summary.split_whitespace().collect::<Vec<_>>();
+                    let summary = summary.join(" ");
+                    // What came from a conversation is found whole in memory;
+                    // what the settings took is not kept there.
+                    let usual = if record.is_added_in_settings() {
+                        LONGEST_ADDED
+                    } else {
+                        200
+                    };
+                    let mut shown: String = summary.chars().take(usual.min(longest)).collect();
+                    if longest < usual && shown.len() < summary.len() {
+                        cut = true;
+                        shown.push('…');
+                    }
+                    format!("- {}: {}", record.id, shown)
+                })
+                .collect()
+        };
+        let (own, everywhere) = (list(&own), list(&everywhere));
+        let mut text = String::from("# Active user instructions\n\n");
+        if by_age.is_empty() {
+            text.push_str("None.");
+        } else {
+            text.push_str("Follow these standing instructions. Search memory for the full original and cite applicable instruction IDs in Reports.");
+        }
+        if cut || left_out > 0 {
+            let places: Vec<String> = stores
+                .iter()
+                .map(|path| format!("`{}`", path.display()))
+                .collect();
+            text.push_str(&format!(
+                " They are too many to stand here in full{}. Read them all before you go on, in {}: `kind` is `standing` and `superseded_by` is null.",
+                match left_out {
+                    0 => String::new(),
+                    count => format!(", and the {count} oldest are not listed"),
+                },
+                places.join(" and "),
+            ));
+        }
+        if ended && left_out == 0 {
+            text.push_str(
+                " An earlier standing instruction that is not listed here no longer applies.",
+            );
+        }
+        if !own.is_empty() {
+            text.push_str(&format!("\n\n{}", own.join("\n")));
+        }
+        if !everywhere.is_empty() {
+            text.push_str(&format!(
+                "\n\nFor every project. Only the user ends these, in gwt's settings; do not name them in `supersedes`.\n\n{}",
+                everywhere.join("\n")
+            ));
+        }
+        text
+    };
+    const SHORTEST: usize = 60;
+    let fits = |text: &String| text.chars().count() <= room;
+    Ok([usize::MAX, 150, 100, SHORTEST]
+        .into_iter()
+        .map(|longest| text(longest, 0))
+        .chain((1..=by_age.len()).map(|left_out| text(SHORTEST, left_out)))
+        .find(fits)
+        .unwrap_or_else(|| text(SHORTEST, by_age.len())))
 }
 
 fn secret_assignment_regex() -> &'static Regex {

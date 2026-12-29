@@ -226,6 +226,13 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__ended > div { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 .task-talk__ended p { margin: 0; }
 .task-talk__ended [data-result] { color: var(--color-text); }
+.task-talk__decided { display: grid; gap: var(--space-1); justify-items: start; margin-top: var(--space-2); }
+.task-talk__decided h2 { color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
+.task-talk__decided ul { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.task-talk__decided li > p { color: var(--color-text); }
+.task-talk__decided [data-folded] { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.task-talk__decided li > span { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.task-talk__decided .text-button { padding: 0; font-size: var(--type-xs); text-decoration: underline; }
 .task-talk__launch > p { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
 .task-talk__stages { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: var(--space-2) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
 .task-talk__stages > [data-stage-state="now"] { color: var(--color-text-strong); font-weight: 600; }
@@ -305,7 +312,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__near button { min-height: 44px; }
   /* A finger holds no key. */
   .task-talk__hint { display: none; }
-  :is(.task-talk__question, .task-talk__asks, .task-talk__waits, .task-talk__failure, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
+  :is(.task-talk__decided, .task-talk__question, .task-talk__asks, .task-talk__waits, .task-talk__failure, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
   .task-files__attach,
   .task-files__remove { width: 44px; height: 44px; }
 }

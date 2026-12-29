@@ -1210,7 +1210,7 @@ fn append_scheduler_completed_slice_handoff(
         {
             return None;
         }
-        let works = work::load_workspace_work_items(project_root).ok()??;
+        let works = work::load_shared_workspace_work_items(project_root).ok()??;
         let work_id = work::current_work_id_for_launch(
             &works,
             project_root,
@@ -2793,19 +2793,19 @@ impl AppRuntime {
                 );
             }
             let work_id =
-                gwt_core::workspace_projection::load_workspace_work_items(&tab.project_root)
+                gwt_core::workspace_projection::load_shared_workspace_work_items(&tab.project_root)
                     .ok()
                     .flatten()
                     .and_then(|projection| {
                         projection
                             .work_items
-                            .into_iter()
+                            .iter()
                             .find(|work| {
                                 work.agents
                                     .iter()
                                     .any(|agent| agent.session_id == linked_session.id)
                             })
-                            .map(|work| work.id)
+                            .map(|work| work.id.clone())
                     })
                     .unwrap_or_else(|| format!("work-session-{}", linked_session.id));
             let branch =
@@ -3218,10 +3218,10 @@ impl AppRuntime {
         let sessions_dir = self.sessions_dir.clone();
 
         let workspace_work_item = workspace_id.and_then(|wid| {
-            gwt_core::workspace_projection::load_workspace_work_items(&project_root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&project_root)
                 .ok()
                 .flatten()
-                .and_then(|items| items.work_items.into_iter().find(|item| item.id == wid))
+                .and_then(|items| items.work_items.iter().find(|item| item.id == wid).cloned())
         });
         let work_item_session_ids: Option<std::collections::HashSet<String>> =
             workspace_work_item.as_ref().map(|item| {

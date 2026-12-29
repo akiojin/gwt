@@ -35,7 +35,10 @@ pub(super) use gh::{
 use gwt_git::PrStatus;
 use gwt_github::SpecOpsError;
 
-use crate::cli::{CliEnv, CliParseError, PrChecksSummary, PrCommand, PrReview, PrReviewThread};
+use crate::{
+    cli::{CliEnv, CliParseError, PrChecksSummary, PrCommand, PrReview, PrReviewThread},
+    own_decisions::Said,
+};
 
 /// Durable top-level PR comment used by the typed quarantine gate.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -297,6 +300,56 @@ fn verification_adjudication_note(
         "\nRaw verification results remain failing for completion and obligation gates.\n",
     );
     note
+}
+
+/// The text of a new pull request with what its agent decided without asking,
+/// or that it did not say so, and what the agent itself said (pr-management
+/// FR-007). Only an agent that worked by itself is asked: beside a person
+/// there is nothing it had to decide alone. Without the Board nothing is
+/// claimed either way.
+fn with_own_decisions(
+    repo_path: &std::path::Path,
+    author: Option<&gwt_agent::Session>,
+    issue: Option<u64>,
+    body: String,
+) -> (String, Option<Said>) {
+    let by_itself =
+        author.is_some_and(|session| session.launch_route == gwt_agent::LaunchRoute::Autonomous);
+    let Some(issue) = issue.filter(|_| by_itself) else {
+        return (body, None);
+    };
+    let said = crate::own_decisions::said_in(&body);
+    let recorded = match crate::own_decisions::read(repo_path) {
+        Ok(decisions) => decisions.get(&issue).map_or(0, Vec::len),
+        Err(error) => {
+            tracing::warn!(%error, issue, "what the agent decided by itself could not be read");
+            return (body, Some(said).filter(|said| *said != Said::Unsaid));
+        }
+    };
+    // Another session, such as the Project Manager, cannot say it for its author.
+    let own = author.is_some_and(|session| {
+        gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).is_ok_and(|id| id == session.id)
+    });
+    let missing = match (said, recorded) {
+        (Said::Unsaid, 0) => "does not say whether you decided anything without asking".to_string(),
+        (Said::Unsaid | Said::None, 1..) => {
+            format!("does not list what you decided without asking ({recorded} on the Board)")
+        }
+        _ => String::new(),
+    };
+    if own && !missing.is_empty() {
+        crate::cli::operation_warnings::push(
+            "own_decisions_not_said",
+            format!(
+                "The pull request {missing}. Say it with `pr.edit` under `## {}`, one line each with its reason, without what must not be public, or `None`.",
+                crate::own_decisions::PR_HEADING
+            ),
+        );
+    }
+    (
+        crate::own_decisions::with_section(&body, recorded),
+        Some(said),
+    )
 }
 
 /// Snapshot the body submitted by a mutation, or the existing body for Ready.
@@ -939,6 +992,12 @@ pub(super) fn run_with_data<E: CliEnv>(
                         Some(worktree) => crate::spec_code::with_decision(worktree, body),
                         None => body.to_string(),
                     };
+                    let (body, own_decisions) = with_own_decisions(
+                        env.repo_path(),
+                        author_session.as_ref(),
+                        mutation_binding.as_ref().map(|binding| binding.owner_number),
+                        body,
+                    );
                     let mut checked_body = crate::session_launch::with_named_pr_author(&body, author_session.as_ref());
                     checked_body = crate::session_launch::stamp_github_body(
                         &checked_body,
@@ -991,6 +1050,13 @@ pub(super) fn run_with_data<E: CliEnv>(
                     )?;
                     if let Some(binding) = mutation_binding.as_ref() {
                         crate::work_results::record_pr_opened(env.repo_path(), binding.owner_number);
+                        if let Some(said) = own_decisions {
+                            crate::work_results::record_own_decisions(
+                                env.repo_path(),
+                                binding.owner_number,
+                                said,
+                            );
+                        }
                     }
                     if let Some(session) = author_session.as_ref() {
                         if let Err(error) = crate::session_launch::record_named_issue_activity(
@@ -1044,8 +1110,17 @@ pub(super) fn run_with_data<E: CliEnv>(
                         mutation_body.as_deref(),
                         &add_labels,
                     )?;
-                    if mutation_binding.is_some() {
-                        record_explicit_pr_metadata(env, &pr, mutation_binding.as_ref())?;
+                    if let Some(binding) = mutation_binding.as_ref() {
+                        record_explicit_pr_metadata(env, &pr, Some(binding))?;
+                        // The section that was missing before.
+                        let said = mutation_body.as_deref().map(crate::own_decisions::said_in);
+                        if let Some(said) = said.filter(|said| *said != Said::Unsaid) {
+                            crate::work_results::record_own_decisions(
+                                env.repo_path(),
+                                binding.owner_number,
+                                said,
+                            );
+                        }
                     } else {
                         sync_edited_workspace_pr_metadata(env, &pr)?;
                     }
@@ -2811,7 +2886,9 @@ mod tests {
             out.contains("warning:") && out.contains("injected create_comment failure"),
             "{out}"
         );
-        let warnings = crate::cli::operation_warnings::take();
+        let mut warnings = crate::cli::operation_warnings::take();
+        // pr-management FR-007: this body has no section on own decisions.
+        warnings.retain(|warning| warning.code != "own_decisions_not_said");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].code, "named_issue_history_recording_skipped");
         assert!(warnings[0].message.contains("PR #7"));
@@ -4004,6 +4081,19 @@ mod tests {
             .unwrap()
             .unwrap();
         env.seed_created_pr(seeded_pr());
+        let mut ruling = gwt_core::coordination::BoardEntry::new(
+            gwt_core::coordination::AuthorKind::Agent,
+            "codex",
+            gwt_core::coordination::BoardEntryKind::Decision,
+            "PM default ruling (override available): keep the internal name.",
+            None,
+            None,
+            Vec::new(),
+            vec![s("#42")],
+        );
+        ruling.origin_session_id = Some(s(session_id));
+        crate::board_provider::post_entry(&fixture.repo, ruling).unwrap();
+        crate::cli::operation_warnings::take();
         assert_eq!(
             run(
                 &mut env,
@@ -4032,6 +4122,21 @@ mod tests {
             .unwrap()
             .body
             .contains("— Codex · session "));
+        // pr-management FR-007: the section is there, the words are not.
+        let created = &env.pr_create_call_log.last().unwrap().body;
+        assert!(
+            created
+                .contains("## Decided without asking\n\nThe agent recorded 1 decision of its own"),
+            "{created}"
+        );
+        assert!(!created.contains("keep the internal name"), "{created}");
+        assert_eq!(
+            crate::work_results::own_decisions_said(&fixture.repo, 42).unwrap(),
+            Some(Said::Unsaid)
+        );
+        assert!(crate::cli::operation_warnings::take()
+            .iter()
+            .any(|warning| warning.code == "own_decisions_not_said"));
         assert!(env
             .client
             .comments(gwt_github::IssueNumber(42))
