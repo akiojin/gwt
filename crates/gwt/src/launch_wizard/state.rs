@@ -1954,7 +1954,10 @@ impl LaunchWizardState {
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::default(),
             windows_shell: self.windows_shell_for_launch(),
             env_vars: HashMap::new(),
-            remove_env: Vec::new(),
+            remove_env: match command_override.as_str() {
+                "powershell" => vec![crate::agent_maintenance::POWERSHELL_MODULES.into()],
+                _ => Vec::new(),
+            },
             command_override: Some(command_override),
             command_args_override: Some(args),
         };
