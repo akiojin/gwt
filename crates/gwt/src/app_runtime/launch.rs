@@ -150,8 +150,8 @@ pub(crate) struct LaunchPermissionChecked {
 
 #[cfg(test)]
 pub(super) use gwt::project_runtime::launch::{
-    hand_started_codex_worktree, scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt,
-    SchedulerTrustCandidate,
+    folder_of_issue_to_trust, hand_started_codex_worktree, scheduler_trust_candidate_from_feedback,
+    starts_new_branch_of_gwt, SchedulerTrustCandidate,
 };
 
 pub(super) use gwt::project_runtime::installation::IssueBranchLinkStore;
