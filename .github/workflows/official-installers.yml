@@ -1,0 +1,48 @@
+name: Official installers
+
+# Runs the real installers of the tools' makers on a machine that is thrown
+# away afterwards. They change without notice and nothing else here reaches
+# them. No secret is given to this workflow.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/gwt/src/agent_maintenance.rs
+      - .github/workflows/official-installers.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Official installers (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies (Linux)
+        if: runner.os == 'Linux'
+        # Not under `~/.cache`: root would own it, and the installers write there.
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$RUNNER_TEMP/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        timeout-minutes: 18
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Build
+        run: cargo test --locked -p gwt --lib --no-run
+        timeout-minutes: 60
+      - name: Install the real tools
+        run: cargo test --locked -p gwt --lib -- --ignored --exact agent_maintenance::tests::an_installed_tool_is_found_and_runs_right_away --nocapture
+        timeout-minutes: 25

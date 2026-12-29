@@ -1861,4 +1861,27 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
             Some("grok 1.0.77 (50ca579fa996)")
         );
     }
+
+    /// Installs real tools for whoever runs it, so only the workflow that runs
+    /// the real installers does.
+    #[test]
+    #[ignore = "installs the real tools on this machine"]
+    fn an_installed_tool_is_found_and_runs_right_away() {
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_some(),
+            "only for a machine that is thrown away"
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.toml");
+        gwt_config::Settings::default().save(&config).unwrap();
+        let mut failed = Vec::new();
+        for tool in ["claude", "agy", "muse"] {
+            let result = run_maintenance(tool, MaintenanceAction::Install, &config, folder.path());
+            println!("== {tool}: {} {}", result.success, result.message);
+            if !result.success || result.after_version.is_none() {
+                failed.push(tool);
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
 }
