@@ -25,9 +25,10 @@ const LEVELS: [Proficiency; 3] = [
 const CLAUDE: [&str; 3] = ["sonnet", "opus", "fable"];
 const OPENAI: [&str; 3] = ["terra", "sol", "astra"];
 
-const OTHER_MODELS: [(&str, Proficiency); 9] = [
+const OTHER_MODELS: [(&str, Proficiency); 10] = [
     ("gemini-4-neon", Proficiency::Level3),
     ("gemini-4-carbon", Proficiency::Level3),
+    ("gemini-helium", Proficiency::Level2),
     ("gemini-4-hydrogen", Proficiency::Level2),
     ("gemini-4-argon", Proficiency::Level1),
     ("grok-4.7", Proficiency::Level1),
@@ -238,6 +239,8 @@ mod tests {
             ("zai/glm-5.3", 1),
             ("glm-5.4", 1),
             ("gemini-4-neon", 3),
+            ("gemini-helium", 2),
+            ("gemini-4-hydrogen", 2),
             (" grok-4.7 ", 1),
         ] {
             assert_eq!(level(model), Some(expected), "{model}");
@@ -263,6 +266,11 @@ mod tests {
     fn levels_with_seats_stay_within_them() {
         // Two versions of a series share its seat: `glm-5.4` and `glm-5.3`.
         let series = |model: &str| {
+            // Google's successor to Gemini 4 Hydrogen, under a name of its own.
+            let model = match model {
+                "gemini-helium" => "gemini-4-hydrogen",
+                model => model,
+            };
             let words = model.split('-');
             words
                 .filter(|word| !word.contains(|c: char| c.is_ascii_digit()))
