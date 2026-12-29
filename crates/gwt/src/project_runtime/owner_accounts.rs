@@ -126,7 +126,7 @@ struct SwitchRequest {
     refusal: Option<crate::SchedulerFailure>,
     /// The tool has no second account, so only another tool can go on.
     no_other_account: bool,
-    /// The account the person chose, for a switch by hand.
+    /// The account the person chose. A limit that comes first keeps it.
     chosen: Option<String>,
 }
 
@@ -307,6 +307,10 @@ impl OwnerState {
             .request
             .as_ref()
             .is_some_and(|request| request.incarnation == incarnation && request.account_deleted);
+        // Who chose an account shortly before the limit still goes there.
+        let chosen = (state.request.take())
+            .filter(|request| request.incarnation == incarnation)
+            .and_then(|request| request.chosen);
         state.request = Some(SwitchRequest {
             incarnation,
             account_id,
@@ -317,7 +321,7 @@ impl OwnerState {
             read_failed: false,
             refusal: Some(failure.clone()),
             no_other_account,
-            chosen: None,
+            chosen,
         });
         state.next_check = None;
         state.replay_incarnation = None;
@@ -656,14 +660,20 @@ impl OwnerState {
                 signed_in.clone(),
                 &request.account_id,
                 request.chosen.as_deref(),
-            ),
+            )
+            .map(str::to_owned),
             AccountSwitchReason::RateLimit => {
-                state
-                    .attempts
-                    .next_account(signed_in.clone(), &request.account_id, now)
+                let next = |pool: Vec<&str>| {
+                    let next = state.attempts.next_account(pool, &request.account_id, now);
+                    next.map(str::to_owned)
+                };
+                // The account the person chose first, while it has room.
+                let chosen = signed_in
+                    .clone()
+                    .filter(|account| Some(*account) == request.chosen.as_deref());
+                next(chosen.collect()).or_else(|| next(signed_in.clone().collect()))
             }
-        }
-        .map(str::to_owned);
+        };
         let missing_conversation = request.account_deleted
             && state.retired.is_none()
             && !(request.reason == AccountSwitchReason::RateLimit
@@ -2051,6 +2061,28 @@ mod tests {
         assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
         let replay = state.account_switches["pane"].replay.as_deref();
         assert_eq!(replay, Some("Please continue the work.\r"));
+
+        // The limit comes before the turn ends after which it was to move: it
+        // still goes to the account the person chose, not to the next one.
+        state.account_switches.clear();
+        state
+            .request_account_switch("pane", 1, None, Some("chosen".into()))
+            .unwrap();
+        assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
+        state.runtimes.get_mut("pane").unwrap().hook_status =
+            Some(super::WindowProcessStatus::Idle);
+        state.input_jobs += 1;
+        let pool = super::AccountPoolProbe {
+            asked_for: gwt_agent::AccountSwitchReason::RateLimit,
+            signed_in: vec![plan.id.clone(), "next".into(), "chosen".into()],
+            missing_model: None,
+            other_environments: Vec::new(),
+            other_tool_is_free: false,
+            task_is_over: false,
+        };
+        state.account_pool_probed("pane", 1, Ok(pool));
+        let request = state.account_switches["pane"].request.as_ref().unwrap();
+        assert_eq!(request.selected.as_deref(), Some("chosen"));
     }
 
     /// launch-resolver FR-024, on the second account: the pane that goes on
