@@ -265,7 +265,7 @@ root_js_modules! {
     "project-execution-environments.js" => "renderProjectExecutionEnvironments",
     // The page across the projects it shows one after another
     // (project-per-browser-tab FR-047). app.js imports it at top level.
-    "project-page.js" => "startProjectPage",
+    "project-page.js" => "createPages",
     "project-specs.js" => "createProjectSpecs",
     "project-themes.js" => "createProjectThemes",
     "project-requests.js" => "createProjectRequests",
