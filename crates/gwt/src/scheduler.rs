@@ -2358,6 +2358,7 @@ const NO_AGENT_READY_REFUSAL: &str =
 /// What [`SchedulerPrefs::unavailable_tools_reason`] says of a tool that has
 /// room again by itself.
 const AT_ITS_LIMIT: &str = "is at its usage limit";
+/// gwt tries it again by itself after some hours (tools-and-accounts FR-045).
 const REFUSED_WITHOUT_A_TIME: &str = "refused the last work and gave no time to wait for";
 const NOTHING_LEFT: &str = "has nothing left of the limit for this model";
 const KEPT_FOR_THE_PM: &str = "left, which is kept for the Project Manager";
@@ -69059,6 +69060,8 @@ mod tests {
             hold.contains("waits to start") && hold.contains(&kept(4)),
             "{hold}"
         );
+        // The key of another company may be refused without a time.
+        assert_eq!(tries(&|_| format!("Z.ai {REFUSED_WITHOUT_A_TIME}")).0, 0);
         // What no limit explains still counts, and stops after three.
         assert_eq!(tries(&|_| String::new()).0, 3);
     }
