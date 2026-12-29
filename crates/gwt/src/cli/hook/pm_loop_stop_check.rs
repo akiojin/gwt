@@ -740,10 +740,14 @@ fn handle_at(
              given in full earlier in this conversation. They still hold, all of them. If you no \
              longer see them, read `references/resident-loop.md`, `references/pr-inventory.md` \
              and `references/agent-supervision.md` of the `gwt-pm` skill before you act. \
-             {first_order_clause}{execution_clause} {request_task_clause} Run `concern.list` and \
-             measure with `concern.measure`. Never close an idle agent on the count alone, and \
-             never auto-close a PR. {clause}{unchanged_clause}{refresh_context}",
+             {first_order_clause}{execution_clause} Read a fresh `issue.monitor.status` and the \
+             open PRs with `pr.list`. {assignment_clause} {request_task_clause} Run `concern.list` \
+             and measure with `concern.measure`. {steering_clause} Never close an idle agent on \
+             the count alone, and never auto-close a PR. \
+             {clause}{unchanged_clause}{refresh_context}",
             execution_clause = pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE,
+            assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
+            steering_clause = pm_registry::PM_STEERING_WAKE_CLAUSE,
             request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
             clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
         )
@@ -1457,6 +1461,10 @@ mod tests {
             "Never close an idle agent on the count alone",
             "never auto-close a PR",
             "pm.request_tasks.read",
+            "`issue.monitor.status`",
+            "`pr.list`",
+            pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
+            pm_registry::PM_STEERING_WAKE_CLAUSE,
             pm_registry::PM_CYCLE_REPORTING_CLAUSE,
         ] {
             assert!(named.contains(kept), "`{kept}` is missing: {named}");
