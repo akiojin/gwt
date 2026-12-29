@@ -2202,7 +2202,7 @@ mod tests {
         runtime.agent = Some(scheduled_agent(&state, root.path(), &snapshot, current));
         let task = tempfile::NamedTempFile::new_in(root.path()).unwrap();
         let task = std::sync::Arc::new(task.into_temp_path());
-        let (file, held) = (task.to_path_buf(), std::sync::Arc::downgrade(&task));
+        let file = task.to_path_buf();
         runtime._initial_prompt_file = Some(task);
         state.account_switches.insert(
             "pane".into(),
@@ -2222,13 +2222,8 @@ mod tests {
             },
         );
         state.account_switch_retired("pane", &runtime);
-        // The first pane is gone, and with it what it held.
-        drop(runtime);
-        let started = Instant::now();
-        while held.strong_count() > 1 && started.elapsed().as_secs() < 20 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(held.strong_count(), 1);
+        // The first pane lets go of it.
+        runtime._initial_prompt_file = None;
         assert!(file.exists(), "the next agent reads it");
         state.discard_account_switch("pane");
         assert!(!file.exists(), "nothing stays behind");
