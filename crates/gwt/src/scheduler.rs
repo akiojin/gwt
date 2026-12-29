@@ -27422,7 +27422,11 @@ impl SchedulerState {
         window_id: &str,
     ) -> bool {
         self.put_back_with_its_agent_open(issue_number)
-            && self.launch_bindings.get(window_id) == Some(&issue_number)
+            && (self.launch_bindings.get(window_id) == Some(&issue_number)
+                || self
+                    .launch_confirmations
+                    .get(&issue_number)
+                    .is_some_and(|launch| launch.window_id == window_id))
             && self.queue.contains(&issue_number)
             && !self.active_launches.contains(&issue_number)
             && !self.launched_windows.contains_key(&issue_number)
@@ -29916,6 +29920,17 @@ impl SchedulerState {
         );
     }
 
+    /// The agent of a task that waited for a sign-in is still open, and goes on
+    /// with the claim it has. A new launch on this host releases it first.
+    fn goes_on_after_a_sign_in(&self, issue_number: u64) -> bool {
+        self.released_failures
+            .get(&issue_number)
+            .is_some_and(|release| release.reason == SIGNED_IN_AGAIN)
+            || self.autonomous_record(issue_number).is_some_and(|record| {
+                record.needs_human_kind == Some(NeedsHumanKind::ProviderAuthenticationRequired)
+            })
+    }
+
     /// Apply one released hold. Shared by [`Self::requeue_failed_issue`] and by
     /// the cross-process adoption of a release another process committed, so a
     /// converged process cannot land in a different state than the one that
@@ -29965,7 +29980,9 @@ impl SchedulerState {
                 self.effect_authority_epoch,
                 issue_number,
             );
-            self.release_confirmed_claim_for_issue(issue_number);
+            if !self.goes_on_after_a_sign_in(issue_number) {
+                self.release_confirmed_claim_for_issue(issue_number);
+            }
         }
         // The abandoned conversation is what stranded this issue; resuming it
         // would reproduce the failure the recovery is undoing.
@@ -42079,6 +42096,46 @@ mod tests {
             restored.autonomous_record(42).map(|record| record.phase),
             Some(AutonomousPhase::Implementing)
         );
+    }
+
+    /// An agent that goes on after a sign-in still has its task: no other host
+    /// may start it, whoever put the task back.
+    #[test]
+    fn a_task_keeps_its_claim_over_an_ended_sign_in() {
+        let window = "tab-1::agent-42";
+        let now = "2026-12-29T07:00:00Z";
+        for by_person in [true, false] {
+            let mut monitor = acked_delivery_monitor();
+            monitor.config.enabled = true;
+            monitor.set_autonomous_mode(true);
+            let launched = monitor.launch_identity(42);
+            let lost = crate::sign_in_losses::LostSignIn {
+                tool: "claude".into(),
+                home: "/home/a/.claude".into(),
+                since: now.into(),
+            };
+            assert!(monitor.try_escalate_lost_sign_in(42, window, "claude", Some(&lost), now));
+            if by_person {
+                monitor.requeue_failed_issue(42, "back", now);
+            } else {
+                assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+            }
+            assert!(monitor.pending_effects().is_empty(), "{by_person}");
+            let mut elsewhere = monitor.clone();
+            assert!(!monitor.launch_identity(42).active);
+            // The agent says that its sign-in ended again before a scan sees it.
+            monitor.find_put_back_agent(42, window);
+            assert_eq!(monitor.launch_identity(42), launched, "{by_person}");
+
+            // Its window is gone, and the task starts anew.
+            elsewhere.set_gui_connected(true);
+            elsewhere
+                .try_prepare_claim_effects_with_probe("host/session", now, 1, |_| {
+                    Ok::<_, std::convert::Infallible>(false)
+                })
+                .unwrap();
+            assert_eq!(elsewhere.pending_effects().len(), 2, "{by_person}");
+        }
     }
 
     /// FR-104, AC-068: the tasks that wait for one sign-in go on together once
