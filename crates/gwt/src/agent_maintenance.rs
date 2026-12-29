@@ -54,6 +54,19 @@ pub fn supports_updates(descriptor: &BuiltinAgentDescriptor) -> bool {
         || (descriptor.id != AgentId::ClaudeCode && descriptor.distribution.npm_package().is_some())
 }
 
+/// Why gwt never updates this tool by itself, for the person to read. `None`
+/// when it can (tools-and-accounts FR-039).
+pub fn auto_update_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
+    let name = descriptor.display_name;
+    if supports_updates(descriptor) {
+        None
+    } else if descriptor.id == AgentId::ClaudeCode {
+        Some(format!("{name} updates itself, so gwt does not update it."))
+    } else {
+        Some(format!("gwt cannot tell which version of {name} is the newest, so it does not update it. Update it the way its maker describes."))
+    }
+}
+
 /// Execute only catalog-owned commands. The runtime owns admission against live agents.
 pub fn run_maintenance(
     agent_id: &str,

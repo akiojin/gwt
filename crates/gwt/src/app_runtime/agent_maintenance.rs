@@ -1,10 +1,13 @@
 //! Per-tool admission and background work for supported-agent maintenance.
 
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 use gwt::agent_maintenance::{
-    latest_version, run_maintenance, supports_updates, update_available, version_is_current,
-    MaintenanceAction, MaintenanceResult,
+    auto_update_refusal, latest_version, run_maintenance, supports_updates, update_available,
+    version_is_current, MaintenanceAction, MaintenanceResult,
 };
 
 use super::{
@@ -19,16 +22,40 @@ pub(crate) struct AgentMaintenanceState {
     pub(crate) busy: bool,
     pub(crate) app_update_committing: bool,
     pub(super) catalog_generation: u64,
-    saved_auto_update: Option<bool>,
+    /// The choices last saved here, for a catalog read before the save.
+    saved_auto_update: Option<AutoUpdateChoices>,
     pub(super) deferred_startup_ready: bool,
     /// Tools the running worker may replace. `None` while `busy` holds every
     /// agent launch.
     scope: Option<MaintenanceScope>,
 }
 
+#[derive(Clone, Default)]
+struct AutoUpdateChoices {
+    all: bool,
+    tools: BTreeMap<String, bool>,
+}
+
+impl AutoUpdateChoices {
+    fn of(agent: &gwt_config::AgentConfig) -> Self {
+        Self {
+            all: agent.auto_update,
+            tools: agent.auto_update_tools.clone(),
+        }
+    }
+
+    fn show(&self, agents: &mut [gwt::protocol::SupportedAgentView], auto_update: &mut bool) {
+        *auto_update = self.all;
+        for agent in agents {
+            agent.auto_update = self.tools.get(&agent.id).copied();
+        }
+    }
+}
+
 enum MaintenanceScope {
     Only(String),
-    /// Startup auto-update: every tool but the ones skipped as in use.
+    /// Startup auto-update: every tool but the ones left alone, in use or
+    /// chosen not to update by itself.
     AllExcept(Vec<String>),
 }
 
@@ -81,9 +108,11 @@ pub(super) fn supported_agent_catalog(
             });
         }
     });
-    let auto_update = gwt_config::Settings::load_from_path(config_path)
-        .map(|settings| settings.agent.auto_update)
-        .unwrap_or(false);
+    let mut auto_update = false;
+    gwt_config::Settings::load_from_path(config_path)
+        .map(|settings| AutoUpdateChoices::of(&settings.agent))
+        .unwrap_or_default()
+        .show(&mut agents, &mut auto_update);
     BackendEvent::SupportedAgentList {
         agents,
         auto_update,
@@ -128,13 +157,13 @@ impl AppRuntime {
             return Vec::new();
         }
         if let BackendEvent::SupportedAgentList {
+            agents,
             auto_update,
             maintenance_pending,
-            ..
         } = &mut event
         {
-            if let Some(enabled) = self.agent_maintenance.saved_auto_update {
-                *auto_update = enabled;
+            if let Some(saved) = &self.agent_maintenance.saved_auto_update {
+                saved.show(agents, auto_update);
             }
             *maintenance_pending = self.agent_maintenance.busy;
         }
@@ -284,54 +313,83 @@ impl AppRuntime {
         )]
     }
 
+    /// `tool` chooses for that tool alone; without `enabled` it goes back to
+    /// the choice for all tools (tools-and-accounts FR-039).
     pub(super) fn set_agent_auto_update_events(
         &mut self,
         client_id: ClientId,
-        enabled: bool,
+        tool: Option<String>,
+        enabled: Option<bool>,
     ) -> Vec<OutboundEvent> {
-        let result = self.profile_config_path().and_then(|path| {
-            if self.profile_config_path.is_none() {
-                return gwt_config::Settings::update_global(|settings| {
-                    settings.agent.auto_update = enabled;
-                    Ok(())
-                })
-                .map_err(|error| error.to_string());
+        let refused = match &tool {
+            Some(tool) => match gwt_agent::builtin_agent_descriptor_for_command(tool) {
+                Some(descriptor) => auto_update_refusal(descriptor),
+                None => Some("Unknown supported agent.".into()),
+            },
+            None if enabled.is_none() => Some("Choose on or off for all tools.".into()),
+            None => None,
+        };
+        let result = match refused {
+            Some(message) => Err(message),
+            None => self.save_agent_auto_update(tool.as_deref(), enabled).map_err(|message| {
+                format!("Cannot save automatic agent updates: {message}. Check configuration permissions and retry.")
+            }),
+        };
+        match result {
+            Ok(saved) => {
+                self.agent_maintenance.saved_auto_update = Some(saved);
+                self.spawn_supported_agent_list(client_id);
+                Vec::new()
             }
-            let mut settings = if path.exists() {
-                gwt_config::Settings::load_from_path(&path).map_err(|error| error.to_string())?
-            } else {
-                gwt_config::Settings::default()
-            };
-            settings.agent.auto_update = enabled;
-            settings.save(&path).map_err(|error| error.to_string())
-        });
-        if let Err(message) = result {
-            return vec![OutboundEvent::reply(
+            Err(message) => vec![OutboundEvent::reply(
                 client_id,
                 result_event(failed_result(
                     String::new(),
                     MaintenanceAction::Update,
-                    format!("Cannot save automatic agent updates: {message}. Check configuration permissions and retry."),
+                    message,
                 )),
-            )];
+            )],
         }
-        self.agent_maintenance.saved_auto_update = Some(enabled);
-        self.spawn_supported_agent_list(client_id);
-        Vec::new()
+    }
+
+    fn save_agent_auto_update(
+        &self,
+        tool: Option<&str>,
+        enabled: Option<bool>,
+    ) -> Result<AutoUpdateChoices, String> {
+        let path = self.profile_config_path()?;
+        if self.profile_config_path.is_none() {
+            let mut saved = AutoUpdateChoices::default();
+            gwt_config::Settings::update_global(|settings| {
+                settings.agent.choose_auto_update(tool, enabled);
+                saved = AutoUpdateChoices::of(&settings.agent);
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
+            return Ok(saved);
+        }
+        let mut settings = if path.exists() {
+            gwt_config::Settings::load_from_path(&path).map_err(|error| error.to_string())?
+        } else {
+            gwt_config::Settings::default()
+        };
+        settings.agent.choose_auto_update(tool, enabled);
+        settings.save(&path).map_err(|error| error.to_string())?;
+        Ok(AutoUpdateChoices::of(&settings.agent))
     }
 
     /// Called once before startup can create agent panes. This never installs
     /// missing agents, and changing the setting does not invoke this method.
-    /// Tools already in use are skipped; the rest still update.
+    /// Tools already in use, and those chosen not to update by themselves, are
+    /// skipped; the rest still update.
     pub(super) fn start_agent_auto_update(&mut self) {
-        let enabled = self
+        let Some(settings) = self
             .profile_config_path()
             .ok()
             .and_then(|path| gwt_config::Settings::load_from_path(&path).ok())
-            .is_some_and(|settings| settings.agent.auto_update);
-        if !enabled {
+        else {
             return;
-        }
+        };
         let updatable: Vec<_> = gwt_agent::builtin_agent_descriptors()
             .iter()
             .filter(|descriptor| supports_updates(descriptor))
@@ -339,7 +397,10 @@ impl AppRuntime {
             .collect();
         let skipped: Vec<_> = updatable
             .iter()
-            .filter(|tool| self.agent_maintenance_rejection(tool).is_some())
+            .filter(|tool| {
+                !settings.agent.updates_by_itself(tool)
+                    || self.agent_maintenance_rejection(tool).is_some()
+            })
             .map(|tool| tool.to_string())
             .collect();
         if skipped.len() == updatable.len() {
@@ -455,13 +516,13 @@ impl AppRuntime {
         }
         if let Some(mut catalog) = completion.catalog {
             if let BackendEvent::SupportedAgentList {
+                agents,
                 auto_update,
                 maintenance_pending,
-                ..
             } = &mut catalog
             {
-                if let Some(enabled) = self.agent_maintenance.saved_auto_update {
-                    *auto_update = enabled;
+                if let Some(saved) = &self.agent_maintenance.saved_auto_update {
+                    saved.show(agents, auto_update);
                 }
                 *maintenance_pending = false;
             }

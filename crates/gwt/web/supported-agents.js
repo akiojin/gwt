@@ -12,19 +12,21 @@ export function supportedAgentsListed(state, event) {
       if (result.pending) delete maintenanceByAgent[id];
     }
   }
-  return { agents: event.agents, autoUpdate: event.auto_update === true, autoUpdateDraft: null, maintenanceByAgent };
+  return { agents: event.agents, autoUpdate: event.auto_update === true, autoUpdateDraft: null, toolAutoUpdateDrafts: {}, maintenanceByAgent };
 }
 
 // `supported_agent_maintenance`
 export function supportedAgentMaintained(state, event) {
+  const refused = event.agent_id === "" && event.success === false;
   return {
     ...state,
-    autoUpdateDraft: event.agent_id === "" && event.success === false ? null : state.autoUpdateDraft,
+    autoUpdateDraft: refused ? null : state.autoUpdateDraft,
+    toolAutoUpdateDrafts: refused ? {} : state.toolAutoUpdateDrafts,
     maintenanceByAgent: { ...state.maintenanceByAgent, [event.agent_id]: event },
   };
 }
 
-export const NO_SUPPORTED_AGENTS = { agents: null, autoUpdate: false, autoUpdateDraft: null, maintenanceByAgent: {} };
+export const NO_SUPPORTED_AGENTS = { agents: null, autoUpdate: false, autoUpdateDraft: null, toolAutoUpdateDrafts: {}, maintenanceByAgent: {} };
 
 export function createSupportedAgents({ send, model }) {
   // Every view shows the request before it leaves.
@@ -34,7 +36,9 @@ export function createSupportedAgents({ send, model }) {
         agent_id: message.agent_id, pending: true, message: message.action === "install" ? "Installing…" : "Updating…",
       }));
     } else if (message.kind === "set_agent_auto_update") {
-      model.update(state => ({ ...state, autoUpdateDraft: message.enabled === true }));
+      model.update(state => message.agent_id
+        ? { ...state, toolAutoUpdateDrafts: { ...state.toolAutoUpdateDrafts, [message.agent_id]: message.enabled } }
+        : { ...state, autoUpdateDraft: message.enabled === true });
     }
   };
   return { model, begin, send: message => { begin(message); return send(message); } };

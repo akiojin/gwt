@@ -19949,14 +19949,49 @@ __export(Tools_exports, {
 });
 module.exports = __toCommonJS(Tools_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_InitialSetup = require("src/surfaces/InitialSetup.jsx");
+const names = (tools) => tools.map((tool) => tool.name).join(", ");
 function AutoUpdate({ model, onAutoUpdate }) {
+  const installed = model.tools.filter((tool) => tool.installed);
+  const chosen = installed.filter((tool) => !tool.autoUpdate.refusal);
+  const facts = [
+    ["Follow this", names(chosen.filter((tool) => tool.autoUpdate.own == null))],
+    ["Always on", names(chosen.filter((tool) => tool.autoUpdate.own === true))],
+    ["Always off", names(chosen.filter((tool) => tool.autoUpdate.own === false))],
+    ["Not updated by gwt", names(installed.filter((tool) => tool.autoUpdate.refusal))]
+  ].filter(([, tools]) => tools);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Updates", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: model.autoUpdate, onChange: (event) => onAutoUpdate(event.target.checked) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Update the installed tools when gwt starts" })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "A tool that is running then is left alone. gwt never installs one by itself." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "A tool that is running then is left alone. gwt never installs one by itself. Open a tool to choose for it alone." }),
+    facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { className: "exec-env__facts gwt-tools__updates", children: facts.map(([label, tools]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: tools })
+    ] }, label)) }) : null,
+    model.toolsError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: model.toolsError }) : null
+  ] });
+}
+function ToolAutoUpdate({ model, tool, onAutoUpdate }) {
+  const name = (0, import_react.useId)();
+  const { own, refusal } = tool.autoUpdate;
+  const ways = [
+    { value: null, title: "Same as all tools", text: model.autoUpdate ? "Now: updated when gwt starts." : "Now: not updated by itself." },
+    { value: true, title: "Update when gwt starts", text: `If ${tool.name} is running then, it is left alone.` },
+    { value: false, title: "Do not update by itself", text: "You can still update it here." }
+  ];
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-labelledby": `${name}-title`, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: `${name}-title`, children: "Automatic updates" }),
+    refusal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: refusal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-labelledby": `${name}-title`, children: ways.map((way) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name, checked: own === way.value, onChange: () => onAutoUpdate(way.value, tool.id) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: way.title }),
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: way.text })
+      ] })
+    ] }, way.title)) }) }),
     model.toolsError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: model.toolsError }) : null
   ] });
 }
@@ -20033,7 +20068,7 @@ function Tool({ model, tool, headingRef, actions }) {
         tool.canAdd ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => onTool("addAccount", tool.id), children: "Add account" }) }) : null
       ] }),
       tool.left ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LeftAlone, { name: tool.name, left: tool.left }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoUpdate, { model, onAutoUpdate })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ToolAutoUpdate, { model, tool, onAutoUpdate })
     ] }) : null
   ] });
 }

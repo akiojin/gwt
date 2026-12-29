@@ -338,6 +338,17 @@ test.describe.serial("Tools (isolated live backend)", () => {
     const persisted = await catalog(page, persistedAfter);
     await expect(automatic).toBeChecked();
     expect(persisted.auto_update).toBe(true);
+    // FR-039: one tool is chosen apart from the others, and given back.
+    await tools.getByRole("button", { name: "Details for Grok Build", exact: true }).click();
+    const own = tools.getByRole("radiogroup", { name: "Automatic updates", exact: true });
+    const config = () => readFile(join(backend.home, ".gwt/config.toml"), "utf8");
+    await expect(own.getByRole("radio", { name: /^Same as all tools/ })).toBeChecked();
+    await own.getByRole("radio", { name: /^Do not update by itself/ }).check();
+    await expect.poll(config).toMatch(/auto_update_tools\]\s*grok\s*=\s*false/);
+    await screenshot(tools, info, "supported-agents-own-automatic-update");
+    await own.getByRole("radio", { name: /^Same as all tools/ }).check();
+    await expect.poll(config).not.toContain("auto_update_tools");
+    await tools.getByRole("button", { name: "← Tools", exact: true }).click();
     await screenshot(tools, info, "supported-agents-updated");
   });
 });

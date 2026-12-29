@@ -570,6 +570,7 @@ fn value_words(key: &str, value: &Value, exact: bool) -> String {
             "docker_service" | "docker_lifecycle_intent" => "As the project had it before",
             "cpu_limit_percent" | "build_jobs" | "terminal_shell" => "Automatic",
             "name" => "None",
+            "enabled" => "Same as all tools",
             _ => "Not set",
         }
         .into(),
@@ -820,6 +821,12 @@ fn rows(operation: &str, params: &Value, before: &Value, exact: bool) -> Vec<Cha
     let mut rows = Vec::new();
     for (key, value) in params.as_object().unwrap_or(&Map::new()) {
         let before = current(operation, &params, &before, key);
+        let name = match (operation, key.as_str()) {
+            ("agent.tool.auto_update.set", "enabled") if params["agent_id"].is_string() => {
+                "Update it by itself".into()
+            }
+            _ => label(operation, key),
+        };
         // One object that is all the operation sets needs no name of its own.
         let parts = value.as_object().filter(|fields| {
             !fields.is_empty()
@@ -841,7 +848,7 @@ fn rows(operation: &str, params: &Value, before: &Value, exact: bool) -> Vec<Cha
                     );
                 }
             }
-            None => add_rows(&mut rows, label(operation, key), key, value, before, exact),
+            None => add_rows(&mut rows, name, key, value, before, exact),
         }
     }
     if matches!(operation, "pr.close" | "pr.reopen") {

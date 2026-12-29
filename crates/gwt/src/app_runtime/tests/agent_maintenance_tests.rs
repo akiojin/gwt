@@ -305,7 +305,10 @@ fn automatic_update_setting_is_saved_without_starting_maintenance() {
     runtime.profile_config_path = Some(temp.path().to_path_buf());
     let failed = runtime.handle_frontend_event(
         "settings".into(),
-        FrontendEvent::SetAgentAutoUpdate { enabled: false },
+        FrontendEvent::SetAgentAutoUpdate {
+            agent_id: None,
+            enabled: Some(false),
+        },
     );
     assert!(
         failed.iter().any(|event| matches!(
@@ -316,6 +319,88 @@ fn automatic_update_setting_is_saved_without_starting_maintenance() {
         )),
         "save failure must be visible in Supported Agents"
     );
+}
+
+// tools-and-accounts AC-043: one tool is chosen apart from the others.
+#[test]
+fn automatic_updates_are_chosen_for_one_tool_and_given_back() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let set = |runtime: &mut AppRuntime, request: serde_json::Value| {
+        let mut event = serde_json::json!({"kind":"set_agent_auto_update"});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(request.as_object().unwrap().clone());
+        runtime.handle_frontend_event("settings".into(), serde_json::from_value(event).unwrap())
+    };
+    let saved = |runtime: &AppRuntime| {
+        Settings::load_from_path(&runtime.profile_config_path().unwrap())
+            .unwrap()
+            .agent
+    };
+    let old_generation = runtime.agent_maintenance.catalog_generation;
+    let old_catalog = BackendEvent::SupportedAgentList {
+        agents: runtime.launch_wizard_cache.supported_agents(),
+        auto_update: false,
+        maintenance_pending: false,
+    };
+    set(&mut runtime, serde_json::json!({"enabled":true}));
+    set(
+        &mut runtime,
+        serde_json::json!({"agent_id":"codex","enabled":false}),
+    );
+    assert!(saved(&runtime).auto_update);
+    assert!(!saved(&runtime).updates_by_itself("codex"));
+    assert!(saved(&runtime).updates_by_itself("grok"));
+    assert_eq!(tasks.lock().unwrap().len(), 2, "only the catalog is read");
+
+    // A list read before the save still shows what was saved.
+    let shown = runtime.handle_supported_agent_catalog_ready(
+        "settings".into(),
+        old_generation,
+        old_catalog,
+    );
+    let shown = serde_json::to_value(&shown[0].event).unwrap();
+    assert_eq!(shown["auto_update"], true);
+    let agent = |id: &str| {
+        shown["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(agent("codex")["auto_update"], false);
+    assert!(agent("codex").get("auto_update_refusal").is_none());
+    assert!(agent("grok").get("auto_update").is_none());
+    assert!(agent("claude")["auto_update_refusal"]
+        .as_str()
+        .unwrap()
+        .contains("updates itself"));
+
+    // What gwt cannot update, and what says nothing, is refused.
+    for request in [
+        serde_json::json!({"agent_id":"claude","enabled":true}),
+        serde_json::json!({"agent_id":"zcode","enabled":false}),
+        serde_json::json!({"agent_id":"nothing","enabled":true}),
+        serde_json::json!({"enabled":null}),
+    ] {
+        let refused = set(&mut runtime, request.clone());
+        assert_eq!(maintenance_reply(&refused)["success"], false, "{request}");
+    }
+    assert_eq!(saved(&runtime).auto_update_tools.len(), 1);
+
+    set(
+        &mut runtime,
+        serde_json::json!({"agent_id":"codex","enabled":null}),
+    );
+    assert!(saved(&runtime).auto_update_tools.is_empty());
+    assert!(saved(&runtime).updates_by_itself("codex"));
 }
 
 #[test]
@@ -341,7 +426,8 @@ fn automatic_agent_and_app_updates_are_saved_independently() {
         runtime.handle_frontend_event(
             "settings".into(),
             FrontendEvent::SetAgentAutoUpdate {
-                enabled: agent_enabled,
+                agent_id: None,
+                enabled: Some(agent_enabled),
             },
         );
         let saved = Settings::load_from_path(&path).unwrap();
@@ -582,6 +668,47 @@ fn startup_skips_only_the_tools_in_use() {
                 .any(|line| line.starts_with("install -g @openai/codex")),
             codex_updated,
             "{tool_in_use}: {calls}"
+        );
+    }
+}
+
+// tools-and-accounts AC-043: a tool's own choice wins over the one for all
+// tools, and one that is left alone stays launchable.
+#[cfg(unix)]
+#[test]
+fn startup_updates_only_the_tools_chosen_to_update_by_themselves() {
+    for (all, own, updated) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some(false), false),
+        (false, Some(true), true),
+    ] {
+        let temp = tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, events, tasks) =
+            startup_fixture(temp.path(), Some("1.2.3"), "1.2.4", false);
+        let path = runtime.profile_config_path().unwrap();
+        let mut settings = Settings::load_from_path(&path).unwrap();
+        settings.agent.choose_auto_update(None, Some(all));
+        settings.agent.choose_auto_update(Some("codex"), own);
+        settings.save(&path).unwrap();
+        runtime.start_agent_auto_update();
+        assert_eq!(
+            runtime
+                .agent_maintenance_launch_block(Some("codex"))
+                .is_some(),
+            updated,
+            "{all} {own:?}"
+        );
+        assert_eq!(runtime.agent_maintenance.busy, all || updated);
+        if runtime.agent_maintenance.busy {
+            finish_startup_worker(&mut runtime, &events, &tasks);
+        }
+        let calls = fs::read_to_string(temp.path().join("agent-bin/calls")).unwrap_or_default();
+        assert_eq!(
+            calls.contains("install -g @openai/codex@1.2.4"),
+            updated,
+            "{all} {own:?}: {calls}"
         );
     }
 }

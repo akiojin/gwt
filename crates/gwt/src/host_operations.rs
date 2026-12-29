@@ -134,7 +134,7 @@ pub const TABLE: &[HostOperation] = &[
         event: "SetAgentAutoUpdate",
         access: Access::Confirm,
         reach: Reach::Machine,
-        params: &["enabled"],
+        params: &["agent_id", "enabled"],
         replies: &["supported_agent_list", "supported_agent_maintenance"],
         snapshot: None,
         effect: "Changes whether gwt updates the installed AI tools on this computer by itself.",
@@ -966,6 +966,20 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "agent.custom.delete" | "agent.tool.maintain" => {
             text(params, "agent_id")?;
         }
+        "agent.tool.auto_update.set" => {
+            let for_all = params.get("agent_id").is_none_or(Value::is_null);
+            if !params.contains_key("enabled") || for_all && params["enabled"].is_null() {
+                return Err("enabled is required; null, with agent_id, makes that tool follow the choice for all tools".into());
+            }
+            if !for_all {
+                let tool = text(params, "agent_id")?;
+                let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool)
+                    .ok_or("agent_id must be an id from agent.tool.list")?;
+                if let Some(refusal) = crate::agent_maintenance::auto_update_refusal(descriptor) {
+                    return Err(refusal);
+                }
+            }
+        }
         "agent.backend.delete" => {
             text(params, "id")?;
         }
@@ -1086,7 +1100,11 @@ fn check_container_use(params: &Map<String, Value>, before: &Value) -> Result<()
 
 /// What holds now of a setting that no read operation returns by itself. Null
 /// when it cannot be read: the card then shows only what is asked for.
-fn current_setting(operation: &HostOperation, repo_path: &Path) -> Value {
+fn current_setting(
+    operation: &HostOperation,
+    params: &Map<String, Value>,
+    repo_path: &Path,
+) -> Value {
     let settings = || {
         let path = gwt_core::paths::gwt_config_path();
         if path.exists() {
@@ -1096,9 +1114,12 @@ fn current_setting(operation: &HostOperation, repo_path: &Path) -> Value {
         }
     };
     match operation.event {
-        "SetAgentAutoUpdate" => {
-            settings().map(|settings| json!({"enabled": settings.agent.auto_update}))
-        }
+        "SetAgentAutoUpdate" => settings().map(|settings| {
+            json!({"enabled": match params.get("agent_id").and_then(Value::as_str) {
+                Some(tool) => settings.agent.auto_update_tools.get(tool).copied(),
+                None => Some(settings.agent.auto_update),
+            }})
+        }),
         "SetClaudeAccountUsageEnabled" => {
             settings().map(|settings| json!({"enabled": settings.usage.claude_account_enabled}))
         }
@@ -1537,7 +1558,7 @@ pub fn run(
                 _ => Value::Null,
             }
         }
-        None => current_setting(operation, &request.repo_path),
+        None => current_setting(operation, params, &request.repo_path),
     };
     // Only this window belongs on the card, and one that runs is not started
     // twice.
@@ -2327,6 +2348,7 @@ mod tests {
         };
         set(&|settings| {
             settings.project_marks.insert(key.clone(), "AB".into());
+            settings.agent.auto_update_tools.insert("grok".into(), true);
             settings
                 .project_pictures
                 .insert(key.clone(), "one.png".into());
@@ -2347,6 +2369,16 @@ mod tests {
                 "agent.tool.auto_update.set",
                 json!({"enabled":true}),
                 "Update AI tools by itself: Off → On",
+            ),
+            (
+                "agent.tool.auto_update.set",
+                json!({"agent_id":"codex","enabled":false}),
+                "AI tool: \"codex\"\nUpdate it by itself: Same as all tools → Off",
+            ),
+            (
+                "agent.tool.auto_update.set",
+                json!({"agent_id":"grok","enabled":null}),
+                "Update it by itself: On → Same as all tools",
             ),
             (
                 "usage.claude_account.set",

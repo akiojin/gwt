@@ -486,6 +486,14 @@ export function toolVersion(value) {
 // and what can be done with it. `tools` is the state of `supported-agents.js`,
 // `column` the rows of `accountColumn`; the row has the shape the first setup
 // draws (`InitialSetup.jsx`).
+// How a tool is updated by itself (FR-039): its own choice, or null for the
+// one for all tools. Without `refusal` there is something to choose.
+function autoUpdateOf(tools, agent) {
+  const drafts = tools.toolAutoUpdateDrafts || {};
+  const own = (agent.id in drafts ? drafts[agent.id] : agent.auto_update) ?? null;
+  return { own, on: own ?? tools.autoUpdateDraft ?? tools.autoUpdate ?? false, refusal: agent.auto_update_refusal || null };
+}
+
 export function toolRows(tools, column, choices, shown = {}, { problems = {}, left = {} } = {}) {
   const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
   return (tools?.agents || []).map(agent => {
@@ -500,6 +508,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       error: result && !result.pending && result.success === false ? result.message
         : agent.installed && !result?.pending ? problems[agent.id] || "" : "",
       left: (agent.installed && left[agent.id]) || null,
+      autoUpdate: autoUpdateOf(tools, agent),
     };
     const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
     if (result?.pending) return { ...row, busy: agent.installed ? "Updating" : "Installing" };
@@ -716,7 +725,7 @@ export function createExecutionEnvironments({
       refresh();
     },
     onCopy: text => document.defaultView.navigator.clipboard?.writeText(text),
-    onAutoUpdate: enabled => supportedAgents.send({ kind: "set_agent_auto_update", enabled }),
+    onAutoUpdate: (enabled, id = null) => supportedAgents.send({ kind: "set_agent_auto_update", ...(id && { agent_id: id }), enabled }),
     onAdd: input => request({ kind: "add_execution_environment", ...input }),
     onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),

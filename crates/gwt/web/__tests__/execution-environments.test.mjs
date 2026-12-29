@@ -520,6 +520,19 @@ test("installing says what it does first, and offers no command that would fail"
   assert.equal(byHand.command, "https://zcode.z.ai/en/docs/install");
 });
 
+test("FR-039: a tool follows the choice for all tools until it has its own", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, auto_update: false }
+    : agent.id === "claude" ? { ...agent, auto_update_refusal: "Claude Code updates itself." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id).autoUpdate;
+  assert.deepEqual(of("codex", { autoUpdate: true }), { own: false, on: false, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true }), { own: null, on: true, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true, autoUpdateDraft: false }), { own: null, on: false, refusal: null });
+  assert.equal(of("claude").refusal, "Claude Code updates itself.");
+  // A press shows before the answer, also when it takes the choice away.
+  assert.equal(of("codex", { autoUpdate: true, toolAutoUpdateDrafts: { codex: null } }).own, null);
+  assert.equal(of("codex", { toolAutoUpdateDrafts: { codex: true } }).own, true);
+});
+
 test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {
   const maintenanceByAgent = { codex: { pending: false, success: true, message: "Installed Codex.\nAdd it to your terminal's PATH." } };
   const problems = { claude: "gwt cannot follow this tool in this project.", codex: "Later.", opencode: "Not installed, so nothing to follow." };

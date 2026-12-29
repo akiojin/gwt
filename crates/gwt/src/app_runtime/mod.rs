@@ -12985,8 +12985,8 @@ impl AppRuntime {
             FrontendEvent::MaintainSupportedAgent { agent_id, action } => {
                 self.maintain_supported_agent_events(client_id, agent_id, action)
             }
-            FrontendEvent::SetAgentAutoUpdate { enabled } => {
-                self.set_agent_auto_update_events(client_id, enabled)
+            FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
+                self.set_agent_auto_update_events(client_id, agent_id, enabled)
             }
             FrontendEvent::ListCustomAgents => vec![OutboundEvent::reply(
                 client_id,
@@ -14733,8 +14733,8 @@ impl AppRuntime {
             FrontendEvent::MaintainSupportedAgent { agent_id, action } => {
                 self.maintain_supported_agent_events(client_id, agent_id, action)
             }
-            FrontendEvent::SetAgentAutoUpdate { enabled } => {
-                self.set_agent_auto_update_events(client_id, enabled)
+            FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
+                self.set_agent_auto_update_events(client_id, agent_id, enabled)
             }
             FrontendEvent::ListCustomAgents => vec![OutboundEvent::reply(
                 client_id,

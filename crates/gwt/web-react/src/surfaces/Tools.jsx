@@ -1,17 +1,64 @@
+import { useId } from "react";
 import { CheckRow } from "./InitialSetup.jsx";
 
 // The tools of this computer (tools-and-accounts FR-028 and FR-029): one list,
 // the same rows as in the first setup. A row is the tool's name and what can
 // be done with it; everything else comes with a press.
 
+const names = tools => tools.map(tool => tool.name).join(", ");
+
+// The choice for all tools, and which tools do not follow it (FR-039). The
+// rows of the list hold no more than a name and buttons, so it is said here.
 function AutoUpdate({ model, onAutoUpdate }) {
+  const installed = model.tools.filter(tool => tool.installed);
+  const chosen = installed.filter(tool => !tool.autoUpdate.refusal);
+  const facts = [
+    ["Follow this", names(chosen.filter(tool => tool.autoUpdate.own == null))],
+    ["Always on", names(chosen.filter(tool => tool.autoUpdate.own === true))],
+    ["Always off", names(chosen.filter(tool => tool.autoUpdate.own === false))],
+    ["Not updated by gwt", names(installed.filter(tool => tool.autoUpdate.refusal))],
+  ].filter(([, tools]) => tools);
   return (
     <section className="exec-env__detail" aria-label="Updates">
       <label className="settings-toggle">
         <input type="checkbox" className="settings-checkbox settings-switch" checked={model.autoUpdate} onChange={event => onAutoUpdate(event.target.checked)} />
         <span>Update the installed tools when gwt starts</span>
       </label>
-      <p className="exec-env__hint">A tool that is running then is left alone. gwt never installs one by itself.</p>
+      <p className="exec-env__hint">A tool that is running then is left alone. gwt never installs one by itself. Open a tool to choose for it alone.</p>
+      {facts.length ? (
+        <dl className="exec-env__facts gwt-tools__updates">
+          {facts.map(([label, tools]) => <div key={label}><dt>{label}</dt><dd>{tools}</dd></div>)}
+        </dl>
+      ) : null}
+      {model.toolsError ? <p className="exec-env__error" role="alert">{model.toolsError}</p> : null}
+    </section>
+  );
+}
+
+// The same choice for one tool.
+function ToolAutoUpdate({ model, tool, onAutoUpdate }) {
+  const name = useId();
+  const { own, refusal } = tool.autoUpdate;
+  const ways = [
+    { value: null, title: "Same as all tools", text: model.autoUpdate ? "Now: updated when gwt starts." : "Now: not updated by itself." },
+    { value: true, title: "Update when gwt starts", text: `If ${tool.name} is running then, it is left alone.` },
+    { value: false, title: "Do not update by itself", text: "You can still update it here." },
+  ];
+  return (
+    <section className="exec-env__detail" aria-labelledby={`${name}-title`}>
+      <h2 id={`${name}-title`}>Automatic updates</h2>
+      {refusal ? <p className="exec-env__hint">{refusal}</p> : (
+        <div className="account-choice">
+          <div className="account-choice__modes" role="radiogroup" aria-labelledby={`${name}-title`}>
+            {ways.map(way => (
+              <label key={way.title} className="account-choice__mode">
+                <input type="radio" name={name} checked={own === way.value} onChange={() => onAutoUpdate(way.value, tool.id)} />
+                <span><b>{way.title}</b> <span>{way.text}</span></span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
       {model.toolsError ? <p className="exec-env__error" role="alert">{model.toolsError}</p> : null}
     </section>
   );
@@ -115,7 +162,7 @@ export function Tool({ model, tool, headingRef, actions }) {
             {tool.canAdd ? <div className="exec-env__actions"><button type="button" onClick={() => onTool("addAccount", tool.id)}>Add account</button></div> : null}
           </section>
           {tool.left ? <LeftAlone name={tool.name} left={tool.left} /> : null}
-          <AutoUpdate model={model} onAutoUpdate={onAutoUpdate} />
+          <ToolAutoUpdate model={model} tool={tool} onAutoUpdate={onAutoUpdate} />
         </>
       ) : null}
     </>

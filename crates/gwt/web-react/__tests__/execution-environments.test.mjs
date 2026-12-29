@@ -119,7 +119,7 @@ async function mount(reported, {
     onNavigate: navigate,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
-    onAutoUpdate: enabled => calls.tools.push(["auto", enabled]),
+    onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
     onAdd: input => calls.added.push(input),
@@ -675,6 +675,27 @@ test("the tools are rows with a name and buttons, and a press opens the rest", a
   const auto = document.querySelector(".settings-toggle input");
   await act(async () => auto[Object.keys(auto).find(key => key.startsWith("__reactProps"))].onChange({ target: { checked: true } }));
   assert.deepEqual(calls.tools, [["plan", "opencode"], ["addAccount", "codex"], ["open", "codex"], ["account", "claude"], ["auto", true]]);
+});
+
+const press = (input, target = {}) => act(async () => input[Object.keys(input).find(key => key.startsWith("__reactProps"))].onChange({ target }));
+
+test("FR-039: a tool's details choose its own automatic update, and the list says which tools have one", async () => {
+  const own = { agents: [{ ...agents[0], auto_update_refusal: "Claude Code updates itself." }, { ...agents[1], auto_update: false }] };
+  const { document, calls } = await mountTools({}, { name: "tool", key: "codex" }, own);
+  const ways = [...document.querySelectorAll('[role="radiogroup"] label')];
+  assert.deepEqual(ways.map(way => [way.querySelector("b").textContent, way.querySelector("input").checked]), [
+    ["Same as all tools", false], ["Update when gwt starts", false], ["Do not update by itself", true],
+  ]);
+  assert.equal(document.querySelector(".settings-toggle"), null, "the choice for all tools is on the list");
+  for (const way of ways) await press(way.querySelector("input"));
+  assert.deepEqual(calls.tools, [["auto", null, "codex"], ["auto", true, "codex"], ["auto", false, "codex"]]);
+
+  const fixed = await mountTools({}, { name: "tool", key: "claude" }, own);
+  assert.match(fixed.document.body.textContent, /Claude Code updates itself\./);
+  assert.equal(fixed.document.querySelector('[role="radiogroup"]'), null);
+
+  const list = await mountTools({}, undefined, own);
+  assert.deepEqual([...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent), ["Always offCodex", "Not updated by gwtClaude Code"]);
 });
 
 test("a tool's details never call an unknown version up to date", async () => {

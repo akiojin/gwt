@@ -282,6 +282,8 @@ impl LaunchWizardMemoryCache {
                     update_check_error: None,
                     update_available: false,
                     up_to_date: false,
+                    auto_update: None,
+                    auto_update_refusal: crate::agent_maintenance::auto_update_refusal(descriptor),
                     install_supported: !matches!(
                         descriptor.distribution,
                         gwt_agent::DistributionRoute::None

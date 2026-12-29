@@ -1980,8 +1980,12 @@ pub enum FrontendEvent {
         agent_id: String,
         action: crate::agent_maintenance::MaintenanceAction,
     },
+    /// Whether gwt updates the tools by itself. With `agent_id` it is the
+    /// choice for that tool alone, and no `enabled` takes it away again.
     SetAgentAutoUpdate {
-        enabled: bool,
+        #[serde(default)]
+        agent_id: Option<String>,
+        enabled: Option<bool>,
     },
     /// Tools and accounts > Custom Agents > Add from preset: enumerate built-in preset
     /// definitions for the picker. Response is
@@ -3543,6 +3547,13 @@ pub struct SupportedAgentView {
     pub update_check_error: Option<String>,
     pub update_available: bool,
     pub up_to_date: bool,
+    /// What was chosen for this tool alone; without it the tool follows the
+    /// choice for all tools (tools-and-accounts FR-039).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
+    /// Why gwt never updates it by itself, so there is nothing to choose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update_refusal: Option<String>,
     pub install_supported: bool,
     /// What installing it from gwt does, while it is not installed
     /// (tools-and-accounts FR-012).
