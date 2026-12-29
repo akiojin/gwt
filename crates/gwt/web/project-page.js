@@ -25,6 +25,9 @@ export function createPages({ window, document, loadProject }) {
     served ||= version;
     outdated = version !== served;
   };
+  // A project that is not there leaves a view in place of the whole page.
+  let replaced = false;
+  const pageReplaced = () => { replaced = true; };
 
   // Home narrowed to what waits for the person has an address of its own.
   function pageAt(href) {
@@ -55,7 +58,7 @@ export function createPages({ window, document, loadProject }) {
     shown = { ...page, life, endStores: holdStores(), leave: () => {} };
     // An answer that a page still waited for when it was left moves nobody.
     const openFromHere = (url, how) => { if (!signal.aborted) open(url, how); };
-    shown.leave = kinds.get(page.kind).mount({ window, document, chrome, frame: frame?.value, signal, open: openFromHere, gwtAnswered,
+    shown.leave = kinds.get(page.kind).mount({ window, document, chrome, frame: frame?.value, signal, open: openFromHere, gwtAnswered, pageReplaced,
       first, startedAt, place, ...(!first && { touched: () => used }) });
   }
 
@@ -78,7 +81,7 @@ export function createPages({ window, document, loadProject }) {
   // did, so nobody stays on half a page.
   function change(page, settings, { url = null, replace = false } = {}) {
     if (left) return;
-    if (outdated) {
+    if (outdated || replaced) {
       if (url) load(url, replace); else window.location.reload();
       return;
     }

@@ -215,6 +215,14 @@ test("a page that shows no project any more leaves for the next one by loading i
   for (const part of ["main", "#app-foot"]) document.querySelector(part).remove();
   click(at(B));
   assert.deepEqual(log, [["load", at(B)]]);
+
+  // It said so: nothing takes apart what is not there any more.
+  const missing = fixture();
+  missing.projects[0].pageReplaced();
+  missing.click(at(B));
+  assert.deepEqual(missing.log, [["load", at(B)]]);
+  assert.equal(missing.projects[0].left, 0);
+  assert.deepEqual(missing.errors, []);
 });
 
 test("an island of the project goes with it, and an island of the frame stays", async () => {

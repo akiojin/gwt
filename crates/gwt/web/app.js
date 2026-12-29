@@ -231,7 +231,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // holds is made here and belongs to this call alone, so nothing of it can
       // reach the project that comes after it. `signal` ends its listeners and
       // timers; what else it opened, `leaveProject` closes.
-    function mountProject({ signal, chrome: pageChrome, frame: __op, open: openPage, gwtAnswered, first, startedAt, place: placeToShow, touched }) {
+    function mountProject({ signal, chrome: pageChrome, frame: __op, open: openPage, gwtAnswered, pageReplaced, first, startedAt, place: placeToShow, touched }) {
       const every = (run, ms) => {
         const timer = window.setInterval(run, ms);
         signal.addEventListener("abort", () => window.clearInterval(timer));
@@ -1305,7 +1305,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         socketInputHandoff = null;
         // The project opened under another address: this page goes on there.
         if (movedTo) window.location.replace(`${projectUrlPath(movedTo)}${window.location.search}`);
-        else renderRouteNotFound(document, folder);
+        else {
+          pageReplaced();
+          renderRouteNotFound(document, folder);
+        }
       }
 
       function resyncSocketSurfaces() {
