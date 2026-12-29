@@ -108,6 +108,8 @@ fn claude_settings_file_suffix(fast_mode: bool, ultracode: bool) -> &'static str
 /// `--settings {"fastMode":true}` into invalid JSON. The filename is keyed
 /// by the toggle combination so concurrent launches with the same toggles
 /// write identical bytes and the directory never accumulates stale files.
+/// Another launch, or its Claude Code, may be reading the file, so one that is
+/// already right stays as it is, and any other is replaced whole.
 fn materialize_claude_settings_file(
     dir: &Path,
     fast_mode: bool,
@@ -119,7 +121,9 @@ fn materialize_claude_settings_file(
         "claude-settings-{}.json",
         claude_settings_file_suffix(fast_mode, ultracode)
     ));
-    std::fs::write(&path, json)?;
+    if std::fs::read(&path).ok().as_deref() != Some(json.as_bytes()) {
+        gwt_core::atomic_file::write_atomic(&path, json.as_bytes())?;
+    }
     Ok(path)
 }
 
@@ -2257,6 +2261,19 @@ mod tests {
             r#"{"fastMode":true,"ultracode":true}"#
         );
         assert!(!config.env_vars.contains_key("CLAUDE_CODE_EFFORT_LEVEL"));
+    }
+
+    #[test]
+    fn a_settings_file_another_launch_may_read_is_never_emptied() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |json| materialize_claude_settings_file(dir.path(), true, false, json).unwrap();
+        // The link stands for a reader: writing in place would change it too.
+        let reader = dir.path().join("reader.json");
+        std::fs::hard_link(write(r#"{"fastMode":true}"#), &reader).unwrap();
+        let path = write(r#"{"fastMode":true,"more":1}"#);
+        let read = |path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&reader), r#"{"fastMode":true}"#);
+        assert_eq!(read(&path), r#"{"fastMode":true,"more":1}"#);
     }
 
     #[test]
