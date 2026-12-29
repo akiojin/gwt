@@ -5242,6 +5242,23 @@ fn reconcile_deferred_grant_after_authority_commit(
     }
 }
 
+/// A task put back while its agent is open is that agent's again only from the
+/// next scan on. What stops the agent before that was refused, and nobody
+/// put the task back a second time.
+fn reports_after_its_task_was_put_back(
+    source: &crate::runtime_daemon_events::SchedulerAgentFailureSource,
+    monitor: &crate::SchedulerState,
+    window_id: &str,
+) -> bool {
+    matches!(
+        source,
+        crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound { issue_number, identity }
+            if identity.active
+                && identity.window_id.as_deref() == Some(window_id)
+                && monitor.put_back_agent_is_not_found_yet(*issue_number, window_id)
+    )
+}
+
 fn scheduler_agent_failure_source_matches(
     control: &SchedulerControl,
     monitor: &crate::SchedulerState,
@@ -5251,8 +5268,11 @@ fn scheduler_agent_failure_source_matches(
             window_id,
             source: Some(source),
             ..
+        } => {
+            source.matches(monitor, window_id)
+                || reports_after_its_task_was_put_back(source, monitor, window_id)
         }
-        | SchedulerControl::WindowClosedFromLaunch {
+        SchedulerControl::WindowClosedFromLaunch {
             window_id, source, ..
         } => source.matches(monitor, window_id),
         _ => true,
@@ -5266,6 +5286,17 @@ fn try_apply_scheduler_control(
 ) -> Option<bool> {
     if !scheduler_agent_failure_source_matches(&control, monitor) {
         return Some(false);
+    }
+    if let SchedulerControl::AgentFailed {
+        window_id,
+        source:
+            Some(crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
+                issue_number, ..
+            }),
+        ..
+    } = &control
+    {
+        monitor.find_put_back_agent(*issue_number, window_id);
     }
     match control {
         // These three come from a person's press on the screen; every other
@@ -13337,6 +13368,56 @@ mod agent_failure_source_contract_tests {
         assert!(!source.matches(&monitor, window_id));
     }
 
+    /// The sign-in ends again before the next scan finds the agent of a task
+    /// that was put back. That report was refused, and the task never went on.
+    #[test]
+    fn an_agent_can_fail_before_a_scan_finds_that_its_task_was_put_back() {
+        let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let window_id = "tab-1::agent-42";
+        let mut monitor = monitor_with_launch("claim-old", window_id);
+        monitor.set_autonomous_mode(true);
+        let source = SchedulerAgentFailureSource::Bound {
+            issue_number: 42,
+            identity: monitor.launch_identity(42),
+        };
+        let ended = |window: &str| SchedulerControl::AgentFailed {
+            issue_number: Some(42),
+            window_id: window.into(),
+            message: "Please sign in".into(),
+            failure: Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
+                provider: "claude".into(),
+                lost: Some(crate::sign_in_losses::LostSignIn {
+                    tool: "claude".into(),
+                    home: "/home/a".into(),
+                    since: "2026-12-29T06:33:08Z".into(),
+                }),
+            }),
+            source: Some(source.clone()),
+        };
+        let now = "2026-12-29T06:33:08Z";
+        assert_eq!(
+            super::try_apply_scheduler_control(&mut monitor, ended(window_id), now),
+            Some(true)
+        );
+        // Until somebody puts it back, a second report changes nothing.
+        assert_eq!(
+            super::try_apply_scheduler_control(&mut monitor, ended(window_id), now),
+            Some(false)
+        );
+        monitor.requeue_failed_issue(42, "back", now);
+        assert!(!monitor.launch_identity(42).active);
+        assert_eq!(
+            super::try_apply_scheduler_control(&mut monitor, ended("tab-1::other"), now),
+            Some(false)
+        );
+        assert_eq!(
+            super::try_apply_scheduler_control(&mut monitor, ended(window_id), now),
+            Some(true)
+        );
+        assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+    }
+
     #[test]
     fn agent_failed_from_launch_rejects_unbound_source_that_became_bound_on_disk() {
         let _prefs_budget = super::pin_prefs_hang_guard();
@@ -20169,17 +20250,8 @@ exit 0
             "the exhausted provider must gate every queued Issue while it is held"
         );
         assert!(
-            matches!(
-                restored.pending_effects(),
-                [crate::PendingSchedulerEffect {
-                    payload: crate::SchedulerEffectPayload::ReleaseClaim {
-                        issue_number: 42,
-                        ..
-                    },
-                    ..
-                }]
-            ),
-            "a provider hold must not burn a claim, and gives back the one it had"
+            restored.pending_effects().is_empty(),
+            "a provider hold must not burn a claim"
         );
         assert_eq!(restored.attempt_count(42), 1);
         assert_eq!(restored.attempt_count(43), 0);
