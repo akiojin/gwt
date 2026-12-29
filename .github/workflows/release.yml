@@ -337,9 +337,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             "target/${{ matrix.target }}/release/gwt"
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             "target/${{ matrix.target }}/release/gwtd"
           codesign --verify --strict --verbose=4 "target/${{ matrix.target }}/release/gwt"
           codesign --verify --strict --verbose=4 "target/${{ matrix.target }}/release/gwtd"
@@ -543,11 +543,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             dist/GWT.app/Contents/MacOS/gwtd
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             dist/GWT.app/Contents/MacOS/gwt
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             dist/GWT.app
           codesign --verify --deep --strict --verbose=4 dist/GWT.app
       - name: Create DMG
@@ -577,8 +577,7 @@ jobs:
             fi
           done
 
-          codesign --force --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
-            dist/${{ matrix.dmg_name }}
+          scripts/macos-sign.sh dist/${{ matrix.dmg_name }}
           codesign --verify --strict --verbose=4 dist/${{ matrix.dmg_name }}
 
           # Issue #5170: submit once, then wait for the result in a separate

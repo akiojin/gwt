@@ -507,3 +507,106 @@ fn prepare_release_promotes_a_published_candidate_that_covers_develop() {
         "the previous tag must be a formal tag, never a candidate tag"
     );
 }
+
+/// Every signature of the release goes through the one script, which never
+/// signs without Apple's time stamp. The checks after it stay.
+#[test]
+fn every_macos_signature_is_made_by_the_script() {
+    let workflow = release_workflow();
+    assert_eq!(workflow.matches("scripts/macos-sign.sh ").count(), 6);
+    assert!(!workflow.contains("codesign --force"));
+    assert!(!workflow.contains("--sign "));
+    assert_eq!(workflow.matches("codesign --verify ").count(), 5);
+}
+
+#[cfg(unix)]
+mod sign {
+    use super::*;
+    use gwt_core::process::{resolved_command, ProcessPlanRequest};
+    use std::os::unix::fs::PermissionsExt;
+
+    const NO_TIME: &str = "gwt: A timestamp was expected but was not found.";
+
+    /// Runs the script with a stand-in codesign: each answer is what one
+    /// signing prints, and it fails unless the answer is "ok". Returns whether
+    /// the script succeeded, how often it signed, and with what.
+    fn sign(answers: &[&str], shown: &str) -> (bool, usize, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for (number, answer) in answers.iter().enumerate() {
+            fs::write(at(&format!("answer-{}", number + 1)), answer).unwrap();
+        }
+        fs::write(at("shown"), shown).unwrap();
+        fs::write(
+            at("codesign"),
+            r#"#!/usr/bin/env bash
+here="$(dirname "$0")"
+if [[ "$1" == --display ]]; then cat "$here/shown" >&2; exit 0; fi
+echo "$*" >> "$here/signed"
+answer="$here/answer-$(($(wc -l < "$here/signed")))"
+[[ "$(cat "$answer")" == ok ]] && exit 0
+echo "gwt: replacing existing signature" >&2
+cat "$answer" >&2
+exit 3
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(at("codesign"), fs::Permissions::from_mode(0o755)).unwrap();
+        let script = repo_root().join("scripts/macos-sign.sh");
+        let output = resolved_command(ProcessPlanRequest::new("bash").args([
+            script.to_str().unwrap(),
+            "--options",
+            "runtime",
+            "gwt",
+        ]))
+        .unwrap()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", dir.path().to_str().unwrap()),
+        )
+        .env("GWT_CODESIGN_IDENTITY", "the-identity")
+        .env("GWT_SIGN_RETRY_SECONDS", "0")
+        .output()
+        .unwrap();
+        let signed = fs::read_to_string(at("signed")).unwrap_or_default();
+        (output.status.success(), signed.lines().count(), signed)
+    }
+
+    #[test]
+    fn a_missing_time_stamp_is_asked_for_again_three_times_in_all() {
+        let stamped = "Timestamp=Dec 29, 2026 at 16:25:36";
+        let (signed, times, how) = sign(&[NO_TIME, NO_TIME, "ok"], stamped);
+        assert!(signed);
+        assert_eq!(times, 3);
+        for line in how.lines() {
+            assert_eq!(
+                line,
+                "--force --timestamp --sign the-identity --options runtime gwt"
+            );
+        }
+        assert_eq!(sign(&["ok"], stamped).1, 1);
+        let (signed, times, _) = sign(&[NO_TIME, NO_TIME, NO_TIME, "ok"], stamped);
+        assert!(!signed);
+        assert_eq!(times, 3);
+    }
+
+    #[test]
+    fn any_other_failure_stops_at_once() {
+        for refusal in [
+            "error: The specified item could not be found in the keychain.",
+            "gwt: errSecInternalComponent",
+            "gwt: A timestamp was expected but was not found.\ngwt: errSecInternalComponent",
+        ] {
+            let (signed, times, _) = sign(&[refusal, "ok"], "Timestamp=now");
+            assert!(!signed, "{refusal}");
+            assert_eq!(times, 1, "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_signature_without_the_time_stamp_is_refused() {
+        let (signed, times, _) = sign(&["ok", "ok"], "Signed Time=Dec 29, 2026 at 16:25:36");
+        assert!(!signed);
+        assert_eq!(times, 1);
+    }
+}
