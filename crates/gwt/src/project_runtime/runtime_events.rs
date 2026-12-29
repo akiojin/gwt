@@ -659,9 +659,12 @@ pub fn quota_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsagePr
 
 /// Whose request to sign in again gwt knows on the agent's screen.
 fn sign_in_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsageProvider> {
-    let grok =
-        agent_id.and_then(gwt_agent::resolve_agent_id) == Some(gwt_agent::AgentId::GrokBuild);
-    quota_provider(agent_id).or(grok.then_some(gwt_core::usage::UsageProvider::GrokBuild))
+    let grok = runs_grok(agent_id).then_some(gwt_core::usage::UsageProvider::GrokBuild);
+    quota_provider(agent_id).or(grok)
+}
+
+fn runs_grok(agent_id: Option<&str>) -> bool {
+    agent_id.and_then(gwt_agent::resolve_agent_id) == Some(gwt_agent::AgentId::GrokBuild)
 }
 
 pub fn composed_policy_status(
@@ -1306,8 +1309,21 @@ pub fn observe_screen_policy(
                             == LimitUsage::Full
                 })
         });
-        let certain = (of_company.as_ref()).is_some_and(|(.., refusal)| refusal.certain);
+        // Grok Build tells it with its failed turn (launch-resolver FR-024).
+        let of_grok = (state.turn_failure.as_ref())
+            .filter(|failure| failure.grok_is_used_up && runs_grok(input.agent_id))
+            .map(|failure| failure.error.summary.clone());
+        let certain =
+            of_grok.is_some() || (of_company.as_ref()).is_some_and(|(.., refusal)| refusal.certain);
         let (refusal, notice, detail) = match &of_company {
+            None if of_grok.is_some() => {
+                let notice = gwt_core::usage::ProviderLimitNotice {
+                    provider: Some(gwt_core::usage::UsageProvider::GrokBuild),
+                    resets_at: None,
+                };
+                let detail = limit_detail(&notice, Some("Grok Build"));
+                (of_grok.as_deref().unwrap_or_default(), Some(notice), detail)
+            }
             Some((text, company, refusal)) => {
                 let (notice, detail) =
                     company_notice(*company, *refusal, input.accounts, input.now);
@@ -1971,6 +1987,46 @@ mod tests {
                 if provider == "grok"
         ));
         assert!(failure("claude").is_none());
+    }
+
+    /// launch-resolver FR-024: the work goes on elsewhere, as from any tool.
+    #[test]
+    fn grok_build_with_nothing_left_is_held_like_a_tool_at_its_limit() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let held = |agent_id: &str, said: &str| {
+            let mut state = RuntimePolicyState {
+                quota_refusal_reported: true,
+                turn_failure: Some(gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
+                ..Default::default()
+            };
+            observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    queued: false,
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some(agent_id),
+                    company: None,
+                    hook_state: Some(crate::WindowState::Idle),
+                    cli: Default::default(),
+                    screen: Some(""),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            );
+            state.quota_hold
+        };
+        let used_up = "Turn failed: Request failed (402): Grok Build usage balance exhausted";
+        assert!(matches!(
+            held("grok", used_up),
+            Some(crate::SchedulerFailure::ProviderUsageLimit { provider, resets_at: None, .. })
+                if provider == "grok"
+        ));
+        assert!(held("claude", used_up).is_none());
+        let pause =
+            "You've hit the rate limit for your plan. Upgrade your account or try again later.";
+        assert!(held("grok", pause).is_none());
     }
 
     /// skill-system-and-hooks FR-237: Claude Code says in its report that the

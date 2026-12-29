@@ -15560,7 +15560,10 @@ impl SchedulerState {
             .filter(|(_, reset)| *reset == PROVIDER_QUOTA_UNKNOWN_RESET_AT);
         let over: Vec<String> = held
             .filter_map(|(tool, _)| {
-                gwt_agent::model_connection::OtherCompany::from_tool(tool)?;
+                // Grok Build gives no time either.
+                let grok = gwt_agent::resolve_agent_id(tool) == Some(gwt_agent::AgentId::GrokBuild);
+                (grok || gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some())
+                    .then_some(())?;
                 let evidence = self.provider_quota_hold_evidence.get(tool)?;
                 let refused = parse_rfc3339_utc(&evidence.recorded_at)?;
                 let mended = companies::changed_at(tool).is_some_and(|changed| changed > refused);
@@ -15568,7 +15571,7 @@ impl SchedulerState {
             })
             .collect();
         for tool in over {
-            self.clear_provider_quota_hold(&tool, "its key may work again", now);
+            self.clear_provider_quota_hold(&tool, "it may have room again", now);
         }
     }
 

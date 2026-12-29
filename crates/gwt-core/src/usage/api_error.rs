@@ -213,6 +213,9 @@ pub struct TurnFailure {
     pub plan_limit: Option<String>,
     /// What the key lacks, where the turn ran on a key of another company.
     pub company_refusal: Option<super::company_refusal::CompanyRefusal>,
+    /// The words Grok Build uses when nothing is left of its plan. They count
+    /// only for a turn of Grok Build.
+    pub grok_is_used_up: bool,
 }
 
 impl TurnFailure {
@@ -262,11 +265,30 @@ impl TurnFailure {
             },
             passes: passes && !plan_limit,
             company_refusal: super::company_refusal::in_report(cause, said),
+            grok_is_used_up: grok_says_used_up(said),
             // On a screen this line tells a refusal from talk about one, and a
             // report does not carry it.
             plan_limit: plan_limit.then(|| format!("{}\n/usage-credits ", said.trim())),
         }
     }
+}
+
+/// Whether Grok Build says that its plan or its credits are used up. It gives
+/// no time at which they come back. "You've hit the rate limit for your plan"
+/// is left out: it is also what a short pause between two requests gets.
+fn grok_says_used_up(said: &str) -> bool {
+    let said = said.to_lowercase().replace('\u{2019}', "'");
+    [
+        "usage balance exhausted",
+        "run out of credits",
+        "ran out of credits",
+        "out of credits",
+        "spending limit",
+        "spending-limit",
+        "grok build usage limit",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
 }
 
 /// Whether this line is prose *about* an error rather than the error itself.
@@ -348,6 +370,26 @@ mod tests {
     use super::*;
 
     /// skill-system-and-hooks FR-237.
+    /// The words are those of Grok Build's own source.
+    #[test]
+    fn grok_build_tells_a_used_up_plan_from_a_short_pause() {
+        let used_up = |said: &str| TurnFailure::new("unknown", Some(said)).grok_is_used_up;
+        for said in [
+            "Turn failed: Request failed (402): Grok Build usage balance exhausted",
+            "Turn failed: status 403: run out of credits",
+            "You\u{2019}ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later",
+        ] {
+            assert!(used_up(said), "{said}");
+        }
+        for said in [
+            "You\u{2019}ve hit the rate limit for your plan. Upgrade your account or try again later.",
+            "Turn failed: API error (status 500 Internal Server Error)",
+            "",
+        ] {
+            assert!(!used_up(said), "{said}");
+        }
+    }
+
     #[test]
     fn the_cause_a_cli_names_says_whether_the_turn_can_go_on() {
         let overloaded = TurnFailure::new(
