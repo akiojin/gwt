@@ -248,6 +248,24 @@ fn an_auditor_starts_without_anything_it_could_change_something_with() {
         assert!(codex.iter().any(|arg| arg == name), "{name}");
     }
     assert_eq!(codex.last().unwrap(), "-", "it reads its input");
+    // Codex turns these on by itself, and no user setting is behind them.
+    assert_eq!(after(&codex, "--web-search"), "disabled");
+    assert!(codex.iter().any(|arg| arg == "--no-subagents"));
+    let off: Vec<_> = codex
+        .windows(2)
+        .filter(|pair| pair[0] == "--disable")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    for name in [
+        "apps",
+        "plugins",
+        "shell_tool",
+        "unified_exec",
+        "view_image",
+    ] {
+        assert!(off.contains(&name), "{name}");
+    }
+    assert!(!codex.iter().any(|arg| arg == "--enable"));
 
     let given = [
         ("PATH", "/bin"),
@@ -256,6 +274,9 @@ fn an_auditor_starts_without_anything_it_could_change_something_with() {
         ("ANTHROPIC_API_KEY", "key"),
         ("ANTHROPIC_BASE_URL", "http://other"),
         ("OPENAI_API_KEY", "key"),
+        ("GH_TOKEN", "key"),
+        ("AWS_SECRET_ACCESS_KEY", "key"),
+        ("https_proxy", "http://proxy"),
     ];
     let given: HashMap<String, String> = given
         .into_iter()
@@ -264,10 +285,10 @@ fn an_auditor_starts_without_anything_it_could_change_something_with() {
     let env = environment_from(given.clone(), &auditor(AgentId::ClaudeCode));
     let mut names: Vec<_> = env.keys().map(String::as_str).collect();
     names.sort_unstable();
-    assert_eq!(names, ["CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "PATH"]);
+    assert_eq!(names, ["CLAUDE_CONFIG_DIR", "PATH", "https_proxy"]);
     assert_eq!(env["CLAUDE_CONFIG_DIR"], "/homes/second");
     let env = environment_from(given, &auditor(AgentId::Codex));
-    assert!(!env.contains_key("OPENAI_API_KEY") && env["CODEX_HOME"] == "/homes/second");
+    assert!(env.len() == 3 && env["CODEX_HOME"] == "/homes/second");
 }
 
 #[test]
@@ -307,6 +328,30 @@ fn an_answer_is_read_as_each_tool_prints_it() {
     let failed = json!({"type": "turn.failed", "error": {"message": "limit"}});
     assert_eq!(read_codex(&lines(failed)), Err("limit".into()));
     assert!(read_codex(&lines(json!({}))).is_err(), "it was cut short");
+}
+
+/// FR-010: as Codex 0.180.0 reports what it did.
+#[test]
+fn an_answer_that_used_a_tool_is_not_kept() {
+    let used = [
+        json!({"type": "tool_call", "tool": "view_image"}),
+        json!({"type": "command_execution", "command": "cat key", "status": "failed"}),
+        json!({"type": "file_change", "changes": []}),
+        json!({"type": "mcp_tool_call", "server": "mail", "tool": "send"}),
+        json!({"type": "web_search", "query": "a secret"}),
+        json!({"type": "something_new"}),
+    ];
+    for item in used {
+        let lines = [
+            json!({"type": "item.started", "item": item}),
+            json!({"type": "item.completed",
+                   "item": {"type": "agent_message", "text": "{\"findings\":[]}"}}),
+            json!({"type": "turn.completed", "usage": {}}),
+        ];
+        let lines: Vec<_> = lines.iter().map(ToString::to_string).collect();
+        let why = read_codex(&lines.join("\n")).unwrap_err();
+        assert!(why.contains("used a tool"), "{item}: {why}");
+    }
 }
 
 fn wrong_report(material: &Material) -> auditor::Answer {
@@ -360,7 +405,11 @@ fn an_audit_is_kept_answered_and_not_repeated_without_news() {
         panic!("it audits");
     };
     assert_eq!((audit.records, audit.left, audit.dropped), (2, 0, 0));
-    assert_eq!(load_state(repo), State::default());
+    let kept = |kept| State {
+        kept,
+        ..State::default()
+    };
+    assert_eq!(load_state(repo), kept(1));
     assert!(notice(&audit).unwrap().contains("1 thing"));
     assert_eq!(run(&never).unwrap(), Outcome::NothingNew);
 
@@ -380,6 +429,25 @@ fn an_audit_is_kept_answered_and_not_repeated_without_news() {
     let right = "The Project Manager is right";
     queue::answer(repo, &asked.id, right, AnsweredBy::User).unwrap();
     assert_eq!(seen(repo), FindingState::PmIsRight);
+
+    // AC-010: nothing is left that could say that something is gone.
+    assert!(!view(repo, 7).unwrap().changed_outside);
+    let folder = state_path(repo);
+    let folder = folder.parent().unwrap();
+    for name in [record::RECORD_FILE, record::HEAD_FILE] {
+        fs::remove_file(folder.join(name)).unwrap();
+    }
+    let gone = || {
+        let view = view(repo, 7).unwrap();
+        (view.changed_outside, view.audits.len())
+    };
+    assert_eq!(gone(), (true, 0));
+    report(repo, "#13 is done.");
+    assert!(matches!(
+        run(&|_, _| Ok(says(&json!([])))).unwrap(),
+        Outcome::Audited(_)
+    ));
+    assert_eq!(gone(), (true, 1), "a new one does not hide it");
 }
 
 /// AC-012: small things are only shown.

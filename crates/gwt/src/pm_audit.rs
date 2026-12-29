@@ -31,7 +31,8 @@ const TRIES_A_DAY: usize = 3;
 /// Something may still be writing a record of this time.
 const SETTLES: Duration = Duration::minutes(1);
 
-/// What gwt has to remember between two looks. Losing it costs one audit.
+/// What gwt has to remember between two looks. Losing it costs one audit, and
+/// the sign that the whole record is gone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
     /// When an audit was started and did not end well, the latest last.
@@ -43,6 +44,9 @@ struct State {
     /// The version that was made ready and is not out yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release: Option<String>,
+    /// How many audits were kept: the record cannot say that all of it is gone.
+    #[serde(default)]
+    kept: usize,
 }
 
 fn state_path(project_root: &Path) -> PathBuf {
@@ -240,6 +244,8 @@ fn run_with(
     change_state(project_root, |state| {
         state.failed.clear();
         state.waits_because = None;
+        // Counting on from the larger one, so that a gap stays visible.
+        state.kept = state.kept.max(audits.len()) + 1;
     })?;
     Ok(Outcome::Audited(Box::new(audit)))
 }
@@ -307,8 +313,10 @@ pub struct ReadState {
 
 /// The last audits with what became of their findings.
 pub fn view(project_root: &Path, at_most: usize) -> io::Result<AuditView> {
+    let state = load_state(project_root);
     let mut record = record::load(project_root).map_err(io::Error::other)?;
     let audits = std::mem::take(&mut record.audits);
+    let changed_outside = record.changed_outside || audits.len() < state.kept;
     let read = |audit: Audit| {
         let states = audit.findings.iter().map(|finding| {
             Ok(ReadState {
@@ -327,8 +335,8 @@ pub fn view(project_root: &Path, at_most: usize) -> io::Result<AuditView> {
         Ok(ReadAudit { audit, states })
     };
     Ok(AuditView {
-        changed_outside: record.changed_outside,
-        waits_because: waits_because(project_root),
+        changed_outside,
+        waits_because: state.waits_because,
         note: NOT_AN_INSTRUCTION,
         audits: audits
             .into_iter()
