@@ -128,6 +128,7 @@ function watching(rig) {
     pms: () => rig.processes().filter(({ args }) => /\/parts\/claude\.cjs/.test(args) && args.includes("$gwt-pm")).map(({ pid }) => pid).sort(),
     told: words => rig.lines("typed.jsonl").filter(row => row.text === words).map(row => row.cwd),
     said: async (words, from = 0) => (await rig.all()).messages.slice(from).find(row => row.author === "pm" && !row.decision && words.test(row.text)),
+    isClaimed: async () => (await rig.github()).issues.find(issue => issue.number === NUMBER).comments.some(row => /gwt-auto-improve:/.test(row.body) && /"status":\s*"active"/.test(row.body)),
     async asks() {
       await rig.tell(ASKED);
       await rig.until("the task is on GitHub", async () => (await rig.github()).issues.some(issue => issue.title === TITLE), 60_000, 1000);
@@ -188,6 +189,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await sleep(Math.max(0, ends.getTime() - Date.now()));
       await rig.goesOn("the agent works after the limit");
       assert.ok(!rig.notices().some(row => row.title === "At its usage limit" && row.issue_number === NUMBER));
+      assert.ok(await rig.isClaimed(), "no other computer may start the task");
     });
     // Signed out, the agent and the PM both stop, and gwt starts again before
     // anyone signs in: its windows then have other ids.
