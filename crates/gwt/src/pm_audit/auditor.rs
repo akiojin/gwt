@@ -60,8 +60,9 @@ const CODEX_WITHOUT: [&str; 17] = [
 ];
 
 /// All that the tool is given of the environment gwt runs in: what a program
-/// needs to start, to find its sign-in and to get through a proxy.
-const PASSED_ON: [&str; 41] = [
+/// needs to start, to find its sign-in and to get through the network of a
+/// company. Names of files, never what opens them.
+const PASSED_ON: [&str; 44] = [
     "PATH",
     "PATHEXT",
     "SYSTEMROOT",
@@ -102,6 +103,9 @@ const PASSED_ON: [&str; 41] = [
     "SSL_CERT_DIR",
     "NODE_EXTRA_CA_CERTS",
     "CODEX_CA_CERTIFICATE",
+    "CLAUDE_CODE_CERT_STORE",
+    "CLAUDE_CODE_CLIENT_CERT",
+    "CLAUDE_CODE_CLIENT_KEY",
     "CLAUDE_CODE_GIT_BASH_PATH",
 ];
 
@@ -215,8 +219,14 @@ pub(super) fn environment_from(
     mut env: HashMap<String, String>,
     auditor: &Auditor,
 ) -> HashMap<String, String> {
-    env.retain(|name, _| PASSED_ON.contains(&name.to_ascii_uppercase().as_str()));
     let command = auditor.tool.command();
+    // Without a home of its own the account is the one the tool uses by itself,
+    // and the person can keep that somewhere else.
+    let usual_home = crate::account_homes::home_env_key(command).filter(|_| auditor.home.is_none());
+    env.retain(|name, value| {
+        let name = name.to_ascii_uppercase();
+        PASSED_ON.contains(&name.as_str()) || (usual_home == Some(&name) && !value.is_empty())
+    });
     if let Some((key, home)) =
         crate::account_homes::account_launch_env(command, auditor.home.as_deref())
     {
@@ -255,6 +265,18 @@ fn answer_shape() -> Value {
     })
 }
 
+/// Where the user lets Codex keep its sign-in. It is the one setting of theirs
+/// that is passed on: without it a Codex that ignores the others looks in its
+/// file and finds nothing, or an old sign-in.
+fn codex_keeps_its_sign_in(home: &Path) -> Option<&'static str> {
+    let config = std::fs::read_to_string(home.join("config.toml")).ok()?;
+    let config: toml::Value = toml::from_str(&config).ok()?;
+    let kept_in = config.get("cli_auth_credentials_store")?.as_str()?;
+    ["file", "keyring", "auto"]
+        .into_iter()
+        .find(|known| *known == kept_in)
+}
+
 pub(super) fn arguments(auditor: &Auditor, folder: &Path, shape_file: &Path) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut add = |more: &[&str]| args.extend(more.iter().map(ToString::to_string));
@@ -279,6 +301,11 @@ pub(super) fn arguments(auditor: &Auditor, folder: &Path, shape_file: &Path) -> 
             ]);
             for feature in CODEX_WITHOUT {
                 add(&["--disable", feature]);
+            }
+            let home = auditor.home.clone();
+            let home = home.or_else(gwt_core::usage::codex::codex_home);
+            if let Some(kept_in) = home.and_then(|home| codex_keeps_its_sign_in(&home)) {
+                add(&["-c", &format!("cli_auth_credentials_store=\"{kept_in}\"")]);
             }
             if let Some(model) = &auditor.model {
                 add(&["-m", model]);
@@ -417,13 +444,30 @@ pub(super) fn ask(auditor: &Auditor, material: &Material) -> io::Result<Answer> 
         AgentId::Codex => read_codex(&output.stdout),
         _ => read_claude(&output.stdout),
     };
-    answer.map_err(|why| {
+    answer.map_err(|mut why| {
+        if why == NO_ANSWER && output.exit_code != Some(0) {
+            why = last_words(&output.stderr).unwrap_or(why);
+        }
         io::Error::other(format!(
             "{} gave no audit: {}",
             auditor.tool.display_name(),
             clipped(&redact(&why), 300)
         ))
     })
+}
+
+const NO_ANSWER: &str = "it ended without an answer";
+
+/// Why a tool says it did not start: the line it calls an error, which advice
+/// can follow, or else its last one.
+fn last_words(stderr: &str) -> Option<String> {
+    let mut lines = stderr.lines().map(str::trim).rev();
+    let error = lines
+        .clone()
+        .find(|line| line.to_ascii_lowercase().starts_with("error"));
+    error
+        .or_else(|| lines.find(|line| !line.is_empty()))
+        .map(str::to_string)
 }
 
 fn findings(text: &str) -> Result<Vec<Said>, String> {
@@ -433,8 +477,7 @@ fn findings(text: &str) -> Result<Vec<Said>, String> {
 }
 
 pub(super) fn read_claude(stdout: &str) -> Result<Answer, String> {
-    let said: Value =
-        serde_json::from_str(stdout.trim()).map_err(|_| "it ended without an answer")?;
+    let said: Value = serde_json::from_str(stdout.trim()).map_err(|_| NO_ANSWER)?;
     let text = said["result"].as_str().unwrap_or_default();
     if said["is_error"].as_bool() != Some(false) {
         return Err(text.to_string());
@@ -497,9 +540,9 @@ pub(super) fn read_codex(stdout: &str) -> Result<Answer, String> {
         }
     }
     if !ended {
-        return Err(failed.unwrap_or_else(|| "it ended without an answer".into()));
+        return Err(failed.unwrap_or_else(|| NO_ANSWER.into()));
     }
-    answer.said = findings(&last.ok_or("it ended without an answer")?)?;
+    answer.said = findings(&last.ok_or(NO_ANSWER)?)?;
     Ok(answer)
 }
 
