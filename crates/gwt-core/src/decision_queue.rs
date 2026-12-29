@@ -276,9 +276,38 @@ pub struct DecisionItem {
     /// Absent on every other card and on the ones from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<ChangeCard>,
+    /// The user said, after answering, that this need not have been asked
+    /// (pm-evaluation-and-audit FR-005). The answer stands as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needless_at: Option<UtcTimestamp>,
 }
 
 impl DecisionItem {
+    /// The keep-or-undo card of something the Project Manager already did.
+    pub fn is_pm_change(&self) -> bool {
+        self.target.starts_with(RATIFICATION_TARGET_PREFIX)
+    }
+
+    /// A question about the work, asked of the user by the Project Manager or
+    /// an agent. gwt's own cards ask for one step and are none.
+    pub fn asks_the_user_about_the_work(&self) -> bool {
+        self.answer_belongs_in_a_record()
+    }
+
+    fn can_be_needless(&self) -> bool {
+        self.status == DecisionStatus::Answered
+            && self.answer_belongs_in_a_record()
+            && self
+                .answer
+                .as_ref()
+                .is_some_and(|answer| answer.by == AnsweredBy::User)
+    }
+
+    /// Whether the Project Manager itself asked it.
+    pub fn is_the_pms_own(&self) -> bool {
+        self.source_report_id.is_some() || self.waiters.first() == Some(&Waiter::Pm)
+    }
+
     /// The option the answer picked. The screens send a pressed option with
     /// its number in front ("1. Start"), a shell sends it bare.
     pub fn picked_option(&self) -> Option<&str> {
@@ -362,7 +391,7 @@ impl DecisionItem {
     }
 
     /// Answered, and nobody said yet where that stands.
-    fn waits_for_record(&self) -> bool {
+    pub fn waits_for_record(&self) -> bool {
         self.status == DecisionStatus::Answered && self.needs_record && self.record.is_none()
     }
 
@@ -479,6 +508,11 @@ pub struct AnsweredDecision {
     /// Whether [`reopen`] still takes this answer back.
     #[serde(default)]
     pub can_take_back: bool,
+    /// Whether the user can say that it need not have been asked, and did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_be_needless: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needless: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -628,6 +662,7 @@ fn new_item(
         withdrawal: None,
         earlier: Vec::new(),
         merged_into: None,
+        needless_at: None,
         deferred_seq: None,
         created_at: UtcTimestamp::now(),
         deliveries: Vec::new(),
@@ -1298,6 +1333,22 @@ pub fn record(
     })
 }
 
+/// The user says that an answered question need not have been asked, or takes
+/// that back. Only gwt's own screens call this.
+pub fn mark_needless(repo_path: &Path, id: &str, needless: bool) -> Result<DecisionItem> {
+    update(repo_path, |queue| {
+        let item = queue.items.iter_mut().find(|item| item.id == id);
+        let Some(item) = item.filter(|item| item.can_be_needless()) else {
+            return invalid("Only a question you answered can be marked.");
+        };
+        let changed = item.needless_at.is_some() != needless;
+        if changed {
+            item.needless_at = needless.then(UtcTimestamp::now);
+        }
+        Ok((item.clone(), changed))
+    })
+}
+
 /// Take back a card whose premise is gone (FR-020 to FR-024). What waits for
 /// it is told, so that it does not wait on; the PM is not told of its own act.
 pub fn withdraw(
@@ -1393,6 +1444,7 @@ pub fn reopen(repo_path: &Path, id: &str) -> Result<DecisionItem> {
             add_waiter(item, Waiter::Pm);
         }
         item.earlier.push(end);
+        item.needless_at = None;
         item.status = DecisionStatus::Open;
         item.deferred_seq = None;
         item.tell_waiters();
@@ -1671,6 +1723,8 @@ fn snapshot_of(queue: &QueueFile, search: &AnswerSearch) -> QueueSnapshot {
                 waits_for_record: item.waits_for_record(),
                 record: item.record.clone(),
                 can_take_back: item.answer_can_be_taken_back(),
+                can_be_needless: item.can_be_needless(),
+                needless: item.needless_at.is_some(),
             })
             .collect(),
     }
@@ -2145,6 +2199,33 @@ mod tests {
         // The PM closes it; it never counts toward the user's waiting decisions.
         assert_eq!(snapshot(&repo).unwrap().waiting_count, 0);
         assert_eq!(list(&repo, Some(7742), false).unwrap(), [outcome.item]);
+    }
+
+    /// pm-evaluation-and-audit AC-003.
+    #[test]
+    fn only_a_question_the_user_answered_can_be_marked_needless() {
+        let (_home, _guard, repo) = scoped();
+        let ask = |kind: &str, target: &str| {
+            let input = registration(7742, kind, target, "s1");
+            register(&repo, &input).unwrap().item.id
+        };
+        let mine = ask("product", "storage");
+        assert!(mark_needless(&repo, &mine, true).is_err(), "still open");
+        let answered = answer(&repo, &mine, "Use one file", AnsweredBy::User).unwrap();
+        let marked = mark_needless(&repo, &mine, true).unwrap();
+        assert!(marked.needless_at.is_some());
+        assert_eq!(marked.answer, answered.answer);
+        let shown = snapshot(&repo).unwrap().answered.remove(0);
+        assert!(shown.can_be_needless && shown.needless);
+        assert_eq!(mark_needless(&repo, &mine, false).unwrap(), answered);
+
+        let pms = ask("technical", "names");
+        answer(&repo, &pms, "Keep them", AnsweredBy::Pm).unwrap();
+        assert!(mark_needless(&repo, &pms, true).is_err(), "the PM's own");
+
+        mark_needless(&repo, &mine, true).unwrap();
+        let again = reopen(&repo, &mine).unwrap();
+        assert_eq!(again.needless_at, None, "it is asked once more");
     }
 
     #[test]

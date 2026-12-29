@@ -2672,6 +2672,11 @@ questions arrive the same way: gwt refuses a choice screen that would open only
 inside the PM's terminal. Read a PM's reports under **Messages between agents** in the project's **Logs**. To see the
 PM's own output, choose **Open PM terminal** in **gwt settings → PM**.
 
+`pm.evaluation.read` counts, from the records of the last 7 days, how the PM did:
+what you decided otherwise, the questions that reached you, how long others waited
+for it, whether the chosen level was enough, and how fast it replied. It gives no
+score, and names what the records do not say.
+
 A registered PM publishes non-Q&A updates through `pm.report.post` with a versioned
 `submission`: a `request_id`, project-local event/episode identities, expected
 revisions, typed material state, `summary`, full `details`, and `refs`.
