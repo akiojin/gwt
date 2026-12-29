@@ -14427,7 +14427,7 @@ impl AppRuntime {
                     context,
                     serde_json::json!({ "enabled": enabled }),
                 );
-                self.scheduler_authorizing_control_result_events(
+                let events = self.scheduler_authorizing_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14443,7 +14443,11 @@ impl AppRuntime {
                         );
                         Ok(())
                     },
-                )
+                );
+                if !enabled {
+                    self.give_up_the_start_with_the_first_order(context);
+                }
+                events
             }
             FrontendEvent::SetProjectAutonomy {
                 project_key,
@@ -14476,7 +14480,7 @@ impl AppRuntime {
                     context,
                     serde_json::json!({ "autonomous_mode": enabled }),
                 );
-                self.scheduler_authorizing_control_result_events(
+                let events = self.scheduler_authorizing_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14492,7 +14496,11 @@ impl AppRuntime {
                         );
                         Ok(())
                     },
-                )
+                );
+                if !enabled {
+                    self.give_up_the_start_with_the_first_order(context);
+                }
+                events
             }
             FrontendEvent::SetAutoApplyUpdates { enabled } => {
                 self.set_global_auto_apply_updates_events(&client_id, enabled)
@@ -15540,6 +15548,8 @@ impl AppRuntime {
         if !running {
             // At once, before anything that still waits its turn to start.
             events.extend(self.stop_from_home(context));
+            // Before the PM is paused: the yes is only looked at while it works.
+            self.give_up_the_start_with_the_first_order(context);
         }
         if let Some(force) = force_stop {
             if running {
