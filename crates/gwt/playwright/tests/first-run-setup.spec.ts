@@ -148,7 +148,7 @@ test.describe("First-run setup", () => {
     await setup.getByRole("button", { name: "Start — Tools" }).click();
     const next = setup.getByRole("button", { name: "Next — Project Manager" });
     await expect(next).toBeDisabled();
-    await expect(setup.locator("[data-setup-reason]")).toHaveText("Next is unavailable because no tool is registered on this machine.");
+    await expect(setup.locator("[data-setup-reason]")).toHaveText("Next is unavailable because no tool is registered on this computer.");
     await expect(next).toHaveAttribute("aria-describedby", "gwt-setup-reason");
     await expect(setup.locator('[data-setup-tool][data-installed="false"]')).toHaveText("Codex 1Not installed");
     await expect(setup.locator("[data-setup-tools-empty]")).toContainText("Install a supported agent tool, such as Claude Code or Codex, and sign in to it.");

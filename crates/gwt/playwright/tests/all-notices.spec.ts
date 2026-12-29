@@ -81,7 +81,7 @@ test("AC-042: Home's bell counts every project, and its screen fits each width",
   await bell.click();
   const screen = page.locator("#notification-center");
   await expect(screen.locator(".notification-center__item")).toHaveCount(6);
-  await expect(screen.locator(".notification-center__source")).toHaveText(["notes-sync #19", "task-desk #8262", "shelf-lending #55", "task-desk", "shelf-lending #52", "This machine"]);
+  await expect(screen.locator(".notification-center__source")).toHaveText(["notes-sync #19", "task-desk #8262", "shelf-lending #55", "task-desk", "shelf-lending #52", "This computer"]);
   for (const width of [1440, 1024, 390, 360]) {
     await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
     await screen.evaluate(node => { node.scrollTop = 0; });

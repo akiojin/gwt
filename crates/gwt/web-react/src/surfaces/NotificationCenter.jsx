@@ -24,7 +24,7 @@ const COPY = {
   dropped: count => `${count} older notification${count === 1 ? " is" : "s are"} no longer kept.`,
   today: "Today",
   yesterday: "Yesterday",
-  machine: "This machine",
+  machine: "This computer",
   unread: "Unread",
   resolved: "Resolved",
   more: "Show details",
