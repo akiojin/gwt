@@ -1,7 +1,7 @@
 // What Tools and accounts has beside gwt's own list of tools: the commands a
 // person added (Custom Agents) and the providers saved for Claude Code and
-// Codex (Agent Backends). Both are to be retired (specs/core/custom-agents-removal.md
-// and agent-backends-removal.md), so all this page knows of them is here.
+// Codex (Agent Backends). Both are to be retired (custom-agents-removal and
+// agent-backends-removal), so all this page knows of them is here.
 import { createUiStateStore } from "./ui-state-store.js";
 
 // Their views on that screen.
