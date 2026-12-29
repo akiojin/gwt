@@ -45,6 +45,8 @@ pub struct IndexPathPolicy {
 pub struct ProjectIgnoreMatcher {
     /// From the weakest to the strongest: the last scope that names a path decides.
     scopes: Vec<IgnoreScope>,
+    /// How many of them, the weakest, are Git's own.
+    of_git: usize,
 }
 
 /// The rules of one folder, named from the project root.
@@ -61,6 +63,17 @@ impl ProjectIgnoreMatcher {
             path.is_dir(),
             &mut HashMap::new(),
         )
+    }
+
+    /// Read the rules of a folder whose parents were read before.
+    fn add_folder(&mut self, root: &Path, folder: &Path) {
+        let file = |name: &str| root.join(folder).join(name);
+        if let Some(scope) = ignore_scope(root, folder, &file(".gitignore")) {
+            self.scopes.insert(self.of_git, scope);
+            self.of_git += 1;
+        }
+        self.scopes
+            .extend(ignore_scope(root, folder, &file(IGNORE_FILE)));
     }
 
     /// As in Git and ripgrep, nothing below an ignored folder comes back.
@@ -80,7 +93,12 @@ impl ProjectIgnoreMatcher {
             }
         }
         for scope in self.scopes.iter().rev() {
-            let Ok(inside) = relative.strip_prefix(&scope.base) else {
+            // A folder's own rules are about what is in it, never about itself.
+            let Some(inside) = relative
+                .strip_prefix(&scope.base)
+                .ok()
+                .filter(|inside| !inside.as_os_str().is_empty())
+            else {
                 continue;
             };
             match scope.rules.matched(inside, is_dir) {
@@ -123,13 +141,13 @@ fn matcher_of_folders(root: &Path, folders: &[PathBuf]) -> ProjectIgnoreMatcher 
             .iter()
             .filter_map(move |folder| ignore_scope(root, folder, &root.join(folder).join(name)))
     };
-    ProjectIgnoreMatcher {
-        scopes: info_exclude
-            .into_iter()
-            .chain(scopes_of(".gitignore"))
-            .chain(scopes_of(IGNORE_FILE))
-            .collect(),
-    }
+    let mut scopes: Vec<_> = info_exclude
+        .into_iter()
+        .chain(scopes_of(".gitignore"))
+        .collect();
+    let of_git = scopes.len();
+    scopes.extend(scopes_of(IGNORE_FILE));
+    ProjectIgnoreMatcher { scopes, of_git }
 }
 
 impl IndexPathPolicy {
@@ -219,27 +237,41 @@ impl IndexPathPolicy {
         let brings_back = ignore_files
             .iter()
             .any(|scope| scope.rules.num_whitelists() > 0);
-        let matcher = if brings_back {
+        let mut matcher = if brings_back {
             matcher_of_folders(root, &folders)
         } else {
             ProjectIgnoreMatcher {
                 scopes: ignore_files,
+                of_git: 0,
             }
         };
         let mut known = HashMap::new();
-        let mut hides = |path: &Path, is_dir: bool| {
-            matcher.hides(path.strip_prefix(root).unwrap_or(path), is_dir, &mut known)
-        };
-        paths.retain(|path| !hides(path, false));
+        paths.retain(|path| {
+            !matcher.hides(path.strip_prefix(root).unwrap_or(path), false, &mut known)
+        });
         if brings_back {
+            let mut looked_at: HashSet<_> = folders.into_iter().collect();
             let mut left = ignored_by_git()?;
             while let Some(path) = left.pop() {
                 let Ok(kind) = fs::symlink_metadata(&path).map(|it| it.file_type()) else {
                     continue;
                 };
                 let relative = path.strip_prefix(root).unwrap_or(&path);
+                // Git listed nothing else in such a folder, so its own rules are
+                // still unread: a tool often keeps its folder out with a
+                // `.gitignore` of `*`.
+                let unread: Vec<_> = relative
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|folder| !looked_at.contains(*folder))
+                    .map(Path::to_path_buf)
+                    .collect();
+                for folder in unread.into_iter().rev() {
+                    matcher.add_folder(root, &folder);
+                    looked_at.insert(folder);
+                }
                 if self.is_builtin_denied_relative_path(relative, &path)
-                    || hides(&path, kind.is_dir())
+                    || matcher.hides(relative, kind.is_dir(), &mut known)
                 {
                     continue;
                 }

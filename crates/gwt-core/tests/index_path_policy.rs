@@ -405,3 +405,32 @@ fn a_project_without_an_ignore_file_asks_git_nothing_more() {
         .expect("nothing is asked");
     assert_eq!(kept, paths);
 }
+
+/// What the watch looks at is what the index holds, also when a folder keeps
+/// itself out with a `.gitignore` of `*`, as many tools do, and when a `!` line
+/// is written in the folder it would name.
+#[test]
+fn apply_ignore_files_reads_the_rules_of_a_folder_git_lists_nothing_of() {
+    let dir = tempdir().expect("tempdir");
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let put = |name: &str, text: &str| {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        root.join(name)
+    };
+    let ignore = put(".ignore", "!notes.md\nruns/\n");
+    let mut kept_out = Vec::new();
+    kept_out.push(put("tool/.gitignore", "*\n"));
+    kept_out.push(put("tool/state.json", "{}"));
+    let notes = put("tool/notes.md", "back");
+    put("runs/.ignore", "!**/\n");
+    let run = put("runs/one.json", "{}");
+    kept_out.push(notes.clone());
+    let shown = default_index_path_policy()
+        .apply_ignore_files(&root, vec![ignore.clone(), run], || {
+            Ok::<_, ()>(kept_out.clone())
+        })
+        .unwrap();
+    assert_eq!(shown, [ignore, notes]);
+}
