@@ -13145,9 +13145,6 @@ impl OwnerState {
         if outcome.clear_hook {
             runtime.hook_status = None;
         }
-        if exit_confirmed {
-            runtime._initial_prompt_file = None;
-        }
         runtime.detail = outcome.detail.clone();
         runtime.ordinary_error_detail = outcome.ordinary_error_detail;
         if exit_confirmed
@@ -13162,6 +13159,14 @@ impl OwnerState {
             return;
         }
         let runtime = self.runtimes.get_mut(&id).expect("exact owner status");
+        // Nobody reads the task any more. A pane that goes on with another
+        // account keeps it: a limit can come before the agent has read it.
+        if exit_confirmed {
+            runtime._initial_prompt_file = None;
+            if let Some(switch) = self.account_switches.get_mut(&id) {
+                switch.drop_task_files();
+            }
+        }
         let pm_generic_crash = pm_generic_crash && outcome.quota_hold.is_none();
         let retire = pm_generic_crash
             || outcome.auto_close
