@@ -91,7 +91,9 @@ export function createProjectSpecs({
     const requestId = nextRequestId++;
     const again = rules.number === Number(number);
     const sent = send({ kind: "load_specs", request_id: requestId, issue: Number(number) }) !== "unavailable";
-    rules = { requestId: sent ? requestId : null, number: Number(number), specs: again ? rules.specs : [] };
+    // Not sent is not answered: it is asked once the connection is back.
+    interrupted ||= !sent;
+    rules = { requestId, number: Number(number), specs: again ? rules.specs : [] };
   }
   // The specs that name the Issue, then any other the Issue takes rules on from.
   function specsForIssue(number) {

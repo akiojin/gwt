@@ -296,6 +296,9 @@ test("a lost connection is said, and an unanswered request is asked again", asyn
   offline.specs.reload();
   await settle();
   assert.match(offline.find('[role="alert"]').textContent, /Not connected to gwt/);
+  offline.specs.loadRules(7);
+  offline.specs.updateConnection(true);
+  assert.deepEqual(offline.sent.at(-1), { kind: "load_specs", request_id: 3, issue: 7 }, "the rules of a task opened offline are asked for later");
   offline.specs.dispose();
 
   const page = fixture();
