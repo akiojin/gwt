@@ -307,7 +307,8 @@ fn a_conversation_of_another_place_stays_closed() {
 fn questions_and_plans_are_words_and_what_the_tool_adds_is_not() {
     let mut answer = result("q1", "User has answered", false);
     answer["toolUseResult"] = json!({
-        "questions": [{"question": "Which one?"}], "answers": {"Which one?": "The first"}
+        "questions": [{"question": "Which one?"}, {"question": "And how?"}],
+        "answers": {"And how?": "Slowly", "Which one?": "The first"}
     });
     let mut fixture = fixture(
         AgentId::ClaudeCode,
@@ -345,7 +346,7 @@ fn questions_and_plans_are_words_and_what_the_tool_adds_is_not() {
             "/review 12",
             "Hello",
             "Which one?\n- The first\n- The second",
-            "The first",
+            "The first\nSlowly",
             "1. Do it"
         ]
     );

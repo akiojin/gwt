@@ -779,13 +779,14 @@ fn claude_asking(id: &str, message_id: String, block: &Value) -> Option<SessionA
     })
 }
 
+/// The answers in the order of their questions.
 fn claude_answered(result: &Value) -> Option<String> {
     let answers = result["answers"].as_object()?;
-    result["questions"].as_array()?;
     Some(
-        answers
-            .values()
-            .filter_map(Value::as_str)
+        result["questions"]
+            .as_array()?
+            .iter()
+            .filter_map(|asked| answers.get(asked["question"].as_str()?)?.as_str())
             .collect::<Vec<_>>()
             .join("\n"),
     )
