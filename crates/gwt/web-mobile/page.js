@@ -779,7 +779,8 @@ async function resume(pause = 0) {
   if (isOver(computer)) return explain(new LinkFailure("ended"));
   // The list may have connected to it already, or be on the way.
   const early = together.take(placeOf(computer));
-  const control = (attempt = new AbortController());
+  // `pausing`: nothing is asked yet, so that looking again need not wait.
+  const control = (attempt = Object.assign(new AbortController(), { pausing: pause > 0 }));
   if (early?.connection) return enter(computer, early.connection, control, early);
   let step = early?.ready ? early.stage : "finding";
   away(true);
@@ -833,6 +834,7 @@ async function resume(pause = 0) {
       if (wait) await new Promise(resolve => setTimeout(resolve, wait));
       control.signal.throwIfAborted();
       if (pause) {
+        control.pausing = false;
         pause = 0;
         progress(step);
       }
@@ -1156,6 +1158,7 @@ if (window.top === window.self) {
     newest = renew();
     // Its last screens stay as long as after any other loss, from now on.
     if (shown) shown.since = Date.now();
+    if (attempt?.pausing) return resume();
     if (attempt) return;
     // What the person writes in the list stays, and it goes on from there.
     if (together.links.size) return lookAround();

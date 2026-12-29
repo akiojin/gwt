@@ -367,11 +367,17 @@ test("a connection that breaks again and again is made anew less and less often"
   await info.attach("phone-pause-390", { path: shot, contentType: "image/png" });
   await page.getByRole("button", { name: "Try now" }).click();
   await isBack(100, 6);
+  // Neither does a person who comes back from another app.
+  await lose();
+  await page.clock.runFor(1_000);
+  expect(await connects()).toBe(6);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await isBack(100, 7);
 
   // One that stayed for a minute comes back at once.
   await page.clock.runFor(61_000);
   await lose();
-  await isBack(100, 7);
+  await isBack(100, 8);
 });
 
 test("a page that cannot open does not blame the computer", async ({ page }, info) => {
