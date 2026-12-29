@@ -1009,6 +1009,36 @@ pub fn tree_blob_entries_batch(
         .collect()
 }
 
+/// The regular files Git has in the index of `worktree` below `path`, with
+/// their blobs: what it wrote there last. No file is looked at. A path in
+/// conflict is left out.
+pub fn index_files(worktree: &Path, path: &str) -> Result<Vec<TreeBlobEntry>> {
+    let output = gwt_core::process::run_git_logged(
+        &["ls-files", "-s", "-z", "--full-name", "--", path],
+        Some(worktree),
+    )
+    .map_err(|error| GwtError::Git(format!("ls-files {path}: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(GwtError::Git(format!("ls-files {path}: {stderr}")));
+    }
+    let entry = |record: &str| {
+        let (metadata, path) = record.split_once('\t')?;
+        let mut fields = metadata.split(' ');
+        let (mode, oid, stage) = (fields.next()?, fields.next()?, fields.next()?);
+        (mode.starts_with("100") && stage == "0").then(|| TreeBlobEntry {
+            path: path.to_owned(),
+            oid: oid.to_owned(),
+            mode: mode.to_owned(),
+        })
+    };
+    Ok(output
+        .stdout
+        .split(|byte| *byte == b'\0')
+        .filter_map(|record| std::str::from_utf8(record).ok().and_then(entry))
+        .collect())
+}
+
 /// List the regular files below `path_in_tree` in one commit. A symlink or a
 /// submodule there is passed over: it has no content of its own to read.
 pub fn regular_tree_files(
