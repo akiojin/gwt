@@ -112,6 +112,11 @@ impl AccountSwitchState {
             if let Ok(text) = std::str::from_utf8(bytes) {
                 let (body, submit) = super::super::agent_dispatch::split_pane_submit(text);
                 submits = submit.is_some() && !body.trim().is_empty();
+                // A turn that is refused may hold a question and, right after
+                // it, a wake: the question is what has to be asked again.
+                if by == InputBy::Wake && !self.input.by_gwt && self.input.submitted.is_some() {
+                    submits = false;
+                }
                 if submits {
                     self.input.submitted = Some(body.into());
                 }
@@ -2708,6 +2713,33 @@ mod tests {
             after(Some(super::GO_ON), &[(first, InputBy::Text)]).as_deref(),
             Some(super::GO_ON)
         );
+    }
+
+    /// The terminal takes both before the refusal of the turn is heard.
+    #[test]
+    fn a_wake_does_not_take_the_place_of_a_question_whose_turn_is_not_over() {
+        let after = |inputs: &[(&[u8], InputBy)]| {
+            let mut state = AccountSwitchState::default();
+            for (bytes, by) in inputs {
+                state.record_input(1, bytes, *by, Instant::now());
+            }
+            state
+        };
+        let (question, wake) = (
+            (b"a question\r".as_slice(), InputBy::Text),
+            (b"wake\r".as_slice(), InputBy::Wake),
+        );
+        for inputs in [[question, wake], [wake, question]] {
+            let mut state = after(&inputs);
+            assert_eq!(state.input.submitted.as_deref(), Some("a question"));
+            assert!(!state.input.by_gwt);
+            // Once it is answered, the next wake counts as before.
+            state.mark_turn_completed(Instant::now());
+            state.record_input(1, wake.0, wake.1, Instant::now());
+            assert_eq!(state.input.submitted.as_deref(), Some("wake"));
+        }
+        let typed = after(&[(b"by hand\r", InputBy::Keys), wake]);
+        assert_eq!(typed.input.submitted.as_deref(), Some("by hand"));
     }
 
     #[test]
