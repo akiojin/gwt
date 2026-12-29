@@ -14930,8 +14930,13 @@ function UsageWindow({ window: w, limit }) {
     }
   );
 }
+function usageAmount(value, currency) {
+  if (!Number.isFinite(value) || !/^[A-Za-z]{3}$/.test(currency || "")) return "—";
+  const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
+  return (value / 10 ** digits).toFixed(digits);
+}
 function UsageCredits({ extra }) {
-  const values = [extra.used_credits, extra.monthly_limit].map((value) => Number.isFinite(value) ? String(value) : "—").join(" / ");
+  const values = [extra.used_credits, extra.monthly_limit].map((value) => usageAmount(value, extra.currency)).join(" / ");
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     UsageRow,
     {
