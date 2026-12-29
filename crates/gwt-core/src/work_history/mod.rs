@@ -15,13 +15,17 @@ mod tests;
 
 use std::{
     cell::OnceCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard, OnceLock, PoisonError,
+    },
 };
 
-use corpus::Corpus;
 pub use corpus::EntryId;
+use corpus::{Corpus, CorpusStamp};
 use fs2::FileExt;
 use ledger::{Contents, Ledger, Source};
 pub use ledger::{EntrySet, SourcePlace};
@@ -95,7 +99,27 @@ pub struct WorkHistory {
     /// Every source this pass moved, as it was before.
     moved: BTreeMap<String, Option<Source>>,
     changed: bool,
+    numbering: u64,
     _lock: WriterLock,
+}
+
+/// The corpus that this process last published for each history, and the number
+/// of its numbering.
+fn numberings() -> MutexGuard<'static, HashMap<PathBuf, (CorpusStamp, u64)>> {
+    static NUMBERINGS: OnceLock<Mutex<HashMap<PathBuf, (CorpusStamp, u64)>>> = OnceLock::new();
+    let numberings = NUMBERINGS.get_or_init(Default::default);
+    numberings.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the corpus that this pass begins with is the one that this process
+/// published last. A pass that is not published leaves no numbering behind: the
+/// next one may give the same numbers to other events.
+fn numbering_of(dir: &Path, corpus: &CorpusStamp) -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    match numberings().remove(dir) {
+        Some((published, numbering)) if published == *corpus => numbering,
+        _ => LAST.fetch_add(1, Ordering::Relaxed) + 1,
+    }
 }
 
 /// Released by hand: a child process another thread is just starting shares
@@ -129,7 +153,9 @@ impl WorkHistory {
             fs::metadata(&corpus_path).map_or(0, |metadata| metadata.len())
                 >= ledger.corpus.bytes as u64
         });
+        let ledger = ledger.unwrap_or_default();
         let mut history = Self {
+            numbering: numbering_of(&dir, &ledger.corpus),
             dir,
             works_path: works_path.to_path_buf(),
             corpus: None,
@@ -137,7 +163,7 @@ impl WorkHistory {
             contents_changed: false,
             changed: false,
             moved: BTreeMap::new(),
-            ledger: ledger.unwrap_or_default(),
+            ledger,
             _lock: WriterLock(lock),
         };
         if history.ledger.corpus.sha256.is_empty() {
@@ -227,6 +253,12 @@ impl WorkHistory {
         self.contents_changed = true;
         self.changed = true;
         self.contents.get_mut().expect("loaded above")
+    }
+
+    /// Two passes with the same numbering mean the same event by an
+    /// [`EntryId`]. It never outlives the process.
+    pub fn numbering(&self) -> u64 {
+        self.numbering
     }
 
     /// How many events the corpus holds.
@@ -494,6 +526,8 @@ impl WorkHistory {
                 .map(|path| fs::metadata(path).map_or(0, |metadata| metadata.len()))
                 .iter()
                 .sum::<u64>();
+        let published = (self.ledger.corpus.clone(), self.numbering);
+        numberings().insert(self.dir.clone(), published);
         Ok(report)
     }
 
