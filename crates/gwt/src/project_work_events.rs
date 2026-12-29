@@ -21,6 +21,8 @@
 //! tree enumeration is checkout-free and unique-commit deduplicated. Callers
 //! run this off the UI thread.
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod folder_listing;
 mod incremental;
 mod local_payloads;
 pub mod store_watch;
@@ -2757,6 +2759,24 @@ fn verified_group_record(
     if !stamp.settled || Some(stamp.identity) != record.events_dir {
         return None;
     }
+    buckets_stand_as(&record.buckets_digest, events_dir).then_some(record)
+}
+
+/// Whether the digest buckets of an event store still make up this digest.
+fn buckets_stand_as(digest: &str, events_dir: &Path) -> bool {
+    let stand = |buckets| shard_buckets_digest(&buckets) == digest;
+    // What cannot be said in one go, or is said otherwise, as on exFAT, is asked
+    // of each bucket.
+    #[cfg(target_os = "macos")]
+    if settled_buckets_in_one_go(events_dir).is_some_and(stand) {
+        return true;
+    }
+    settled_buckets(events_dir).is_some_and(stand)
+}
+
+/// The digest buckets of an event store, each as it stands. `None` when one of
+/// them moved just now, or something is there that a full scan would reject.
+fn settled_buckets(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentity>> {
     let mut buckets = BTreeMap::new();
     for entry in std::fs::read_dir(events_dir).ok()? {
         let entry = entry.ok()?;
@@ -2778,7 +2798,40 @@ fn verified_group_record(
             return None;
         }
     }
-    (shard_buckets_digest(&buckets) == record.buckets_digest).then_some(record)
+    Some(buckets)
+}
+
+/// [`settled_buckets`] from what macOS says of all entries in one go.
+#[cfg(target_os = "macos")]
+fn settled_buckets_in_one_go(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentity>> {
+    use folder_listing::ListedKind;
+    let mut buckets = BTreeMap::new();
+    for entry in folder_listing::list(events_dir)? {
+        match entry.kind {
+            ListedKind::Folder if is_work_event_bucket_name(&entry.name) => {
+                let identity = ShardDirIdentity {
+                    modified: entry.modified,
+                    device: entry.device,
+                    inode: entry.inode,
+                    changed: entry.changed,
+                };
+                if !stood_still(identity.modified) {
+                    return None;
+                }
+                buckets.insert(entry.name.to_string_lossy().into_owned(), identity);
+            }
+            ListedKind::File => {}
+            ListedKind::Folder | ListedKind::Other => return None,
+        }
+    }
+    Some(buckets)
+}
+
+/// Whether a shard directory last moved long enough ago to be memoised.
+fn stood_still(modified: std::time::SystemTime) -> bool {
+    std::time::SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age >= SHARD_DIR_MEMO_SETTLE)
 }
 
 /// The legacy log and every canonical event shard in each local worktree,
@@ -3154,9 +3207,6 @@ impl ShardDirStamp {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let modified = metadata.modified()?;
-        let settled = std::time::SystemTime::now()
-            .duration_since(modified)
-            .is_ok_and(|age| age >= SHARD_DIR_MEMO_SETTLE);
         Ok(Self {
             identity: ShardDirIdentity {
                 modified,
@@ -3169,7 +3219,7 @@ impl ShardDirStamp {
                 #[cfg(not(unix))]
                 created: metadata.created().ok(),
             },
-            settled,
+            settled: stood_still(modified),
         })
     }
 }
