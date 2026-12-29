@@ -633,11 +633,12 @@ mod tests {
         told.start(3, "codex", false)
             .start(3, "claude", true)
             .land(3, 5);
+        told.done(10, 7, "codex", 5).done(20, 9, "claude", 5);
         let scores = told.scores(&[]);
-        assert_eq!(counts(of(&scores, "codex")), (3, 0, 3, 0, 0));
-        assert_eq!(counts(of(&scores, "claude")), (1, 1, 0, 0, 0));
-        assert!((of(&scores, "codex").quality - 0.5 / 0.75).abs() < 1e-9);
-        assert!((of(&scores, "claude").quality - 1.0 / 0.75).abs() < 1e-9);
+        assert_eq!(counts(of(&scores, "codex")), (10, 7, 3, 0, 0));
+        assert_eq!(counts(of(&scores, "claude")), (10, 10, 0, 0, 0));
+        assert!((of(&scores, "codex").quality - 0.85 / 0.925).abs() < 1e-9);
+        assert!((of(&scores, "claude").quality - 1.0 / 0.925).abs() < 1e-9);
     }
 
     /// AC-032: a tool that stops at its limit did not fail, and neither did
