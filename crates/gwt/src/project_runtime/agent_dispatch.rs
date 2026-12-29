@@ -172,7 +172,7 @@ pub fn write_pane_input_then_submit(pane: &Arc<Mutex<Pane>>, text: &str) -> Resu
             .map_err(|error| error.to_string())?;
     }
     let submit = submit.to_string();
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-pane-submit", move || {
         thread::sleep(PANE_SUBMIT_SETTLE);
         if let Err(error) = reservation.write_input(submit.as_bytes()) {
             tracing::warn!(%error, "pane submit byte could not be written");

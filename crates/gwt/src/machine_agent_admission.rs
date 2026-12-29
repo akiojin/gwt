@@ -53,11 +53,12 @@ fn uncertainty_label(uncertainty: &SessionObservationUncertainty) -> String {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum AdmissionScope {
+pub(crate) enum AdmissionScope<'a> {
     Monitor {
         unattended: bool,
-        /// A check of work whose maker waits for it in a place of its own.
-        review: bool,
+        /// The project of a check of work whose maker waits for it in a place
+        /// of its own.
+        review: Option<&'a Path>,
     },
     AutomaticReviewRestore,
 }
@@ -66,7 +67,7 @@ pub(crate) enum AdmissionScope {
 /// runtime identity before returning success; no reservation survives this call.
 pub(crate) fn with_admission<T>(
     sessions_dir: &Path,
-    scope: AdmissionScope,
+    scope: AdmissionScope<'_>,
     spawn: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     with_inventory(
@@ -77,7 +78,7 @@ pub(crate) fn with_admission<T>(
 }
 
 fn with_inventory<T>(
-    scope: AdmissionScope,
+    scope: AdmissionScope<'_>,
     observe: impl FnOnce() -> MachineSessionInventory,
     spawn: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -151,15 +152,27 @@ fn with_inventory<T>(
             .count()
     };
     let is_review = match scope {
-        AdmissionScope::Monitor { review, .. } => review,
+        AdmissionScope::Monitor { review, .. } => review.is_some(),
         AdmissionScope::AutomaticReviewRestore => true,
     };
     if let Some(limit) = workers {
         let working = live(|role| role != MachineSessionRole::Pm);
         // The makers can hold every place while they wait for a review, so one
         // review starts above the number (work-slots FR-014).
-        let above = is_review && live(|role| role == MachineSessionRole::Review) == 0;
-        if working >= limit && !above {
+        // When the rest of the computer holds every place, only while nothing
+        // that runs would make room by itself.
+        let above = |project: &Path| {
+            live(|role| role == MachineSessionRole::Review) == 0
+                && (crate::agent_capacity::workers_outside(&inventory.sessions, project) < limit
+                    || (inventory.uncertainties.is_empty()
+                        && crate::agent_capacity::has_room_beside(live(|_| true))
+                        && every_maker_waits_for_review(&inventory)))
+        };
+        let project = match scope {
+            AdmissionScope::Monitor { review, .. } => review,
+            AdmissionScope::AutomaticReviewRestore => None,
+        };
+        if working >= limit && !project.is_some_and(above) {
             return Err(format!("{LIMIT_HOLD_PREFIX} {working}/{limit} live workers across projects. The Issue starts when one finishes, or when the limit is raised in Settings."));
         }
     }
@@ -325,7 +338,7 @@ mod tests {
             with_inventory(
                 AdmissionScope::Monitor {
                     unattended: false,
-                    review: false,
+                    review: None,
                 },
                 || observe(3),
                 || Ok("attended spawn")
@@ -335,7 +348,7 @@ mod tests {
         let refusal = with_inventory(
             AdmissionScope::Monitor {
                 unattended: true,
-                review: false,
+                review: None,
             },
             || observe(3),
             || Ok("unexpected spawn"),
@@ -346,7 +359,7 @@ mod tests {
             with_inventory(
                 AdmissionScope::Monitor {
                     unattended: true,
-                    review: false,
+                    review: None,
                 },
                 || observe(2),
                 || {
@@ -380,7 +393,7 @@ mod tests {
                     with_inventory(
                         AdmissionScope::Monitor {
                             unattended: true,
-                            review: false,
+                            review: None,
                         },
                         || {
                             assert_admission_locked();
@@ -427,7 +440,7 @@ mod tests {
             with_inventory(
                 AdmissionScope::Monitor {
                     unattended,
-                    review: false,
+                    review: None,
                 },
                 || MachineSessionInventory {
                     sessions: running
@@ -473,33 +486,113 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         crate::machine_agent_settings::set_workers(Some(1), Some(true), "now").unwrap();
-        let start = |running: &[MachineSessionRole], review| {
+        use MachineSessionRole::{Implementation, Review};
+        let maker = on_issue("project-a", Implementation, 10);
+        let second = on_issue("project-a", Implementation, 11);
+        assert_eq!(
+            unattended(std::slice::from_ref(&maker), true),
+            Ok("started")
+        );
+        // Also after the number was lowered below what works.
+        assert_eq!(unattended(&[maker.clone(), second], true), Ok("started"));
+        let review = on_issue("project-a", Review, 10);
+        for (running, review) in [
+            (&[maker.clone()][..], false),
+            (&[maker.clone(), review], true),
+        ] {
+            let refusal = unattended(running, review).unwrap_err();
+            assert!(is_manual_capacity_hold(&refusal), "{refusal}");
+        }
+    }
+
+    /// work-slots FR-014 and AC-020: the number was lowered while three
+    /// projects had one task each, and every one waits for its review. No
+    /// place comes free by itself, so one review starts.
+    #[test]
+    fn one_review_starts_when_the_work_of_every_project_waits_above_the_number() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        use crate::AutonomousPhase::{Implementing, Reviewing};
+        use MachineSessionRole::{Implementation, Pm, Review};
+        let running = [
+            worker("project-a", Pm),
+            on_issue("project-a", Implementation, 10),
+            on_issue("project-b", Implementation, 20),
+            on_issue("project-c", Implementation, 30),
+        ];
+        let refused = |running: &[MachineSessionObservation], review| {
+            let refusal = unattended(running, review).unwrap_err();
+            assert!(is_manual_capacity_hold(&refusal), "{refusal}");
+        };
+        for lowers_when_busy in [true, false] {
+            crate::machine_agent_settings::set_workers(Some(2), Some(lowers_when_busy), "now")
+                .unwrap();
+            for (project, issue) in [("project-a", 10), ("project-b", 20), ("project-c", 30)] {
+                tasks(project, vec![task(issue, Reviewing)]);
+            }
+            measured(9, 9, 9, false);
+            assert_eq!(unattended(&running, true), Ok("started"));
+            refused(&running, false);
+            // Never a second one, whichever project it belongs to.
+            let mut above = running.to_vec();
+            above.push(on_issue("project-c", Review, 30));
+            refused(&above, true);
+            refused(&above, false);
+            // It ended: the number is the old one, and the next one has its turn.
+            assert_eq!(unattended(&running, true), Ok("started"));
+
+            // One of the others still works, and makes room when it ends.
+            tasks("project-c", vec![task(30, Implementing)]);
+            refused(&running, true);
+            tasks("project-c", vec![task(30, Reviewing)]);
+            // A person started it, or has one more conversation open.
+            let mut by_hand = running.clone();
+            by_hand[3].monitor_owned = false;
+            refused(&by_hand, true);
+            let mut one_more = running.to_vec();
+            one_more.push(worker("project-c", Implementation));
+            refused(&one_more, true);
+            // The computer has no room, or nobody knows whether it has.
+            for (ram, disk, memory_critical) in [(4, 9, false), (9, 4, false), (9, 9, true)] {
+                measured(9, ram, disk, memory_critical);
+                refused(&running, true);
+            }
+            fs::remove_file(gwt_core::paths::gwt_home().join("machine-state/agent-capacity.json"))
+                .unwrap();
+            refused(&running, true);
+        }
+        // Not everything that runs could be read. With no measured budget the
+        // number alone decides, and it holds.
+        crate::machine_agent_settings::set_workers(Some(2), Some(true), "now").unwrap();
+        measured(9, 9, 9, false);
+        let path = gwt_core::paths::gwt_home().join("machine-state/agent-capacity.json");
+        let mut sample: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        sample["machine_budget"] = serde_json::Value::Null;
+        fs::write(&path, sample.to_string()).unwrap();
+        let start = |uncertainties: Vec<SessionObservationUncertainty>| {
             with_inventory(
                 AdmissionScope::Monitor {
                     unattended: true,
-                    review,
+                    review: Some(Path::new("project-a")),
                 },
                 || MachineSessionInventory {
-                    sessions: running.iter().map(|role| worker("a", *role)).collect(),
-                    ..Default::default()
+                    sessions: running.to_vec(),
+                    uncertainties,
                 },
                 || Ok("started"),
             )
         };
-        use MachineSessionRole::{Implementation, Review};
-        assert_eq!(start(&[Implementation], true), Ok("started"));
-        // Also after the number was lowered below what works.
-        assert_eq!(
-            start(&[Implementation, Implementation], true),
-            Ok("started")
-        );
-        for (running, review) in [
-            (&[Implementation][..], false),
-            (&[Implementation, Review][..], true),
-        ] {
-            let refusal = start(running, review).unwrap_err();
-            assert!(is_manual_capacity_hold(&refusal), "{refusal}");
-        }
+        assert_eq!(start(Vec::new()), Ok("started"));
+        assert!(start(vec![SessionObservationUncertainty {
+            runtime_path: PathBuf::from("1/unread.json"),
+            session_id: None,
+            reason: "session_unreadable".into(),
+        }])
+        .is_err());
     }
 
     /// What the last sample of this computer says.
@@ -563,7 +656,7 @@ mod tests {
         with_inventory(
             AdmissionScope::Monitor {
                 unattended: true,
-                review,
+                review: review.then_some(Path::new("project-a")),
             },
             || MachineSessionInventory {
                 sessions: running.to_vec(),
@@ -738,7 +831,7 @@ mod tests {
         let refusal = with_inventory(
             AdmissionScope::Monitor {
                 unattended: true,
-                review: true,
+                review: Some(Path::new("project-a")),
             },
             || MachineSessionInventory {
                 sessions: started[..3].to_vec(),
@@ -774,7 +867,7 @@ mod tests {
             with_inventory(
                 AdmissionScope::Monitor {
                     unattended: true,
-                    review: false,
+                    review: None,
                 },
                 inventory,
                 || {
@@ -795,7 +888,7 @@ mod tests {
             with_inventory(
                 AdmissionScope::Monitor {
                     unattended: true,
-                    review: false,
+                    review: None,
                 },
                 inventory,
                 || Ok("recovered")
@@ -807,7 +900,7 @@ mod tests {
         let refusal = with_inventory(
             AdmissionScope::Monitor {
                 unattended: true,
-                review: false,
+                review: None,
             },
             inventory,
             || -> Result<(), String> { panic!("full cap must refuse before spawn") },
@@ -848,7 +941,7 @@ mod tests {
             let result = with_inventory(
                 AdmissionScope::Monitor {
                     unattended: true,
-                    review: false,
+                    review: None,
                 },
                 || MachineSessionInventory {
                     uncertainties: observed.uncertainties,
@@ -876,7 +969,7 @@ mod tests {
         let refusal = with_inventory(
             AdmissionScope::Monitor {
                 unattended: true,
-                review: false,
+                review: None,
             },
             || MachineSessionInventory {
                 uncertainties: vec![SessionObservationUncertainty {
@@ -900,7 +993,7 @@ mod tests {
             with_inventory(
                 AdmissionScope::Monitor {
                     unattended: true,
-                    review: false,
+                    review: None,
                 },
                 || MachineSessionInventory {
                     uncertainties: vec![SessionObservationUncertainty {
@@ -948,7 +1041,7 @@ mod tests {
                 &sessions,
                 AdmissionScope::Monitor {
                     unattended: true,
-                    review: false,
+                    review: None,
                 },
                 || Ok("launched")
             )
@@ -964,7 +1057,7 @@ mod tests {
             &sessions,
             AdmissionScope::Monitor {
                 unattended: true,
-                review: false,
+                review: None,
             },
             || -> Result<(), String> { panic!("the live worker already occupies the Manual slot") },
         )

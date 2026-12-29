@@ -1161,7 +1161,7 @@ export function createKnowledgeKanbanSurface({
           }).join("; ");
         const lines = [
           `Recommended: ${capacity.recommended_worker_limit} agents for tasks · ${capacity.recommended_implementation_count} implementation agents · ${capacity.recommended_total_count} total including PM`,
-          `Machine budget: ${capacity.machine_budget ?? "unknown"} · Machine live: ${capacity.machine_live_agents} · This project: ${capacity.own_live_agents} (PM: ${capacity.own_pm_agents}) · Other projects: ${capacity.other_live_agents}`,
+          `Agents this computer can run: ${capacity.machine_budget ?? "unknown"} · Running now: ${capacity.machine_live_agents} · This project: ${capacity.own_live_agents} (PM: ${capacity.own_pm_agents}) · Other projects: ${capacity.other_live_agents}`,
           `GUI CPU reserved: ${Number(capacity.gui_cpu_millicores) / 1000} cores`,
           uniqueReason(capacity.reason),
         ];

@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    thread,
 };
 
 use crate::{app_runtime::ProjectContext, AppEventProxy, OutboundEvent, UserEvent};
@@ -18,7 +17,7 @@ pub(crate) fn spawn_branch_load_async(
     active_session_branches: HashSet<String>,
     sessions_dir: PathBuf,
 ) {
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-branch-list", move || {
         // Load resume candidates fresh from disk (off the main thread) rather
         // than from the GUI's in-memory session cache, so branch Resume
         // availability reflects session TOMLs updated out-of-process by the
@@ -55,7 +54,7 @@ pub(crate) fn spawn_remote_start_work_branches_async(
     active_session_branches: HashSet<String>,
     issue_link_cache_dir: PathBuf,
 ) {
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-origin-list", move || {
         if let Ok(git_root) = gwt_git::worktree::main_worktree_root(&project_root) {
             let _ = gwt_git::WorktreeManager::new(&git_root).fetch_origin();
         }
