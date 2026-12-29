@@ -9805,7 +9805,7 @@ function Branch({ wizard: w, draft, actions }) {
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchField, { label: "Resolved target", wide: true, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { children: base || w.branch_name }) })
   ] }) });
 }
-const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)", qwen: "Qwen Code model id (blank = config)" };
+const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)" };
 function Model({ wizard: w, send }) {
   const change = (model) => send({ kind: "set_model", model });
   if (w.account_model) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_LaunchControls.LaunchField, { label: "Model", children: [

@@ -597,12 +597,10 @@ fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
     let copilot = [("copilot --version", version)];
     assert_eq!(one("gh", &copilot, true), (Ready, None));
     assert_eq!(one("gh", &copilot, false), (Unknown, Some(CheckFailed)));
-    for (tool, line) in [("muse", "muse --version"), ("qwen", "qwen --version")] {
-        assert_eq!(
-            one(tool, &[(line, version)], false),
-            (Unknown, Some(NoAnswer))
-        );
-    }
+    assert_eq!(
+        one("muse", &[("muse --version", version)], false),
+        (Unknown, Some(NoAnswer))
+    );
     // Its command can be the desktop app's, so nothing runs at all.
     assert_eq!(one("zcode", &[], false), (Unknown, Some(NoAnswer)));
 }

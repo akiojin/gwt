@@ -178,7 +178,6 @@ mod tests {
             UsageProvider::Antigravity,
             UsageProvider::Copilot,
             UsageProvider::MuseCode,
-            UsageProvider::QwenCode,
             UsageProvider::ZCode,
         ] {
             assert_eq!(

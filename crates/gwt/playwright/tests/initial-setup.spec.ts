@@ -75,7 +75,6 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       supported("agy", "Antigravity CLI", { install: plan("curl -fsSL https://antigravity.google/cli/install.sh | bash", "antigravity.google") }),
       supported("gh", "GitHub Copilot", { installed: true, installed_version: "1.0.4", update_check_error: "The npm registry did not answer." }),
       supported("muse", "Muse Code", { install: plan("curl -fsSL https://dev.meta.ai/install.sh | bash", "dev.meta.ai") }),
-      supported("qwen", "Qwen Code", { install: plan("npm install -g @qwen-code/qwen-code", "npm"), needs_node: true }),
       supported("zcode", "ZCode", { install_page: "https://zcode.z.ai/en/docs/install" }),
     ] };
     const quota = (kind: string, used_percent: number) => ({ kind, used_percent, resets_at: "2030-01-02T03:00:00Z" });
@@ -393,15 +392,13 @@ test.describe("Agents and accounts of this computer", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
     const list = page.getByRole("list", { name: "Tools", exact: true });
     const row = (id: string) => list.locator(`[data-setup-check="${id}"]`);
-    await expect(list.locator("[data-setup-check]")).toHaveCount(8);
+    await expect(list.locator("[data-setup-check]")).toHaveCount(7);
     await list.getByRole("button", { name: "4 accounts: Claude Code" }).click();
     await expect(row("claude").getByRole("button", { name: "dev@example.com" })).toBeVisible();
     await picture(page, info, "tools-list");
 
     // What installing does comes first; a failure stays on its own row.
     const started = () => page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "maintain_supported_agent"));
-    await list.getByRole("button", { name: "Install: Qwen Code" }).click();
-    await expect(row("qwen")).toContainText("It needs Node.js");
     await list.getByRole("button", { name: "Install: Grok Build" }).click();
     await expect(row("grok")).toContainText("npm install -g @xai-official/grok");
     expect(await started()).toEqual([]);

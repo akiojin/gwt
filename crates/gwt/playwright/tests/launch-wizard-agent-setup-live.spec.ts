@@ -24,9 +24,9 @@ import {
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 // npm-routed built-in that must be absent from the backend's PATH. Defaults to
-// Qwen Code (AC-12); on hosts where it is installed, point this at another
+// Grok Build (AC-12); on hosts where it is installed, point this at another
 // agent that is genuinely missing — the wizard path under test is the same.
-const NPM_AGENT = process.env.GWT_E2E_NPM_AGENT ?? "qwen";
+const NPM_AGENT = process.env.GWT_E2E_NPM_AGENT ?? "grok";
 
 test.describe.serial("Launch Wizard agent setup affordance (live backend)", () => {
   test.skip(!BASE, "GWT_PLAYWRIGHT_BASE_URL is not set; live E2E skipped");

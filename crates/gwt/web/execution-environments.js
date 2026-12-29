@@ -345,7 +345,7 @@ export function connectionRows(view, pools, environments) {
 }
 
 // Who gives out the accounts of each tool.
-const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", qwen: "Alibaba", muse: "Meta", zcode: "Z.ai" };
+const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", muse: "Meta", zcode: "Z.ai" };
 
 // The maker's own page of what is left and what it costs. Only addresses the
 // makers name themselves; the others have none here.

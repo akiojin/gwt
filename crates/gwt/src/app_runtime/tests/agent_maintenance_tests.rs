@@ -903,7 +903,7 @@ fn a_tool_without_a_way_back_cannot_be_kept() {
     for (tool, reason) in [
         ("agy", "no way"),
         ("openclaw", "Unknown"),
-        ("qwen", "by itself"),
+        ("qwen", "Unknown"),
         ("grok", "would replace"),
         ("nothing", "Unknown"),
         ("codex", "applying an update"),

@@ -78,14 +78,6 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
         ),
     ),
     (
-        "qwen",
-        concat!(
-            "Qwen Code (`qwen`) was not found in PATH. ",
-            "Install it with: curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash. ",
-            "If it is already installed, ensure the install directory is on PATH and restart gwt."
-        ),
-    ),
-    (
         "zcode",
         concat!(
             "ZCode (`zcode`) was not found in PATH. ",
@@ -473,7 +465,7 @@ mod install_hint_tests {
         // A resolvable-but-broken runner is a different failure; the raw
         // diagnostic must not be replaced by install guidance.
         let detail =
-            "Qwen Code installed runner failed its health check. exit status 1; runner broken";
+            "Muse Code installed runner failed its health check. exit status 1; runner broken";
         assert_eq!(AppRuntime::user_facing_launch_error_detail(detail), detail);
     }
 

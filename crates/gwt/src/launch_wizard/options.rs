@@ -1676,18 +1676,6 @@ mod tests {
             );
             assert!(affordance.action_label.is_some(), "{command}");
         }
-        let descriptor =
-            gwt_agent::builtin_agent_descriptor_for_command("qwen").expect("built-in descriptor");
-        assert_eq!(
-            agent_setup_affordance(descriptor, false, false),
-            None,
-            "Qwen Code can run latest at launch and needs no install affordance"
-        );
-        assert_eq!(
-            agent_setup_affordance(descriptor, true, false),
-            None,
-            "Qwen Code"
-        );
     }
 
     #[cfg(unix)]
@@ -1822,7 +1810,7 @@ mod tests {
 
         assert_eq!(
             ids,
-            vec!["claude", "codex", "grok", "agy", "gh", "muse", "qwen", "zcode"]
+            vec!["claude", "codex", "grok", "agy", "gh", "muse", "zcode"]
         );
         assert!(options.iter().any(|option| option.name == "Grok Build"));
         assert!(options

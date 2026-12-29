@@ -45,7 +45,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "muse"),
-  descriptor("qwen_code", "Qwen Code", "QC", "qwen"),
   descriptor("zcode", "ZCode", "ZC", "zcode"),
 ];
 const agents = [
@@ -370,9 +369,9 @@ test("a local model is looked at first, then added with one of its models", asyn
   const look = found => act(async () => model.update(state => ({ ...state, look: { address: "http://192.168.0.20:1234", checking: false, found: null, error: null, ...found } })));
   await look({ error: "The server did not answer." });
   assert.equal(document.querySelector('[role="alert"]').textContent, "The server did not answer.");
-  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] } });
+  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: false }] } });
   assert.match(document.body.textContent, /not encrypted/);
-  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Qwen Code \(not installed\)\./);
+  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Codex \(not installed\)\./);
   await change(document.querySelector('[name="model"]'), "two");
   await submit(document);
   assert.deepEqual(calls.server.at(-1), ["add", { address: "http://192.168.0.20:1234", model: "two", key: "fixture-key" }]);

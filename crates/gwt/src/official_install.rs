@@ -283,15 +283,6 @@ impl OfficialPlaces {
                 places.roots = vec![grok.clone()];
                 places.grok = Some(grok);
             }
-            AgentId::QwenCode => {
-                places.roots = with_command(&bin, home.join(".local/lib/qwen-code"));
-                places.commands = vec![bin];
-                if let Some(programs) = programs {
-                    let qwen = programs.join("qwen-code");
-                    places.commands.push(qwen.join("bin"));
-                    places.roots.push(qwen);
-                }
-            }
             AgentId::Antigravity | AgentId::MuseCode => {
                 places.commands = vec![bin];
                 if let Some(programs) = programs {
@@ -1176,28 +1167,24 @@ printf '%s' \"{from}\""
         assert!(mine.contains("mine"));
     }
 
-    /// Claude Code and Qwen Code may have a command that is a file of its own.
+    /// Claude Code may have a command that is a file of its own.
     #[test]
     fn a_command_without_its_installers_folder_is_the_persons() {
-        for (tool, folder) in [
-            ("claude", ".local/share/claude"),
-            ("qwen", ".local/lib/qwen-code"),
-        ] {
-            let machine = Machine::new("npm");
-            machine.program(&format!(".local/bin/{tool}"), "printf '1.0.0\\n'");
-            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool).unwrap();
-            let official = || {
-                let environment = host_environment(&machine.config).unwrap();
-                let copies = tool_copies(descriptor, &environment.0);
-                assert_eq!(copies.len(), 1, "{tool}");
-                copies[0].official
-            };
-            assert!(!official(), "{tool}");
-            let result = use_official_copy(tool, &machine.config, machine.root.path());
-            assert!(!result.success && machine.calls().is_empty(), "{tool}");
-            std::fs::create_dir_all(machine.at(folder)).unwrap();
-            assert!(official(), "{tool}");
-        }
+        let (tool, folder) = ("claude", ".local/share/claude");
+        let machine = Machine::new("npm");
+        machine.program(&format!(".local/bin/{tool}"), "printf '1.0.0\\n'");
+        let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool).unwrap();
+        let official = || {
+            let environment = host_environment(&machine.config).unwrap();
+            let copies = tool_copies(descriptor, &environment.0);
+            assert_eq!(copies.len(), 1, "{tool}");
+            copies[0].official
+        };
+        assert!(!official(), "{tool}");
+        let result = use_official_copy(tool, &machine.config, machine.root.path());
+        assert!(!result.success && machine.calls().is_empty(), "{tool}");
+        std::fs::create_dir_all(machine.at(folder)).unwrap();
+        assert!(official(), "{tool}");
     }
 
     #[test]
@@ -1540,7 +1527,6 @@ mod real {
             ".claude/.credentials.json",
             ".codex/auth.json",
             ".grok/auth.json",
-            ".qwen/oauth_creds.json",
         ]
         .iter()
         .map(|name| home.join(name))
@@ -1555,7 +1541,6 @@ mod real {
             ("claude", true),
             ("codex", true),
             ("grok", true),
-            ("qwen", true),
             ("agy", false),
             ("muse", false),
         ] {

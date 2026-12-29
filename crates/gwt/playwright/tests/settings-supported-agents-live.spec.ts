@@ -133,7 +133,7 @@ test.describe.serial("Tools (isolated live backend)", () => {
     await expect(rowOf(tools, MISSING_AGENT).getByRole("button", { name: /^Details for/ })).toHaveCount(0);
     const state = await catalog(page);
     expect(state.agents.map((agent: any) => agent.id).sort()).toEqual([
-      "agy", "claude", "codex", "gh", "grok", "muse", "qwen", "zcode",
+      "agy", "claude", "codex", "gh", "grok", "muse", "zcode",
     ]);
     if (process.env.GWT_L3_BACKENDS) {
       const metadata = await lines<{ id: string; stage: string }>(join(backendFor(info).home, "metadata-events.jsonl"));

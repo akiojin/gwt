@@ -196,9 +196,9 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   Code's own approval and sandbox settings unchanged, and does not start Issue
   work with it.
 
-  Qwen Code (gwt installs it with its maker's installer) and ZCode follow the
-  same rule. Z.ai publishes ZCode's command-line version as source only: build it
-  from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put `zcode` on PATH.
+  ZCode follows the same rule. Z.ai publishes its command-line version as source
+  only: build it from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put
+  `zcode` on PATH.
   ZCode cannot start with a task already entered; type it in the session.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
@@ -231,8 +231,8 @@ implementers. Select the review task to open its terminal.
 
 The **Tools** section of **Tools and accounts** lists every supported tool. Install
 missing CLIs there; press a tool's name for its version. Updates appear when
-official distribution metadata confirms a newer version: npm for Codex, Grok
-and Qwen Code, and the platform manifest for Antigravity. gwt installs each
+official distribution metadata confirms a newer version: npm for Codex and
+Grok, and the platform manifest for Antigravity. gwt installs each
 tool only the way its maker puts first. If one is there another way, or more than
 once, its page shows where, and **Switch to the official one** installs the
 official one, checks that it runs, and only then removes the others. Claude native,
@@ -264,7 +264,6 @@ finishes. Missing agents are never installed automatically.
 | Antigravity CLI | `agy` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
-| Qwen Code | `qwen` |
 | ZCode | `zcode` |
 
 ## Glossary

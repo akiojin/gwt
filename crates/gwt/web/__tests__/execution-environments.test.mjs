@@ -39,7 +39,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "none", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "none", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "none", "muse"),
-  descriptor("qwen_code", "Qwen Code", "QC", "none", "qwen"),
   descriptor("zcode", "ZCode", "ZC", "none", "zcode"),
 ];
 const agents = [
@@ -485,7 +484,7 @@ const catalog = {
     { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", available_version: "2.1.3", up_to_date: true, update_available: false },
     { id: "codex", name: "Codex", installed: true, installed_version: "0.164.0", available_version: "0.165.0", up_to_date: false, update_available: true },
     { id: "opencode", name: "OpenCode", installed: false, install: plan },
-    { id: "qwen", name: "Qwen Code", installed: false, install: plan, needs_node: true },
+    { id: "gh", name: "GitHub Copilot", installed: false, install: plan, needs_node: true },
     { id: "zcode", name: "ZCode", installed: false, install_page: "https://zcode.z.ai/en/docs/install" },
   ],
 };
@@ -500,7 +499,7 @@ test("a tool's row holds its name and what can be done with it", () => {
     ["Claude Code", "1 account", ["Add account"]],
     ["Codex", null, ["Update", "Add account"]],
     ["OpenCode", null, ["Install"]],
-    ["Qwen Code", null, ["Install"]],
+    ["GitHub Copilot", null, ["Install"]],
     ["ZCode", null, ["How to install"]],
   ]);
   assert.ok(rows.every(row => !row.help && !row.command && !row.error && !row.detail), "nothing else until a press");
@@ -512,7 +511,7 @@ test("installing says what it does first, and offers no command that would fail"
   assert.deepEqual(kinds(tool(open, "opencode")), ["cancelPlan", "install"]);
   assert.equal(tool(open, "opencode").command, plan.command);
   assert.match(tool(open, "opencode").help, /It comes from npm\./);
-  const node = tool(toolRows(catalog, used, canAdd, { plan: "qwen" }), "qwen");
+  const node = tool(toolRows(catalog, used, canAdd, { plan: "gh" }), "gh");
   assert.deepEqual(kinds(node), ["cancelPlan"]);
   assert.match(node.help, /needs Node\.js/);
   assert.equal(node.command, undefined);

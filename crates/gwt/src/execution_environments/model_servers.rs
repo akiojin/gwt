@@ -167,14 +167,10 @@ pub fn tools_of(company: OtherCompany) -> Vec<&'static str> {
 }
 
 fn tools_with(service: &ModelService<'_>) -> Vec<&'static str> {
-    [
-        (AgentId::ClaudeCode, "claude"),
-        (AgentId::Codex, "codex"),
-        (AgentId::QwenCode, "qwen"),
-    ]
-    .into_iter()
-    .filter_map(|(tool, name)| form_for(&tool, service).is_ok().then_some(name))
-    .collect()
+    [(AgentId::ClaudeCode, "claude"), (AgentId::Codex, "codex")]
+        .into_iter()
+        .filter_map(|(tool, name)| form_for(&tool, service).is_ok().then_some(name))
+        .collect()
 }
 
 pub(crate) fn form(format: &ApiFormat) -> ApiForm {

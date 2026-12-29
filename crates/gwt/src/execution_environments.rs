@@ -421,7 +421,8 @@ impl Store {
     /// account's own environment is created with it (item 78). Registering a
     /// known tool again changes nothing.
     pub fn register_account(&mut self, tool: &str) -> Option<&Account> {
-        let tool = tool_command(tool).filter(|tool| carries_own_account(tool))?;
+        let tool =
+            tool_command(tool).filter(|tool| carries_own_account(tool) && !is_retired(tool))?;
         if !self.accounts.iter().any(|account| account.tool == tool) {
             self.insert_default_account(&tool);
         }
@@ -624,13 +625,19 @@ impl Store {
             ids.sort();
             ids
         };
-        if sorted(account_ids.to_vec()) != sorted(self.account_order(servers)) {
+        // The person does not see the ones of a retired tool.
+        let mut account_ids = account_ids.to_vec();
+        let kept = self.accounts_of_retired_tools();
+        let kept = kept.filter(|id| !account_ids.contains(id));
+        let kept: Vec<String> = kept.cloned().collect();
+        account_ids.extend(kept);
+        if sorted(account_ids.clone()) != sorted(self.account_order(servers)) {
             return Err(Refusal(
                 "The accounts changed meanwhile. Look at the list again, then move the account."
                     .into(),
             ));
         }
-        self.account_order = account_ids.to_vec();
+        self.account_order = account_ids.clone();
         self.sort_accounts();
         let first = account_ids.iter().find(|id| self.account(id).is_some());
         self.chose_first(first.map(String::as_str));
@@ -662,6 +669,7 @@ impl Store {
         let waiting = self.accounts_that_wait_for_a_yes();
         let another = self.accounts.iter().any(|other| {
             other.id != account_id
+                && !is_retired(&other.tool)
                 && !self.accounts_off.contains(&other.id)
                 && !waiting.contains(&other.id)
         });
@@ -674,6 +682,16 @@ impl Store {
         self.accounts_off.insert(account_id.to_owned());
         self.paid_use_allowed.remove(account_id);
         Ok(())
+    }
+
+    /// Accounts of tools gwt no longer works with: kept in the file, and shown
+    /// nowhere (tools-and-accounts FR-043).
+    pub fn accounts_of_retired_tools(&self) -> impl Iterator<Item = &String> {
+        let retired = |account: &&Account| is_retired(&account.tool);
+        self.accounts
+            .iter()
+            .filter(retired)
+            .map(|account| &account.id)
     }
 
     /// The accounts whose every use is billed, and which gwt only found signed
@@ -1084,6 +1102,7 @@ impl Store {
         let all = prefs.uses_same_accounts();
         let used = |account: &Account| {
             prefs.uses_sign_in(&account.id)
+                && !is_retired(&account.tool)
                 && (all
                     || list.iter().any(|entry| {
                         self.environment(&entry.environment_id)
@@ -1557,7 +1576,9 @@ pub fn ensure_accounts(tools: &[String]) -> io::Result<Store> {
     let missing = |store: &Store| {
         tools.iter().any(|tool| {
             tool_command(tool).is_some_and(|tool| {
-                carries_own_account(&tool) && !store.accounts.iter().any(|a| a.tool == tool)
+                carries_own_account(&tool)
+                    && !is_retired(&tool)
+                    && !store.accounts.iter().any(|a| a.tool == tool)
             })
         })
     };
@@ -2110,6 +2131,34 @@ mod tests {
             store.register_account(tool);
         }
         store
+    }
+
+    /// tools-and-accounts FR-043 (AC-047): what is saved for a tool gwt no
+    /// longer works with stays, and nothing the person does here trips on it.
+    #[test]
+    fn an_account_of_a_tool_gwt_no_longer_works_with_stays_out_of_the_way() {
+        let mut store = store_with(&["claude", "codex", "qwen"]);
+        assert!(store.account("qwen").is_none(), "none is added any more");
+        store.insert_default_account("qwen");
+        let saved = store.account("qwen").cloned().unwrap();
+        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+
+        // The screen does not show it, so what it sends does not name it.
+        store
+            .set_account_order(&ids(&["codex", "claude"]), &[])
+            .unwrap();
+        assert_eq!(store.account_order(&[]), ids(&["codex", "claude", "qwen"]));
+        assert!(store.set_account_order(&ids(&["codex"]), &[]).is_err());
+
+        // Nothing starts on it, so it is not the one that is kept on.
+        store.set_account_used("claude", false, &[]).unwrap();
+        assert!(store.set_account_used("codex", false, &[]).is_err());
+
+        let prefs = crate::SchedulerPrefs::default();
+        assert!(!store
+            .accounts_of_project(&prefs)
+            .contains(&"qwen".to_string()));
+        assert_eq!(store.account("qwen"), Some(&saved));
     }
 
     /// runtime-environment-model FR-020: a project uses every sign-in but the

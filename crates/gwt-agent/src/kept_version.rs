@@ -38,9 +38,6 @@ pub fn kept_route(descriptor: &BuiltinAgentDescriptor) -> Option<KeptRoute> {
         // grok over: `~/.grok/bin/grok` becomes the version that is installed,
         // earlier ones go, and `~/.grok/config.toml` names npm as the installer.
         AgentId::GrokBuild => return None,
-        // Qwen Code too: any copy of it fetches the newest version when it
-        // starts and runs that one from then on. Its maker names only a setting
-        // of the person's to stop that.
         _ => return None,
     };
     descriptor
@@ -141,10 +138,7 @@ mod tests {
     #[test]
     fn tools_without_a_safe_way_back_have_no_route() {
         for descriptor in crate::builtin_agent_descriptors() {
-            let expected = !matches!(
-                descriptor.command,
-                "agy" | "grok" | "openclaw" | "hermes" | "muse" | "qwen" | "zcode"
-            );
+            let expected = !matches!(descriptor.command, "agy" | "grok" | "muse" | "zcode");
             assert_eq!(
                 kept_route(descriptor).is_some(),
                 expected,

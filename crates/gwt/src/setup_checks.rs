@@ -153,7 +153,7 @@ impl SetupTool {
             name: descriptor.display_name.to_owned(),
             sign_in: match tool {
                 "zcode" => SignInWay::Elsewhere,
-                "muse" | "qwen" => SignInWay::InTool,
+                "muse" => SignInWay::InTool,
                 _ => SignInWay::Terminal,
             },
             runs_work: crate::pm_registry::pm_agent_is_supported(tool),
@@ -654,7 +654,7 @@ pub fn tool_sign_in(tool: &str) -> Result<AccountLogin, String> {
         }
         "agy" => ("agy", &["login"]),
         "gh" => ("copilot", &["login"]),
-        "muse" | "qwen" => (tool, &[]),
+        "muse" => (tool, &[]),
         _ => return Err("Sign in to this tool from its own app or command line.".into()),
     };
     Ok(AccountLogin {

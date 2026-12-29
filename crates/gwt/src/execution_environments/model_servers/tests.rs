@@ -141,7 +141,7 @@ fn a_server_is_added_with_and_without_a_key() {
     assert_eq!(plain.address, address);
     assert_eq!(plain.name, address.trim_start_matches("http://"));
     assert_eq!(plain.models, Some(vec!["small".into(), "large".into()]));
-    assert_eq!(plain.tools(), ["codex", "qwen"]);
+    assert_eq!(plain.tools(), ["codex"]);
     assert_eq!(plain.not_ready(), None);
     assert!(matches!(
         add(&keys, &new(&address, Some(KEY))),
@@ -312,12 +312,9 @@ fn a_server_comes_changes_and_goes_without_touching_the_settings_of_hermes() {
 #[test]
 fn each_format_opens_the_tools_that_speak_it() {
     assert_eq!(tools_for(&[]), [""; 0]);
-    assert_eq!(tools_for(&[ApiFormat::ChatCompletions]), ["qwen"]);
-    assert_eq!(tools_for(&[ApiFormat::Responses]), ["codex", "qwen"]);
-    assert_eq!(
-        tools_for(&[ApiFormat::AnthropicMessages]),
-        ["claude", "qwen"]
-    );
+    assert_eq!(tools_for(&[ApiFormat::ChatCompletions]), [""; 0]);
+    assert_eq!(tools_for(&[ApiFormat::Responses]), ["codex"]);
+    assert_eq!(tools_for(&[ApiFormat::AnthropicMessages]), ["claude"]);
 }
 
 #[test]

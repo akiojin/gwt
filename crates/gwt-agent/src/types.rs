@@ -443,20 +443,6 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         version_prefix_args: &[],
     },
     BuiltinAgentDescriptor {
-        id: AgentId::QwenCode,
-        command: "qwen",
-        display_name: "Qwen Code",
-        distribution: DistributionRoute::Npm {
-            package: "@qwen-code/qwen-code",
-        },
-        setup_args: &[],
-        color: AgentColor::Magenta,
-        aliases: &["qwen", "qwencode", "qwen code", "qwen-code"],
-        cache_key: "qwen-code",
-        version_flag: "--version",
-        version_prefix_args: &[],
-    },
-    BuiltinAgentDescriptor {
         id: AgentId::ZCode,
         command: "zcode",
         display_name: "ZCode",
@@ -523,6 +509,20 @@ const RETIRED_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         color: AgentColor::Magenta,
         aliases: &["hermes", "hermes agent", "hermes-agent"],
         cache_key: "hermes",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::QwenCode,
+        command: "qwen",
+        display_name: "Qwen Code",
+        distribution: DistributionRoute::Npm {
+            package: "@qwen-code/qwen-code",
+        },
+        setup_args: &[],
+        color: AgentColor::Magenta,
+        aliases: &["qwen", "qwencode", "qwen code", "qwen-code"],
+        cache_key: "qwen-code",
         version_flag: "--version",
         version_prefix_args: &[],
     },
@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn builtin_agent_descriptors_drive_agent_info_contract() {
         let descriptors = builtin_agent_descriptors();
-        assert_eq!(descriptors.len(), 8);
+        assert_eq!(descriptors.len(), 7);
 
         for descriptor in descriptors {
             let info = AgentInfo::from_id(descriptor.id.clone());
@@ -1002,7 +1002,7 @@ mod tests {
 
     #[test]
     fn a_tool_gwt_worked_with_before_is_known_but_not_offered() {
-        for name in ["Hermes Agent", "openclaw", "open-code"] {
+        for name in ["Hermes Agent", "openclaw", "open-code", "Qwen Code"] {
             let agent = resolve_agent_id(name).unwrap();
             assert!(!matches!(agent, AgentId::Custom(_)), "{name}");
             assert!(builtin_agent_descriptor_for_command(agent.command()).is_none());

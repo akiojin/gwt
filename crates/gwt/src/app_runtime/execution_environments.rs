@@ -26,7 +26,7 @@ use gwt::{ProjectEnvironmentChoice, ProjectExecutionEnvironment};
 use gwt_agent::model_connection::OtherCompany;
 use gwt_terminal::{pty::SpawnConfig, PtyHandle};
 
-const POOL_PROVIDER_CHOICES: [&str; 6] = ["claude", "codex", "grok", "gh", "agy", "qwen"];
+const POOL_PROVIDER_CHOICES: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
 pub(crate) struct PoolAccountLoginTerminal {
     id: String,
@@ -59,8 +59,9 @@ fn tools_without_hooks(store: &Store) -> Vec<String> {
     tools
         .into_iter()
         .filter(|tool| {
-            gwt_agent::resolve_agent_id(tool)
-                .is_none_or(|agent| !gwt::managed_assets::has_managed_hooks(&agent))
+            gwt_agent::resolve_agent_id(tool).is_none_or(|agent| {
+                agent.retired_notice().is_none() && !gwt::managed_assets::has_managed_hooks(&agent)
+            })
         })
         .map(str::to_owned)
         .collect()
@@ -182,10 +183,23 @@ pub(crate) fn execution_environments_view(
             })
             .collect(),
     };
+    let kept: Vec<_> = store.accounts_of_retired_tools().collect();
+    let shown_account = |id: &String| !kept.contains(&id);
     ExecutionEnvironmentsView {
-        account_order: environments::account_order(store),
-        accounts_off: store.accounts_not_used(),
-        accounts_paid_by_use: store.accounts_paid_by_use(),
+        account_order: environments::account_order(store)
+            .into_iter()
+            .filter(shown_account)
+            .collect(),
+        accounts_off: store
+            .accounts_not_used()
+            .into_iter()
+            .filter(shown_account)
+            .collect(),
+        accounts_paid_by_use: store
+            .accounts_paid_by_use()
+            .into_iter()
+            .filter(shown_account)
+            .collect(),
         model_servers: Vec::new(),
         pm,
         // No tool gwt works with takes the plan of another one's account.
@@ -199,6 +213,7 @@ pub(crate) fn execution_environments_view(
         accounts: store
             .accounts
             .iter()
+            .filter(|account| shown_account(&account.id))
             .map(|account| ExecutionAccountView {
                 id: account.id.clone(),
                 name: account.name.clone(),
@@ -482,6 +497,7 @@ pub(crate) fn launch_wizard_environment_view(
 /// as this computer without a list (tools-and-accounts FR-031).
 fn accounts_choice(
     store: &Store,
+    before: Option<&BTreeSet<String>>,
     account_ids: Option<Vec<String>>,
 ) -> Result<ProjectEnvironmentChoice, String> {
     let Some(ids) = account_ids else {
@@ -493,8 +509,12 @@ fn accounts_choice(
     if ids.iter().any(|id| store.account(id).is_none()) {
         return Err("An account on the list no longer exists. Reload and try again.".into());
     }
+    // What it chose of a tool gwt no longer works with stays, unseen.
+    let kept = store
+        .accounts_of_retired_tools()
+        .filter(|id| before.is_some_and(|before| before.contains(*id)));
     Ok(ProjectEnvironmentChoice::of_accounts(Some(
-        ids.into_iter().collect(),
+        kept.cloned().chain(ids).collect(),
     )))
 }
 
@@ -505,15 +525,15 @@ pub(crate) fn save_opening_accounts(
     account_ids: Vec<String>,
 ) -> Result<(), String> {
     let store = environments::load().map_err(|error| error.to_string())?;
-    let choice = accounts_choice(&store, Some(account_ids))?;
-    gwt::mutate_scheduler_prefs(
-        &gwt::scheduler_prefs_path_for_repo_path(project_root),
-        |prefs| {
-            prefs.environments_off = choice.off.clone();
-            prefs.sign_ins_off = choice.sign_ins_off.clone();
-            prefs.environments_known = choice.known.clone();
-        },
-    )
+    let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let before = gwt::load_scheduler_prefs(&path).map_err(|error| error.to_string())?;
+    let before = before.environments_known.as_ref();
+    let choice = accounts_choice(&store, before, Some(account_ids))?;
+    gwt::mutate_scheduler_prefs(&path, |prefs| {
+        prefs.environments_off = choice.off.clone();
+        prefs.sign_ins_off = choice.sign_ins_off.clone();
+        prefs.environments_known = choice.known.clone();
+    })
     .map(|_| ())
     .map_err(|error| format!("Could not save which accounts the project uses: {error}"))
 }
@@ -657,7 +677,6 @@ impl AppRuntime {
                         match gwt_agent::resolve_agent_id(&account.tool)? {
                             gwt_agent::AgentId::Antigravity
                             | gwt_agent::AgentId::MuseCode
-                            | gwt_agent::AgentId::QwenCode
                             | gwt_agent::AgentId::ZCode => None,
                             _ => Some(signed_in),
                         }
@@ -758,7 +777,10 @@ impl AppRuntime {
                             .collect::<HashMap<_, _>>()
                     })
                     .unwrap_or_default();
-                for (row, account) in view.accounts.iter_mut().zip(&store.accounts) {
+                for row in &mut view.accounts {
+                    let Some(account) = store.account(&row.id) else {
+                        continue;
+                    };
                     row.sign_in_identity = sign_ins[account.id.as_str()]
                         .as_ref()
                         .and_then(|state| state.identity.clone())
@@ -1014,7 +1036,13 @@ impl AppRuntime {
         account_ids: Option<Vec<String>>,
     ) -> Result<(), String> {
         let store = environments::load().map_err(|error| error.to_string())?;
-        self.save_project_environment_choice(project_root, accounts_choice(&store, account_ids)?)
+        let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+        let before = gwt::load_scheduler_prefs(&path).map_err(|error| error.to_string())?;
+        let before = before.environments_known.as_ref();
+        self.save_project_environment_choice(
+            project_root,
+            accounts_choice(&store, before, account_ids)?,
+        )
     }
 
     fn save_project_environment_choice(
@@ -1828,6 +1856,56 @@ mod tests {
         }
     }
 
+    /// tools-and-accounts FR-043 (AC-047): a saved account of a tool gwt no
+    /// longer works with is shown nowhere, and choosing others leaves it.
+    #[test]
+    fn a_saved_account_of_a_tool_gwt_no_longer_works_with_is_not_shown() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("client-work");
+        std::fs::create_dir_all(&root).unwrap();
+        environments::mutate(|store| {
+            store.register_account("codex");
+            store.register_account("muse");
+            store.accounts_off.insert("muse".into());
+            // As an earlier gwt saved it.
+            let saved = serde_json::to_string(store)?.replace("muse", "qwen");
+            *store = serde_json::from_str(&saved.replace("Muse", "Qwen"))?;
+            Ok(())
+        })
+        .unwrap();
+        let store = environments::load().unwrap();
+        assert!(store.account("qwen").is_some());
+        let path = gwt::scheduler_prefs_path_for_repo_path(&root);
+        gwt::mutate_scheduler_prefs(&path, |prefs| {
+            prefs.environments_known = Some(BTreeSet::from(["qwen".to_string()]));
+        })
+        .unwrap();
+
+        save_opening_accounts(&root, vec!["codex".into()]).unwrap();
+        let known = gwt::load_scheduler_prefs(&path).unwrap().environments_known;
+        let both = ["codex", "qwen"].map(str::to_string);
+        assert_eq!(known, Some(BTreeSet::from(both)));
+
+        let projects = load_known_projects(vec![(root, "Client work".into())]);
+        let view = execution_environments_view(
+            &store,
+            &projects,
+            None,
+            &|_| true,
+            &|_| Default::default(),
+            &|_| None,
+        );
+        let shown: Vec<_> = view.accounts.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(shown, ["codex"]);
+        assert_eq!(view.project_accounts[0].accounts, ["codex"]);
+        let everything = serde_json::to_string(&view).unwrap().to_lowercase();
+        assert!(!everything.contains("qwen"), "{everything}");
+    }
+
     /// FR-021: what is chosen on the screen that opens a project is saved
     /// before it opens, and one that takes nothing new is not counted.
     #[test]
@@ -1937,7 +2015,6 @@ mod tests {
             view["tools"],
             serde_json::json!([
                 {"tool": "claude", "name": "Claude Code", "installed": true},
-                {"tool": "qwen", "name": "Qwen Code", "installed": false},
             ])
         );
         assert_eq!(view["key_end"], "abcd");
@@ -1976,7 +2053,7 @@ mod tests {
     #[test]
     fn tools_gwt_cannot_check_are_named() {
         let named = view(&[], None).tools_without_hooks;
-        for tool in ["gh", "agy", "qwen"] {
+        for tool in ["gh", "agy"] {
             assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
         for tool in ["claude", "codex", "grok"] {

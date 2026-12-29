@@ -3798,14 +3798,14 @@ fn production_host_launch_all_runner_failure_leaves_no_session_or_success_dispat
     fs::create_dir_all(&repo).expect("create repo");
     fs::create_dir_all(&bin).expect("create bin");
     init_repo(&repo);
-    let direct = bin.join("qwen");
+    let direct = bin.join("muse");
     fs::write(&direct, "#!/bin/sh\necho 'runner broken' >&2\nexit 1\n")
         .expect("write broken direct runner");
     fs::set_permissions(&direct, fs::Permissions::from_mode(0o755))
         .expect("chmod broken direct runner");
     let sessions_dir = temp.path().join("sessions");
     fs::create_dir_all(&sessions_dir).expect("create sessions dir");
-    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::QwenCode)
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::MuseCode)
         .working_dir(&repo)
         .branch("work/issue-2359")
         .session_mode(gwt_agent::SessionMode::Continue)
@@ -3842,7 +3842,7 @@ fn production_host_launch_all_runner_failure_leaves_no_session_or_success_dispat
             _ => None,
         })
         .expect("failed LaunchComplete event");
-    assert!(error.detail.contains("Qwen Code"), "{error}");
+    assert!(error.detail.contains("Muse Code"), "{error}");
     assert!(error.detail.contains("exit status 1"), "{error}");
     assert!(recorded
         .iter()
@@ -3880,6 +3880,7 @@ fn work_of_a_tool_gwt_no_longer_works_with_opens_and_stays_as_it_was() {
         (gwt_agent::AgentId::Hermes, "Hermes Agent"),
         (gwt_agent::AgentId::OpenClaw, "OpenClaw"),
         (gwt_agent::AgentId::OpenCode, "OpenCode"),
+        (gwt_agent::AgentId::QwenCode, "Qwen Code"),
     ] {
         // It is still installed, and nothing of it runs.
         let program = bin.join(agent.command());

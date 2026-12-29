@@ -185,7 +185,7 @@ Codex の警告が端末に表示されます。[Codex の速度要件](https://
   gwt の安全のためのフックは、Muse Code ではまだ動きません。そのため gwt は
   Muse Code 自身の承認とサンドボックスの設定を変えず、Issue の作業には使いません。
 
-  Qwen Code（gwt は公式のインストーラーで入れます）と ZCode も同じ扱いです。
+  ZCode も同じ扱いです。
   ZCode のコマンドライン版は、Z.ai がソースだけを公開しています。
   [zai-org/ZCode](https://github.com/zai-org/ZCode) からビルドし、`zcode` を PATH に
   置いてください。ZCode は、起動時に最初の指示を渡せません。起動した後で入力してください。
@@ -227,7 +227,7 @@ gwt の Installed 表示は、端末側の PATH 設定を確認したことを�
 macOS と Linux では、ホームの中に入れた CLI のために、gwt がシェルの起動設定ファイルに
 1 行足すことがあります。足した時は、導入完了の表示に出ます。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
-Codex・Grok・Qwen Code は npm、Antigravity は platform manifest を照会します。
+Codex・Grok は npm、Antigravity は platform manifest を照会します。
 gwt は、ツールごとに、作っている会社が一番にすすめる方法だけで入れます。別の方法で入れた物や
 2 つ以上ある時は、ツールのページに場所を出します。**Switch to the official one** を押すと、
 公式の物を入れて動くと確かめてから、ほかの物を外します。
@@ -251,7 +251,6 @@ Claude native・Muse Code・ZCode は実効更新チャネルを検証できな�
 | Antigravity CLI | `agy` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
-| Qwen Code | `qwen` |
 | ZCode | `zcode` |
 
 ## 用語集

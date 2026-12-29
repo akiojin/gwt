@@ -90,8 +90,6 @@ pub fn keep_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
         None
     } else if descriptor.id == AgentId::GrokBuild {
         Some(format!("Installing an earlier {name} would replace the one you installed, so gwt does not keep one."))
-    } else if descriptor.id == AgentId::QwenCode {
-        Some(format!("{name} moves to its newest version by itself, also from an earlier one, so gwt cannot keep it on one."))
     } else {
         Some(format!(
             "The maker of {name} gives gwt no way to install an earlier version."
@@ -374,10 +372,8 @@ pub fn run_maintenance(
                     let executable = detected.as_ref().map(|agent| agent.path.as_path());
                     if descriptor.id == AgentId::Antigravity {
                         Step::Run("agy".into(), vec!["update".into()])
-                    } else if official
-                        && matches!(descriptor.id, AgentId::Codex | AgentId::QwenCode)
-                    {
-                        // Their installers bring what is there up to date.
+                    } else if official && descriptor.id == AgentId::Codex {
+                        // Its installer brings what is there up to date.
                         Step::Install
                     } else if descriptor.id == AgentId::GrokBuild {
                         // Issue #7819: update through the route that owns the
@@ -1258,7 +1254,6 @@ mod tests {
             ("agy", "antigravity.google"),
             ("gh", "npm"),
             ("muse", "dev.meta.ai"),
-            ("qwen", "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com"),
         ] {
             let plan = install_plan(tool).unwrap();
             assert_eq!(plan.source, source);
@@ -1266,7 +1261,7 @@ mod tests {
             assert!(!plan.command.contains("sudo"), "{}", plan.command);
         }
         // Tools gwt no longer works with.
-        for tool in ["opencode", "openclaw", "hermes"] {
+        for tool in ["opencode", "openclaw", "hermes", "qwen"] {
             assert_eq!(install_plan(tool), None);
         }
         // Issue #9072: gwt runs nothing for a CLI the vendor ships as source.
@@ -2096,41 +2091,40 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
         );
     }
 
-    /// The other npm-distributed CLIs keep the same promise as Grok: npm only
-    /// updates what npm installed.
+    /// Codex keeps the same promise as Grok: npm only updates what npm
+    /// installed.
     #[cfg(unix)]
     #[test]
-    fn npm_updates_only_the_clis_that_npm_installed() {
-        for (command, package) in [("codex", "@openai/codex"), ("qwen", "@qwen-code/qwen-code")] {
-            let brewed = format!("opt/homebrew/Caskroom/{command}/1.0.77/{command}");
-            let npm = format!("lib/node_modules/{package}/bin/{command}");
-            for (layout, owned) in [(brewed, false), (npm, true)] {
-                let fixture = linked_fixture(command, &layout, "printf '1.0.77\\n'");
-                let result = run_maintenance(
-                    command,
-                    MaintenanceAction::Update,
-                    &fixture.config,
-                    fixture.root.path(),
-                );
-                assert!(!result.success, "fixture npm never upgrades the binary");
-                assert_eq!(result.before_version.as_deref(), Some("1.0.77"));
-                assert_eq!(result.after_version, result.before_version);
-                assert_eq!(
-                    fixture
-                        .calls()
-                        .contains(&format!("npm install -g {package}@1.0.92")),
-                    owned,
-                    "{layout}: {}",
-                    fixture.calls()
-                );
-                assert_eq!(
-                    result.message.contains(&layout)
-                        && result.message.contains("tool that installed it"),
-                    !owned,
-                    "{}",
-                    result.message
-                );
-            }
+    fn npm_updates_only_the_codex_that_npm_installed() {
+        let (command, package) = ("codex", "@openai/codex");
+        let brewed = format!("opt/homebrew/Caskroom/{command}/1.0.77/{command}");
+        let npm = format!("lib/node_modules/{package}/bin/{command}");
+        for (layout, owned) in [(brewed, false), (npm, true)] {
+            let fixture = linked_fixture(command, &layout, "printf '1.0.77\\n'");
+            let result = run_maintenance(
+                command,
+                MaintenanceAction::Update,
+                &fixture.config,
+                fixture.root.path(),
+            );
+            assert!(!result.success, "fixture npm never upgrades the binary");
+            assert_eq!(result.before_version.as_deref(), Some("1.0.77"));
+            assert_eq!(result.after_version, result.before_version);
+            assert_eq!(
+                fixture
+                    .calls()
+                    .contains(&format!("npm install -g {package}@1.0.92")),
+                owned,
+                "{layout}: {}",
+                fixture.calls()
+            );
+            assert_eq!(
+                result.message.contains(&layout)
+                    && result.message.contains("tool that installed it"),
+                !owned,
+                "{}",
+                result.message
+            );
         }
     }
 
