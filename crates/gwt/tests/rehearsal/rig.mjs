@@ -13,8 +13,8 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms));
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false } = {}) {
-  const at = name => join(home, name), owned = [];
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks } = {}) {
+  const at = (...names) => join(home, ...names), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
   // Nothing of the person who runs this comes along: no keys, no settings.
@@ -56,7 +56,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   writeFileSync(at(".gitconfig"), `[user]\n  name = Rehearsal\n  email = rehearsal@example.invalid\n[init]\n  defaultBranch = ${base}\n`);
   // Another gwt of this machine may hold the usual port.
   if (!existsSync(at(".gwt/config.toml"))) writeFileSync(at(".gwt/config.toml"), `[board]\noauth_redirect_port = 0\n${config}`);
-  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace, boot, projects }));
+  if (!existsSync(at("rehearsal.json"))) writeFileSync(at("rehearsal.json"), JSON.stringify({ base, pace, boot, projects, tokens, codexWorks }));
   // Git keeps saying "github.com", and only what travels goes to the local copy.
   // A setting would also change the address gwt reads from the project.
   const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -97,6 +97,14 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     weather: now => writeFileSync(at("weather.json"), JSON.stringify(now)),
     // As `/login` does: the maker takes it again, and the sign-in is written anew.
     signIn: () => { rig.weather({}); signIn(); },
+    // The person adds one more account of Claude Code and signs in to it.
+    async addAccount() {
+      const { account_id: id, login_id } = await rig.ask({ kind: "add_pool_account", tool: "claude" }, "pool_account_login_started");
+      await rig.until("the sign-in ends", () => rig.messages.some(row => row.kind === "pool_account_login_finished" && row.login_id === login_id));
+      const { view: { accounts } } = await rig.ask({ kind: "get_execution_environments" }, "execution_environments");
+      if (accounts.find(row => row.id === id)?.sign_in !== "signed_in") throw new Error(`the new account is not signed in: ${JSON.stringify(accounts)}`);
+      return id;
+    },
     messages: [], socket: null, gwt: null, pages: {},
     async operation(operation, params = {}, { cwd = project, raw = false } = {}) {
       const child = spawn(join(bin, "gwtd"), [], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
@@ -166,6 +174,8 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     quit() { for (const { pid } of rig.processes().filter(({ args }) => args.startsWith(`${join(bin, "gwt")} `))) process.kill(pid, "SIGTERM"); },
     // gwt disappears, as when the machine kills it. The agents' fate is gwt's.
     async kill() { rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; },
+    // The machine goes down: nothing of gwt or of the tools lives on.
+    async powerCut() { await rig.kill(); const servers = owned.map(row => row.child.pid); for (const { pid } of mine()) if (!servers.includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ } },
     async close() {
       rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close();
       for (const row of owned.toReversed()) if (row.code === undefined) row.child.kill("SIGTERM");

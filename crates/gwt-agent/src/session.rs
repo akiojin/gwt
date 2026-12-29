@@ -542,6 +542,10 @@ pub struct Session {
     /// Predecessor gwt Session id, distinct from the provider conversation id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_source_session_id: Option<String>,
+    /// The Session this one carried on before it was opened again under its own
+    /// id: its source is itself from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_on_from: Option<String>,
     #[serde(default)]
     pub launch_command: String,
     #[serde(default)]
@@ -704,8 +708,8 @@ pub struct SessionRuntimeState {
 }
 
 /// Whether gwt session `current` carries on what `earlier` was doing: both ran
-/// one conversation, or one was restored from the other, directly or through
-/// sessions in between.
+/// one conversation, or one was restored from the other or took its unfinished
+/// work over, directly or through sessions in between.
 pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> bool {
     /// More restores in a row than a conversation has, against a loop.
     const LONGEST_CHAIN: usize = 64;
@@ -724,7 +728,7 @@ pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> b
         return true;
     }
     for _ in 0..LONGEST_CHAIN {
-        let Some(source) = session.restore_source_session_id.take() else {
+        let Some(source) = session.carries_on() else {
             return false;
         };
         if source == earlier {
@@ -739,6 +743,16 @@ pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> b
 }
 
 impl Session {
+    /// The Session whose work this one carries on.
+    pub fn carries_on(&self) -> Option<String> {
+        let restored_from = self.restore_source_session_id.as_ref();
+        restored_from
+            .filter(|source| **source != self.id)
+            .or(self.carried_on_from.as_ref())
+            .or(self.took_over_from.as_ref())
+            .cloned()
+    }
+
     /// What the session asked for when it runs another model now, given the
     /// model its transcript names (Issue #9052).
     pub fn model_substituted_for(&self, observed: Option<&str>) -> Option<String> {
@@ -808,6 +822,7 @@ impl Session {
             launch_route: LaunchRoute::Manual,
             launch_origin: SessionLaunchOrigin::Launch,
             restore_source_session_id: None,
+            carried_on_from: None,
             launch_command: String::new(),
             launch_args: Vec::new(),
             codex_auth_root: None,

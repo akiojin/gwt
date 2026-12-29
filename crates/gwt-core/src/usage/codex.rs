@@ -41,6 +41,28 @@ pub struct CodexAccount {
     pub limit_reached: bool,
 }
 
+/// Whether two readings in a row tell of one state of one account. The end of
+/// a window can move by seconds from one answer to the next.
+pub(super) fn says_the_same(one: Option<&CodexAccount>, other: Option<&CodexAccount>) -> bool {
+    let (one, other) = match (one, other) {
+        (Some(one), Some(other)) => (one, other),
+        (one, other) => return one.is_none() && other.is_none(),
+    };
+    let ends_together = |one: Option<UtcTimestamp>, other: Option<UtcTimestamp>| match (one, other)
+    {
+        (Some(one), Some(other)) => (one - other).abs() < Duration::minutes(5),
+        (one, other) => one == other,
+    };
+    one.plan == other.plan
+        && one.limit_reached == other.limit_reached
+        && one.windows.len() == other.windows.len()
+        && one.windows.iter().zip(&other.windows).all(|(one, other)| {
+            one.kind == other.kind
+                && one.used_percent == other.used_percent
+                && ends_together(one.resets_at, other.resets_at)
+        })
+}
+
 fn parse_credits(value: &Value) -> Option<CodexCredits> {
     let object = value.as_object()?;
     let balance = object

@@ -5494,6 +5494,7 @@ mod tests {
             linked_issue_number: None,
             runtime_started_at_ms: None,
             released: false,
+            at_limit: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,

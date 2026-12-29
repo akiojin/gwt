@@ -1466,6 +1466,13 @@ pub fn install_agent_launch(
             session.updated_at = gwt_core::timestamp::UtcTimestamp::now();
             session.launch_origin = input.origin;
             session.restore_source_session_id = input.auto_resume_source_session_id.clone();
+            if let Some(source) = input
+                .auto_resume_source_snapshot
+                .as_ref()
+                .filter(|source| source.id == session.id)
+            {
+                session.carried_on_from = source.carries_on();
+            }
             Ok(())
         },
     ) {
