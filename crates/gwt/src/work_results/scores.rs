@@ -46,7 +46,8 @@ pub struct ToolScore {
     pub gave_up: usize,
     /// How long the tool itself worked, the median. Waiting is not in it.
     pub worked_minutes: Option<u64>,
-    /// 1 for the average of the level, and more for better work.
+    /// 1 for the average of the tools with enough work of the level, and more
+    /// for better work.
     pub quality: f64,
     /// 1 for the usual time of the level, and more for a shorter one.
     pub speed: f64,
@@ -278,11 +279,16 @@ fn score(lines: &[Line], gave_up: &[u64]) -> Vec<ToolScore> {
                 (tool, tally)
             })
             .collect();
-        let usual_quality = mean(tallies.iter().map(|(_, tally)| tally.quality));
+        // The first pieces of work of a new tool say nothing yet, so they do
+        // not move what the others are compared with.
+        let known = || {
+            let tallies = tallies.iter().map(|(_, tally)| tally);
+            tallies.filter(|tally| tally.works.len() >= ENOUGH_WORK)
+        };
+        let usual_quality = mean(known().map(|tally| tally.quality));
         let usual_time = median(
-            tallies
-                .iter()
-                .flat_map(|(_, tally)| tally.worked.iter().copied())
+            known()
+                .flat_map(|tally| tally.worked.iter().copied())
                 .collect(),
         );
         for (tool, tally) in tallies {
@@ -589,6 +595,25 @@ mod tests {
 
     /// AC-032: a review, a person or the Project Manager that returns the work
     /// lowers its quality, once for each time.
+    /// A tool that just began does not make the others more or less likely.
+    #[test]
+    fn the_first_work_of_a_tool_moves_no_other_one() {
+        let mut project = Told::default();
+        project
+            .done(1, 10, "claude", 20)
+            .done(11, 10, "grok", 20)
+            .start(21, "codex", false)
+            .done(22, 5, "codex", 200);
+        for score in project.scores(&[21]) {
+            assert_eq!(score.weight, 1.0, "{score:?}");
+        }
+        // It takes part once it has done enough, and then moves them.
+        project.done(30, 5, "codex", 200);
+        let scores = project.scores(&[21]);
+        assert!(of(&scores, "claude").weight > 1.0);
+        assert!(of(&scores, "codex").weight < 1.0);
+    }
+
     #[test]
     fn work_that_came_back_is_of_lower_quality() {
         let mut told = Told::default();

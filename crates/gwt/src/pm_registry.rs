@@ -564,17 +564,30 @@ pub(crate) fn project_manager_places(
 /// The accounts of `tool` that a Project Manager of this computer is on: that
 /// of each open project and the one over all of them. One without an account
 /// of its own uses the tool's sign-in, whose id is the tool's.
+///
+/// One that was stopped, or whose project is closed, needs nothing kept.
 pub(crate) fn accounts_of_project_managers(tool: &str) -> std::collections::BTreeSet<String> {
     let sessions = gwt_core::paths::gwt_sessions_dir();
+    let open = projects_with_a_project_manager();
     let Ok(projects) = fs::read_dir(gwt_core::paths::gwt_projects_dir()) else {
         return Default::default();
     };
     projects
         .flatten()
+        .filter(|project| {
+            let key = project.file_name();
+            open.as_ref()
+                .is_none_or(|open| key.to_str().is_some_and(|key| open.contains(key)))
+        })
         .filter_map(|project| {
             let prefs = project.path().join("project-state/agents.json");
             let id = read_project_prefs(&prefs).ok()?.registration?.session_id;
             gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()
+        })
+        .filter(|session| {
+            use gwt_agent::AgentStatus::{Interrupted, Stopped};
+            // One that gwt brings back by itself is only away for a moment.
+            session.restore_window_on_startup || !matches!(session.status, Stopped | Interrupted)
         })
         .filter(|session| {
             crate::execution_environments::companies::tool_of_session(session) == tool
@@ -584,6 +597,15 @@ pub(crate) fn accounts_of_project_managers(tool: &str) -> std::collections::BTre
             account.map_or_else(|| tool.to_owned(), |account| account.account_id)
         })
         .collect()
+}
+
+/// The keys of the open projects and of the Project Manager over all of them.
+/// `None` where that cannot be read: then the share stays with every one.
+fn projects_with_a_project_manager() -> Option<std::collections::BTreeSet<String>> {
+    let projects = crate::overall_pm::open_projects().ok()?;
+    let over_all = crate::overall_pm::load().ok()?.home_key;
+    let keys = projects.into_iter().map(|project| project.key);
+    Some(keys.chain(over_all).collect())
 }
 
 /// What a Project Manager is told when its conversation could not come along

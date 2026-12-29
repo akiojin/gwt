@@ -594,10 +594,21 @@ impl SchedulerPrefs {
         store: &Store,
         tools: Vec<String>,
         work: &IssueWorkSettings,
+        usable: impl FnMut(&str) -> bool,
+    ) -> Vec<Place> {
+        self.places_under(&self.holds_by_account(store), store, tools, work, usable)
+    }
+
+    /// The same, where only `holds` stop a tool.
+    fn places_under(
+        &self,
+        holds: &BTreeMap<String, String>,
+        store: &Store,
+        tools: Vec<String>,
+        work: &IssueWorkSettings,
         mut usable: impl FnMut(&str) -> bool,
     ) -> Vec<Place> {
         let now = gwt_core::timestamp::UtcTimestamp::now();
-        let holds = self.holds_by_account(store);
         let store = &store.used_by(self);
         let limits = crate::usage_reading::accounts();
         let scores = scores::scores_for(self);
@@ -608,7 +619,7 @@ impl SchedulerPrefs {
             .into_iter()
             .filter(|tool| {
                 !store.tool_waits_for_a_yes(tool)
-                    && hold_reset_after(&holds, tool, now).is_none()
+                    && hold_reset_after(holds, tool, now).is_none()
                     && level_unavailable(tool, work.level).is_none()
                     && has_levels(tool) == known
                     && usable(tool)
@@ -796,19 +807,23 @@ impl SchedulerPrefs {
         selected: &str,
     ) -> Option<(String, String)> {
         let work = self.work_to_start(Some(store), issue_number, None);
+        let tools = self.tools_for_work(store)?;
+        let mut places = self.places_under(&BTreeMap::new(), store, tools, &work, |_| true);
         let now = gwt_core::timestamp::UtcTimestamp::now();
-        let tools = self.environment_tools_in(Some(store))?;
         let holds = self.holds_by_account(store);
-        let limited = |tool: &&String| {
-            hold_reset_after(&holds, tool, now).is_some()
-                && level_unavailable(tool, work.level).is_none()
-        };
-        let preferred = tools
+        let at_limit: Vec<bool> = places
             .iter()
-            .filter(limited)
-            .find(|tool| Some(*tool) == work.tool.as_ref())
-            .or_else(|| tools.iter().find(limited))?;
-        (preferred != selected).then(|| (preferred.clone(), selected.to_string()))
+            .map(|place| !place.open || hold_reset_after(&holds, &place.tool, now).is_some())
+            .collect();
+        for place in &mut places {
+            place.open = true;
+        }
+        let drawn = environment_choice::choose(&places, work.tool.as_deref(), work.ticket)?;
+        let limited = places
+            .iter()
+            .zip(at_limit)
+            .any(|(place, at_limit)| at_limit && place.tool == drawn.tool);
+        (limited && drawn.tool != selected).then(|| (drawn.tool.clone(), selected.to_string()))
     }
 
     /// Why each of the project's tools cannot start this Issue now; empty when
@@ -1589,18 +1604,39 @@ mod tests {
         );
     }
 
-    /// A Project Manager of some project works with `tool`.
-    fn project_manager_on(tool: &str) {
+    /// The projects that are open in gwt.
+    fn open_in_gwt(roots: &[std::path::PathBuf]) {
+        let tab = |root: &std::path::PathBuf| crate::persistence::PersistedSessionTabState {
+            id: root.display().to_string(),
+            title: String::new(),
+            project_root: root.clone(),
+            kind: crate::ProjectKind::Git,
+            migration_pending: false,
+        };
+        crate::save_session_state(
+            &gwt_core::paths::gwt_session_state_path(),
+            &crate::persistence::PersistedSessionState {
+                tabs: roots.iter().map(tab).collect(),
+                legacy_active_tab_id: None,
+                recent_projects: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+
+    /// The Project Manager of another open project works with `tool`.
+    fn project_manager_on(tool: &str) -> gwt_agent::Session {
         let session = gwt_agent::Session::new(
             gwt_core::paths::gwt_home(),
             "develop",
             gwt_agent::resolve_agent_id(tool).unwrap(),
         );
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let project = gwt_core::paths::gwt_projects_dir().join("another");
+        let another = gwt_core::paths::gwt_home().join("another");
+        open_in_gwt(std::slice::from_ref(&another));
         let prefs = crate::pm_registry::PmPrefs {
             registration: Some(crate::pm_registry::PmRegistration {
-                session_id: session.id,
+                session_id: session.id.clone(),
                 agent_id: tool.into(),
                 worktree_path: String::new(),
                 created_at: None,
@@ -1609,8 +1645,9 @@ mod tests {
             }),
             ..Default::default()
         };
-        crate::pm_registry::save_pm_prefs(&project.join("project-state/agents.json"), &prefs)
-            .unwrap();
+        let path = crate::pm_registry::pm_prefs_path_for_repo_path(&another);
+        crate::pm_registry::save_pm_prefs(&path, &prefs).unwrap();
+        session
     }
 
     /// Every tool that the draw can give this Issue now.
@@ -1972,13 +2009,22 @@ mod tests {
             .provider_quota_holds
             .insert("codex".into(), LATER.into());
         assert_eq!(tools_for(&prefs), ["claude", "claude"]);
-        let switched = |prefs: &SchedulerPrefs, selected: &str| {
-            prefs.environment_switch(&execution_environments::load().unwrap(), 1, selected)
+        // Only the work that the limit moved is told so.
+        let switched = |prefs: &SchedulerPrefs, issue: u64| {
+            let selected = pick(prefs, issue)?;
+            prefs.environment_switch(&execution_environments::load().unwrap(), issue, &selected)
         };
-        assert_eq!(
-            switched(&prefs, "claude"),
-            Some(("codex".into(), "claude".into()))
-        );
+        let mut free = prefs.clone();
+        free.provider_quota_holds.clear();
+        let mut moved = 0;
+        for issue in 1..=60 {
+            let before = pick(&free, issue).unwrap();
+            let expected = (before == "codex").then(|| (before, "claude".to_string()));
+            moved += usize::from(expected.is_some());
+            assert_eq!(switched(&prefs, issue), expected, "#{issue}");
+            assert_eq!(switched(&free, issue), None, "no limit moved #{issue}");
+        }
+        assert!((15..=45).contains(&moved), "{moved}");
         // The queue is held only while every one of those tools is.
         let held = |prefs: &SchedulerPrefs| {
             let mut prefs = prefs.clone();
@@ -1994,7 +2040,6 @@ mod tests {
         assert_eq!(pick(&prefs, 1), None);
         assert!(held(&prefs));
         prefs.provider_quota_holds.clear();
-        assert_eq!(switched(&prefs, "claude"), None, "no limit moved it");
 
         // A project's list chooses among them.
         prefs.execution_environments = listed(&[("claude", "claude")]);
@@ -2143,9 +2188,21 @@ mod tests {
         // A Project Manager runs on Claude Code, so its share stays there. The
         // same is left of Codex, and nobody needs that kept.
         used(&[(Weekly, 85.0)], &[(Weekly, 85.0)]);
-        project_manager_on("claude");
+        let mut pm = project_manager_on("claude");
         assert_eq!(drawn(&prefs, 2), ["codex"]);
         assert_eq!(drawn(&prefs, 3), ["codex"]);
+        // Nothing is kept for one that was stopped, nor for a closed project.
+        // One that gwt is about to bring back is still there.
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        pm.record_terminal_stop();
+        pm.save(&sessions).unwrap();
+        assert_eq!(drawn(&prefs, 2), both);
+        pm.restore_window_on_startup = true;
+        pm.save(&sessions).unwrap();
+        assert_eq!(drawn(&prefs, 2), ["codex"]);
+        open_in_gwt(&[]);
+        assert_eq!(drawn(&prefs, 2), both);
+        project_manager_on("claude");
         used(&[(Weekly, 85.0)], &[(Weekly, 100.0)]);
         assert_eq!(drawn(&prefs, 2), [""; 0], "the work waits");
         let reason = prefs.unavailable_tools_reason(2);

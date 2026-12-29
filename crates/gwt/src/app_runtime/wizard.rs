@@ -9632,18 +9632,23 @@ mod execution_environment_choice_tests {
             self.temp.path().join("repo")
         }
 
-        /// Another project's Project Manager, in this fixture's own home.
+        /// The Project Manager of this project, which is open in gwt.
         fn place_a_project_manager_on_claude_code(&self) {
-            let gwt_home = self.temp.path().join("home/.gwt");
             let session =
                 gwt_agent::Session::new("/tmp/pm", "develop", gwt_agent::AgentId::ClaudeCode);
-            session.save(&gwt_home.join("sessions")).unwrap();
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
             let running = serde_json::from_value(serde_json::json!({"registration": {
                 "session_id": session.id, "agent_id": "claude", "worktree_path": "",
             }}))
             .unwrap();
-            let prefs = gwt_home.join("projects/another/project-state/agents.json");
+            let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&self.root());
             gwt::pm_registry::save_pm_prefs(&prefs, &running).unwrap();
+            let open = serde_json::from_value(serde_json::json!({"tabs": [{
+                "id": "tab", "title": "", "project_root": self.root(), "kind": "git",
+            }]}))
+            .unwrap();
+            let path = gwt_core::paths::gwt_session_state_path();
+            gwt::save_session_state(&path, &open).unwrap();
         }
 
         fn prefs_path(&self) -> PathBuf {
