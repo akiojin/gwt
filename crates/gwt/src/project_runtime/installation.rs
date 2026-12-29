@@ -5135,7 +5135,7 @@ pub fn workspace_resume_context_for_work_item(
     branch: Option<&str>,
     worktree_path: &Path,
 ) -> WorkspaceResumeContext {
-    let item = gwt_core::workspace_projection::load_workspace_work_items(project_state_root)
+    let item = gwt_core::workspace_projection::load_shared_workspace_work_items(project_state_root)
         .ok()
         .flatten()
         .and_then(|projection| {
