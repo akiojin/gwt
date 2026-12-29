@@ -75,7 +75,7 @@ test("each tool stands with its chance now and why it has it", () => {
   ] });
   assert.deepEqual(tools.map(({ chance, why }) => [chance, why]), [
     ["50%", "Less of its work comes back and it is faster than usual"],
-    ["25%", "Same chance for all until 10 are finished"],
+    ["25%", "Its results count once it has finished 10"],
     ["13%", "It is slower than usual"],
     ["12%", "As good and as fast as usual"],
     ["—", "Takes no new work now"],

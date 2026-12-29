@@ -1164,7 +1164,7 @@ Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
 the agents end by themselves; the `daemon.stop_seats` operation ends all of them
 at once. This is off by default and has no effect on Windows yet.
 
-You do not register agents. When a task starts, gwt draws a tool among those with a model strong enough for the task, and the accounts of that tool take turns. All tools are as likely at first. Once a tool has finished enough tasks, good and fast work raises its chance. **Tasks** > **Results** shows the chance of each tool now.
+You do not register agents. When a task starts, gwt picks a tool at random among those with a model strong enough for the task, and the accounts of that tool take turns. All tools are as likely at first. Once a tool has finished enough tasks, good and fast work raises its chance. **Tasks** > **Results** shows the chance of each tool now.
 **gwt settings → Tasks** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
 A continuation prefers the tool and account its session had.
 Docker service, shell and routing settings remain project-specific.

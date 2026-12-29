@@ -6203,9 +6203,9 @@ function Detail({ model, row, headingRef, actions }) {
     ] })
   ] });
 }
-const SAME_CHANCE = "For each new task, gwt draws one of the tools that are on. All have the same chance, also one that is billed for each use, until their results differ.";
+const SAME_CHANCE = "For each new task, gwt picks one of the tools at random. At first all are equally likely, also one that is billed for each use. Later, good and fast work makes a tool more likely.";
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, gwt draws another tool that has a model of the task's level. That one starts a new conversation and receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. Of two keys of the same one, the second does not take over. When every tool of that level is at its limit, the task waits. The task stays where it went. Once the limit is over, the tool is drawn again.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, gwt picks another tool at random that has a model of the task's level. That one starts a new conversation and receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. Of two keys of the same one, the second does not take over. When every tool of that level is at its limit, the task waits. The task stays where it went. Once the limit is over, the tool is drawn again.";
 const onlyIn = (projects = [], id) => projects.filter((project) => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;
@@ -6382,7 +6382,7 @@ function FinishedTasks({ view: { days, error, loading, searching }, selected, on
 }
 function ToolChances({ tools }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: "gwt draws a tool each time work starts. Good and fast work raises the chance of a tool, and no chance falls to zero." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: "When work starts, gwt picks at random among the tools of its level. Good and fast work raises the chance of a tool at that level." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", { "aria-label": "Tools and their chances", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Tool" }),

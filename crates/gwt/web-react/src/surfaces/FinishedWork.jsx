@@ -53,7 +53,7 @@ export function FinishedTasks({ view: { days, error, loading, searching }, selec
 function ToolChances({ tools }) {
   return (
     <>
-      <p className="task-note">gwt draws a tool each time work starts. Good and fast work raises the chance of a tool, and no chance falls to zero.</p>
+      <p className="task-note">When work starts, gwt picks at random among the tools of its level. Good and fast work raises the chance of a tool at that level.</p>
       <table aria-label="Tools and their chances">
         <thead><tr><th scope="col">Tool</th><th scope="col">Chance now</th>
           {tools[0].counts.map(([label]) => <th key={label} scope="col">{label}</th>)}<th scope="col">Working time</th></tr></thead>

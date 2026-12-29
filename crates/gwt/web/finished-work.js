@@ -78,7 +78,7 @@ const ENOUGH = 10;
 // Why the draw takes a tool as often as it does (launch-resolver FR-038).
 function whyChance({ chance, score }) {
   if (chance == null) return "Takes no new work now";
-  if (!score || score.finished < ENOUGH) return `Same chance for all until ${ENOUGH} are finished`;
+  if (!score || score.finished < ENOUGH) return `Its results count once it has finished ${ENOUGH}`;
   const than = (value, more, less) => value >= 1.1 ? more : value <= 0.9 ? less : "";
   const found = [than(score.quality, "less of its work comes back", "more of its work comes back"), than(score.speed, "it is faster", "it is slower")].filter(Boolean);
   if (!found.length) return "As good and as fast as usual";
