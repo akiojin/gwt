@@ -515,9 +515,14 @@ pub struct Session {
     pub execution_binding: Option<SessionExecutionBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_account: Option<ExecutionAccount>,
-    /// `None` for a session from before gwt kept it, or without an account.
+    /// Read it with [`Session::account_choice`]. `None` for a session from
+    /// before gwt kept it, or without an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution_account_choice: Option<AccountChoice>,
+    execution_account_choice: Option<AccountChoice>,
+    /// [`AccountChoice::Turn`]. It stands apart, since a gwt from before it
+    /// could read no Session that names it as the choice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    execution_account_took_turn: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_switches: Vec<AccountSwitch>,
     /// Never a one-time `Restart` / `Recreate`, also when an older record on
@@ -820,6 +825,7 @@ impl Session {
             execution_binding: None,
             execution_account: None,
             execution_account_choice: None,
+            execution_account_took_turn: false,
             account_switches: Vec::new(),
             docker_lifecycle_intent: DockerLifecycleIntent::Connect,
             linked_issue_number: None,
@@ -998,6 +1004,19 @@ impl Session {
             return;
         }
         self.update_status(status);
+    }
+
+    /// Why the session runs on its account.
+    pub fn account_choice(&self) -> Option<AccountChoice> {
+        match self.execution_account_took_turn {
+            true => Some(AccountChoice::Turn),
+            false => self.execution_account_choice,
+        }
+    }
+
+    pub fn set_account_choice(&mut self, choice: Option<AccountChoice>) {
+        self.execution_account_took_turn = choice == Some(AccountChoice::Turn);
+        self.execution_account_choice = choice.filter(|choice| *choice != AccountChoice::Turn);
     }
 
     /// Add the time since the last hook while the tool was at work. A tool that
@@ -7590,6 +7609,23 @@ display_name = "Claude Code"
             !loaded.exact_auto_resume_candidate(),
             "legacy sessions without lifecycle evidence remain manually recoverable but must not be eagerly auto-resumed"
         );
+    }
+
+    /// launch-resolver FR-031: the choice is read back, and an earlier gwt can
+    /// still read the Session.
+    #[test]
+    fn a_turn_is_saved_where_an_earlier_gwt_ignores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new("/tmp/repo", "feature/turn", AgentId::Codex);
+        session.set_account_choice(Some(AccountChoice::Turn));
+        session.save(dir.path()).unwrap();
+        let path = dir.path().join(format!("{}.toml", session.id));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("execution_account_choice"), "{saved}");
+        let mut read = Session::load(&path).unwrap();
+        assert_eq!(read.account_choice(), Some(AccountChoice::Turn));
+        read.set_account_choice(Some(AccountChoice::Only));
+        assert_eq!(read.account_choice(), Some(AccountChoice::Only));
     }
 
     /// launch-resolver FR-034: only the time between two hooks of a tool at
