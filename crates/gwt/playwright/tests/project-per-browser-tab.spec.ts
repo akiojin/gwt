@@ -204,6 +204,60 @@ test.describe("Project-per-Browser-Tab (live)", () => {
     });
   });
 
+  test("another project opens in place, and Back returns to the one before it", async ({ page }, testInfo) => {
+    const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
+    test.skip(!base, "requires browser-check isolated checkout server with two projects");
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await withLiveGwtBackendLock(base!, testInfo, async () => {
+      const catalog = await readLiveHubCatalog(page, base!);
+      const [projectA, projectB] = catalog.projects;
+      const errors = collectBrowserErrors(page);
+      const sent: Array<{ scope: string | null; text: string }> = [];
+      page.on("websocket", socket => {
+        const scope = new URL(socket.url()).searchParams.get("repo_hash");
+        socket.on("framesent", ({ payload }) => sent.push({ scope, text: String(payload) }));
+      });
+      await gotoLiveGwt(page, base!, { enableTestBridge: true, projectKey: projectA.project_key });
+      const row = (key: string) => page.locator(`a[data-side-project="${key}"]`);
+      const name = page.locator(".app-head__project-name");
+      const nameA = await name.textContent();
+      const shell = await createLiveShell(page);
+      try {
+        await row(projectB.project_key).evaluate(node => { (window as any).__kept = node; });
+        const leftAt = sent.length;
+        await row(projectB.project_key).click();
+        await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}`));
+        await expect(name).not.toHaveText(nameA!);
+        await expect(row(projectB.project_key)).toHaveAttribute("aria-current", "page");
+        expect(await page.evaluate(key => (window as any).__kept === document.querySelector(`a[data-side-project="${key}"]`),
+          projectB.project_key), "the navigation is the same element: nothing was loaded again").toBe(true);
+        await expect.poll(() => sent.some(({ scope }) => scope === projectB.project_key)).toBe(true);
+        await expect(page.locator(`.workspace-window[data-id="${shell}"]`)).toHaveCount(0);
+        const after = sent.slice(leftAt);
+        const first = after.findIndex(({ scope }) => scope === projectB.project_key);
+        expect(after.slice(first).filter(({ scope, text }) => scope === projectA.project_key || text.includes(shell))).toEqual([]);
+        await page.screenshot({ path: testInfo.outputPath(`in-place-${theme}.png`) });
+
+        await page.goBack();
+        await expect(page).toHaveURL(new RegExp(`/p/${projectA.project_key}`));
+        await expect(name).toHaveText(nameA!);
+        await showShell(page, shell);
+        await expect(page.locator(`.workspace-window[data-id="${shell}"]`)).toBeVisible();
+        expect(await page.evaluate(() => (window as any).__kept?.isConnected)).toBe(true);
+        await page.goForward();
+        await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}`));
+        await expect(name).not.toHaveText(nameA!);
+        await page.reload();
+        await expect(name).not.toHaveText(nameA!);
+        await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}`));
+      } finally {
+        await gotoLiveGwt(page, base!, { enableTestBridge: true, projectKey: projectA.project_key });
+        await sendLiveGwtEvent(page, { kind: "close_window", id: shell }).catch(() => {});
+      }
+      expect(errors).toEqual([]);
+    });
+  });
+
   test("Hub picker, not-found routes, and Recent auto-open", async ({ page, context }, testInfo) => {
     const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
     test.skip(!base, "requires browser-check isolated checkout server");

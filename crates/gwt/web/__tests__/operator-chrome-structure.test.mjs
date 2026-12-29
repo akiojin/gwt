@@ -2595,9 +2595,9 @@ test("Per-window render key covers DOM shell fields and removal cleanup", () => 
     );
   }
 
-  const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
-  const cleanupIndex = renderWorkspaceBody.indexOf("renderedWindowElementKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
+  const removeWindowBody = extractFunctionBody(appSource, "removeWindow");
+  const cleanupIndex = removeWindowBody.indexOf("renderedWindowElementKeys.delete(windowId);");
+  const removeIndex = removeWindowBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear per-window render key");
   assert.ok(
     cleanupIndex < removeIndex,
@@ -2809,9 +2809,9 @@ test("Runtime status key covers state detail preset visibility and cleanup", () 
     "applyStatus must compute effective detail before the status key",
   );
 
-  const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
-  const cleanupIndex = renderWorkspaceBody.indexOf("renderedRuntimeStatusKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
+  const removeWindowBody = extractFunctionBody(appSource, "removeWindow");
+  const cleanupIndex = removeWindowBody.indexOf("renderedRuntimeStatusKeys.delete(windowId);");
+  const removeIndex = removeWindowBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear runtime status render key");
   assert.ok(
     cleanupIndex < removeIndex,

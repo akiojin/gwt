@@ -2413,6 +2413,40 @@ function loadPageModule(document, src) {
 }
 });
 
+define("src/hosts/project-parts.js", (module, require) => {
+var project_parts_exports = {};
+__export(project_parts_exports, {
+  keepProjectParts: () => keepProjectParts
+});
+module.exports = __toCommonJS(project_parts_exports);
+const PROJECT_PARTS = Object.freeze([
+  "main",
+  "#app-foot",
+  "#wizard-modal",
+  "#branch-cleanup-modal",
+  "#migration-modal",
+  "#operator-notice-stack"
+]);
+const FRAME_PARTS = ".app-head-popover";
+function keepProjectParts(document) {
+  const parts = PROJECT_PARTS.map((selector) => ({ selector, shipped: document.querySelector(selector).cloneNode(true) }));
+  const hosts = [document.body, document.getElementById("app")].map((host) => ({ host, shipped: new Set(host.children) }));
+  return () => {
+    for (const { host, shipped } of hosts) {
+      for (const child of [...host.children]) {
+        if (!shipped.has(child) && !child.matches(FRAME_PARTS)) child.remove();
+      }
+    }
+    for (const { selector, shipped } of parts) {
+      const fresh = shipped.cloneNode(true);
+      const used = document.querySelector(selector);
+      for (const { shipped: known } of hosts) if (known.delete(used)) known.add(fresh);
+      used.replaceWith(fresh);
+    }
+  };
+}
+});
+
 define("src/hosts/renderUiContent.js", (module, require) => {
 var renderUiContent_exports = {};
 __export(renderUiContent_exports, {
@@ -3044,7 +3078,9 @@ function useWindowElement(element, view) {
 define("src/islands/PageRoot.jsx", (module, require) => {
 var PageRoot_exports = {};
 __export(PageRoot_exports, {
-  mountInPage: () => mountInPage
+  markIslands: () => markIslands,
+  mountInPage: () => mountInPage,
+  unmountIslandsAfter: () => unmountIslandsAfter
 });
 module.exports = __toCommonJS(PageRoot_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -3099,6 +3135,13 @@ function pageOf(document) {
   }
   return page;
 }
+function markIslands(document) {
+  return pageOf(document).read().at(-1)?.id ?? 0;
+}
+function unmountIslandsAfter(document, mark) {
+  const page = pageOf(document);
+  (0, import_react_dom.flushSync)(() => page.set(page.read().filter((island) => island.id <= mark)));
+}
 function mountInPage(component, container, props) {
   const page = pageOf(container.ownerDocument);
   if (container.firstChild) (0, import_island_container.emptyContainer)(container);
@@ -3137,7 +3180,9 @@ __export(islands_exports, {
   focusWhenShown: () => import_focus.focusWhenShown,
   focusWithoutScroll: () => import_focus.focusWithoutScroll,
   keepKeyboardOnScreen: () => import_page.keepKeyboardOnScreen,
+  keepProjectParts: () => import_project_parts.keepProjectParts,
   loadPageModule: () => import_page.loadPageModule,
+  markIslands: () => import_PageRoot2.markIslands,
   markPageRoute: () => import_page.markPageRoute,
   markPageView: () => import_page.markPageView,
   markPhoneGrid: () => import_terminal.markPhoneGrid,
@@ -3165,6 +3210,7 @@ __export(islands_exports, {
   setUpdateDetailVisibility: () => import_update.setUpdateDetailVisibility,
   showLiveView: () => import_live_view.showLiveView,
   typesByTouch: () => import_keys.typesByTouch,
+  unmountIslandsAfter: () => import_PageRoot2.unmountIslandsAfter,
   writeTerminal: () => import_terminal.writeTerminal
 });
 module.exports = __toCommonJS(islands_exports);
@@ -3209,6 +3255,8 @@ var import_MigrationModal = require("src/surfaces/MigrationModal.jsx");
 var import_LaunchWizard = require("src/surfaces/LaunchWizard.jsx");
 var import_GithubSignIn = require("src/surfaces/GithubSignIn.jsx");
 var import_PageRoot = require("src/islands/PageRoot.jsx");
+var import_PageRoot2 = require("src/islands/PageRoot.jsx");
+var import_project_parts = require("src/hosts/project-parts.js");
 var import_window_element = require("src/hosts/window-element.js");
 var import_live_view = require("src/hosts/live-view.js");
 var import_island_container = require("src/hosts/island-container.js");
@@ -20676,7 +20724,9 @@ export const {
   focusWhenShown,
   focusWithoutScroll,
   keepKeyboardOnScreen,
+  keepProjectParts,
   loadPageModule,
+  markIslands,
   markPageRoute,
   markPageView,
   markPhoneGrid,
@@ -20704,5 +20754,6 @@ export const {
   setUpdateDetailVisibility,
   showLiveView,
   typesByTouch,
+  unmountIslandsAfter,
   writeTerminal,
 } = load("src/islands/index.js");

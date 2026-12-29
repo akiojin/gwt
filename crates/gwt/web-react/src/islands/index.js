@@ -41,6 +41,8 @@ import { GithubSignIn } from "../surfaces/GithubSignIn.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { mountInPage } from "./PageRoot.jsx";
+export { markIslands, unmountIslandsAfter } from "./PageRoot.jsx";
+export { keepProjectParts } from "../hosts/project-parts.js";
 export { createWindowElement } from "../hosts/window-element.js";
 export { parkLiveView, showLiveView } from "../hosts/live-view.js";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";

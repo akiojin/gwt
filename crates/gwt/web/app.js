@@ -203,6 +203,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/window-worktree-form.js";
       import { createWorkspaceWindow } from "/workspace-window.js";
       import { createFooterInfo } from "/footer-info.js";
+      import { startProjectPage } from "/project-page.js";
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
@@ -219,6 +220,22 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           toggleHotkeys() {},
         };
       }
+      // The frame around the project outlives it: another project takes the page
+      // over and the navigation on the left stays (project-per-browser-tab FR-047).
+      const pageChrome = createAppChrome({ document });
+      pageChrome.mountContext(document.getElementById("app-head-context"));
+      pageChrome.mountNav(document.getElementById("app-head-nav"));
+      pageChrome.mountProjectScreens(document.getElementById("project-screens"));
+
+      // One project on the page, from its first connection to its last. All it
+      // holds is made here and belongs to this call alone, so nothing of it can
+      // reach the project that comes after it. `signal` ends its listeners and
+      // timers; what else it opened, `leaveProject` closes.
+    function mountProject({ signal, open: openProjectUrl, first, startedAt, place: placeToShow, touched }) {
+      const every = (run, ms) => {
+        const timer = window.setInterval(run, ms);
+        signal.addEventListener("abort", () => window.clearInterval(timer));
+      };
       const projectOwnerHealthModel = createUiStateStore(null);
       const runtimeHealthModel = createUiStateStore(null);
       const statusStrip = mountStatusStrip({ document, view: window,
@@ -253,8 +270,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const confirmSheet = createConfirmSheet({ document });
       const footerInfo = createFooterInfo({ document,
         onVersion: () => releaseNotesWindow.open(versionState.latest || versionState.current || null) });
-      const appChrome = createAppChrome({
-        document,
+      const appChrome = pageChrome.show({
+        signal,
         currentKey: routeProjectKey,
         handlers: {
           pm: () => window.location.assign(HUB_URL_PATH),
@@ -276,9 +293,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           ...Object.fromEntries(["index", "logs"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
         },
       });
-      appChrome.mountContext(document.getElementById("app-head-context"));
-      appChrome.mountNav(document.getElementById("app-head-nav"));
-      appChrome.mountProjectScreens(document.getElementById("project-screens"));
       // The navigation takes each change whole; its own store draws the rows.
       const sideListEvents = createUiStateStore(null);
       sideListEvents.subscribe(event => event, event => { if (event) appChrome.receive(event); });
@@ -496,7 +510,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const { model: agentActivityModel, applyAgentActivitySnapshot, clearAgentActivity } = createAgentActivityModel(routeProjectKey);
       const { model: rosterModel, applyAgentRosterSnapshot, applyAgentRosterError, applyAgentRosterUsage,
         beginAgentRosterRequest } = createAgentRosterModel(routeProjectKey);
-      const githubApps = createGithubApps({ document, window, send });
+      const githubApps = createGithubApps({ document, window, send, signal });
       placeIslandContainer(githubApps.element, document.body);
       const githubSignIn = createGithubSignIn({
         document, send, openLoginTerminal: (element, onData) => openLoginTerminal(element, onData),
@@ -635,6 +649,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }));
       }
       let hubCatalog = null;
+      let projectsAnswered = false;
       // Issue #3365: renderedWorkspaceWindowsKey moved into
       // workspaceRenderSync (see /issue-render-sync.js) so a failed sync
       // never leaves a committed key behind.
@@ -986,6 +1001,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function send(message) {
+        if (signal.aborted) return "unavailable";
         const liveInputHandoff = (message.kind === "terminal_input" || message.kind === "pane_send_input")
           && socket?.readyState !== WebSocket.OPEN
           && socketInputHandoff?.projectKey === activeProjectKey()
@@ -1141,7 +1157,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           }
         }
       }
-      window.addEventListener("hashchange", consumeAboutHash);
+      window.addEventListener("hashchange", consumeAboutHash, { signal });
       consumeAboutHash();
 
       const updateRestartImpactModel = createUiStateStore(null);
@@ -1174,7 +1190,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // as a whole is told on Home, and marked here.
       const chatNotices = createChatNotices({ setTimeoutFn: (run, delay) => window.setTimeout(run, delay), clearTimeoutFn: timer => window.clearTimeout(timer) });
       const appGuide = routeProjectKey ? githubApps.guide(routeProjectKey, guide => chatNotices.setAppGuide(guide)) : null;
-      chatNotices.store.subscribe(state => state.live, live => appChrome.setNotice(noticeMark(live)));
+      // What is wrong with gwt is known once it says so: until then the mark stays.
+      let noticesKnown = false;
+      const syncNoticeMark = () => { if (noticesKnown) appChrome.setNotice(noticeMark(chatNotices.store.read().live)); };
+      chatNotices.store.subscribe(state => state.live, live => { noticesKnown ||= live.length > 0; syncNoticeMark(); });
 
       // Issue #3365 — persistent notice for render/receive failures that the
       // resilient paths below swallow (dispatcher warn-and-continue, per-window
@@ -1481,7 +1500,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         } catch (err) {
           console.warn("[gwt_test_inject] receive failed", err);
         }
-      });
+      }, { signal });
       function shouldDropLiveEventForTestMode(event) {
         if (typeof __testInjectDropPrefixes === "undefined" || __testInjectDropPrefixes.size === 0) {
           return false;
@@ -1929,6 +1948,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const execution = hub.projects?.find(project => project.project_key === routeProjectKey)?.execution;
         if (execution) projectExecutionPolicy.applyStatus(execution);
         hubCatalog = hub;
+        projectsAnswered = true;
         appChrome.setDevice(hub.device_name);
         renderAppState({ ...appState, app_version: hub.app_version });
         updateCtaController.gwtAnswered(hub.app_version);
@@ -2074,13 +2094,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       }
 
+      // The time since the person asked for this project.
+      const sinceOpened = () => performance.now() - startedAt;
       const referringPage = document.referrer ? new URL(document.referrer) : null;
       const referringRoute = referringPage?.origin === window.location.origin
         ? parseFrontendRoute(referringPage.pathname)
         : null;
       const startupMetrics = createStartupMetrics({
-        send,
-        projectSwitch: performance.getEntriesByType("navigation")[0]?.type === "navigate"
+        send, now: sinceOpened,
+        projectSwitch: !first || performance.getEntriesByType("navigation")[0]?.type === "navigate"
           && referringRoute !== null && referringRoute.kind !== "not_found"
           && referringRoute.projectKey !== routeProjectKey,
       });
@@ -2101,7 +2123,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           send({
             kind: "startup_auto_resume_ready",
             // Issue #8105: lets the backend leave out the time before this page was opened.
-            navigation_ms: performance.now(),
+            navigation_ms: sinceOpened(),
           });
         };
         // Background tabs may suspend frames; readiness must still reach the backend.
@@ -2129,7 +2151,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       const closeProjectController = createCloseProjectController({
-        document, send, projectKey: routeProjectKey,
+        document, send, projectKey: routeProjectKey, signal,
+        // Only the project that the page itself was loaded with was reloaded.
+        ...(!first && { navigationType: "navigate" }),
         onClosed: (projectKey) => {
           if (projectKey !== routeProjectKey) return;
           routeProjectMissing = true;
@@ -2150,7 +2174,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onError: message => alertsToasts.push({ id: "close-project", level: "error", title: "Project not closed", message, dismissible: true, timeoutMs: 0 }),
       });
       placeIslandContainer(closeProjectController.modal, document.body);
-      document.getElementById("close-project-button")?.addEventListener("click", () => closeProjectController.request(routeProjectKey));
+      document.getElementById("close-project-button")?.addEventListener("click", () => closeProjectController.request(routeProjectKey), { signal });
 
       function shouldHandleFocusShortcut(event) {
         if (event.repeat) {
@@ -2961,7 +2985,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return { screen, window: id };
       }
 
-      const screenHistory = createScreenHistory({ window, show: place => {
+      const screenHistory = createScreenHistory({ window, touched, show: place => {
         if (place.screen === "task") openTask({ issue: place.issue, windowId: place.lone, name: place.title });
         else if (place.settings) openSettingsScreen(place.settings);
         else if (place.window && workspaceWindowById(place.window)) {
@@ -2989,7 +3013,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (windowId) settingsNavigationModel.update(state => ({ ...state, [windowId]: section }));
         splitSurfaces?.sync();
         syncSurfaceRail();
-      });
+      }, { signal });
 
       // Focus is independent of persisted geometry.
       function focusWindowRemotely(windowId) {
@@ -3064,6 +3088,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         workspaceWindowElement,
         scheduleTerminalViewportRefresh,
         TERMINAL_SELECTION_DRAG_THRESHOLD,
+        signal,
       });
 
       agentActivityModel.subscribe(state => state, reconcileAttachmentProgress);
@@ -3861,7 +3886,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         focusOrSpawnPreset,
         projectWindowContextById,
         openIssue: (number, projectKey) => projectKey
-          ? window.location.assign(projectSessionUrlPath(projectKey, { issue: number }))
+          ? openProjectUrl(projectSessionUrlPath(projectKey, { issue: number }))
           : runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         reportBug: () => bugReport.open(),
         projects: appChrome.side,
@@ -4104,10 +4129,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenSettings: () => openToolSettings("pm"),
         onOpenAccounts: () => openExecutionEnvironments(),
         onOpenTerminal: windowId => requestWindowFrame(windowId),
-        onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
+        onNavigateProject: projectKey => openProjectUrl(projectUrlPath(projectKey)),
         confirm: confirmSheet.ask,
       });
-      pmSettingsPanel.bindEntryPoints({ document });
+      pmSettingsPanel.bindEntryPoints({ document, signal });
       windowCatalogModel.subscribeFrame(({ catalog }) => {
         const windows = (catalog.appState?.tabs || []).find(tab => tab.id === catalog.appState.active_tab_id)?.workspace?.windows || [];
         const pm = windows.find(data => data.is_pm && data.session_id);
@@ -4142,7 +4167,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let surfaceBeforeNotifications = null;
       let focusBeforeNotifications = null;
       const notificationCenter = createNotificationCenter({
-        storage: routeProjectKey ? createNotificationStorage({ window, projectKey: routeProjectKey }) : null,
+        storage: routeProjectKey ? createNotificationStorage({ window, projectKey: routeProjectKey, signal }) : null,
         projectName: () => projectNoticeName(activeProjectTab()),
         openTarget: openNotificationTarget,
         kept: { list: noticeList, includes: isNoticeHere, open: openKeptNotice },
@@ -4283,6 +4308,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // reads them through accessors.
         getAppState: () => appState,
         getProjectError: () => projectError,
+        isAnswered: () => projectsAnswered,
         activeProjectTab,
         migrationModal,
         migrationDialog,
@@ -4292,6 +4318,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           wizardModal.matches(".open") ||
           branchCleanupModal?.matches(".open") ||
           document.getElementById("close-project-modal")?.matches(".open"),
+        signal,
       });
 
       // SPEC #3885 FR-011 / AC-11: a Windowized agent is an Issue window — Issue
@@ -4367,7 +4394,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (request) send(request);
         }
       }
-      window.setInterval(requestVisiblePmReports, 5000);
+      every(requestVisiblePmReports, 5000);
 
       function mountWindowBody(windowData) {
         const view = windowViews.get(windowData.id);
@@ -4447,8 +4474,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         changes: listener => sideListEvents.subscribe(event => event, listener),
         open: {
           home: () => window.location.assign(HUB_URL_PATH),
-          chat: key => (key === routeProjectKey ? openSurface("chat") : window.location.assign(`${projectUrlPath(key)}?view=chat`)),
-          fix: key => window.location.assign(`${projectUrlPath(key)}?view=pm-settings`),
+          chat: key => (key === routeProjectKey ? openSurface("chat") : openProjectUrl(`${projectUrlPath(key)}?view=chat`)),
+          fix: key => openProjectUrl(`${projectUrlPath(key)}?view=pm-settings`),
         } });
       const standingReplyModel = createUiStateStore(null);
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
@@ -4486,6 +4513,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         supportedAgents,
         customAgentsModel,
       } = createSettingsSurface({
+        signal,
         confirm: confirmSheet.ask,
         onOpenTools: toolActions.tools,
         onOpenLogs: () => openMachineLog(),
@@ -4644,6 +4672,48 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
       }
 
+      // A window that is no more, with everything that was kept for it.
+      function removeWindow(windowId) {
+        if (!windowMap.has(windowId)) return;
+        const runtime = terminalMap.get(windowId);
+        if (runtime) disposeTerminalRuntime(windowId, runtime, runtime.terminalContainer);
+        if (!runtime) {
+          removePmWindowState(windowId);
+          renderedTerminalPackets.delete(windowId);
+          decoderMap.delete(windowId);
+          pendingSnapshotMap.delete(windowId);
+          terminalOutputBatcher.clear(windowId);
+        }
+        detailMap.delete(windowId);
+        deferredTerminalSessions.delete(windowId);
+        windowRuntimeStateMap.delete(windowId);
+        windowRuntimeStateSinceMap.delete(windowId);
+        renderedWindowElementKeys.delete(windowId);
+        renderedRuntimeStatusKeys.delete(windowId);
+        renderedAgentKanbanBodyKeys.delete(windowId);
+        renderedIssuePreviewBodyKeys.delete(windowId);
+        settingsNavigationModel.update(state => {
+          const next = { ...state };
+          delete next[windowId];
+          return next;
+        });
+        renderedIssueWindowHeaderKeys.delete(windowId);
+        disposeProfileWindow(windowId);
+        logStateMap.get(windowId)?.logsIsland?.unmount();
+        logStateMap.delete(windowId);
+        disposeIndexSearchWindow(windowId);
+        clearKnowledgeBridgeState(windowId);
+        workspaceOverviewSurface.deleteState(windowId);
+        clearBranchCleanupForWindow(windowId);
+
+        const view = windowViews.get(windowId);
+        agentKanbanSurface.dispose(view.body());
+        disposeSettingsBody(view.body());
+        windowMap.delete(windowId);
+        windowViews.delete(windowId);
+        view.dispose();
+      }
+
       function renderWorkspace(workspace) {
         let replacedSession = false;
         for (const [id, runtime] of terminalMap) {
@@ -4704,47 +4774,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
                       onReveal: () => activateTerminalOnReveal(windowId),
                     });
                   });
-                  isolate("remove_window", visibility.removed, (windowId) => {
-                    const element = windowMap.get(windowId);
-                    if (!element) return;
-                    const runtime = terminalMap.get(windowId);
-                    if (runtime) disposeTerminalRuntime(windowId, runtime, runtime.terminalContainer);
-                    if (!runtime) {
-                      removePmWindowState(windowId);
-                      renderedTerminalPackets.delete(windowId);
-                      decoderMap.delete(windowId);
-                      pendingSnapshotMap.delete(windowId);
-                      terminalOutputBatcher.clear(windowId);
-                    }
-                    detailMap.delete(windowId);
-                    deferredTerminalSessions.delete(windowId);
-                    windowRuntimeStateMap.delete(windowId);
-                    windowRuntimeStateSinceMap.delete(windowId);
-                    renderedWindowElementKeys.delete(windowId);
-                    renderedRuntimeStatusKeys.delete(windowId);
-                    renderedAgentKanbanBodyKeys.delete(windowId);
-                    renderedIssuePreviewBodyKeys.delete(windowId);
-                    settingsNavigationModel.update(state => {
-                      const next = { ...state };
-                      delete next[windowId];
-                      return next;
-                    });
-                    renderedIssueWindowHeaderKeys.delete(windowId);
-                    disposeProfileWindow(windowId);
-                    logStateMap.get(windowId)?.logsIsland?.unmount();
-                    logStateMap.delete(windowId);
-                    disposeIndexSearchWindow(windowId);
-                    clearKnowledgeBridgeState(windowId);
-                    workspaceOverviewSurface.deleteState(windowId);
-                    clearBranchCleanupForWindow(windowId);
-
-                    const view = windowViews.get(windowId);
-                    agentKanbanSurface.dispose(view.body());
-                    disposeSettingsBody(view.body());
-                    windowMap.delete(windowId);
-                    windowViews.delete(windowId);
-                    view.dispose();
-                  });
+                  isolate("remove_window", visibility.removed, removeWindow);
 
                   // Detect project-window reveal transitions so the visible terminal
                   // gets fit + viewport refresh + focus on the same animation frame
@@ -4803,10 +4833,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
 
       const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({
-        document, window, send, showIcon: (href, data) => setPageIcon(document, href, data),
+        document, window, send, signal, showIcon: (href, data) => setPageIcon(document, href, data),
         readImage: address => readImage(window, address),
       });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      const ownRow = appChrome.side.read().projects.find(project => project.current);
+      if (ownRow) projectPageMetadata.setProjectName(ownRow.name);
       // It answers and waits for its limit at the same time; the header says so too.
       appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.pm === "limit",
         limited => footerInfo.setProjectManager({ limited }));
@@ -4951,6 +4983,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         chatNotices.setGithubLimit(catalog.github_limit);
         chatNotices.setGithubSignIn(catalog.github_sign_in);
         chatNotices.setAppStop(catalog.github_app_stop?.projects.includes(routeProjectKey) ? catalog.github_app_stop : null);
+        noticesKnown = true;
+        syncNoticeMark();
         updatePmLauncher(activeWorkspace());
       });
 
@@ -4965,6 +4999,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       workspaceStateModel.subscribe(state => state, snapshot => {
         if (!snapshot) return;
         projectError = "";
+        projectsAnswered = true;
         frontendUnits.projectWorkspaceShell.renderAppState(snapshot.workspace, true);
         projectPageMetadata.setProjectName(activeProjectTab()?.title);
         syncAppChromeProject();
@@ -5485,24 +5520,60 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       installBrowserFileDropBridge();
       installNativeFileDropBridge();
 
-      // Chromium no longer allows unload handlers (Permissions Policy), and
-      // registering one logs a console error. pagehide also fires when the
-      // page enters the back/forward cache; it may be restored from there, so
-      // only a page that is really going away is disposed.
-      window.addEventListener("pagehide", (event) => {
-        if (event.persisted) return;
+      // Another project takes over the page. `signal` has ended by now: nothing is
+      // sent, received or connected from here on.
+      function leaveProject() {
+        routeProjectMissing = true;
+        screenHistory.dispose();
+        detachHostResize();
+        projectViewReadiness.closed();
+        connectionOverlay.dispose();
+        for (const timer of [reconnectTimer, hubReconnectTimer]) clearTimeout(timer);
+        reconnectTimer = hubReconnectTimer = null;
+        socketReceiveDispatcherGeneration += 1;
+        socketReceiveDispatcher?.dispose?.();
+        const connections = [socket, hubSocket, socketInputHandoff?.socket];
+        socket = hubSocket = socketInputHandoff = null;
+        for (const connection of connections) {
+          try { connection?.close(); } catch { /* already closed */ }
+        }
+        pendingMessages.length = pendingHubMessages.length = 0;
+        for (const windowId of [...windowMap.keys()]) removeWindow(windowId);
+        projectChat?.dispose();
+        taskScreen?.dispose();
+        projectSpecs?.dispose();
+        projectRequests?.dispose();
+        projectThemes.dispose();
+        repositoryScreen.dispose();
+        executionEnvironments.dispose();
+        releaseNotesWindow.setVisible(false);
+        statusStrip.dispose();
+        if (uiTraceWiring.isTracing()) uiTraceWiring.stop();
+        releaseSurfaces();
+      }
+
+      function releaseSurfaces() {
         disposeAttachmentProgress();
         disposeProjectShellSurface();
 
         agentsSurface?.dispose();
         agentKanbanSurface.disposeAll();
         splitSurfaces?.dispose();
+      }
+
+      // Chromium no longer allows unload handlers (Permissions Policy), and
+      // registering one logs a console error. pagehide also fires when the
+      // page enters the back/forward cache; it may be restored from there, so
+      // only a page that is really going away is disposed.
+      window.addEventListener("pagehide", (event) => {
+        if (event.persisted) return;
+        releaseSurfaces();
         windowCatalogModel.dispose();
         agentActivityModel.dispose();
         switchModel.dispose();
         launchWizardVisibilityModel.dispose();
         startByHand.visibilityModel.dispose();
-      });
+      }, { signal });
 
       window.addEventListener(
         "keydown",
@@ -5519,7 +5590,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           event.stopPropagation();
           cycleFocus(event.key === "ArrowRight" ? "forward" : "backward");
         },
-        true,
+        { capture: true, signal },
       );
 
       // SPEC-3064 Phase 3 (E7): the project-shell chrome listeners (Open
@@ -5584,7 +5655,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       rosterModel.subscribe(state => state, () => updateWorksTelemetry());
       // Issue #7740: the PM's entry counts the decisions waiting for the user.
       function syncAppChromePm() {
-        const { total, atLeast } = decisionCountsModel.read();
+        const { applied, total, atLeast } = decisionCountsModel.read();
+        // The frame keeps what it knows until this project has counted itself.
+        if (!applied) return;
         appChrome.setPm({ decisions: total, decisionsAtLeast: atLeast });
       }
 
@@ -5629,11 +5702,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         send({ kind: "load_decision_counts", request_id: ++decisionCountsRequested });
       }
       decisionCountsModel.subscribe(state => `${state.total}|${state.atLeast}`, syncAppChromePm);
-      decisionCountsModel.subscribe(state => state.byProject, counts => appChrome.setWaiting(counts || {}));
+      decisionCountsModel.subscribe(state => state.byProject, counts => { if (counts) appChrome.setWaiting(counts); });
       decisionCountsModel.subscribe(state => state.own, own => {
         applyPmDecisions("decision-queue", own == null ? null : { waiting: own });
       });
-      window.setInterval(() => requestDecisionCounts(), DECISION_COUNTS_REFRESH_MS);
+      every(() => requestDecisionCounts(), DECISION_COUNTS_REFRESH_MS);
       appChrome.side.subscribe(({ own }) => own?.asking, () => requestDecisionCounts({ now: true }));
       schedulerModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
       let renderedRosterNames = null;
@@ -5748,7 +5821,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       windowCatalogModel.subscribe(state => JSON.stringify(
         catalogActiveWindows(state.catalog).map(window => [window.id, window.session_id])
       ), () => executionEnvironments.refreshVisibleAccounts());
-      document.addEventListener("environments:open", event => openExecutionEnvironments(event.detail?.view));
+      document.addEventListener("environments:open", event => openExecutionEnvironments(event.detail?.view), { signal });
       // Issue #7643: Themes groups the project's Issues; opened from the rail.
       const projectThemes = createProjectThemes({
         document, send, repliesModel: themeRepliesModel, // An issue under a theme opens in the Issues screen, like an Issue link
@@ -5914,7 +5987,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         for (const id of windowMap.keys()) {
           if (splitSurfaces.containsWindow(id) || taskTerminalId === id) scheduleTerminalFit(id, true);
         }
-      });
+      }, { signal });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
         if (open) openSurface("issues");
       });
@@ -5968,6 +6041,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           window.history?.replaceState?.(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
         }
       }
+      // Back or Forward came to one of this project's screens (gui-full-refresh FR-010).
+      if (placeToShow?.screen === "task") requestedSession = { windowId: placeToShow.lone ?? null, sessionId: null, issue: placeToShow.issue ?? 0 };
+      else if (placeToShow?.settings) openSettingsScreen(placeToShow.settings);
+      else if (placeToShow?.window) requestedSession = { windowId: placeToShow.window, sessionId: null, issue: 0 };
+      else if (placeToShow?.screen) openSurface(placeToShow.screen);
       windowCatalogModel.subscribe(model => model.catalog, catalog => {
         const tabId = catalog.appState.active_tab_id;
         if (tabId !== initialSurfaceTabId) {
@@ -6069,14 +6147,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           event.preventDefault();
           return;
         }
-      });
+      }, { signal });
       // SPEC-2008 Phase 24 / T-187: host resize must fan out `fitTerminal
       // (persist=true)` to every visible terminal so xterm cols/rows stay
       // aligned with the viewport and `UpdateTerminalGrid` reaches the
       // backend PTY. The fan-out lives in `terminal-viewport-reflow.js`
       // so the behavior is exercised by linkedom unit tests rather than
       // only source-string contract.
-      attachHostResizeReflow({
+      const detachHostResize = attachHostResizeReflow({
         window,
         terminalIds: () => terminalMap.keys(),
         canRefreshViewport: canRefreshTerminalViewport,
@@ -6105,8 +6183,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         rearmVisibleTerminalViewportRefreshes();
         resumeKnowledgeEventRefresh();
         refreshVisibleKnowledgeWindows();
-      });
-      window.addEventListener("pageshow", () => requestVisiblePmReports(true));
+      }, { signal });
+      window.addEventListener("pageshow", () => requestVisiblePmReports(true), { signal });
       // SPEC-2356 — bridge rail + hotkey commands into existing
       // surface dispatch. Each command either focuses an existing window or
       // creates a new one through the existing socket transport.
@@ -6140,9 +6218,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // A task an update waits for: here in this page, or on its project's own.
       function openWaitingTask({ windowId, issue, projectKey, url }) {
         if (windowId && workspaceWindowById(windowId)) requestWindowFrame(windowId);
-        else if (url && projectKey !== routeProjectKey) window.location.assign(url);
+        else if (url && projectKey !== routeProjectKey) openProjectUrl(url);
         else if (issue) openTask({ issue });
-        else if (url) window.location.assign(url);
+        else if (url) openProjectUrl(url);
       }
 
       function openTasksView(view) {
@@ -6270,7 +6348,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           default:
             console.debug("op:command unknown id", id);
         }
-      });
+      }, { signal });
 
       function installPlaywrightTestBridge() {
         if (window.__gwtPlaywrightTestBridge !== true) {
@@ -6280,20 +6358,21 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
         window.__gwtPlaywrightTestBridgeInstalled = true;
+        signal.addEventListener("abort", () => { window.__gwtPlaywrightTestBridgeInstalled = false; });
         window.addEventListener("__gwt_test_inject", (event) => {
           const detail = event && event.detail;
           if (!detail || typeof detail.kind !== "string") {
             return;
           }
           receive(detail);
-        });
+        }, { signal });
         window.addEventListener("__gwt_test_send", (event) => {
           const detail = event && event.detail;
           if (!detail || typeof detail.kind !== "string") {
             return;
           }
           send(detail);
-        });
+        }, { signal });
         window.__gwtPmSettingsTestApi = Object.freeze({
           mount(container) {
             pmSettingsPanel.mount(container);
@@ -6385,3 +6464,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       frontendUnits.projectWorkspaceShell.renderAppState(appState);
       installPlaywrightTestBridge();
       frontendUnits.socketTransport.connect();
+      return leaveProject;
+    }
+
+      startProjectPage({ window, document, chrome: pageChrome, mount: mountProject });

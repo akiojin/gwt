@@ -23,8 +23,11 @@ export function createProjectShellSurface({
   migrationDialog,
   scheduleFrame,
   isModalOpen = () => false,
+  // Whether gwt has said which projects are open: before that nobody knows.
+  isAnswered = () => true,
   onAddProject,
   onLeaveProject,
+  signal,
 }) {
       // The screen without a project, and the one for a folder gwt cannot work in.
       const entryModel = createUiStateStore({ shown: false, error: "", recent: [], setup: null });
@@ -69,7 +72,7 @@ export function createProjectShellSurface({
 
       // Recent projects are read only while they show.
       function renderProjectPicker(activeTab = activeProjectTab()) {
-        const shown = !activeTab, error = getProjectError() || "";
+        const error = getProjectError() || "", shown = !activeTab && (isAnswered() || Boolean(error));
         const recent = shown ? (getAppState()?.recent_projects || []).slice(0, 12).map(({ title, kind, path }) => ({ title, kind, path })) : null;
         entryModel.update(current => {
           const same = !recent || (recent.length === current.recent.length
@@ -232,7 +235,7 @@ export function createProjectShellSurface({
           (event) => {
             handleOpenFolderHotkey(event);
           },
-          true,
+          { capture: true, signal },
         );
       }
 

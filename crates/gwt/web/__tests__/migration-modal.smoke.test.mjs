@@ -345,3 +345,33 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   assert.equal(left, 0);
   assert.equal(frames.size, 0, 'dispose cancels pending presentation');
 });
+
+test("the page says that a project is not open only once gwt has said which are (project-per-browser-tab FR-050)", async t => {
+  const { document, modalEl, dialogEl } = mount();
+  const previousDocument = globalThis.document;
+  globalThis.document = document;
+  t.after(() => { globalThis.document = previousDocument; });
+  // The message covers the screens of the project while it shows.
+  const screens = document.getElementById('split-surfaces');
+  const source = readFileSync(resolve(here, '../project-shell-surface.js'), 'utf8')
+    .replace(/from "\/(.*?)"/g, (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
+  const shell = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  let answered = false, error = '';
+  const controller = shell.createProjectShellSurface({
+    send() {}, getAppState: () => ({ recent_projects: [] }), getProjectError: () => error, activeProjectTab: () => null,
+    isAnswered: () => answered, windowCatalogModel: { subscribeFrame: () => () => {} }, migrationModal: modalEl, migrationDialog: dialogEl,
+  });
+  t.after(() => controller.dispose());
+  const says = () => screens.hasAttribute('inert');
+  controller.renderProjectPicker();
+  assert.equal(says(), false, 'nobody knows yet');
+  error = 'Folder does not exist';
+  controller.renderProjectPicker();
+  assert.equal(says(), true, 'why a project did not open is known at once');
+  error = '';
+  controller.renderProjectPicker();
+  assert.equal(says(), false);
+  answered = true;
+  controller.renderProjectPicker();
+  assert.equal(says(), true);
+});
