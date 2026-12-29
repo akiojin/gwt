@@ -311,6 +311,13 @@ fn project_manager_tools(store: &crate::execution_environments::Store, saved: &s
     tools
 }
 
+/// The tools whose accounts the Project Manager uses, for the list of accounts.
+pub fn tools_of_project_managers(store: &crate::execution_environments::Store) -> Vec<String> {
+    let mut tools = project_manager_tools(store, "");
+    tools.retain(|tool| !tool.is_empty());
+    tools
+}
+
 /// Whether the Project Manager may run on `tool`.
 pub(crate) fn project_manager_can_use(saved: &str, tool: &str) -> bool {
     crate::execution_environments::load().is_ok_and(|store| {
@@ -503,7 +510,6 @@ pub(crate) fn project_manager_places(
             .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
             .map(|until| Room {
                 left: 0.0,
-                spare: -100.0,
                 resets_at: Some(until),
             });
         let model = match model_for(&tool, PM_LEVEL) {
@@ -520,7 +526,9 @@ pub(crate) fn project_manager_places(
                 // would take stands for it.
                 let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
                 let model = model.as_deref()?;
-                crate::usage_reading::account_with_room(&rows, store, &tool, model, least, now).1
+                let kept = |_: &str| least;
+                crate::usage_reading::account_to_start(&rows, store, &tool, model, kept, None, now)
+                    .room
             });
             places.push(ProjectManagerPlace {
                 tool,
@@ -551,6 +559,31 @@ pub(crate) fn project_manager_places(
         (at, at.is_none() && place.billed)
     });
     places
+}
+
+/// The accounts of `tool` that a Project Manager of this computer is on: that
+/// of each open project and the one over all of them. One without an account
+/// of its own uses the tool's sign-in, whose id is the tool's.
+pub(crate) fn accounts_of_project_managers(tool: &str) -> std::collections::BTreeSet<String> {
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let Ok(projects) = fs::read_dir(gwt_core::paths::gwt_projects_dir()) else {
+        return Default::default();
+    };
+    projects
+        .flatten()
+        .filter_map(|project| {
+            let prefs = project.path().join("project-state/agents.json");
+            let id = read_project_prefs(&prefs).ok()?.registration?.session_id;
+            gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()
+        })
+        .filter(|session| {
+            crate::execution_environments::companies::tool_of_session(session) == tool
+        })
+        .map(|session| {
+            let account = session.execution_account;
+            account.map_or_else(|| tool.to_owned(), |account| account.account_id)
+        })
+        .collect()
 }
 
 /// What a Project Manager is told when its conversation could not come along

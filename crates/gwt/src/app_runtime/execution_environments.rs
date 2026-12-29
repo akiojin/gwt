@@ -205,6 +205,7 @@ pub(crate) fn execution_environments_view(
     };
     ExecutionEnvironmentsView {
         account_order: environments::account_order(store),
+        pm_tools: gwt::pm_registry::tools_of_project_managers(store),
         accounts_off: store.accounts_not_used(),
         accounts_paid_by_use: store.accounts_paid_by_use(),
         model_servers: Vec::new(),

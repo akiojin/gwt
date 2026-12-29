@@ -165,15 +165,20 @@ pub(crate) fn key_for_launch(
         Some(root) => store.for_project(root).ok()?,
         None => store.without_accounts_off(),
     };
-    let (id, _) = crate::usage_reading::account_with_room(
-        &crate::usage_reading::accounts(),
-        &store,
-        company.tool(),
-        model.unwrap_or_default(),
-        0.0,
-        UtcTimestamp::now(),
-    );
-    store.account(id).map(|account| account.id.clone())
+    let kept = crate::usage_reading::kept_for_project_managers(company.tool());
+    let (id, ()) = crate::account_turns::take(company.tool(), |last| {
+        let next = crate::usage_reading::account_to_start(
+            &crate::usage_reading::accounts(),
+            &store,
+            company.tool(),
+            model.unwrap_or_default(),
+            &kept,
+            last,
+            UtcTimestamp::now(),
+        );
+        (next.id.to_owned(), ())
+    });
+    store.account(&id).map(|account| account.id.clone())
 }
 
 /// Says that work went on with another tool. A model of another company is

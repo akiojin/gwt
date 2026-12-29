@@ -1987,9 +1987,9 @@ impl SchedulerPrefs {
                 let members = roster.members.iter().filter(|member| {
                     self.registered_member_can_take(member, scheduled, issue_number)
                 });
-                let environment_tool = |fast| match (&work, &usable) {
-                    (Some(work), None) => lookups.environment_tool(self, store, work, fast),
-                    _ => self.agent_environment_tool(store, work.clone(), fast, &allowed),
+                let environment_tool = || match (&work, &usable) {
+                    (Some(work), None) => lookups.environment_tool(self, store, work),
+                    _ => self.agent_environment_tool(store, work.clone(), &allowed),
                 };
                 return self.member_candidates_with_store(
                     store,

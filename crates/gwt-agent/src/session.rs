@@ -393,6 +393,8 @@ pub enum AccountChoice {
     Only,
     /// It comes first in the order of the accounts.
     First,
+    /// The accounts of the tool take turns, and it was the next one.
+    Turn,
     /// The accounts before it have less left than new work needs.
     Room,
     /// None has as much left as new work needs; it has the most.
@@ -580,6 +582,10 @@ pub struct Session {
     pub last_hook_event: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_hook_event_at: Option<UtcTimestamp>,
+    /// How long the tool was at work, in milliseconds. The time it waited for a
+    /// person, a limit or a check is not in it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub worked_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_stop_at: Option<UtcTimestamp>,
     /// Exit code reported by the agent's PTY child the last time it was reaped
@@ -836,6 +842,7 @@ impl Session {
             last_activity_at: now,
             last_hook_event: None,
             last_hook_event_at: None,
+            worked_ms: 0,
             last_completed_stop_at: None,
             last_exit_code: None,
             last_exit_signal: None,
@@ -993,9 +1000,23 @@ impl Session {
         self.update_status(status);
     }
 
+    /// Add the time since the last hook while the tool was at work. A tool that
+    /// says nothing for longer than [`LONGEST_STEP_MS`] may have stopped.
+    fn count_work_until(&mut self, now: UtcTimestamp) {
+        let Some(last) = self
+            .last_hook_event_at
+            .filter(|_| self.status == AgentStatus::Running)
+        else {
+            return;
+        };
+        let step = now.signed_duration_since(last).whole_milliseconds();
+        self.worked_ms += u64::try_from(step).unwrap_or(0).min(LONGEST_STEP_MS);
+    }
+
     /// Persist that a managed runtime hook was observed for this session.
     pub fn record_hook_event(&mut self, event: &str) {
         let now = UtcTimestamp::now();
+        self.count_work_until(now);
         self.last_hook_event = Some(event.to_string());
         self.last_hook_event_at = Some(now);
         self.updated_at = now;
@@ -1008,6 +1029,7 @@ impl Session {
     pub fn record_completed_stop(&mut self) {
         self.consecutive_interruptions = 0;
         let now = UtcTimestamp::now();
+        self.count_work_until(now);
         self.last_completed_stop_at = Some(now);
         self.updated_at = now;
         if self.last_hook_event.as_deref() != Some("Stop") {
@@ -3530,6 +3552,13 @@ pub fn persist_session_restore_window_on_startup(
         Ok(())
     })
     .map(|_| ())
+}
+
+/// One step of a tool, like a long build, that still counts as its work.
+const LONGEST_STEP_MS: u64 = 60 * 60 * 1000;
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 fn hook_event_status(event: &str) -> Option<AgentStatus> {
@@ -7561,6 +7590,35 @@ display_name = "Claude Code"
             !loaded.exact_auto_resume_candidate(),
             "legacy sessions without lifecycle evidence remain manually recoverable but must not be eagerly auto-resumed"
         );
+    }
+
+    /// launch-resolver FR-034: only the time between two hooks of a tool at
+    /// work counts, and a silent hour is the most of one step.
+    #[test]
+    fn the_time_a_tool_works_is_counted_without_the_time_it_waits() {
+        let mut session = Session::new("/tmp/repo", "feature/time", AgentId::ClaudeCode);
+        let ago = |session: &mut Session, minutes: u64| {
+            session.last_hook_event_at =
+                Some((std::time::SystemTime::now() - Duration::from_secs(minutes * 60)).into());
+        };
+        let minutes = |session: &Session| (session.worked_ms + 1000) / 60_000;
+        session.record_hook_event("UserPromptSubmit");
+        assert_eq!(minutes(&session), 0);
+        ago(&mut session, 5);
+        session.record_hook_event("PreToolUse");
+        ago(&mut session, 20);
+        session.record_hook_event("PostToolUse");
+        assert_eq!(minutes(&session), 25);
+        ago(&mut session, 2);
+        session.record_hook_event("Stop");
+        session.record_completed_stop();
+        assert_eq!(minutes(&session), 27);
+        ago(&mut session, 40);
+        session.record_hook_event("UserPromptSubmit");
+        assert_eq!(minutes(&session), 27, "it waited for the next words");
+        ago(&mut session, 600);
+        session.record_hook_event("PostToolUse");
+        assert_eq!(minutes(&session), 87);
     }
 
     #[test]

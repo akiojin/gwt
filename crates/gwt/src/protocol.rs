@@ -4099,6 +4099,9 @@ pub struct ExecutionEnvironmentsView {
     /// Every account's id in the order of use, the saved model servers among
     /// them.
     pub account_order: Vec<String>,
+    /// The tools whose accounts the Project Manager uses, which the order is
+    /// for.
+    pub pm_tools: Vec<String>,
     /// The ones among them that are turned off on this computer.
     pub accounts_off: std::collections::BTreeSet<String>,
     /// The sign-ins whose every use is billed (tools-and-accounts FR-008).

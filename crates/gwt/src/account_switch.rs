@@ -356,19 +356,40 @@ fn account_for_launch(
             .accounts
             .retain(|account| !refused.contains(&account.id));
     }
-    // New work starts with the first account that has room. An agent's leaves
-    // the Project Manager its share, and the Project Manager itself would go
-    // on from a fuller one right after (Issue #9052).
-    let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
-    let (roomy, room) = crate::usage_reading::account_with_room(
-        &crate::usage_reading::accounts(),
-        &store,
-        tool,
-        config.model.as_deref().unwrap_or_default(),
-        least,
-        UtcTimestamp::now(),
-    );
-    let selected = choose_account(&store, tool, previous, preferred, roomy, |account| {
+    let account_to_start = |kept: &dyn Fn(&str) -> f32, last: Option<&str>| {
+        crate::usage_reading::account_to_start(
+            &crate::usage_reading::accounts(),
+            &store,
+            tool,
+            config.model.as_deref().unwrap_or_default(),
+            kept,
+            last,
+            UtcTimestamp::now(),
+        )
+    };
+    // Only new work takes a turn, and only where nobody named an account
+    // (launch-resolver FR-031).
+    let takes_turn = !is_project_manager(config)
+        && preferred.is_none()
+        && !switching
+        && config.session_mode == gwt_agent::SessionMode::Normal;
+    let next = if is_project_manager(config) {
+        // It would go on from a fuller one right after (Issue #9052).
+        let kept = |_: &str| crate::environment_choice::PROJECT_MANAGER_SHARE;
+        account_to_start(&kept, None)
+    } else {
+        let kept = crate::usage_reading::kept_for_project_managers(tool);
+        if takes_turn {
+            let pick = |last: Option<&str>| {
+                let next = account_to_start(&kept, last);
+                (next.id.to_owned(), next)
+            };
+            crate::account_turns::take(tool, pick).1
+        } else {
+            account_to_start(&kept, None)
+        }
+    };
+    let selected = choose_account(&store, tool, previous, preferred, next.id, |account| {
         if resume_account.is_some_and(|saved| {
             saved.account_id != account.id || saved.credential_home != account.credential_home
         }) {
@@ -439,7 +460,7 @@ fn account_for_launch(
             AccountChoice::NextUsable
         }
     } else {
-        choice_from_pool(&store, tool, &account.id, roomy, room.map(|room| room.left))
+        choice_from_pool(&store, tool, &account.id, next, takes_turn)
     };
     if let (AgentId::ClaudeCode, Some(home)) = (&config.agent_id, &account.credential_home) {
         account_homes::prepare_claude_home(Path::new(home), cwd).map_err(|error| {
@@ -490,11 +511,14 @@ fn refuse_unread_paid_use(config: &LaunchConfig, tool: &str) -> Result<(), Strin
 /// Whether a person started this work, or the conversation it goes on with,
 /// and chose its tool. The Project Manager is started by gwt.
 fn started_by_hand(config: &LaunchConfig) -> bool {
-    let is_pm = config
+    config.launch_route.is_attended() && !is_project_manager(config)
+}
+
+fn is_project_manager(config: &LaunchConfig) -> bool {
+    config
         .working_dir
         .as_deref()
-        .is_some_and(crate::pm_registry::is_canonical_pm_worktree);
-    config.launch_route.is_attended() && !is_pm
+        .is_some_and(crate::pm_registry::is_canonical_pm_worktree)
 }
 
 /// Connect a launch to the model server it names, or to the one its
@@ -605,23 +629,26 @@ fn execution_account_for_launch(
     })
 }
 
-/// Why `chosen` was taken from the accounts of `tool`, where `roomy` is the one
-/// new work should start with and `left` what it has left.
+/// Why `chosen` was taken from the accounts of `tool`, where `next` is the one
+/// it should start with. New work of agents `takes_turn`; everything else goes
+/// by the order.
 fn choice_from_pool(
     store: &Store,
     tool: &str,
     chosen: &str,
-    roomy: &str,
-    left: Option<f32>,
+    next: crate::usage_reading::AccountToStart<'_>,
+    takes_turn: bool,
 ) -> AccountChoice {
     let accounts = store.accounts.iter().filter(|known| known.tool == tool);
     if accounts.count() == 1 {
         AccountChoice::Only
-    } else if chosen != roomy {
+    } else if chosen != next.id {
         AccountChoice::NextUsable
-    } else if left.is_some_and(|left| left <= crate::environment_choice::PROJECT_MANAGER_SHARE) {
+    } else if !next.open {
         AccountChoice::MostLeft
-    } else if store.accounts_without_extra_charge(tool).first() == Some(&roomy) {
+    } else if takes_turn {
+        AccountChoice::Turn
+    } else if store.accounts_without_extra_charge(tool).first() == Some(&next.id) {
         AccountChoice::First
     } else {
         AccountChoice::Room
@@ -980,15 +1007,10 @@ mod tests {
         sign_in(Path::new(second.credential_home.as_deref().unwrap()));
         assert_eq!(start(None), Ok(Some(second.id.clone())));
         // Its room is that of the account that starts.
-        let (roomy, _) = crate::usage_reading::account_with_room(
-            &[],
-            &store,
-            "codex",
-            "",
-            0.0,
-            UtcTimestamp::now(),
-        );
-        assert_eq!(roomy, second.id);
+        let now = UtcTimestamp::now();
+        let next =
+            crate::usage_reading::account_to_start(&[], &store, "codex", "", |_| 0.0, None, now);
+        assert_eq!(next.id, second.id);
         assert_eq!(pm().as_deref(), Some(second.id.as_str()));
         assert_eq!(start(Some("codex")), first, "chosen by name");
 
@@ -1712,28 +1734,32 @@ mod tests {
     #[test]
     fn the_choice_says_what_decided_it() {
         let mut store = Store::default();
-        let choice = |store: &Store, chosen: &str, roomy: &str, left: f32| {
-            choice_from_pool(store, "codex", chosen, roomy, Some(left))
+        let choice = |store: &Store, chosen: &str, next: &str, open: bool, turn: bool| {
+            let next = crate::usage_reading::AccountToStart {
+                id: next,
+                room: None,
+                open,
+            };
+            choice_from_pool(store, "codex", chosen, next, turn)
         };
         store.register_account("codex");
-        assert_eq!(choice(&store, "codex", "codex", 3.0), AccountChoice::Only);
+        assert_eq!(
+            choice(&store, "codex", "codex", false, true),
+            AccountChoice::Only
+        );
         store.accounts.push(Account {
             id: "codex-2".into(),
             ..store.accounts[0].clone()
         });
-        assert_eq!(choice(&store, "codex", "codex", 80.0), AccountChoice::First);
-        assert_eq!(
-            choice(&store, "codex-2", "codex-2", 80.0),
-            AccountChoice::Room
-        );
-        assert_eq!(
-            choice(&store, "codex-2", "codex-2", 3.0),
-            AccountChoice::MostLeft
-        );
-        assert_eq!(
-            choice(&store, "codex", "codex-2", 80.0),
-            AccountChoice::NextUsable
-        );
+        for (chosen, next, open, turn, said) in [
+            ("codex", "codex", true, false, AccountChoice::First),
+            ("codex-2", "codex-2", true, false, AccountChoice::Room),
+            ("codex-2", "codex-2", true, true, AccountChoice::Turn),
+            ("codex-2", "codex-2", false, true, AccountChoice::MostLeft),
+            ("codex", "codex-2", true, true, AccountChoice::NextUsable),
+        ] {
+            assert_eq!(choice(&store, chosen, next, open, turn), said);
+        }
     }
 
     #[test]

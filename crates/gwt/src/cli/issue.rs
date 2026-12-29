@@ -653,6 +653,18 @@ pub(super) fn run_with_data<E: CliEnv>(
             out.push('\n');
             0
         }
+        IssueCommand::MonitorTools { project_root } => {
+            let project_root = scheduler_project_root(env, project_root.as_deref())?;
+            let tools =
+                crate::work_results::tool_standings(&project_root).map_err(io_as_api_error)?;
+            let answer = serde_json::json!({
+                "tools": tools,
+                "enough_work": crate::work_results::scores::ENOUGH_WORK,
+            });
+            out.push_str(&serde_json::to_string(&answer).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
+        }
         IssueCommand::MonitorProfilesSet {
             project_root,
             expected_profiles_token,
@@ -2854,6 +2866,12 @@ fn run_monitor_queue_push<E: CliEnv>(
                 outcome.number,
                 crate::process::current_hostname()
             ));
+        }
+    }
+    if let Some(finished) = settings.corrects {
+        for outcome in outcomes.iter().filter(|outcome| outcome.accepted) {
+            crate::work_results::scores::record_correction(&root, outcome.number, finished)
+                .map_err(io_as_api_error)?;
         }
     }
     let refused = outcomes
@@ -7544,6 +7562,12 @@ fn run_monitor_review_verdict<E: CliEnv>(
         crate::daemon_publisher::publish_durable_scheduler_control(env.repo_path(), payload);
     match result {
         Ok(()) => {
+            crate::work_results::scores::record_review_end(
+                env.repo_path(),
+                issue_number,
+                reviewed_sha,
+                crate::scheduler_review::says_pass(verdict_raw),
+            );
             out.push_str(&format!(
                 "review verdict published for Issue #{issue_number} at {reviewed_sha}\n"
             ));
@@ -14709,6 +14733,52 @@ mod tests {
             0
         );
         assert_eq!(queued_numbers(&repo), vec![1, 2, 3, 4]);
+    }
+
+    /// launch-resolver FR-037: an Issue that repairs what a finished one
+    /// brought in is queued as such, and counts for the work it corrects.
+    #[test]
+    fn a_queued_correction_names_the_work_it_corrects() {
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let start = crate::work_results::WorkStart {
+            tool: "claude",
+            model: None,
+            kind: None,
+            level: Some(crate::agent_names::Proficiency::Level2),
+            sent_back: false,
+            limited: Vec::new(),
+            queued_at: None,
+            chosen: None,
+        };
+        crate::work_results::record_start(&repo, 3, start).unwrap();
+        crate::work_results::record_landing(&repo, 3).unwrap();
+        for _ in 0..2 {
+            let push = IssueCommand::MonitorQueuePush {
+                project_root: None,
+                issue_numbers: vec![4],
+                position: None,
+                force: false,
+                agent_member_id: None,
+                settings: crate::scheduler::IssueWorkSettingsChange {
+                    corrects: Some(3),
+                    ..Default::default()
+                },
+            };
+            assert_eq!(run(&mut env, push, &mut String::new()).unwrap(), 0);
+        }
+        let score = &crate::work_results::scores::scores(&repo).unwrap()[0];
+        assert_eq!((score.finished, score.corrected), (1, 1));
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo)).unwrap();
+        assert_eq!(
+            prefs.issue_work_settings(4).kind,
+            Some(crate::agent_names::PresetKind::BugFix)
+        );
     }
 
     #[test]

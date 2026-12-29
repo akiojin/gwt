@@ -35,18 +35,29 @@ pub(crate) fn accounts() -> Arc<Vec<ProviderUsage>> {
     rows
 }
 
-/// The account of `tool` new work starts with, and the room it has for
-/// `model`: the first of the pool with more than `least` percent left. An
-/// account that does not say (`None`) counts as having some. Where none has as
-/// much, it is the one with the most left.
-pub(crate) fn account_with_room<'a>(
+/// The account of a tool that new work starts with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AccountToStart<'a> {
+    pub id: &'a str,
+    /// What it has left for the model, `None` where nothing says.
+    pub room: Option<Room>,
+    /// Whether more is left than has to be kept there. One that does not say
+    /// counts as having some.
+    pub open: bool,
+}
+
+/// The account of `tool` new work with `model` starts with: the first open one
+/// of the pool after `last`, and where none is open the one with the most
+/// left. `kept` says how many percent new work leaves on an account.
+pub(crate) fn account_to_start<'a>(
     rows: &[ProviderUsage],
     store: &'a Store,
     tool: &'a str,
     model: &str,
-    least: f32,
+    kept: impl Fn(&str) -> f32,
+    last: Option<&str>,
     now: UtcTimestamp,
-) -> (&'a str, Option<Room>) {
+) -> AccountToStart<'a> {
     let mut pool = store.accounts_without_extra_charge(tool);
     // Nothing starts on a sign-in its maker refused while another one is there.
     if pool.len() > 1 {
@@ -62,19 +73,37 @@ pub(crate) fn account_with_room<'a>(
     if pool.is_empty() {
         pool.push(tool);
     }
-    let mut most: Option<(&str, Room)> = None;
-    for account in pool {
-        match room_of(rows, tool, account, model, now) {
-            Some(room) if room.left <= least => {
-                if most.is_none_or(|(_, best)| room.left > best.left) {
-                    most = Some((account, room));
-                }
+    if let Some(at) = pool.iter().position(|id| Some(*id) == last) {
+        pool.rotate_left(at + 1);
+    }
+    let accounts = pool.into_iter().map(|id| {
+        let room = room_of(rows, tool, id, model, now);
+        let open = room.is_none_or(|room| room.left > kept(id));
+        AccountToStart { id, room, open }
+    });
+    accounts
+        .reduce(|best, other| {
+            let left = |account: &AccountToStart| account.room.map_or(0.0, |room| room.left);
+            if !best.open && (other.open || left(&other) > left(&best)) {
+                other
+            } else {
+                best
             }
-            known => return (account, known),
+        })
+        .expect("a pool is never empty")
+}
+
+/// What new work of an agent leaves on each account, by the accounts the
+/// Project Managers of this computer are on (launch-resolver FR-032).
+pub(crate) fn kept_for_project_managers(tool: &str) -> impl Fn(&str) -> f32 {
+    let theirs = crate::pm_registry::accounts_of_project_managers(tool);
+    move |account| {
+        if theirs.contains(account) {
+            crate::environment_choice::PROJECT_MANAGER_SHARE
+        } else {
+            0.0
         }
     }
-    let (account, room) = most.expect("a pool is never empty");
-    (account, Some(room))
 }
 
 /// The room one account of `tool` has for `model`, or `None` when nothing says.
@@ -100,7 +129,6 @@ fn room_of_account(row: &ProviderUsage, model: &str, now: UtcTimestamp) -> Optio
         let resets_at = row.last_limit.as_ref()?.resets_at?;
         (resets_at.signed_duration_since(now).whole_seconds() > 0).then_some(Room {
             left: 0.0,
-            spare: -100.0,
             resets_at: Some(resets_at),
         })
     };
@@ -132,11 +160,14 @@ mod tests {
     #[test]
     fn a_tool_has_the_room_of_the_account_its_next_session_starts_with() {
         let mut store = Store::default();
-        let left = |rows: &[ProviderUsage], store: &Store| {
-            let (account, room) =
-                account_with_room(rows, store, "codex", "gpt-6.1-sol", 20.0, now());
-            (account.to_string(), room.map(|room| room.left))
+        let after = |last: Option<&str>, rows: &[ProviderUsage], store: &Store| {
+            let kept = |_: &str| 20.0;
+            let account = account_to_start(rows, store, "codex", "gpt-6.1-sol", kept, last, now());
+            let left = account.room.map(|room| room.left);
+            assert_eq!(account.open, left.is_none_or(|left| left > 20.0));
+            (account.id.to_string(), left)
         };
+        let left = |rows: &[ProviderUsage], store: &Store| after(None, rows, store);
         let is = |account: &str, left| (account.to_string(), left);
         assert_eq!(
             left(&[row("codex", 25.0)], &store),
@@ -158,6 +189,14 @@ mod tests {
             is("codex-2", None),
             "nothing was read of the second one"
         );
+        // AC-029: they take turns however much is left, and a full one none.
+        let rows = [row("codex-2", 70.0), row("codex", 10.0)];
+        let second = || is("codex-2", Some(30.0));
+        assert_eq!(after(Some("codex"), &rows, &store), second());
+        assert_eq!(after(Some("codex-2"), &rows, &store).0, "codex");
+        assert_eq!(after(Some("gone"), &rows, &store).0, "codex");
+        let rows = [row("codex-2", 70.0), row("codex", 80.0)];
+        assert_eq!(after(Some("codex-2"), &rows, &store), second());
     }
 
     #[test]
