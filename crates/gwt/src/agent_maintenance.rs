@@ -1009,6 +1009,12 @@ pub(crate) fn shell_command(command: String) -> (String, Vec<String>) {
     (program.into(), vec![flag.into(), command])
 }
 
+/// Where PowerShell looks for its own commands. gwt started from PowerShell 7
+/// gets the folders of that one, and the PowerShell of Windows then lacks
+/// commands that installers use, such as `Get-FileHash`. Without the variable
+/// it uses its own.
+pub(crate) const POWERSHELL_MODULES: &str = "PSModulePath";
+
 /// Compare vendor CLI version output with registry metadata, including prereleases.
 pub fn update_available(installed: &str, latest: &str) -> bool {
     match (parse_version(installed), parse_version(latest)) {
@@ -1203,7 +1209,9 @@ pub(crate) fn execute(
         .inherit_env(false)
         .forward_output(false);
     for (key, value) in &environment.0 {
-        options = options.env(key, value);
+        if program != "powershell" || !key.eq_ignore_ascii_case(POWERSHELL_MODULES) {
+            options = options.env(key, value);
+        }
     }
     for key in &environment.1 {
         options = options.env_remove(key);
@@ -1319,6 +1327,32 @@ mod tests {
                 "{script}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_script_of_an_installer_runs_on_windows() {
+        let folder = tempfile::tempdir().unwrap();
+        let (program, args) = shell_command(
+            r#"powershell -NoProfile -Command "'ran' > ran.txt; (Get-FileHash ran.txt).Algorithm | Set-Content made.txt""#.to_owned(),
+        );
+        // As when gwt was started from another PowerShell.
+        let mut environment: HashMap<_, _> = std::env::vars().collect();
+        environment.retain(|key, _| !key.eq_ignore_ascii_case(POWERSHELL_MODULES));
+        let elsewhere = folder.path().display().to_string();
+        environment.insert(POWERSHELL_MODULES.into(), elsewhere);
+        let environment = (environment, Vec::new());
+        let output = execute(
+            &program,
+            &args,
+            &environment,
+            folder.path(),
+            INSTALL_TIMEOUT,
+        )
+        .unwrap();
+        assert!(output.success(), "{}", process_failure(&output));
+        let made = std::fs::read_to_string(folder.path().join("made.txt")).unwrap();
+        assert_eq!(made.trim(), "SHA256");
     }
 
     #[test]
