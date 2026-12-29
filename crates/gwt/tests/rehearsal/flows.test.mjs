@@ -318,9 +318,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
           assert.equal(start.argv[start.argv.indexOf("--resume") + 1], file);
         } else {
           assert.ok(!start.argv.includes("--resume") && !start.argv.includes("--fork-session"), JSON.stringify(start.argv));
-          // Claude Code cuts off what is longer than this.
+          // Claude Code cuts off what is longer than this. The limit is the last it said.
           await rig.until("it is told what the one before knew", () => rig.lines("hooks.jsonl").some(row => row.event === "SessionStart" && second.sessions(own).has(row.session)
-            && /You go on from another conversation[^]*The last exchange, word for word/.test(JSON.parse(row.stdout).hookSpecificOutput.additionalContext.slice(0, 10_000))));
+            && /You go on from another conversation[^]*The last exchange, word for word[^]*You've hit your 5-hour limit/.test(JSON.parse(row.stdout).hookSpecificOutput.additionalContext.slice(0, 10_000))));
         }
         return () => assert.equal(sum(file), stays, "the conversation before stays as it was");
       };
