@@ -5242,21 +5242,30 @@ fn reconcile_deferred_grant_after_authority_commit(
     }
 }
 
-/// A task put back while its agent is open is that agent's again only from the
-/// next scan on. What stops the agent before that was refused, and nobody
-/// put the task back a second time.
-fn reports_after_its_task_was_put_back(
-    source: &crate::runtime_daemon_events::SchedulerAgentFailureSource,
-    monitor: &crate::SchedulerState,
-    window_id: &str,
-) -> bool {
-    matches!(
-        source,
-        crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound { issue_number, identity }
-            if identity.active
-                && identity.window_id.as_deref() == Some(window_id)
-                && monitor.put_back_agent_is_not_found_yet(*issue_number, window_id)
-    )
+/// The task whose agent this report comes from, when it was put back and no
+/// scan has found that agent since. A sign-in that ended again was refused
+/// there, and nobody put the task back a second time.
+fn put_back_task_of(control: &SchedulerControl, monitor: &crate::SchedulerState) -> Option<u64> {
+    let SchedulerControl::AgentFailed {
+        window_id,
+        source:
+            Some(crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
+                issue_number,
+                identity,
+            }),
+        failure:
+            Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
+                lost: Some(lost), ..
+            }),
+        ..
+    } = control
+    else {
+        return None;
+    };
+    (identity.active
+        && identity.window_id.as_ref() == Some(window_id)
+        && monitor.put_back_agent_lost_its_sign_in(*issue_number, window_id, &lost.since))
+    .then_some(*issue_number)
 }
 
 fn scheduler_agent_failure_source_matches(
@@ -5268,10 +5277,7 @@ fn scheduler_agent_failure_source_matches(
             window_id,
             source: Some(source),
             ..
-        } => {
-            source.matches(monitor, window_id)
-                || reports_after_its_task_was_put_back(source, monitor, window_id)
-        }
+        } => source.matches(monitor, window_id) || put_back_task_of(control, monitor).is_some(),
         SchedulerControl::WindowClosedFromLaunch {
             window_id, source, ..
         } => source.matches(monitor, window_id),
@@ -5287,16 +5293,10 @@ fn try_apply_scheduler_control(
     if !scheduler_agent_failure_source_matches(&control, monitor) {
         return Some(false);
     }
-    if let SchedulerControl::AgentFailed {
-        window_id,
-        source:
-            Some(crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
-                issue_number, ..
-            }),
-        ..
-    } = &control
+    if let (Some(issue_number), SchedulerControl::AgentFailed { window_id, .. }) =
+        (put_back_task_of(&control, monitor), &control)
     {
-        monitor.find_put_back_agent(*issue_number, window_id);
+        monitor.find_put_back_agent(issue_number, window_id);
     }
     match control {
         // These three come from a person's press on the screen; every other
@@ -13381,7 +13381,7 @@ mod agent_failure_source_contract_tests {
             issue_number: 42,
             identity: monitor.launch_identity(42),
         };
-        let ended = |window: &str| SchedulerControl::AgentFailed {
+        let ended = |window: &str, since: &str| SchedulerControl::AgentFailed {
             issue_number: Some(42),
             window_id: window.into(),
             message: "Please sign in".into(),
@@ -13390,31 +13390,28 @@ mod agent_failure_source_contract_tests {
                 lost: Some(crate::sign_in_losses::LostSignIn {
                     tool: "claude".into(),
                     home: "/home/a".into(),
-                    since: "2026-12-29T06:33:08Z".into(),
+                    since: since.into(),
                 }),
             }),
             source: Some(source.clone()),
         };
-        let now = "2026-12-29T06:33:08Z";
-        assert_eq!(
-            super::try_apply_scheduler_control(&mut monitor, ended(window_id), now),
-            Some(true)
-        );
+        let (first, now) = ("2026-12-29T06:33:02.100Z", "2026-12-29T06:33:08Z");
+        let again = "2026-12-29T06:33:09.200Z";
+        let mut report = |window: &str, since: &str| {
+            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+        };
+        assert_eq!(report(window_id, first), Some(true));
         // Until somebody puts it back, a second report changes nothing.
-        assert_eq!(
-            super::try_apply_scheduler_control(&mut monitor, ended(window_id), now),
-            Some(false)
-        );
+        assert_eq!(report(window_id, again), Some(false));
         monitor.requeue_failed_issue(42, "back", now);
         assert!(!monitor.launch_identity(42).active);
-        assert_eq!(
-            super::try_apply_scheduler_control(&mut monitor, ended("tab-1::other"), now),
-            Some(false)
-        );
-        assert_eq!(
-            super::try_apply_scheduler_control(&mut monitor, ended(window_id), now),
-            Some(true)
-        );
+        let mut report = |window: &str, since: &str| {
+            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+        };
+        // The old request still stands on the screen.
+        assert_eq!(report(window_id, first), Some(false));
+        assert_eq!(report("tab-1::other", again), Some(false));
+        assert_eq!(report(window_id, again), Some(true));
         assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
     }
 
