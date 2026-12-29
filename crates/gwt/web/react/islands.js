@@ -8665,10 +8665,25 @@ const HowItRuns = ({ rows, number, actions }) => /* @__PURE__ */ (0, import_jsx_
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "show-results", onClick: actions.showResults, children: "See the results so far" })
   ] })
 ] });
+const RULES_SHOWN = 4;
+const Rules = ({ rules }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "task-spec__rules", children: rules.map((rule, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-ac-id", children: rule.id }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: rule.nodes })
+] }, index)) });
 function Specs({ specs, actions }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "task-spec", "aria-label": "Spec", children: specs.map((spec) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-spec__head", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-ac-title", children: `Spec: ${spec.title}${spec.retired ? " · Retired" : ""}` }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-open-spec": spec.id, "aria-label": `Read the whole spec: ${spec.title}`, onClick: () => actions.openSpec(spec.id), children: "Read the whole spec ›" })
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "task-spec", "aria-label": "Spec", children: specs.map(({ rules = [], ...spec }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-spec__head", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-ac-title", children: `Spec: ${spec.title}${spec.retired ? " · Retired" : ""}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-open-spec": spec.id, "aria-label": `Read the whole spec: ${spec.title}`, onClick: () => actions.openSpec(spec.id), children: "Read the whole spec ›" })
+    ] }),
+    rules.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: `This task takes care of ${rules.length === 1 ? "this rule" : `these ${rules.length} rules`}.` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Rules, { rules: rules.slice(0, RULES_SHOWN) }),
+      rules.length > RULES_SHOWN && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: `${rules.length - RULES_SHOWN} more` }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Rules, { rules: rules.slice(RULES_SHOWN) })
+      ] })
+    ] })
   ] }, spec.id)) });
 }
 function SubtaskForm({ draft: kept, number, actions }) {

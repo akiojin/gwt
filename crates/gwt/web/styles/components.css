@@ -6412,6 +6412,12 @@ button.workspace-board-ref:focus-visible {
 .task-theme { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); max-width: 100%; width: fit-content; min-height: 26px; padding: 0; border: 0; background: none; color: var(--color-text-strong); font: 500 var(--type-xs) / 1.5 var(--font-body); text-align: left; cursor: pointer; }
 .task-theme:hover { text-decoration: underline; }
 .task-spec { display: grid; flex: none; gap: var(--space-3); padding: var(--space-3); border-bottom: 1px solid var(--color-border); font-size: var(--type-base); }
+.task-spec p { margin: 0; }
+.task-spec > div > p { color: var(--color-text-muted); font-size: var(--type-xs); }
+.task-spec__rules { display: grid; gap: var(--space-2); margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.task-spec__rules > li { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--space-2); }
+.task-spec__rules .knowledge-markdown-body { display: -webkit-box; max-width: none; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; line-height: 1.6; }
+.task-spec summary { margin-top: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); cursor: pointer; }
 .task-spec__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .project-themes__made { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--type-xs); }
 .project-themes .project-themes__made button { min-height: 0; padding: 0; border: 0; background: none; color: var(--color-link); font-weight: 400; }

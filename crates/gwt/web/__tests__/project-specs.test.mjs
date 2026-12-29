@@ -207,6 +207,26 @@ test("a task names its specs, and a spec opened from it is read there and leads 
   assert.equal(page.calls.changes, 1);
   assert.deepEqual(page.specs.specsForIssue(7).map(row => row.id), ["alpha", "gamma"]);
 
+  // AC-012: what the task takes care of, asked when it is opened.
+  const rule = id => ({ id, nodes: paragraph(`Text of ${id}`) });
+  page.specs.loadRules(7);
+  assert.deepEqual(page.sent.at(-1), { kind: "load_specs", request_id: 2, issue: 7 });
+  await page.reply({ kind: "task_specs", request_id: 2, specs: [{ id: "alpha", title: "Title of alpha", status: "current", rules: [rule("FR-001")] },
+    { id: "beta", title: "Title of beta", status: "retired", rules: [rule("AC-002")] }] });
+  assert.equal(page.calls.changes, 2);
+  assert.deepEqual(page.specs.specsForIssue(7).map(row => [row.id, row.retired, row.rules.map(({ id }) => id)]),
+    [["alpha", false, ["FR-001"]], ["gamma", false, []], ["beta", true, ["AC-002"]]]);
+  assert.deepEqual(page.specs.specsForIssue(8).map(row => [row.id, row.rules]), [["gamma", []]], "another task's rules are not its own");
+  // A refusal leaves what is known, and says nothing on the Specs screen.
+  page.specs.loadRules(7);
+  await page.reply({ kind: "specs_error", request_id: 3, message: "Git is busy.", missing: false });
+  assert.deepEqual(page.specs.specsForIssue(7)[0].rules.length, 1);
+  assert.equal(page.find('[role="alert"]'), null);
+  page.specs.loadRules(8);
+  page.specs.updateConnection(false);
+  page.specs.updateConnection(true);
+  assert.deepEqual(page.sent.at(-1), { kind: "load_specs", request_id: 5, issue: 8 }, "an unanswered request is asked again");
+
   assert.equal(page.specs.fromTask(), false);
   page.specs.openSpec("gamma", { fromIssue: 7, fromTitle: "Count the stock" });
   await settle();

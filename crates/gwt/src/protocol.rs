@@ -934,12 +934,14 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::repository_screen::RepositoryRequest,
     },
-    /// SPEC specs-screen: read this project's spec files, or one of them in
-    /// full when `spec` names it.
+    /// SPEC specs-screen: read this project's spec files, one of them in full
+    /// when `spec` names it, or only what the Issue `issue` takes care of.
     LoadSpecs {
         request_id: u64,
         #[serde(default)]
         spec: Option<String>,
+        #[serde(default)]
+        issue: Option<u64>,
     },
     /// docker-devcontainer-ui FR-030: read the containers of this project.
     LoadContainers {
@@ -4671,7 +4673,8 @@ pub enum BackendEvent {
         reply: Box<crate::containers::ContainersReply>,
     },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
-    /// The list, one spec in full, or why it could not be read.
+    /// The list, one spec in full, the rules of one Issue, or why it could not
+    /// be read.
     Specs {
         request_id: u64,
         view: Box<crate::project_specs::SpecsView>,
@@ -4679,6 +4682,10 @@ pub enum BackendEvent {
     SpecDetail {
         request_id: u64,
         view: Box<crate::project_specs::SpecDetailView>,
+    },
+    TaskSpecs {
+        request_id: u64,
+        specs: Vec<crate::project_specs::ClaimedSpec>,
     },
     SpecsError {
         request_id: u64,
@@ -6769,6 +6776,7 @@ impl BackendEvent {
             BackendEvent::Containers { .. } => "containers",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
+            BackendEvent::TaskSpecs { .. } => "task_specs",
             BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",

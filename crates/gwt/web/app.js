@@ -3827,6 +3827,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectSpecs?.loadOnce();
           return projectSpecs?.specsForIssue(number) || [];
         },
+        readSpecRules: number => projectSpecs?.loadRules(number),
         openSpec: (id, number, title) => {
           projectSpecs.openSpec(id, { fromIssue: number, fromTitle: title });
           openSurface("specs");
@@ -5154,6 +5155,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "specs":
           case "spec_detail":
+          case "task_specs":
           case "specs_error":
             specRepliesModel.update(() => ({ reply: event }));
             break;

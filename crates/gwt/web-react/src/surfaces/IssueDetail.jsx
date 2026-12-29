@@ -258,12 +258,25 @@ const HowItRuns = ({ rows, number, actions }) => (
   </section>
 );
 
+// A long rule is cut after a few lines, and many are folded: the spec is one press away.
+const RULES_SHOWN = 4;
+const Rules = ({ rules }) => <ul className="task-spec__rules">
+  {rules.map((rule, index) => <li key={index}><span className="issue-detail-ac-id">{rule.id}</span><MarkdownTree nodes={rule.nodes} /></li>)}
+</ul>;
+
 // The rules this task keeps to, read where the task is.
 function Specs({ specs, actions }) {
   return <section className="task-spec" aria-label="Spec">
-    {specs.map(spec => <div key={spec.id} className="task-spec__head">
-      <span className="issue-detail-ac-title">{`Spec: ${spec.title}${spec.retired ? " · Retired" : ""}`}</span>
-      <button type="button" className="text-button" data-open-spec={spec.id} aria-label={`Read the whole spec: ${spec.title}`} onClick={() => actions.openSpec(spec.id)}>Read the whole spec ›</button>
+    {specs.map(({ rules = [], ...spec }) => <div key={spec.id}>
+      <div className="task-spec__head">
+        <span className="issue-detail-ac-title">{`Spec: ${spec.title}${spec.retired ? " · Retired" : ""}`}</span>
+        <button type="button" className="text-button" data-open-spec={spec.id} aria-label={`Read the whole spec: ${spec.title}`} onClick={() => actions.openSpec(spec.id)}>Read the whole spec ›</button>
+      </div>
+      {rules.length > 0 && <>
+        <p>{`This task takes care of ${rules.length === 1 ? "this rule" : `these ${rules.length} rules`}.`}</p>
+        <Rules rules={rules.slice(0, RULES_SHOWN)} />
+        {rules.length > RULES_SHOWN && <details><summary>{`${rules.length - RULES_SHOWN} more`}</summary><Rules rules={rules.slice(RULES_SHOWN)} /></details>}
+      </>}
     </div>)}
   </section>;
 }

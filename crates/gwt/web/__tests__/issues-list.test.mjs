@@ -620,10 +620,11 @@ test("AC-042: the detail lists every run on the issue and opens each one's termi
 
 // FR-086, AC-086; FR-061: a spec Issue of the old form is an ordinary row.
 test("a task's details stand between its theme and its spec, in words for a task", async t => {
-  const opened = [];
-  const page = await mount({ surface: { openTask: () => true, openSpec: (...spec) => opened.push(spec),
+  const opened = [], read = [];
+  const rules = Array.from({ length: 6 }, (_, index) => ({ id: `FR-00${index + 1}`, nodes: [{ type: "paragraph", children: [{ type: "text", text: `Rule ${index + 1}.` }] }] }));
+  const page = await mount({ surface: { openTask: () => true, openSpec: (...spec) => opened.push(spec), readSpecRules: number => read.push(number),
     parentThemeForIssue: number => number === 1 ? { number: 90, title: "Checkout", url: "https://example.test/90", total: 2, completed: 1 } : null,
-    specsForIssue: number => number === 1 ? [{ id: "stock", title: "Stock", version: 2 }] : [],
+    specsForIssue: number => number === 1 ? [{ id: "stock", title: "Stock", rules }] : [],
   } });
   t.after(page.close);
   const entry = issue(1, null, { is_spec: true, labels: ["gwt-spec"] }), other = issue(2);
@@ -637,6 +638,11 @@ test("a task's details stand between its theme and its spec, in words for a task
   const spec = pane.querySelector(".task-spec");
   assert.match(spec.textContent, /^Spec: Stock/);
   assert.match(spec.previousElementSibling.textContent, /^Done when/);
+  assert.deepEqual(read, [1], "once for each task that is opened");
+  assert.match(spec.textContent, /This task takes care of these 6 rules\.FR-001Rule 1\./);
+  assert.equal(spec.querySelectorAll("div > ul > li").length, 4);
+  assert.equal(spec.querySelector("details summary").textContent, "2 more");
+  assert.equal(spec.querySelectorAll("details li").length, 2);
   spec.querySelector('[data-open-spec="stock"]').click();
   assert.deepEqual(opened, [["stock", 1, "Issue 1"]]);
   const plain = page.openDetail(other);

@@ -6,7 +6,8 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // (`load_specs` → `specs`, or `spec_detail` for one of them); this host keeps
 // which spec is open, where the reader came from, and the request each half of
 // the screen is waiting on. It reads when the screen opens, on Refresh, when a
-// spec is opened and once for the first Issue detail; never on a timer.
+// spec is opened, once for the first Issue detail and, for the rules an Issue
+// takes care of, each time one is opened; never on a timer.
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
 
@@ -50,6 +51,8 @@ export function createProjectSpecs({
   let asked = false;
   let interrupted = false;
   let byIssue = new Map();
+  // The Issue opened last and what it takes care of (`task_specs`).
+  let rules = { requestId: null, number: null, specs: [] };
 
   function request(half, spec, change) {
     const requestId = nextRequestId++;
@@ -84,7 +87,27 @@ export function createProjectSpecs({
     }));
     onSpecsChange();
   }
+  function loadRules(number) {
+    const requestId = nextRequestId++;
+    const again = rules.number === Number(number);
+    const sent = send({ kind: "load_specs", request_id: requestId, issue: Number(number) }) !== "unavailable";
+    rules = { requestId: sent ? requestId : null, number: Number(number), specs: again ? rules.specs : [] };
+  }
+  // The specs that name the Issue, then any other the Issue takes rules on from.
+  function specsForIssue(number) {
+    const named = byIssue.get(Number(number)) || [];
+    const claimed = rules.number === Number(number) ? rules.specs : [];
+    return [...named, ...claimed.filter(spec => !named.some(({ id }) => id === spec.id))]
+      .map(({ id, title, status, retired = status === "retired" }) => ({ id, title, retired, rules: claimed.find(spec => spec.id === id)?.rules || [] }));
+  }
+
   function applyReply(reply) {
+    if (reply && reply.request_id === rules.requestId) {
+      // Without an answer the names of the specs are still there.
+      rules = { ...rules, requestId: null, specs: reply.kind === "task_specs" ? reply.specs || [] : rules.specs };
+      if (reply.kind === "task_specs") onSpecsChange();
+      return;
+    }
     const half = !reply ? null
       : reply.request_id === waiting.list ? "list"
         : reply.request_id === waiting.detail ? "detail" : null;
@@ -144,16 +167,18 @@ export function createProjectSpecs({
     // The rail opens the screen itself, with no Issue to go back to.
     forgetIssue: () => model.update(state => (state.fromIssue == null ? state : { ...state, fromIssue: null })),
     loadOnce: () => { if (!asked) loadList(); },
-    specsForIssue: number => byIssue.get(Number(number)) || [],
+    specsForIssue,
+    loadRules,
     updateConnection(connected) {
       if (!connected) {
-        interrupted ||= waiting.list !== null || waiting.detail !== null;
+        interrupted ||= waiting.list !== null || waiting.detail !== null || rules.requestId !== null;
         return;
       }
       if (!interrupted) return;
       interrupted = false;
       if (waiting.list !== null) loadList();
       if (waiting.detail !== null) loadDetail(model.read().selected);
+      if (rules.requestId !== null) loadRules(rules.number);
     },
     dispose() {
       release();

@@ -125,7 +125,9 @@ async function installThemesBackend(page: Page, themes: unknown[], options: Back
           detail: { number: message.number, title: "Shared status bar", state: "open", labels: [], related_works: [],
             sections: [{ title: "Acceptance criteria", body: "- [ ] AC-1: The bar says how many agents work." }] },
         });
-        if (message.kind === "load_specs" && specs) {
+        if (message.kind === "load_specs" && specs && message.issue) this.emit({ kind: "task_specs", request_id: message.request_id, specs: [{ id: "status-bar", title: "The status bar", status: "current",
+          rules: Array.from({ length: 6 }, (_, index) => ({ id: `FR-00${index + 1}`, nodes: [{ type: "paragraph", children: [{ type: "text", text: `Rule ${index + 1} of the bar. ${"It says what runs. ".repeat(30)}` }] }] })) }] });
+        else if (message.kind === "load_specs" && specs) {
           const source = { branch: "develop", commit: "0123456789abcdef0123456789abcdef01234567", committed_at: "2026-12-24T10:00:00Z" };
           const item = (id: string, number: number) => ({ id, nodes: [{ type: "paragraph", children: [{ type: "text", text: `The text of ${id}.` }] }],
             progress: { state: "open", issues: [{ number, title: `Task ${number}`, open: true }], evidence: null } });
@@ -321,6 +323,11 @@ test.describe("Themes", () => {
     await tasks.locator('.knowledge-row[data-issue-number="7015"] .knowledge-row-select').click();
     await expect(detail.locator(".task-theme")).toHaveText("ThemeFull screen refresh›");
     await expect(detail.locator(".task-spec")).toContainText("Spec: The status bar");
+    const rules = detail.locator(".task-spec__rules > li:visible");
+    await expect(rules).toHaveCount(4);
+    expect(await rules.first().evaluate(node => node.getBoundingClientRect().height), "a long rule is cut after three lines").toBeLessThan(90);
+    await detail.locator(".task-spec summary").click();
+    await expect(rules).toHaveCount(6);
     await expect(detail.getByRole("button", { name: "Close task", exact: true })).toBeVisible();
     await expect(detail.getByRole("button", { name: /\bIssue\b/ })).toHaveCount(0);
     for (const width of [1440, 390]) {
