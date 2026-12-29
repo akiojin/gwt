@@ -1659,7 +1659,7 @@ test("opening a task keeps issue body, acceptance and provenance in the place of
   for (const [number,source] of [[3,"Operator"],[4,"Earlier version"]] as const) {
     await openTaskIssue(page.locator(".surface-knowledge"), number);
     await expect(detail.getByText(`Description for #${number}`, {exact:true})).toBeVisible();
-    await detail.locator(".knowledge-section").filter({hasText:"Done when"}).locator("summary").click();
+    await detail.locator(".knowledge-section").filter({hasText:"Acceptance criteria"}).locator("summary").click();
     await expect(detail.getByText(`AC-${number}: expected behavior`, {exact:true})).toBeVisible();
     await expect(detail.locator(".issue-detail-provenance")).toHaveText(`Queued by: ${source}`);
   }

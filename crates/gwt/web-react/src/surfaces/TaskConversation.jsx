@@ -451,6 +451,36 @@ function FollowUp({ followUp, actions }) {
   );
 }
 
+// What its agents chose by themselves. Nothing waits for an answer; what is not
+// right is changed in the box below.
+const FIRST_DECISIONS = 3;
+// About two lines; a letter of Japanese takes the room of two.
+const isLong = text => text.replace(/[^ -~]/g, "xx").length > 180;
+function Decided({ decided, actions }) {
+  const [all, setAll] = useState(false);
+  const [opened, setOpened] = useState(EMPTY_ACTIONS);
+  const shown = all ? decided.items : decided.items.slice(0, FIRST_DECISIONS), more = decided.items.length - shown.length;
+  if (!decided.items.length) return <p data-decided-note="">{decided.note}</p>;
+  return (
+    <section className="task-talk__decided" aria-labelledby="task-decided">
+      <h2 id="task-decided">Decided without asking you</h2>
+      <ul>{shown.map(({ id, text }) => {
+        const long = isLong(text), open = opened[id];
+        return (
+          <li key={id} data-decision={id}>
+            <p data-folded={long && !open ? "" : undefined}>{text}</p>
+            <span>
+              {long ? <button type="button" className="text-button" data-action="whole-decision" aria-expanded={Boolean(open)} onClick={() => setOpened({ ...opened, [id]: !open })}>{open ? "Show less" : "Show all"}</button> : null}
+              <button type="button" className="text-button" data-action="change-decision" title="Say below what it should be instead" onClick={() => actions.changeDecision(text)}>Change this</button>
+            </span>
+          </li>
+        );
+      })}</ul>
+      {more ? <button type="button" className="text-button" data-action="more-decisions" onClick={() => setAll(true)}>Show {more} more</button> : null}
+    </section>
+  );
+}
+
 function Conversation({ view, actions, askToStop }) {
   const list = useRef(null);
   const following = useRef(true);
@@ -462,7 +492,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
@@ -493,11 +523,12 @@ function Conversation({ view, actions, askToStop }) {
       {view.stuck ? <section className="task-talk__waits" role="status" aria-label="Why it is stuck" data-stuck={view.stuck.kind ?? ""}>
         <h2>Stuck</h2>{view.stuck.label ? <p><b>{view.stuck.label}</b></p> : null}{view.stuck.reason ? <p className="task-talk__plain">{view.stuck.reason}</p> : null}</section> : null}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
-      {view.finishedAt || view.result ? <div className="task-talk__ended" data-finished-at=""><TaskMark state="done" /><div>
+      {view.finishedAt || view.result || view.decided ? <div className="task-talk__ended" data-finished-at=""><TaskMark state="done" /><div>
         <p><b>Finished</b>{view.finishedAt ? ` at ${view.finishedAt}` : ""}</p>
         {view.result?.text ? <p data-result="">{view.result.text}</p> : null}
         {!view.result?.pr ? null : view.result.pr.url ? <p><a href={view.result.pr.url} target="_blank" rel="noopener noreferrer" data-result-pr="">Pull request #{view.result.pr.number}</a></p>
           : <p>Pull request #{view.result.pr.number}</p>}
+        {view.decided ? <Decided decided={view.decided} actions={actions} /> : null}
       </div></div> : null}
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}

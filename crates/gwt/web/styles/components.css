@@ -5827,6 +5827,21 @@ button.workspace-board-ref:focus-visible {
   white-space: nowrap;
 }
 
+/* When the limit is likely reached, under its bar and its reset. */
+.op-usage-win:has(.op-usage-win__forecast) {
+  margin-bottom: 4px;
+}
+
+.op-usage-win__forecast {
+  grid-column: 1 / -1;
+  margin-top: -6px;
+  color: var(--color-text-muted);
+}
+
+.op-usage-win__forecast[data-forecast="limit"] {
+  color: var(--color-state-needs-input);
+}
+
 /* Per-session tokens / context (Issue #3862): bounded list inside a provider
    card — name | model | tokens | context left. Severity reuses the Operator
    state tokens; no raw colors. */

@@ -34,11 +34,12 @@ const CACHE_FILE_NAME: &str = "branch-merge-verdicts.json";
 const MAX_ENTRIES: usize = 8192;
 /// Decoded cache files (one per project) kept in memory before the memo resets.
 const MAX_MEMOIZED_FILES: usize = 16;
-/// Base lineages remembered per branch tip (`origin/develop`, `origin/main`, ...).
-const MAX_LINEAGES_PER_BRANCH: usize = 4;
+/// Base lineages remembered per branch tip (`origin/develop`, `origin/main`,
+/// ...). A named base has one; the rest is what older versions of gwt left.
+const MAX_LINEAGES_PER_BRANCH: usize = 8;
 /// A base that advanced by more commits than this is recomputed from scratch;
 /// `git cherry` is cheaper than streaming that many patches.
-const MAX_INCREMENTAL_BASE_COMMITS: usize = 2000;
+const MAX_INCREMENTAL_BASE_COMMITS: usize = if cfg!(test) { 12 } else { 2000 };
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CacheFile {
@@ -61,6 +62,9 @@ struct CacheFile {
 struct Verdict {
     /// Tip of the base when this verdict was last brought up to date.
     base_sha: String,
+    /// The branch it is the tip of, such as `origin/develop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     /// Patch ids of the branch commits not yet found in the base. Empty means
     /// the branch is fully merged.
     unmatched_patch_ids: Vec<String>,
@@ -80,6 +84,8 @@ pub(crate) enum ReadinessReason {
 struct ReadinessVerdict {
     /// Tip of the base this verdict was computed against.
     base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     reason: ReadinessReason,
     /// Unix seconds of the computation, for eviction only.
     computed_at: i64,
@@ -88,14 +94,67 @@ struct ReadinessVerdict {
 #[derive(Debug, Serialize, Deserialize)]
 struct NotReadyVerdict {
     base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     computed_at: i64,
+}
+
+/// The tip of a base, and its name when the caller has one.
+#[derive(Clone, Copy)]
+pub(crate) struct BaseTip<'a> {
+    pub(crate) sha: &'a str,
+    name: Option<&'a str>,
+}
+
+impl<'a> BaseTip<'a> {
+    pub(crate) fn new(sha: &'a str, name: &'a str) -> Self {
+        let name = name.strip_prefix("refs/remotes/").unwrap_or(name);
+        Self {
+            sha,
+            name: (name != sha).then_some(name),
+        }
+    }
+}
+
+/// A verdict against one tip of a base.
+trait OfBase {
+    fn base(&self) -> (&str, Option<&str>);
+}
+
+macro_rules! of_base {
+    ($($verdict:ty),*) => {$(
+        impl OfBase for $verdict {
+            fn base(&self) -> (&str, Option<&str>) {
+                (&self.base_sha, self.base.as_deref())
+            }
+        }
+    )*};
+}
+of_base!(Verdict, ReadinessVerdict, NotReadyVerdict);
+
+/// Put `verdict` first, in place of the one of an earlier tip of the same base.
+/// Kept beside it, those of a base that moves with every agent start pushed out
+/// the one of a base that seldom moves, and every branch was measured again.
+fn remember<T: OfBase>(verdicts: &mut Vec<T>, verdict: T) {
+    let (sha, name) = verdict.base();
+    verdicts.retain(|known| {
+        let (known_sha, known_name) = known.base();
+        known_sha != sha && (name.is_none() || known_name != name)
+    });
+    verdicts.insert(0, verdict);
+    verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
 }
 
 /// Whether `branch_sha` is fully merged into `base_sha`, consulting and
 /// updating the persistent verdict cache. A cached or advanced lineage answers
 /// before any per-branch `merge-base`: the gained commits of a base advance
 /// include a merge-commit landing's own patches, so it is still detected.
-pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result<bool> {
+pub(crate) fn is_merged_cached(
+    repo_path: &Path,
+    branch_sha: &str,
+    base: BaseTip<'_>,
+) -> Result<bool> {
+    let base_sha = base.sha;
     let path = cache_path(repo_path);
     let kept = MEMO.of(&path);
     let mut kept = kept
@@ -115,33 +174,48 @@ pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &st
         return Ok(verdict.unmatched_patch_ids.is_empty());
     }
 
-    // Keep the lineage being advanced: after a release `main` contains the old
-    // `develop` tip, and consuming that lineage for `main` would force a full
-    // `git cherry` on the next `develop` check.
-    let advanced = known
-        .iter()
-        .find(|verdict| {
-            base_is_ancestor_memoized(repo_path, &verdict.base_sha, base_sha).unwrap_or(false)
-        })
-        .cloned();
-    let refreshed = match advanced {
+    let advanced = closest_lineage(repo_path, known, base_sha).cloned();
+    let mut refreshed = match advanced {
         Some(previous) => match advance_verdict(repo_path, previous, base_sha)? {
             Some(verdict) => verdict,
             None => compute_verdict(repo_path, branch_sha, base_sha)?,
         },
         None => compute_verdict(repo_path, branch_sha, base_sha)?,
     };
+    refreshed.base = base.name.map(str::to_string);
     let merged = refreshed.unmatched_patch_ids.is_empty();
     let verdicts = file
         .cache
         .entries
         .entry(branch_sha.to_string())
         .or_default();
-    verdicts.insert(0, refreshed);
-    verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
+    remember(verdicts, refreshed);
     evict(&mut file.cache.entries, |verdict| verdict.computed_at);
     defer_save(&path, file);
     Ok(merged)
+}
+
+/// The verdict that is the least behind `base_sha`. `develop` contains the tip
+/// of `main` too, but what it gained since the last release can be too much to
+/// look through, and then each branch cost a `git cherry`.
+fn closest_lineage<'a>(
+    repo_path: &Path,
+    known: &'a [Verdict],
+    base_sha: &str,
+) -> Option<&'a Verdict> {
+    let within = |earlier: &Verdict, later: &str| {
+        base_is_ancestor_memoized(repo_path, &earlier.base_sha, later).unwrap_or(false)
+    };
+    known
+        .iter()
+        .filter(|verdict| within(verdict, base_sha))
+        .reduce(|closest, verdict| {
+            if within(closest, &verdict.base_sha) {
+                verdict
+            } else {
+                closest
+            }
+        })
 }
 
 /// The persisted cleanup-readiness verdict for the exact `(branch_sha,
@@ -313,9 +387,11 @@ fn apart_from(listing: &str, new_base: &str) -> HashSet<String> {
 pub(crate) fn store_readiness(
     repo_path: &Path,
     branch_sha: &str,
-    base_sha: &str,
+    base: BaseTip<'_>,
     reason: Option<ReadinessReason>,
 ) {
+    let base_sha = base.sha.to_string();
+    let name = base.name.map(str::to_string);
     let path = cache_path(repo_path);
     let kept = MEMO.of(&path);
     let mut kept = kept
@@ -328,15 +404,14 @@ pub(crate) fn store_readiness(
             .not_ready
             .entry(branch_sha.to_string())
             .or_default();
-        verdicts.retain(|verdict| verdict.base_sha != base_sha);
-        verdicts.insert(
-            0,
+        remember(
+            verdicts,
             NotReadyVerdict {
-                base_sha: base_sha.to_string(),
+                base_sha,
+                base: name,
                 computed_at: now_secs(),
             },
         );
-        verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
         evict(&mut file.cache.not_ready, |verdict| verdict.computed_at);
         defer_save(&path, file);
         return;
@@ -346,16 +421,15 @@ pub(crate) fn store_readiness(
         .readiness
         .entry(branch_sha.to_string())
         .or_default();
-    verdicts.retain(|verdict| verdict.base_sha != base_sha);
-    verdicts.insert(
-        0,
+    remember(
+        verdicts,
         ReadinessVerdict {
-            base_sha: base_sha.to_string(),
+            base_sha,
+            base: name,
             reason,
             computed_at: now_secs(),
         },
     );
-    verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
     evict(&mut file.cache.readiness, |verdict| verdict.computed_at);
     defer_save(&path, file);
 }
@@ -375,6 +449,7 @@ fn advance_verdict(repo_path: &Path, previous: Verdict, base_sha: &str) -> Resul
         .collect();
     Ok(Some(Verdict {
         base_sha: base_sha.to_string(),
+        base: None,
         unmatched_patch_ids,
         computed_at: now_secs(),
     }))
@@ -465,6 +540,7 @@ fn compute_verdict(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result
     if is_ancestor(repo_path, branch_sha, base_sha)? {
         return Ok(Verdict {
             base_sha: base_sha.to_string(),
+            base: None,
             unmatched_patch_ids: Vec::new(),
             computed_at: now_secs(),
         });
@@ -481,6 +557,7 @@ fn compute_verdict(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result
     };
     Ok(Verdict {
         base_sha: base_sha.to_string(),
+        base: None,
         unmatched_patch_ids,
         computed_at: now_secs(),
     })

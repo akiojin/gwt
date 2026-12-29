@@ -250,6 +250,18 @@ function resultOf(number, sessions, works, item, landed) {
   return words || pr ? { text: words, pr: pr ? { number: pr, url } : null } : null;
 }
 
+// What its agents decided without asking (FR-086). A pull request that does not
+// say it is not one without such decisions.
+const NOT_LISTED_HERE = {
+  listed: "It decided some things without asking you. They are in its pull request.",
+  unsaid: "It did not say whether it decided anything without asking you.",
+};
+export function decidedOf(own) {
+  const items = (own?.items || []).map((item, index) => ({ id: `${item.entry_id}:${index}`, text: item.text }));
+  const note = items.length ? "" : NOT_LISTED_HERE[own?.pull_request] ?? "";
+  return items.length || note ? { items, note } : null;
+}
+
 // A task gwt does not start again by itself: why, after how many tries, and
 // whether putting it back is what it needs (scheduler FR-014, FR-068).
 function heldOf(status, number, item, begun) {
@@ -375,7 +387,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   // A stop, a failure and a task that was given up say so themselves.
   const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
-    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, asked: number === null ? null : askedOf(number),
+    theme: themeOf(number) ?? null, finished, over: finished && !busy, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, asked: number === null ? null : askedOf(number),
     question: null, notes: [] };
 }
 
