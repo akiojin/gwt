@@ -88,6 +88,8 @@ pub fn keep_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
         None
     } else if descriptor.id == AgentId::OpenClaw {
         Some(format!("An earlier {name} may not read what a newer one saved, so gwt does not go back to one."))
+    } else if descriptor.id == AgentId::GrokBuild {
+        Some(format!("Installing an earlier {name} would replace the one you installed, so gwt does not keep one."))
     } else if descriptor.id == AgentId::QwenCode {
         Some(format!("{name} moves to its newest version by itself, also from an earlier one, so gwt cannot keep it on one."))
     } else {

@@ -25,7 +25,6 @@ pub struct KeptRoute {
 pub fn kept_route(descriptor: &BuiltinAgentDescriptor) -> Option<KeptRoute> {
     let update_off = match descriptor.id {
         AgentId::ClaudeCode => Some(("DISABLE_AUTOUPDATER", "1")),
-        AgentId::GrokBuild => Some(("GROK_DISABLE_AUTOUPDATER", "1")),
         AgentId::OpenCode => Some(("OPENCODE_DISABLE_AUTOUPDATE", "true")),
         AgentId::Copilot => {
             return Some(KeptRoute {
@@ -35,6 +34,10 @@ pub fn kept_route(descriptor: &BuiltinAgentDescriptor) -> Option<KeptRoute> {
         }
         // It only offers its update, and gwt starts it without the offer.
         AgentId::Codex => None,
+        // The install step of every Grok Build package takes the person's own
+        // grok over: `~/.grok/bin/grok` becomes the version that is installed,
+        // earlier ones go, and `~/.grok/config.toml` names npm as the installer.
+        AgentId::GrokBuild => return None,
         // Qwen Code too: any copy of it fetches the newest version when it
         // starts and runs that one from then on. Its maker names only a setting
         // of the person's to stop that.
@@ -140,7 +143,7 @@ mod tests {
         for descriptor in crate::builtin_agent_descriptors() {
             let expected = !matches!(
                 descriptor.command,
-                "agy" | "openclaw" | "hermes" | "muse" | "qwen" | "zcode"
+                "agy" | "grok" | "openclaw" | "hermes" | "muse" | "qwen" | "zcode"
             );
             assert_eq!(
                 kept_route(descriptor).is_some(),

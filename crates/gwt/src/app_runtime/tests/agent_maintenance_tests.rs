@@ -904,6 +904,7 @@ fn a_tool_without_a_way_back_cannot_be_kept() {
         ("agy", "no way"),
         ("openclaw", "may not read"),
         ("qwen", "by itself"),
+        ("grok", "would replace"),
         ("nothing", "Unknown"),
         ("codex", "applying an update"),
     ] {
