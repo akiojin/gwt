@@ -376,7 +376,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     if (!asking) return;
     const chosen = chosenOf(session, asking), picks = words === null ? chosen.picks : [{ options: [], words }];
     if (chosen.busy || !picks.every(isAnswered)) return;
-    const asked = ask({ kind: "answer_agent_question", session_id: sessionId, answers: asking.questions.map(({ question, multiple, options }, at) => ({
+    const asked = ask({ kind: "answer_agent_question", session_id: sessionId, asking: asking.id, answers: asking.questions.map(({ question, multiple, options }, at) => ({
       question, multiple, options: options.map(({ label }) => label), chosen: picks[at].words === null ? picks[at].options : [], ...(picks[at].words === null ? {} : { words: picks[at].words.trim() }) })) },
       { kind: "pane_send_result", sessionId, answer: asking.id });
     change(sessionId, own => ({ ...own, sendError: "", chosen: { ...chosen, picks, own: words?.trim(), busy: asked, error: asked ? "" : LOST } }));

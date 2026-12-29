@@ -1067,6 +1067,8 @@ pub enum FrontendEvent {
     /// terminal. Answered like [`FrontendEvent::PaneSendInput`].
     AnswerAgentQuestion {
         session_id: String,
+        /// The question that the page shows, `SessionAsking::id`.
+        asking: String,
         answers: Vec<crate::project_runtime::agent_question::QuestionAnswer>,
         #[serde(default)]
         request_id: Option<u64>,

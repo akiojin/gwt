@@ -13105,8 +13105,8 @@ fn main() -> std::io::Result<()> {
                     let events = match (&scope, &event) {
                         (app_runtime::ClientScope::Project(key), FrontendEvent::PaneSendInput { session_id, text, .. }) =>
                             app.pane_send_input_for_project_events(client_id.clone(), key, session_id, text, *request_id),
-                        (app_runtime::ClientScope::Project(key), FrontendEvent::AnswerAgentQuestion { session_id, answers, .. }) =>
-                            app.answer_agent_question_events(client_id.clone(), key, session_id, answers.clone(), *request_id),
+                        (app_runtime::ClientScope::Project(key), FrontendEvent::AnswerAgentQuestion { session_id, asking, answers, .. }) =>
+                            app.answer_agent_question_events(client_id.clone(), key, session_id, asking.clone(), answers.clone(), *request_id),
                         _ => vec![OutboundEvent::reply(
                             client_id.clone(), BackendEvent::PaneSendResult {
                                 ok: false,

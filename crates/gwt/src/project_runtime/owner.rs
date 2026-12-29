@@ -4718,10 +4718,11 @@ impl OwnerState {
         if let OwnerCommand::AnswerQuestion {
             id,
             incarnation,
+            asking,
             answers,
         } = request.command
         {
-            self.answer_question(id, incarnation, answers, reply);
+            self.answer_question(id, incarnation, asking, answers, reply);
             return;
         }
         if let OwnerCommand::CancelPmWake {
@@ -5072,6 +5073,7 @@ impl OwnerState {
         &mut self,
         id: String,
         incarnation: u64,
+        asking: String,
         answers: Vec<super::agent_question::QuestionAnswer>,
         reply: oneshot::Sender<OwnerReply>,
     ) {
@@ -5085,9 +5087,11 @@ impl OwnerState {
             {
                 return Err("This agent does not wait for an answer any more.".into());
             }
-            Ok((entry, runtime.pane.clone()))
+            let agent = runtime.agent.as_ref().ok_or("This is no agent.")?;
+            let session = agent.active.session_id.clone();
+            Ok((entry, runtime.pane.clone(), session))
         });
-        let (entry, pane) = match captured {
+        let (entry, pane, session) = match captured {
             Ok(captured) => captured,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -5101,15 +5105,24 @@ impl OwnerState {
         let writers = self.pty_writers.clone();
         let sender = self.sender.clone();
         spawn_owner_worker(move || {
-            let result = super::agent_question::Keyboard {
-                screen: &|| pane.lock().ok().map(|pane| pane.screen().contents()),
-                write: &mut |keys| {
-                    super::agent_dispatch::write_current_raw_input(&writers, &id, &entry, keys)
-                },
-                patience: super::agent_question::PATIENCE,
-            }
-            .answer(&answers)
-            .map(|()| super::events::OwnerInputObservation::capture(&entry.handle));
+            let mut began = false;
+            // Two questions can have the same words.
+            let result = super::agent_question::is_asking(&session, &asking)
+                .and_then(|()| {
+                    super::agent_question::Keyboard {
+                        screen: &|| pane.lock().ok().map(|pane| pane.screen().contents()),
+                        write: &mut |keys| {
+                            super::agent_dispatch::write_current_raw_input(
+                                &writers, &id, &entry, keys,
+                            )?;
+                            began = true;
+                            Ok(())
+                        },
+                        patience: super::agent_question::PATIENCE,
+                    }
+                    .answer(&answers)
+                })
+                .map(|()| super::events::OwnerInputObservation::capture(&entry.handle));
             let _ = sender.send(OwnerMessage::InputWritten {
                 reply,
                 result,
@@ -5119,7 +5132,7 @@ impl OwnerState {
                     bytes: b"\r".to_vec(),
                     typed: false,
                     started,
-                    began: false,
+                    began,
                 }),
             });
         });

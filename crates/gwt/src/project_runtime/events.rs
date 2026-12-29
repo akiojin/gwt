@@ -349,6 +349,8 @@ pub enum OwnerCommand {
     AnswerQuestion {
         id: String,
         incarnation: u64,
+        /// The tool call that the person saw.
+        asking: String,
         answers: Vec<super::agent_question::QuestionAnswer>,
     },
     PmWakeInput {

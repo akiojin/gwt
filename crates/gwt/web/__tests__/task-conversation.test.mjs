@@ -506,7 +506,7 @@ test("what an agent asks in its terminal is answered with one press below the co
   assert.match(page.text("[data-agent-question]")[0], /Needs your answer.*Which database\?.*PostgreSQLRecommendedNeeds a server.*SQLite/);
   assert.equal(page.container.querySelector("[data-reason]"), null);
   page.click('[data-home-option="0"]');
-  assert.deepEqual({ ...page.last("answer_agent_question"), request_id: 0 }, { kind: "answer_agent_question", session_id: "a", request_id: 0,
+  assert.deepEqual({ ...page.last("answer_agent_question"), request_id: 0 }, { kind: "answer_agent_question", session_id: "a", asking: "q1", request_id: 0,
     answers: [{ question: "Which database?", multiple: false, options: ["PostgreSQL (Recommended)", "SQLite"], chosen: [0] }] });
   page.click('[data-home-option="1"]');
   const sent = () => page.sent.filter(message => message.kind === "answer_agent_question");

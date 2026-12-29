@@ -988,6 +988,7 @@ impl AppRuntime {
         client_id: ClientId,
         project_key: &gwt_core::repo_hash::ProjectKey,
         session_id: &str,
+        asking: String,
         answers: Vec<gwt::project_runtime::agent_question::QuestionAnswer>,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
@@ -999,6 +1000,7 @@ impl AppRuntime {
             |id, incarnation| gwt::project_runtime::events::OwnerCommand::AnswerQuestion {
                 id,
                 incarnation,
+                asking,
                 answers,
             },
         )

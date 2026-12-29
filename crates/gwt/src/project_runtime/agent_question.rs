@@ -41,6 +41,20 @@ impl QuestionAnswer {
 
 const NOT_THERE: &str =
     "The question in its terminal is not this one any more, so the answer was not sent.";
+/// Whether the conversation of this Session still waits at the question that
+/// the person saw.
+pub(super) fn is_asking(session: &str, asking: &str) -> Result<(), String> {
+    let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session}.toml"));
+    let page = gwt_agent::Session::load(&path).map(|session| {
+        crate::pm_conversation::PmConversationReader::for_sessions().read_home_page(&session, None)
+    });
+    page.ok()
+        .and_then(|page| page.asking)
+        .filter(|open| open.id == asking)
+        .map(drop)
+        .ok_or_else(|| NOT_THERE.to_owned())
+}
+
 const NOT_TAKEN: &str = "The answer did not go through.";
 const INCOMPLETE: &str = "Choose an answer for every question.";
 
@@ -79,8 +93,9 @@ struct Menu {
     /// The words after "1.", "2." and so on, and whether the row is ticked.
     rows: Vec<(String, bool)>,
     pointer: Option<Pointer>,
-    /// What stands above it.
+    /// The words right above it, and whether the screen shows where they begin.
     title: String,
+    is_whole: bool,
 }
 
 impl Menu {
@@ -113,10 +128,17 @@ impl Menu {
             }
             if number == 1 {
                 rows.reverse();
+                // The tool draws a question with an empty line above it only.
+                let above = lines[..at]
+                    .iter()
+                    .rposition(|line| !line.trim().is_empty())
+                    .map_or(&[][..], |last| &lines[..=last]);
+                let begins = above.iter().rposition(|line| line.trim().is_empty());
                 return Some(Self {
                     rows,
                     pointer,
-                    title: plain(&lines[at.saturating_sub(12)..at].concat()),
+                    title: plain(&above[begins.map_or(0, |at| at + 1)..].concat()),
+                    is_whole: begins.is_some(),
                 });
             }
             next = Some(number.checked_sub(1)?);
@@ -124,12 +146,17 @@ impl Menu {
         None
     }
 
-    /// Whether the menu is the one of this question. A long label is cut or
-    /// goes on in the next line.
+    /// Whether the menu is the one of this question, by all that the screen
+    /// shows of it: another one can end with the same words. A long label is
+    /// cut or goes on in the next line.
     fn asks(&self, question: &QuestionAnswer) -> bool {
         let asked = plain(&question.question);
-        let end = asked.char_indices().rev().nth(23).map_or(0, |(at, _)| at);
-        self.title.ends_with(&asked[end..])
+        let is_it = if self.is_whole {
+            self.title == asked
+        } else {
+            !self.title.is_empty() && asked.ends_with(&self.title)
+        };
+        is_it
             && self.rows.len() >= question.options.len()
             && question.options.iter().zip(&self.rows).all(|(label, row)| {
                 let label = plain(label);
@@ -293,7 +320,15 @@ mod tests {
                     point(1)
                 );
             };
-            let mut screen = format!("{BEFORE}  Ask\n\n  {}\n\n", question.question);
+            let bar = if question.question.contains('\n') {
+                "│ "
+            } else {
+                ""
+            };
+            let mut screen = format!("{BEFORE}  Ask\n\n");
+            for line in question.question.lines() {
+                screen += &format!("  {bar}{line}\n");
+            }
             let count = question.options.len();
             for at in 0..=count {
                 let words = match question.options.get(at) {
@@ -441,6 +476,40 @@ mod tests {
             assert!(answer(&terminal, &answers).is_err(), "{answers:?}");
         }
         assert!(terminal.into_inner().said.is_empty());
+    }
+
+    #[test]
+    fn a_question_that_only_ends_with_the_same_words_is_another_one() {
+        let labels = ["Yes", "No"];
+        let there = question(
+            "Delete production too.\n\nShall I go on with this?",
+            &labels,
+            &[0],
+        );
+        for other in [
+            "Delete the test environment only.\n\nShall I go on with this?",
+            "Shall I go on with this?",
+            "too. Shall I go on with this?",
+        ] {
+            let terminal = Asking::new(std::slice::from_ref(&there));
+            let other = question(other, &labels, &[0]);
+            assert!(answer(&terminal, &[other]).is_err());
+            assert!(terminal.into_inner().said.is_empty());
+        }
+        let terminal = Asking::new(std::slice::from_ref(&there));
+        answer(&terminal, std::slice::from_ref(&there)).unwrap();
+        assert_eq!(terminal.into_inner().said, ["Yes"]);
+
+        // Claude Code 2.1.358 with a question longer than its screen.
+        let shows = |screen: &str| Menu::read(screen).is_some_and(|menu| menu.asks(&there));
+        let menu = "  ❯ 1. Yes\n    2. No\n    3. Type something else";
+        assert!(shows(&format!(
+            "  │ too.\n  │\n  │ Shall I go on with this?\n{menu}"
+        )));
+        assert!(!shows(&format!(
+            "  │ only.\n  │\n  │ Shall I go on with this?\n{menu}"
+        )));
+        assert!(!shows(menu));
     }
 
     #[test]
