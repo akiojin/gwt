@@ -17,18 +17,20 @@ use std::{
 };
 
 use gwt_core::{
+    file_version::FileVersion,
     work_history::{works_need_recovery, EntryId, EntrySet, SourcePlace, WorkHistory},
     GwtError,
 };
-use gwt_git::blob::{WorkEventBlobContents, WorkEventTrees};
+use gwt_git::blob::{TreeBlobEntry, WorkEventBlobContents, WorkEventTrees};
 
 use super::{
     group_snapshot, is_ignorable_work_event_store_entry, is_work_event_bucket_name,
-    scan_recovered_events, shard_snapshot_path, validate_work_event_shard,
+    scan_recovered_events, shard_snapshot_path, validate_work_event_shard, was_scanned_at_rest,
     work_event_shard_path_hash, workspace_state_load_error, worktree_group_name,
-    worktree_group_scans, LocalGroupScan, VerifiedGroupLookup, WorkEventsIngestSummary,
-    WorkEventsRebuildCause, WorkEventsSourceKind, EVENTS_TREE_DIR, EVENTS_TREE_PATH,
-    SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_RECOVERED, SOURCE_REF, SOURCE_WORKTREE,
+    worktree_group_scans, CheckedOutShards, LocalGroupScan, VerifiedGroupLookup,
+    WorkEventsIngestSummary, WorkEventsRebuildCause, WorkEventsSourceKind, CHECKED_OUT_SHARD,
+    EVENTS_TREE_DIR, EVENTS_TREE_PATH, SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_RECOVERED,
+    SOURCE_REF, SOURCE_WORKTREE,
 };
 use crate::worktree_inventory::WorktreeEntry;
 
@@ -241,10 +243,27 @@ fn take_in_worktrees(
             branch: entry.branch.clone(),
             root: Some(entry.path.clone()),
         };
-        let scanned =
-            worktree_group_scans(std::slice::from_ref(entry), Some(&scans_dir), Some(&lookup))
-                .next()
-                .transpose();
+        // A pass that comes right after the checkout keeps nothing, so the next
+        // one is spared the same files again.
+        let checked_out = if cfg!(unix) && !was_scanned_at_rest(&scans_dir, &name) {
+            checked_out_shards(history, &entry.path)?
+        } else {
+            CheckedOut::default()
+        };
+        let scan = |names| {
+            worktree_group_scans(
+                std::slice::from_ref(entry),
+                Some(&scans_dir),
+                Some(&lookup),
+                names,
+            )
+            .next()
+            .transpose()
+        };
+        let mut scanned = scan(Some(&checked_out.names));
+        if !checked_out.still_stands(&entry.path) {
+            scanned = scan(None);
+        }
         let group = match scanned {
             Ok(Some(group)) => group,
             // No event store: whatever this worktree held is gone.
@@ -332,6 +351,97 @@ fn take_in_recovered(
         Err(Unread::History(error)) => return Err(error),
     }
     Ok(())
+}
+
+/// The event files Git wrote into a new worktree.
+#[derive(Default)]
+struct CheckedOut {
+    names: CheckedOutShards,
+    /// The index that says so, and what it holds.
+    index: Option<FileVersion>,
+    files: Vec<TreeBlobEntry>,
+}
+
+impl CheckedOut {
+    /// Whether Git wrote none of the files since, so that what was listed in
+    /// between are these. `git status` puts a new index in place too.
+    fn still_stands(&self, worktree: &Path) -> bool {
+        let now = index_at_rest(worktree);
+        self.names.is_empty()
+            || now == self.index
+            || now.is_some()
+                && gwt_git::blob::index_files(worktree, EVENTS_TREE_DIR)
+                    .is_ok_and(|files| files == self.files)
+                && index_at_rest(worktree) == now
+    }
+}
+
+/// The index of `worktree`; `None` while Git changes the checkout. It holds the
+/// lock from before it touches the first file, and puts a new index in place
+/// after the last one.
+fn index_at_rest(worktree: &Path) -> Option<FileVersion> {
+    let git_dir = gwt_core::repo_hash::resolve_git_dir(worktree)?;
+    let changing = std::fs::symlink_metadata(git_dir.join("index.lock")).is_ok();
+    (!changing)
+        .then(|| FileVersion::read(&git_dir.join("index")))
+        .flatten()
+}
+
+/// The names of the event files Git wrote into a new worktree, as long as the
+/// history knows exactly one event each of them can be (FR-005e). A checkout
+/// holds tens of thousands of them, and asking the disk for the size of each
+/// took longer than everything else a new worktree costs. Windows hands the
+/// size over with the name.
+fn checked_out_shards(history: &mut WorkHistory, worktree: &Path) -> gwt_core::Result<CheckedOut> {
+    let mut checked_out = CheckedOut::default();
+    if !worktree.join(EVENTS_TREE_DIR).is_dir() {
+        return Ok(checked_out);
+    }
+    checked_out.index = index_at_rest(worktree);
+    if checked_out.index.is_none() {
+        return Ok(checked_out);
+    }
+    let files = match gwt_git::blob::index_files(worktree, EVENTS_TREE_DIR) {
+        Ok(files) => files,
+        Err(error) => {
+            // Then every file is looked at.
+            tracing::warn!(%error, "work history: the index of a worktree could not be read");
+            return Ok(checked_out);
+        }
+    };
+    for file in &files {
+        let path = Path::new(&file.path);
+        // The refs brought in nearly all of them.
+        let held = match history.content(&file.oid) {
+            Some(&[id]) => id,
+            _ => continue,
+        };
+        if only_shard(history, path)? == Some(held) {
+            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                checked_out.names.insert(name.to_owned());
+            }
+        }
+    }
+    checked_out.files = files;
+    #[cfg(test)]
+    BEFORE_LISTING.with_borrow_mut(|act| act.take().map(|act| act()));
+    Ok(checked_out)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What another program does between the read of the index and the listing.
+    static BEFORE_LISTING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The one event the history holds under the name of this file.
+fn only_shard(history: &mut WorkHistory, path: &Path) -> gwt_core::Result<Option<EntryId>> {
+    let mut hash = [0; 32];
+    match work_event_shard_path_hash(path).map(|name| hex_decode(name, &mut hash)) {
+        Ok(true) => history.only_shard(&hash),
+        _ => Ok(None),
+    }
 }
 
 enum Unread {
@@ -438,11 +548,19 @@ fn known_shard(
     path: &Path,
     metadata: &str,
 ) -> gwt_core::Result<Option<EntryId>> {
-    let Some(file_bytes) = metadata
-        .split(':')
-        .nth(1)
-        .and_then(|len| len.parse::<u64>().ok())
-    else {
+    let file_bytes = if metadata == CHECKED_OUT_SHARD {
+        if let Some(id) = only_shard(history, path)? {
+            return Ok(Some(id));
+        }
+        // Another event of this name came to be known since.
+        std::fs::symlink_metadata(path).ok().map(|file| file.len())
+    } else {
+        metadata
+            .split(':')
+            .nth(1)
+            .and_then(|len| len.parse::<u64>().ok())
+    };
+    let Some(file_bytes) = file_bytes else {
         return Ok(None);
     };
     let mut hash = [0; 32];

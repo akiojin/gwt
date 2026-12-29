@@ -964,16 +964,14 @@ fn augment_and_publish_knowledge_bridge_related_works(
     generation: Option<u64>,
 ) {
     let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(sessions_dir);
-    let work_items = gwt_core::workspace_projection::load_workspace_work_items(project_root)
+    let works = gwt_core::workspace_projection::load_shared_workspace_work_items(project_root)
         .ok()
-        .flatten()
-        .map(|projection| projection.work_items)
-        .unwrap_or_default();
+        .flatten();
     let issue_by_branch = load_issue_branch_links(project_root, issue_link_cache_dir);
     let related_by_number = augment_knowledge_bridge_related_works(
         project_root,
         view,
-        &work_items,
+        works.as_ref().map_or(&[], |works| &works.work_items),
         &sessions,
         &issue_by_branch,
     );

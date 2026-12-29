@@ -993,9 +993,10 @@ pub fn paused_work_record_task(
         // #3065: resolve identity from the session's own Work item. The
         // works.json IO already happens on this background thread for the
         // record itself, so the lookup adds no UI-loop cost.
-        let works = gwt_core::workspace_projection::load_workspace_work_items(&work_items_root)
-            .ok()
-            .flatten();
+        let works =
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&work_items_root)
+                .ok()
+                .flatten();
         let work_id = assigned_work_id
             .filter(|work_id| {
                 works
