@@ -235,7 +235,7 @@ impl HostWebRtcPeer {
     }
 
     pub fn peer_binding(&mut self) -> Option<PeerBinding> {
-        if !self.dtls_connected || !self.rtc.is_alive() {
+        if self.hung_up || !self.dtls_connected || !self.rtc.is_alive() {
             return None;
         }
         let dtls = self.rtc.direct_api();
@@ -256,18 +256,19 @@ impl HostWebRtcPeer {
 
     /// Try once to enqueue a text frame on the verified, open channel.
     /// Insufficient SCTP buffer space returns `Ok(false)` without accepting the frame.
-    /// The caller must hold the live authorization fence for the frame.
+    /// The caller must hold the live authorization fence for the frame. After a
+    /// channel that failed, only the goodbye still leaves.
     pub fn try_send_text(&mut self, frame: &str) -> Result<bool, HostWebRtcError> {
         if frame.len() > MAX_FRAME_BYTES {
             return Err(HostWebRtcError::TooLarge);
         }
         let id = self.channel_id.ok_or(HostWebRtcError::Channel)?;
         let Some(mut channel) = self.rtc.channel(id) else {
-            self.close();
+            self.hang_up();
             return Err(HostWebRtcError::Channel);
         };
         channel.write(false, frame.as_bytes()).map_err(|_| {
-            self.close();
+            self.hang_up();
             HostWebRtcError::Transport
         })
     }
@@ -346,7 +347,7 @@ mod tests {
         channel::{ChannelConfig, Reliability},
         media::{Direction, MediaKind},
         net::{Receive, Transmit},
-        Candidate, Event, Input, Output, Rtc,
+        Candidate, Event, IceConnectionState, Input, Output, Rtc,
     };
     use uuid::Uuid;
 
@@ -814,6 +815,39 @@ mod tests {
 
         host.close();
         assert_eq!(host.try_send_text("late"), Err(HostWebRtcError::Channel));
+    }
+
+    // mobile-remote-access FR-024
+    #[test]
+    fn a_channel_that_failed_lets_only_the_goodbye_out() {
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let told = drive_with_browser_events(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, output| {
+                if let Output::Event(Event::ChannelOpen(id, _)) = output {
+                    assert_eq!(host.try_send_text("before"), Ok(true));
+                    host.rtc.direct_api().close_data_channel(*id);
+                    assert_eq!(host.try_send_text("lost"), Err(HostWebRtcError::Transport));
+                    assert!(host.is_alive(), "the goodbye still has to leave");
+                    assert_eq!(host.peer_binding(), None, "nobody is let in any more");
+                    assert_eq!(host.try_send_text("late"), Err(HostWebRtcError::Channel));
+                }
+                None
+            },
+            |event| match event {
+                Event::ChannelData(data) => {
+                    assert_ne!(data.data, b"late");
+                    None
+                }
+                Event::Closed => Some(()),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert_eq!(told, Some(()), "the phone only heard a silence");
     }
 
     #[test]
@@ -1611,6 +1645,8 @@ mod tests {
     enum BrowserEvent {
         Open,
         Data(Vec<u8>),
+        /// The Host said that it ended the connection.
+        Closed,
     }
 
     async fn run_browser(
@@ -1635,10 +1671,20 @@ mod tests {
                     Ok(Output::Event(Event::ChannelData(data))) => {
                         let _ = events.send(BrowserEvent::Data(data.data));
                     }
+                    Ok(Output::Event(Event::Closed)) => {
+                        let _ = events.send(BrowserEvent::Closed);
+                    }
+                    // Only the phone's own clock said so: the Host fell silent.
+                    Ok(Output::Event(Event::IceConnectionStateChange(
+                        IceConnectionState::Disconnected,
+                    ))) => return,
                     Ok(Output::Event(_)) => {}
                     Err(_) => return,
                 }
             };
+            if !rtc.is_alive() {
+                return;
+            }
             tokio::select! {
                 received = socket.recv_from(&mut buf) => {
                     let Ok((len, source)) = received else { return };
@@ -1663,8 +1709,10 @@ mod tests {
                 }
                 command = commands.recv() => match command {
                     Some(BrowserCommand::Write(frame)) => {
-                        let mut channel = rtc.channel(channel).unwrap();
-                        assert!(channel.write(false, frame.as_bytes()).unwrap());
+                        // None once the Host ended the connection.
+                        if let Some(mut channel) = rtc.channel(channel) {
+                            assert!(channel.write(false, frame.as_bytes()).unwrap());
+                        }
                     }
                     None => return,
                 },
@@ -1925,7 +1973,7 @@ mod tests {
             match browser_events.recv().await {
                 Some(BrowserEvent::Data(data)) => break data,
                 Some(BrowserEvent::Open) => {}
-                None => panic!("no output reached the browser"),
+                Some(BrowserEvent::Closed) | None => panic!("no output reached the browser"),
             }
         };
         let frame: Value = serde_json::from_slice(&frame).unwrap();
@@ -1992,7 +2040,7 @@ mod tests {
                     break serde_json::from_slice::<Value>(&data).unwrap()
                 }
                 Some(BrowserEvent::Open) => {}
-                None => panic!("the session ended"),
+                Some(BrowserEvent::Closed) | None => panic!("the session ended"),
             }
         };
 
@@ -2145,7 +2193,7 @@ mod tests {
                     break tab["workspace"]["windows"].as_array().unwrap().len();
                 }
                 Some(BrowserEvent::Open) => {}
-                None => panic!("the session ended"),
+                Some(BrowserEvent::Closed) | None => panic!("the session ended"),
             }
         };
 
@@ -2212,7 +2260,7 @@ mod tests {
                     break serde_json::from_slice::<Value>(&data).unwrap()
                 }
                 Some(BrowserEvent::Open) => {}
-                None => panic!("the session ended"),
+                Some(BrowserEvent::Closed) | None => panic!("the session ended"),
             }
         };
 
@@ -2230,6 +2278,128 @@ mod tests {
 
         stop.send(true).unwrap();
         driver.await.unwrap();
+    }
+
+    /// The terminal output the phone gets. Fails when the Host ends the
+    /// connection without a word and leaves the phone to its own clock.
+    async fn output_until_the_goodbye(
+        mut events: tokio::sync::mpsc::UnboundedReceiver<BrowserEvent>,
+    ) -> Vec<u8> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let (mut output, mut told) = (Vec::new(), false);
+        while let Some(event) = events.recv().await {
+            match event {
+                BrowserEvent::Data(frame) => {
+                    let frame: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                    if let Some(data) = frame["data_base64"].as_str() {
+                        output.extend(STANDARD.decode(data).unwrap());
+                    }
+                }
+                BrowserEvent::Closed => told = true,
+                BrowserEvent::Open => {}
+            }
+        }
+        assert!(told, "the Host only fell silent");
+        output
+    }
+
+    // mobile-remote-access FR-024
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_that_cannot_send_any_more_tells_the_phone() {
+        use crate::{
+            mobile_transport::{drive_peer, MobileSessionEnd},
+            project_transport::OutboundEvent,
+            protocol::BackendEvent,
+        };
+
+        let mut live = live_session().await;
+        live.session.peer.channel_id = None;
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            live.session,
+            live.hub.clone(),
+            |_| panic!("nothing was typed"),
+            |_| {},
+            |_| {},
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&live.hub).await;
+        live.hub.dispatch(vec![OutboundEvent::project(
+            live.project.clone(),
+            BackendEvent::TerminalOutput {
+                id: LIVE_PANE.into(),
+                data_base64: "eA==".into(),
+            },
+        )]);
+        assert_eq!(driver.await.unwrap(), MobileSessionEnd::PeerClosed);
+        assert_eq!(output_until_the_goodbye(live.browser_events).await, b"");
+    }
+
+    // mobile-remote-access FR-024: the goodbye opens no way back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn nothing_passes_either_way_once_the_access_ended() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        use crate::{
+            mobile_connection::AuthorizationError,
+            mobile_transport::{drive_peer, MobileSessionEnd},
+            project_transport::OutboundEvent,
+            protocol::BackendEvent,
+        };
+
+        let live = live_session().await;
+        let (inputs, mut submitted) = tokio::sync::mpsc::unbounded_channel();
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            live.session,
+            live.hub.clone(),
+            // The request goes at once, so that it holds no place of the next.
+            move |request| {
+                let _ = inputs.send(request.data().to_owned());
+            },
+            |_| {},
+            |_| {},
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&live.hub).await;
+        // The phone types and the terminal writes, both without a pause.
+        let (hub, project, browser) = (live.hub.clone(), live.project.clone(), live.browser);
+        let both_ways = |text: &str, sequences: std::ops::Range<u64>| {
+            for sequence in sequences {
+                let _ = browser.send(BrowserCommand::Write(format!(
+                    r#"{{"type":"terminal_input","window":"{LIVE_PANE}","data":"{text}","sequence":"{sequence}"}}"#
+                )));
+                hub.dispatch(vec![OutboundEvent::project(
+                    project.clone(),
+                    BackendEvent::TerminalOutput {
+                        id: LIVE_PANE.into(),
+                        data_base64: STANDARD.encode(text),
+                    },
+                )]);
+            }
+        };
+        both_ways("a", 0..100);
+        assert_eq!(submitted.recv().await.unwrap(), "a");
+        live.authorization
+            .write()
+            .unwrap()
+            .revoke(&live.device_id)
+            .unwrap();
+        both_ways("z", 100..200);
+        assert_eq!(
+            driver.await.unwrap(),
+            MobileSessionEnd::Authorization(AuthorizationError::Revoked)
+        );
+        let output = output_until_the_goodbye(live.browser_events).await;
+        assert!(!output.contains(&b'z'), "written after the access ended");
+        while let Some(typed) = submitted.recv().await {
+            assert_eq!(typed, "a", "typed after the access ended");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
