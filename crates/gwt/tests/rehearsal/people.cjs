@@ -194,6 +194,9 @@ const keep = (api, more) => fs.writeFileSync(notes(api), JSON.stringify({ ...rea
 async function update(api, params) {
   try { await api.gwtd("workspace.update", params); }
   catch (error) {
+    // gwt starts again, for an update for example. It says not to send the note
+    // once more, and the work does not hang on it.
+    if (/workspace bridge is unreachable/.test(error.message)) return;
     if (!/run workspace\.ensure before retrying/.test(error.message)) throw error;
     await api.gwtd("workspace.ensure", { purpose: "Say goodbye as well as hello" });
     await api.gwtd("workspace.update", params);
