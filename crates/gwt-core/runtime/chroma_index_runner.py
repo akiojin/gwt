@@ -1470,6 +1470,7 @@ V2_ISSUES_COLLECTION = "issues"
 ISSUE_RECORD_LAYOUT = "issue-spec-chunks-v1"
 ISSUE_RECORD_PROTOCOL = "issues-records-v1"
 ISSUE_MEMBERSHIP_FILENAME = "membership.json"
+ISSUE_VECTORS_FILENAME = "vectors.json"
 # Historical base/delta generations remain readable during lazy migration.
 ISSUE_DELTA_FILENAME = "delta.json"
 ISSUE_BASE_MANIFEST_FILENAME = "base-manifest.json"
@@ -5254,6 +5255,148 @@ def _verified_issue_members(collection, members: Dict[str, str]) -> Dict[str, Di
         return verified
     finally:
         _VERIFY_MEMBERS_MS += (_verify_members_clock() - started) * 1000
+
+
+def _vector_mark(vector: Sequence[Any]) -> Optional[List[float]]:
+    """Leading components of the unit vector, enough to notice a replacement.
+
+    Chroma may hand a cosine vector back normalized, so an exact checksum of
+    the model output would not survive a store round trip.
+    """
+    values = [float(value) for value in vector]
+    norm = math.sqrt(sum(value * value for value in values))
+    if not math.isfinite(norm) or norm == 0:
+        return None
+    return [round(value / norm, 6) for value in values[:8]]
+
+
+def _text_digest(document: str) -> str:
+    return hashlib.sha256(document.encode("utf-8")).hexdigest()
+
+
+class _IssueVectors:
+    """Pool vectors that one build may copy instead of running the model.
+
+    A record's address covers its labels and state, so a new address does not
+    mean a new text. `texts` maps a text digest to the pool record holding its
+    vector and to a mark of that vector. Only vectors of the pinned model
+    revision are listed, and the list is published with each generation.
+    """
+
+    def __init__(self) -> None:
+        self.contract = _embedding_contract(default_file_index_compatibility())
+        if os.environ.get("GWT_INDEX_FAKE_EMBEDDING") == "1":
+            self.contract.update(model_id="fake", dimension=_FakeEmbeddingModel.DIM)
+        self.texts: Dict[str, Dict[str, Any]] = {}
+        self._cold_model_is_pinned: Optional[bool] = None
+
+    def model_is_pinned(self) -> bool:
+        """Whether default embeddings come from the pinned model revision.
+
+        Never loads the model. A revision that cannot be named counts as not
+        pinned: such vectors are neither listed nor mixed with listed ones.
+        """
+        if os.environ.get("GWT_INDEX_FAKE_EMBEDDING") == "1":
+            return True
+        cache = _MODEL_CACHE or {}
+        if None in cache:
+            return cache.get(FILE_INDEX_V2_MODEL_REVISION) is cache[None]
+        if self._cold_model_is_pinned is None:
+            # Asks the model hub, so once per build and not once per record.
+            self._cold_model_is_pinned = (
+                _SEARCH_WORKER_QOS == "background"
+                and _background_default_model_revision() is not None)
+        return self._cold_model_is_pinned
+
+    def load(self, directory: Path) -> None:
+        """Add a published or parked list. An unusable one only means that its
+        texts are embedded again."""
+        try:
+            payload = json.loads((directory / ISSUE_VECTORS_FILENAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if (not isinstance(payload, dict) or payload.get("schema_version") != 1
+                or payload.get("embedding_contract") != self.contract
+                or not isinstance(payload.get("texts"), dict)):
+            return
+        self.texts.update({
+            digest: entry for digest, entry in payload["texts"].items()
+            if isinstance(entry, dict) and _is_sha256(entry.get("record"))
+            and isinstance(entry.get("mark"), list) and entry["mark"]
+            and all(type(value) in (int, float) for value in entry["mark"])
+        })
+
+    def follow(self, records: Sequence[Dict[str, Any]], members: Dict[str, str]) -> None:
+        """Point listed texts at the records published now. A label that goes
+        back reuses its older record without passing `upsert`; the mark still
+        decides whether that record's vector may be copied."""
+        published = set(members.values())
+        for record in records:
+            entry = self.texts.get(_text_digest(record["document"]))
+            if entry is not None and entry["record"] not in published:
+                entry["record"] = members[record["id"]]
+
+    def save(self, directory: Path, retained: Optional[set[str]] = None) -> None:
+        _write_json_atomic(directory / ISSUE_VECTORS_FILENAME, {
+            "schema_version": 1, "embedding_contract": self.contract,
+            "texts": {digest: entry for digest, entry in self.texts.items()
+                      if retained is None or entry["record"] in retained},
+        })
+
+    @staticmethod
+    def _stored(collection, record_ids: Sequence[str]) -> Dict[str, tuple]:
+        got = collection.get(ids=list(record_ids), include=["embeddings", "documents"])
+        if not got["ids"] or got["embeddings"] is None:
+            return {}
+        return {record_id: (document, vector) for record_id, document, vector in zip(
+            got["ids"], got["documents"], got["embeddings"])}
+
+    def _copyable(self, collection, records: Sequence[Dict[str, Any]]) -> Dict[str, List[float]]:
+        """Stored vectors of exactly these records' texts, by text digest."""
+        wanted = {digest: record["document"] for digest, record in (
+            (_text_digest(record["document"]), record) for record in records) if digest in self.texts}
+        if not wanted or not self.model_is_pinned():
+            return {}
+        stored = self._stored(collection, sorted({self.texts[digest]["record"] for digest in wanted}))
+        copyable: Dict[str, List[float]] = {}
+        for digest, document in wanted.items():
+            stored_document, vector = stored.get(self.texts[digest]["record"], (None, None))
+            if stored_document != document:
+                continue
+            mark, expected = _vector_mark(vector), self.texts[digest]["mark"]
+            if (mark is not None and len(mark) == len(expected)
+                    and all(abs(left - right) <= 1e-5 for left, right in zip(mark, expected))):
+                copyable[digest] = [float(value) for value in vector]
+        return copyable
+
+    def upsert(self, collection, records: Sequence[Dict[str, Any]], members: Dict[str, str]) -> int:
+        """Store `records`; return how many texts the model had to embed."""
+        vectors = self._copyable(collection, records)
+        copied: List[Dict[str, Any]] = []
+        changed: List[Dict[str, Any]] = []
+        for record in records:
+            (copied if _text_digest(record["document"]) in vectors else changed).append(record)
+        for batch, options in (
+            (copied, {"embeddings": [vectors[_text_digest(record["document"])] for record in copied]}),
+            (changed, {}),
+        ):
+            if batch:
+                collection.upsert(
+                    ids=[members[record["id"]] for record in batch],
+                    documents=[record["document"] for record in batch],
+                    metadatas=[record["metadata"] for record in batch],
+                    **options,
+                )
+        for record in copied:
+            digest = _text_digest(record["document"])
+            self.texts[digest] = {**self.texts[digest], "record": members[record["id"]]}
+        if changed and self.model_is_pinned():
+            stored = self._stored(collection, [members[record["id"]] for record in changed])
+            for record_id, (document, vector) in stored.items():
+                mark = _vector_mark(vector)
+                if mark is not None:
+                    self.texts[_text_digest(document)] = {"record": record_id, "mark": mark}
+        return len(changed)
 
 
 def _open_issue_pool_for_build(db_path: Path, repair: bool):
@@ -9522,11 +9665,16 @@ def _index_issues_v2_locked(
     ):
         # The Issue cache moved since the parked build: restart staging.
         continuation = None
+    vectors = _IssueVectors()
+    if not repair:  # Explicit repair trusts no vector stored earlier.
+        vectors.load(resolve_active_store(db_path))
+        vectors.load(staging)
     if continuation is None:
         shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
 
     newly_embedded = 0
+    vectors_copied = 0
     yielded = False
     staged_count = 0
     try:
@@ -9557,12 +9705,10 @@ def _index_issues_v2_locked(
                         return {"ok": False, "scope": "issues", "error_code": "CANCELLED"}
                     batch_records = pending[start : start + checkpoint_batch]
                     batch_started = time.monotonic()
-                    ids = [members[record["id"]] for record in batch_records]
-                    documents = [record["document"] for record in batch_records]
-                    metadatas = [record["metadata"] for record in batch_records]
-                    collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
-                    newly_embedded += len(ids)
-                    done = len(staged_ids) + newly_embedded
+                    embedded = vectors.upsert(collection, batch_records, members)
+                    newly_embedded += embedded
+                    vectors_copied += len(batch_records) - embedded
+                    done = len(staged_ids) + newly_embedded + vectors_copied
                     _write_continuation(
                         continuation_path,
                         scope="issues",
@@ -9595,11 +9741,16 @@ def _index_issues_v2_locked(
                     inserted_members = {record["id"]: members[record["id"]] for record in pending}
                     if inserted_members:
                         staged_ids.update(_verified_issue_members(collection, inserted_members))
-                staged_count = len(staged_ids) + (newly_embedded if yielded else 0)
+                staged_count = len(staged_ids) + (newly_embedded + vectors_copied if yielded else 0)
                 if not yielded and staged_count != total:
                     return _issue_build_failure(db_path, fingerprint, mode, "COUNT_MISMATCH", staged_count, total)
             finally:
                 _close_chroma_client(client)
+            if not yielded:
+                vectors.follow(records, members)
+            # The list only saves work: a build without it is still complete.
+            with contextlib.suppress(OSError):
+                vectors.save(staging, None if yielded else desired_ids)
             if not yielded:
                 _fsync_file_index_v2_directory(pool)
                 for parent in (pool.parent, pool.parent.parent, generations_root(db_path), db_path.parent):
@@ -9629,6 +9780,7 @@ def _index_issues_v2_locked(
             "indexed": staged_count,
             "total": total,
             "newly_embedded": newly_embedded,
+            "vectors_copied": vectors_copied,
         }
     # The continuation only describes an unfinished staging build.
     try:
@@ -9723,6 +9875,7 @@ def _index_issues_v2_locked(
         "scope": "issues",
         "indexed": len(records),
         "newly_embedded": newly_embedded,
+        "vectors_copied": vectors_copied,
         "mode": mode,
     }
 

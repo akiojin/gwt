@@ -7,6 +7,7 @@ the TTL window are no-ops. Failed rebuilds stop until repair or source change.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import multiprocessing
@@ -734,6 +735,273 @@ class IssueTtlTests(unittest.TestCase):
             self.assertEqual(unchanged["newly_embedded"], 0)
             self.assertEqual(validations.count(40), 2, validations)
             self.assertEqual(sum(validations), 2 * 40, validations)
+
+    @contextlib.contextmanager
+    def _issue_index(self):
+        """A cache directory, build arguments and the passages the model embeds."""
+        embedded = []
+        encode = runner._FakeEmbeddingModel.encode
+
+        def record_encode(model, texts, **kwargs):
+            embedded.extend(text for text in texts if text.startswith("passage: "))
+            return encode(model, texts, **kwargs)
+
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, {"HOME": tmp}),
+              mock.patch.object(runner._FakeEmbeddingModel, "encode", autospec=True,
+                                side_effect=record_encode)):
+            root = Path(tmp)
+            repo = "abc1234567890def"
+            yield (root / ".gwt/cache/issues" / repo,
+                   dict(repo_hash=repo, project_root=tmp, db_root=root / "index"), embedded)
+
+    def _issue_records(self, args) -> dict:
+        """Logical ID -> (document, metadata, unit vector) that readers see."""
+        db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+        members = runner._active_issue_members(db)
+        logical = {value: key for key, value in members.items()}
+        client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
+        try:
+            got = collection.get(ids=list(logical), include=["documents", "metadatas", "embeddings"])
+            return {logical[record_id]: (document, metadata, [
+                float(value) / sum(float(part) ** 2 for part in vector) ** 0.5 for value in vector])
+                for record_id, document, metadata, vector in zip(
+                    got["ids"], got["documents"], got["metadatas"], got["embeddings"])}
+        finally:
+            runner._close_chroma_client(client)
+
+    def _assert_same_vector(self, left, right):
+        self.assertEqual(len(left), len(right))
+        for one, other in zip(left, right):
+            self.assertAlmostEqual(one, other, places=5)
+
+    def test_label_change_copies_the_vector_of_the_same_text(self):
+        for qos in ("interactive", "background"):
+            with self.subTest(qos=qos), self._issue_index() as (cache, args, embedded):
+                self._write_cached_issue(cache, 1, "Labelled", "same body", ["bug"])
+                self._write_cached_issue(cache, 2, "Other", "other body", [])
+                self.assertEqual(runner.action_index_issues_v2(**args, qos=qos)["newly_embedded"], 2)
+                before = self._issue_records(args)["1"]
+                # Labels change twice: a copied vector stays reusable.
+                for labels in (["bug", "done"], ["done"]):
+                    embedded.clear()
+                    self._write_cached_issue(cache, 1, "Labelled", "same body", labels)
+                    result = runner.action_index_issues_v2(**args, mode="incremental", qos=qos)
+                    self.assertTrue(result["ok"], result)
+                    self.assertEqual(embedded, [], "the text is the same, so the model must not run")
+                    self.assertEqual((result["newly_embedded"], result["vectors_copied"]), (0, 1), result)
+                    document, metadata, vector = self._issue_records(args)["1"]
+                    self.assertEqual(document, before[0])
+                    self.assertEqual(metadata["labels"], ",".join(labels))
+                    self._assert_same_vector(vector, before[2])
+                health = runner._issue_status_v2(args["repo_hash"], db_root=args["db_root"])
+                self.assertTrue(health["healthy"], health)
+
+    def test_label_that_goes_back_and_changes_again_stays_copyable(self):
+        with self._issue_index() as (cache, args, embedded):
+            for labels in (["bug"], ["done"], ["bug"], ["later"]):
+                self._write_cached_issue(cache, 1, "Title", "body", labels)
+                result = runner.action_index_issues_v2(**args, mode="incremental")
+                self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, ["passage: Title\nbody"], "only the first build embeds the text")
+            self.assertEqual(self._issue_records(args)["1"][1]["labels"], "later")
+
+    def test_build_completes_when_the_vector_list_cannot_be_written(self):
+        write = runner._write_json_atomic
+
+        def refuse_list(path, payload):
+            if path.name == runner.ISSUE_VECTORS_FILENAME:
+                raise PermissionError("in use")
+            write(path, payload)
+
+        with self._issue_index() as (cache, args, embedded):
+            self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+            with mock.patch.object(runner, "_write_json_atomic", side_effect=refuse_list):
+                result = runner.action_index_issues_v2(**args)
+            self.assertTrue(result["ok"], result)
+            embedded.clear()
+            self._write_cached_issue(cache, 1, "Title", "body", ["done"])
+            result = runner.action_index_issues_v2(**args, mode="incremental")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, ["passage: Title\nbody"])
+
+    def test_closing_a_spec_copies_every_chunk_vector(self):
+        with self._issue_index() as (cache, args, embedded):
+            self._write_cached_issue(cache, 2, "Spec", "<!-- gwt-spec id=2 version=1 -->\nwrapper", [])
+            sections = cache / "2/sections"
+            sections.mkdir()
+            (sections / "spec.md").write_text("## Alpha\nalpha text\n## Omega\nomega text", encoding="utf-8")
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            before = self._issue_records(args)
+            self.assertGreater(len(before), 1)
+            embedded.clear()
+            self._set_cached_state(cache, 2, "closed")
+            result = runner.action_index_issues_v2(**args, mode="incremental")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, [])
+            self.assertEqual(result["vectors_copied"], len(before), result)
+            after = self._issue_records(args)
+            self.assertEqual(set(after), set(before))
+            for record_id, (document, metadata, vector) in after.items():
+                self.assertEqual(document, before[record_id][0])
+                self.assertNotEqual(metadata, before[record_id][1])
+                self._assert_same_vector(vector, before[record_id][2])
+            # A new first section only shifts the others: they keep their text.
+            (sections / "spec.md").write_text(
+                "## New\nnew text\n## Alpha\nalpha text\n## Omega\nomega text", encoding="utf-8")
+            result = runner.action_index_issues_v2(**args, mode="incremental")
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(embedded and all("new text" in text for text in embedded), embedded)
+            self.assertEqual(result["newly_embedded"] + result["vectors_copied"],
+                             len(self._issue_records(args)), result)
+
+    def test_changed_text_is_always_embedded_again(self):
+        changes = {
+            "title": ("New title", "body", ["bug"]),
+            "body": ("Title", "body.", ["bug"]),
+            "body and label": ("Title", "new body", ["done"]),
+        }
+        for name, (title, body, labels) in changes.items():
+            with self.subTest(name), self._issue_index() as (cache, args, embedded):
+                self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+                self._write_cached_issue(cache, 2, "Other", "other body", [])
+                self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+                embedded.clear()
+                self._write_cached_issue(cache, 1, title, body, labels)
+                result = runner.action_index_issues_v2(**args, mode="incremental")
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(embedded, [f"passage: {title}\n{body}"])
+                self.assertEqual((result["newly_embedded"], result["vectors_copied"]), (1, 0), result)
+                document, _, vector = self._issue_records(args)["1"]
+                self.assertEqual(document, f"{title}\n{body}")
+                expected = runner._FakeEmbeddingModel().encode([f"passage: {document}"])[0]
+                norm = sum(value ** 2 for value in expected) ** 0.5
+                self._assert_same_vector(vector, [value / norm for value in expected])
+
+    def test_vector_of_another_or_unknown_model_revision_is_never_copied(self):
+        def vectors_path(args):
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+            return runner.resolve_active_store(db) / runner.ISSUE_VECTORS_FILENAME
+
+        def another_revision(_args):
+            return mock.patch.object(runner, "FILE_INDEX_V2_MODEL_REVISION", "0" * 40)
+
+        def unnamed_revision(_args):
+            return mock.patch.object(runner._IssueVectors, "model_is_pinned", return_value=False)
+
+        def written_by_an_older_gwt(args):
+            vectors_path(args).unlink()
+            return contextlib.nullcontext()
+
+        def unreadable(args):
+            vectors_path(args).write_text('{"schema_version": 1, "texts": []}', encoding="utf-8")
+            return contextlib.nullcontext()
+
+        for change in (another_revision, unnamed_revision, written_by_an_older_gwt, unreadable):
+            with self.subTest(change.__name__), self._issue_index() as (cache, args, embedded):
+                self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+                self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+                embedded.clear()
+                self._write_cached_issue(cache, 1, "Title", "body", ["done"])
+                with change(args):
+                    result = runner.action_index_issues_v2(**args, mode="incremental")
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(embedded, ["passage: Title\nbody"])
+                self.assertEqual((result["newly_embedded"], result["vectors_copied"]), (1, 0), result)
+
+    def test_vectors_of_an_unnamed_model_revision_are_not_recorded(self):
+        with self._issue_index() as (cache, args, embedded):
+            self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+            with mock.patch.object(runner._IssueVectors, "model_is_pinned", return_value=False):
+                self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            embedded.clear()
+            self._write_cached_issue(cache, 1, "Title", "body", ["done"])
+            result = runner.action_index_issues_v2(**args, mode="incremental")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, ["passage: Title\nbody"])
+
+    def test_default_model_is_pinned_only_when_its_revision_is_known(self):
+        pin = runner.FILE_INDEX_V2_MODEL_REVISION
+        model, other = object(), object()
+        for cache, qos, resolved, expected in (
+            ({None: model, pin: model}, "background", None, True),
+            ({None: model, pin: other}, "interactive", pin, False),
+            ({None: model}, "background", pin, False),
+            ({}, "background", pin, True),
+            ({}, "background", None, False),
+            (None, None, pin, False),
+        ):
+            with (self.subTest(cache=cache, qos=qos, resolved=resolved),
+                  mock.patch.dict(os.environ, {"GWT_INDEX_FAKE_EMBEDDING": "0"}),
+                  mock.patch.object(runner, "_MODEL_CACHE", cache),
+                  mock.patch.object(runner, "_SEARCH_WORKER_QOS", qos),
+                  mock.patch.object(runner, "_background_default_model_revision",
+                                    return_value=resolved) as lookup):
+                vectors = runner._IssueVectors()
+                self.assertIs(vectors.model_is_pinned(), expected)
+                self.assertIs(vectors.model_is_pinned(), expected)
+                self.assertLessEqual(lookup.call_count, 1, "the hub is asked once per build")
+
+    def test_missing_source_record_is_embedded_again(self):
+        with self._issue_index() as (cache, args, embedded):
+            self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+            vectors_path = runner.resolve_active_store(db) / runner.ISSUE_VECTORS_FILENAME
+            payload = json.loads(vectors_path.read_text(encoding="utf-8"))
+            for entry in payload["texts"].values():
+                entry["record"] = "0" * 64
+            vectors_path.write_text(json.dumps(payload), encoding="utf-8")
+            embedded.clear()
+            self._write_cached_issue(cache, 1, "Title", "body", ["done"])
+            result = runner.action_index_issues_v2(**args, mode="incremental")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, ["passage: Title\nbody"])
+
+    def test_replaced_vector_or_text_is_not_copied(self):
+        for name, update in (
+            ("vector", {"embeddings": [[1.0] * runner._FakeEmbeddingModel.DIM]}),
+            ("text", {"documents": ["REPLACED"]}),
+        ):
+            with self.subTest(name), self._issue_index() as (cache, args, embedded):
+                self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+                self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+                db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+                client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
+                try:
+                    collection.update(ids=[runner._active_issue_members(db)["1"]], **update)
+                finally:
+                    runner._close_chroma_client(client)
+                embedded.clear()
+                self._write_cached_issue(cache, 1, "Title", "body", ["done"])
+                result = runner.action_index_issues_v2(**args, mode="incremental")
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(embedded, ["passage: Title\nbody"])
+
+    def test_explicit_repair_embeds_a_relabelled_issue_again(self):
+        with self._issue_index() as (cache, args, embedded):
+            self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            embedded.clear()
+            self._write_cached_issue(cache, 1, "Title", "body", ["done"])
+            result = runner.action_index_issues_v2(**args, repair=True)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, ["passage: Title\nbody"])
+
+    def test_interrupted_build_keeps_its_vectors_when_labels_change_meanwhile(self):
+        with self._issue_index() as (cache, args, embedded):
+            for number in (1, 2):
+                self._write_cached_issue(cache, number, f"Title {number}", "body", ["bug"])
+            with mock.patch.object(runner, "_pending_higher_priority", return_value=True):
+                parked = runner.action_index_issues_v2(**args, qos="background")
+            self.assertTrue(parked["yielded"], parked)
+            self.assertEqual(len(embedded), 1)
+            for number in (1, 2):
+                self._write_cached_issue(cache, number, f"Title {number}", "body", ["done"])
+            result = runner.action_index_issues_v2(**args, qos="background")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual((result["newly_embedded"], result["vectors_copied"]), (1, 1), result)
+            self.assertEqual(sorted(embedded), ["passage: Title 1\nbody", "passage: Title 2\nbody"])
 
     def test_many_issue_changes_reuse_unchanged_members_without_compaction(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
