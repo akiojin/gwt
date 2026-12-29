@@ -65,7 +65,17 @@ impl SchedulerState {
                 });
         }
         if waits_for_room(refusal) {
-            return self.shared_launch_profiles(shared, number).is_empty();
+            // A tool with room that is signed out starts nothing.
+            return self
+                .shared_prefs(shared)
+                .registered_launch_profiles_with_tool_filter(number, |tool| {
+                    !tool_sign_in_is_missing(
+                        tool,
+                        gwt_agent::LaunchRuntimeTarget::Host,
+                        provider_auth_state_from_env,
+                    )
+                })
+                .is_empty();
         }
         if refusal.starts_with(TOOL_SIGN_IN_REFUSAL) {
             let profiles = self.shared_launch_profiles(shared, number);
@@ -141,17 +151,22 @@ mod tests {
     /// Issue #42 was refused with `refusal`, and its next try is due at the
     /// returned time.
     fn refused(root: &Path, refusal: &str) -> (SchedulerState, String) {
+        let codex = serde_json::json!({"agent_id": "codex"});
+        let prefs = SchedulerPrefs {
+            launch_profiles: vec![serde_json::from_value(codex).unwrap()],
+            ..SchedulerPrefs::default()
+        };
+        refused_with(root, refusal, prefs)
+    }
+
+    fn refused_with(root: &Path, refusal: &str, prefs: SchedulerPrefs) -> (SchedulerState, String) {
         crate::project_execution_policy::open_for_test(root);
         let mut monitor = SchedulerState::with_prefs(
             SchedulerConfig::default(),
             SchedulerPrefs {
                 enabled: true,
                 autonomous_mode: true,
-                launch_profiles: vec![serde_json::from_value(
-                    serde_json::json!({"agent_id": "codex"}),
-                )
-                .unwrap()],
-                ..SchedulerPrefs::default()
+                ..prefs
             },
         );
         monitor.set_source_repository(Some(("example", "project")));
@@ -216,6 +231,60 @@ mod tests {
         let (mut monitor, due) = refused(temp.path(), &provider_unauthenticated_message("codex"));
         assert_waits(&mut monitor, &due, IssueStartWaitCode::ToolSignIn);
         std::fs::write(codex.join("auth.json"), r#"{"OPENAI_API_KEY":"key"}"#).unwrap();
+        assert_starts(&mut monitor, &due);
+    }
+
+    /// AC-072: the agent's tool has room but is signed out while another keeps
+    /// the rest for the Project Manager. The sign-in is enough to start.
+    #[test]
+    fn a_start_that_waits_for_room_sees_the_sign_in_of_another_tool() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let codex = temp.path().join("home/.codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(codex.join("auth.json"), "{}").unwrap();
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", &codex);
+        let _key = ScopedEnvOverride::set("OPENAI_API_KEY", "");
+        let catalog = temp.path().join("models_cache.json");
+        let models = ["gpt-8-astra", "gpt-8-sol"]
+            .map(|slug| serde_json::json!({"slug": slug, "visibility": "list"}));
+        std::fs::write(&catalog, serde_json::json!({"models": models}).to_string()).unwrap();
+        let _catalog = crate::launch_wizard::codex_models::test_override::set(catalog);
+        crate::execution_environments::mutate(|store| {
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let prefs = SchedulerPrefs {
+            launch_profiles: vec![serde_json::from_value(
+                serde_json::json!({"agent_id": "codex", "agent_member_id": "m-codex"}),
+            )
+            .unwrap()],
+            agent_roster: Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": 1, "revision": 1,
+                    "members": [{
+                        "agent_member_id": "m-codex", "agent_id": "codex", "name": "m-codex",
+                        "enabled": true, "created_at": NOW,
+                    }],
+                }))
+                .unwrap(),
+            ),
+            execution_environments: vec![ProjectExecutionEnvironment {
+                environment_id: "codex".into(),
+                tool: "codex".into(),
+                ..Default::default()
+            }],
+            ..SchedulerPrefs::default()
+        };
+        let room = prefs.tools_for_issue(42);
+        assert_eq!(room, [("codex".to_string(), None)], "it only is signed out");
+        let tools = format!("Claude Code has 15% {KEPT_FOR_THE_PM}; Codex is signed out");
+        let refusal = no_agent_ready_refusal(&tools);
+        let (mut monitor, due) = refused_with(temp.path(), &refusal, prefs);
+        assert_waits(&mut monitor, &due, IssueStartWaitCode::RetryLater);
+        let plan = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fixture"}}"#;
+        std::fs::write(codex.join("auth.json"), plan).unwrap();
         assert_starts(&mut monitor, &due);
     }
 

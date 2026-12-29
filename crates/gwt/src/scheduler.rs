@@ -22031,7 +22031,12 @@ impl SchedulerState {
         let count = previous
             .map_or(0, |attempts| attempts.count)
             .saturating_add(u32::from(failed));
-        let is_news = failed || previous.is_none_or(|attempts| attempts.last_error != message);
+        // What is left and the time it is back change while it waits for room.
+        let is_news = failed
+            || previous.is_none_or(|attempts| {
+                attempts.last_error != message
+                    && !(waits_for_room(&attempts.last_error) && waits_for_room(&message))
+            });
         let backoff = if failed {
             autonomous_retry_backoff_secs(count, base, cap)
         } else if message.starts_with(TOOL_SIGN_IN_REFUSAL) {
@@ -68925,7 +68930,7 @@ mod tests {
     fn a_review_that_waits_for_room_spends_no_try() {
         let start = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-09-07T04:00:00Z")
             .expect("start");
-        let tries = |tools: &str| {
+        let tries = |tools: &dyn Fn(i64) -> String| {
             let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
             monitor.set_max_active_agents(3);
             for round in 0..5 {
@@ -68937,19 +68942,32 @@ mod tests {
                     break;
                 }
                 monitor.take_pending_review_dispatches();
-                monitor.record_launch_failed_at(41, no_agent_ready_refusal(tools), &now);
+                let refusal = no_agent_ready_refusal(&tools(round));
+                monitor.record_launch_failed_at(41, refusal, &now);
             }
             let hold = review_hold_of(&monitor, 41).unwrap_or_default();
             let count = review_attempts_of(&monitor, 41).unwrap().count;
-            (
-                count,
-                hold.contains("waits to start") && hold.contains(tools),
+            let told = monitor.take_autonomous_notices();
+            let told = told
+                .iter()
+                .filter(|notice| notice.message.contains("waits to start"));
+            (count, told.count(), hold)
+        };
+        // What is left changes with each try, and the person is told once.
+        let kept = |round| {
+            format!(
+                "Claude Code has {}% {KEPT_FOR_THE_PM} until 2026-09-07T09:00:00Z",
+                15 - round
             )
         };
-        let kept = format!("Claude Code has 15% {KEPT_FOR_THE_PM} until 2026-09-07T09:00:00Z");
-        assert_eq!(tries(&kept), (0, true));
+        let (count, told, hold) = tries(&kept);
+        assert_eq!((count, told), (0, 1));
+        assert!(
+            hold.contains("waits to start") && hold.contains(&kept(4)),
+            "{hold}"
+        );
         // What no limit explains still counts, and stops after three.
-        assert_eq!(tries("").0, 3);
+        assert_eq!(tries(&|_| String::new()).0, 3);
     }
 
     /// FR-105, AC-069: a review whose tool is signed out never uses up the

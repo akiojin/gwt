@@ -9759,6 +9759,17 @@ mod execution_environment_choice_tests {
         used(85.0, 70.0);
         let started = project.choose(signed_in).unwrap();
         assert_eq!(started.selected_agent_id.as_deref(), Some("codex"));
+        // One has room but is signed out, and the other keeps the rest: that
+        // is over once the other has room again.
+        fn codex_signed_out(agent_id: &str) -> ProviderAuthState {
+            if agent_id == "codex" {
+                ProviderAuthState::Unauthenticated
+            } else {
+                ProviderAuthState::Unknown
+            }
+        }
+        let refused = project.choose(codex_signed_out).unwrap_err();
+        assert!(gwt::scheduler::waits_for_room(&refused), "{refused}");
         // A sign-in that is missing is not a limit.
         let refused = project.choose(all_signed_out).unwrap_err();
         assert!(!gwt::scheduler::waits_for_room(&refused), "{refused}");
@@ -9967,7 +9978,9 @@ fn scheduler_owner_launch_profile_choice(
         && pool.is_empty()
     {
         return Err(gwt::scheduler::no_agent_ready_refusal(
-            &prefs.unavailable_tools_reason(issue_number),
+            &prefs.unavailable_tools_reason_with(issue_number, |tool| {
+                auth_state(tool) == ProviderAuthState::Unauthenticated
+            }),
         ));
     }
     if !pool.is_empty() {
