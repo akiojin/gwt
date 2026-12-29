@@ -23,7 +23,7 @@
 //!   launch tools. That excluded a signed-in Grok absent from both inventories.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -634,13 +634,42 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     })
 }
 
-/// What `ask` says within `wait`. It goes on to its own end when it does not.
+/// The accounts a tool is being asked about, by its command and their home.
+static BEING_ASKED: Mutex<BTreeSet<Asked>> = Mutex::new(BTreeSet::new());
+type Asked = (&'static str, Option<PathBuf>);
+
+/// Says when the tool has ended, however it does.
+struct BeingAsked(Asked);
+
+impl BeingAsked {
+    /// `None` while the tool is still busy with the question before.
+    fn begin(asked: Asked) -> Option<Self> {
+        let mut busy = BEING_ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.insert(asked.clone()).then(|| Self(asked))
+    }
+}
+
+impl Drop for BeingAsked {
+    fn drop(&mut self) {
+        let mut busy = BEING_ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.remove(&self.0);
+    }
+}
+
+/// What `ask` says within `wait`. It goes on to its own end when it does not,
+/// and the same question is not asked beside it.
 fn said_within<T: Send + 'static>(
     wait: Duration,
+    asked: Asked,
     ask: impl FnOnce() -> Option<T> + Send + 'static,
 ) -> Option<T> {
+    let being_asked = BeingAsked::begin(asked)?;
     let (said, hear) = std::sync::mpsc::channel();
-    std::thread::spawn(move || said.send(ask()));
+    std::thread::spawn(move || {
+        let answer = ask();
+        drop(being_asked);
+        said.send(answer)
+    });
     hear.recv_timeout(wait).ok()?
 }
 
@@ -648,7 +677,9 @@ fn said_within<T: Send + 'static>(
 /// signs in by itself, as in a session; gwt only reads the answer.
 pub(crate) fn ask_claude_usage(home: Option<&Path>) -> Option<String> {
     let home = home.map(Path::to_path_buf);
-    said_within(USAGE_WAIT, move || claude_usage(home.as_deref()))
+    said_within(USAGE_WAIT, ("claude", home.clone()), move || {
+        claude_usage(home.as_deref())
+    })
 }
 
 fn claude_usage(home: Option<&Path>) -> Option<String> {
@@ -673,7 +704,9 @@ fn claude_usage(home: Option<&Path>) -> Option<String> {
 /// itself, as in a session; gwt only reads the answer.
 pub(crate) fn ask_codex_limits(home: &Path) -> Option<gwt_core::usage::codex::CodexAccount> {
     let home = home.to_path_buf();
-    said_within(USAGE_WAIT, move || codex_limits(&home))
+    said_within(USAGE_WAIT, ("codex", Some(home.clone())), move || {
+        codex_limits(&home)
+    })
 }
 
 fn codex_limits(home: &Path) -> Option<gwt_core::usage::codex::CodexAccount> {
@@ -1613,16 +1646,21 @@ mod tests {
 
     #[test]
     fn who_asks_does_not_wait_for_a_tool_that_takes_too_long_nor_stops_it() {
-        assert_eq!(said_within(USAGE_WAIT, || Some(7)), Some(7));
-        assert_eq!(said_within(USAGE_WAIT, || None::<u8>), None);
+        let one = || ("a tool of this test", Some(PathBuf::from("/one")));
+        let other = ("a tool of this test", Some(PathBuf::from("/other")));
+        assert_eq!(said_within(USAGE_WAIT, one(), || Some(7)), Some(7));
+        assert_eq!(said_within(USAGE_WAIT, one(), || None::<u8>), None);
         let (go_on, waits) = std::sync::mpsc::channel::<()>();
         let (ended, ends) = std::sync::mpsc::channel();
-        let said = said_within(Duration::ZERO, move || {
+        let said = said_within(Duration::ZERO, one(), move || {
             waits.recv().unwrap();
             ended.send(()).unwrap();
             Some(7)
         });
         assert_eq!(said, None);
+        // The same account is not asked beside it; another one is.
+        assert_eq!(said_within(USAGE_WAIT, one(), || Some(8)), None);
+        assert_eq!(said_within(USAGE_WAIT, other, || Some(8)), Some(8));
         go_on.send(()).unwrap();
         ends.recv().unwrap();
     }

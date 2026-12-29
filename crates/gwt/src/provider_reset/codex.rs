@@ -157,7 +157,22 @@ fn app_server_request(
         "TMPDIR",
         "LANG",
         "LC_ALL",
-    ] {
+        // How a company's network is reached.
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CODEX_CA_CERTIFICATE",
+    ]
+    .into_iter()
+    // Windows takes a name in either case for the same one.
+    .chain(
+        ["https_proxy", "http_proxy", "all_proxy", "no_proxy"]
+            .into_iter()
+            .filter(|_| !cfg!(windows)),
+    ) {
         if let Some(value) = gwt_core::env::var_os(key) {
             request = request.env(key, value);
         }
@@ -404,6 +419,11 @@ mod tests {
     #[test]
     fn reset_helper_uses_proven_target_root_and_does_not_inherit_provider_credentials() {
         let home = std::env::temp_dir().join("gwt-reset-test-home");
+        let _proxy = gwt_core::test_support::ScopedEnvOverride::set(
+            "HTTPS_PROXY",
+            "http://proxy.example.test:8080",
+        );
+        let _key = gwt_core::test_support::ScopedEnvOverride::set("OPENAI_API_KEY", "a key");
         let request = app_server_request(Path::new("/installed/codex"), &home, &home, &home);
         assert!(!request.inherit_env);
         let environment = request
@@ -414,6 +434,12 @@ mod tests {
         assert_eq!(
             environment.get(std::ffi::OsStr::new("CODEX_HOME")).copied(),
             Some(home.as_os_str())
+        );
+        assert_eq!(
+            environment
+                .get(std::ffi::OsStr::new("HTTPS_PROXY"))
+                .copied(),
+            Some(std::ffi::OsStr::new("http://proxy.example.test:8080"))
         );
         for key in [
             "OPENAI_API_KEY",
