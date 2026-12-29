@@ -334,14 +334,15 @@ impl AppRuntime {
     }
 
     /// Whether gwt goes on with this PM by itself, so that what is said
-    /// meanwhile has to be kept: no terminal takes it.
+    /// meanwhile has to be kept: no terminal takes it. On the way to another
+    /// account the terminal of the one before is gone already.
     fn pm_waits_to_resume(&self, window: &str) -> bool {
         use gwt::pm_hold::{of_waiting_window, PmHold};
         self.window_status(window) == Some(WindowProcessStatus::Waiting)
             && (self.window_quota_wait(window).is_some()
                 || matches!(
                     of_waiting_window(self.window_details.get(window).map(String::as_str)),
-                    PmHold::NoAccount { .. }
+                    PmHold::NoAccount { .. } | PmHold::Starting
                 ))
     }
 

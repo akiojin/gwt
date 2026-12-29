@@ -504,6 +504,31 @@ pub(crate) fn admit_issue_restore(
     .map(|(_, admitted)| admitted)
 }
 
+/// A usage limit takes a task off its launch, and the next look gives it back to
+/// the agent that waits in its window. A gwt that ended in between left nobody
+/// to look, so the restore of that window gives the task back. Answers whether
+/// it did.
+pub(crate) fn take_back_seat_at_a_limit(
+    root: &Path,
+    window_id: &str,
+    row: &crate::PersistedWindowState,
+) -> io::Result<bool> {
+    let Some(issue) = row.linked_issue_number.filter(|_| row.at_limit) else {
+        return Ok(false);
+    };
+    try_mutate_scheduler_prefs(&scheduler_prefs_path_for_repo_path(root), |prefs| {
+        let mut monitor =
+            SchedulerState::with_prefs(super::SchedulerConfig::default(), prefs.clone());
+        let taken = monitor.waits_at_a_limit_since_its_launch(issue, window_id);
+        if taken {
+            monitor.readopt_live_launch(issue, window_id);
+            *prefs = monitor.prefs();
+        }
+        Ok(taken)
+    })
+    .map(|(_, taken)| taken)
+}
+
 impl SchedulerState {
     /// Wall-clock start of the exact host that published the current canvas.
     fn canvas_host_started_at(&self) -> Option<gwt_core::timestamp::UtcTimestamp> {
@@ -513,6 +538,53 @@ impl SchedulerState {
         }
         let started = crate::process::host_process_start_epoch_secs(pid)?;
         gwt_core::timestamp::UtcTimestamp::from_unix_seconds(i64::try_from(started).ok()?)
+    }
+
+    /// Whether a usage limit took `issue_number` off its launch in `window_id`,
+    /// and nothing was started for it since.
+    fn waits_at_a_limit_since_its_launch(&self, issue_number: u64, window_id: &str) -> bool {
+        let held = self
+            .autonomous_record(issue_number)
+            .is_some_and(|record| record.retry_hold_provider.is_some());
+        let own_claim = self
+            .launch_confirmations
+            .get(&issue_number)
+            .filter(|ack| scheduler_window_ids_match(&ack.window_id, window_id))
+            .and_then(|ack| ack.claim_id.as_ref())
+            .is_some_and(|claim_id| {
+                self.claim_identities
+                    .get(&issue_number)
+                    .is_some_and(|own| own.claim_id == *claim_id)
+            });
+        let started_anew = self.active_launches.contains(&issue_number)
+            || self.launched_windows.contains_key(&issue_number)
+            || self
+                .pending_launch_deliveries
+                .iter()
+                .any(|delivery| delivery.issue_number == issue_number)
+            || self.pending_effects.iter().any(|effect| {
+                matches!(
+                    effect.payload,
+                    SchedulerEffectPayload::AcquireClaim { issue_number: wanted, .. }
+                        if wanted == issue_number
+                )
+            });
+        held && own_claim && !started_anew
+    }
+
+    /// Whether the missing window of a seat that waits at a limit may still be
+    /// restored. Its record then stays for [`take_back_seat_at_a_limit`].
+    pub(super) fn limited_seat_may_be_restored(
+        &self,
+        issue_number: u64,
+        window_id: &str,
+        now: &str,
+    ) -> bool {
+        self.waits_at_a_limit_since_its_launch(issue_number, window_id)
+            && self
+                .launch_confirmations
+                .get(&issue_number)
+                .is_some_and(|launch| self.restore_deadline_of(launch, now).is_some())
     }
 
     /// The acknowledged launch that still binds `issue_number`'s window.
@@ -569,7 +641,15 @@ impl SchedulerState {
     /// When a wait that starts now would end: only for a launch acknowledged
     /// before the current host started, and only while that host is young.
     fn new_restore_wait_deadline(&self, issue_number: u64, now: &str) -> Option<String> {
-        let confirmed = parse_rfc3339_utc(&self.acknowledged_launch(issue_number)?.confirmed_at)?;
+        self.restore_deadline_of(self.acknowledged_launch(issue_number)?, now)
+    }
+
+    fn restore_deadline_of(
+        &self,
+        launch: &SchedulerLaunchConfirmation,
+        now: &str,
+    ) -> Option<String> {
+        let confirmed = parse_rfc3339_utc(&launch.confirmed_at)?;
         let expires_at = self.host_restore_deadline()?;
         (confirmed < self.canvas_host_started_at()?
             && parse_rfc3339_utc(now)? < parse_rfc3339_utc(&expires_at)?)
@@ -1897,6 +1977,68 @@ mod tests {
         fixture.restart_host(1000);
         assert!(fixture.tick(1080).is_empty(), "the second restart waits");
         assert_eq!(fixture.tick(1300), vec![ISSUE]);
+    }
+
+    /// gwt ends right after a usage limit stopped the agent, before it looked at
+    /// the task again. The waiting seat is restored, and nobody else starts it.
+    #[test]
+    fn a_seat_that_a_limit_just_stopped_is_restored() {
+        for at_limit in [true, false] {
+            let mut fixture = Fixture::new();
+            fixture.monitor.claim_identities.insert(
+                ISSUE,
+                SchedulerClaimIdentity {
+                    issue_number: ISSUE,
+                    claim_id: CLAIM.into(),
+                    owner: "host/session".into(),
+                },
+            );
+            fixture.row.at_limit = at_limit;
+            fixture.save_rows();
+            assert_eq!(
+                fixture.monitor.try_hold_provider_usage_limit(
+                    ISSUE,
+                    &fixture.window(),
+                    "Codex",
+                    "usage limit reached",
+                    Some(&fixture.at(-10)),
+                    None,
+                    &fixture.at(-1000),
+                ),
+                SchedulerProviderUsageLimitOutcome::Held
+            );
+            fixture.save_monitor();
+            // The next gwt looks at its canvas before it restores the window.
+            let look = |fixture: &mut Fixture, offset_secs| {
+                let now = fixture.at(offset_secs);
+                fixture.show_canvas(&now, Vec::new());
+                crate::scheduler_worker::reconcile_verified_live_launch_bindings(
+                    &mut fixture.monitor,
+                    &fixture.root,
+                    &now,
+                );
+                fixture.monitor.launch_bindings.len()
+            };
+            assert_eq!(look(&mut fixture, 2), 1);
+            fixture.save_monitor();
+            let refused = (!at_limit).then_some("no_monitor_row");
+            assert_eq!(fixture.restore().as_deref(), refused);
+            if at_limit {
+                // The first look comes after the restore, and starts nothing.
+                fixture.adopt_disk();
+                assert!(fixture.tick(3).is_empty());
+                fixture.monitor.set_gui_connected(true);
+                let started = fixture.monitor.try_prepare_claim_effects_with_probe(
+                    "host/session",
+                    &fixture.at(4),
+                    1,
+                    |_| Ok::<_, std::convert::Infallible>(false),
+                );
+                assert_eq!(started, Ok(0));
+            } else {
+                assert_eq!(look(&mut fixture, RESTORE_WAIT_SECS + 1), 0);
+            }
+        }
     }
 
     /// The window shows as starting before the restore is matched again.
