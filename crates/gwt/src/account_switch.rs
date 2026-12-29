@@ -442,7 +442,7 @@ fn account_for_launch(
         choice_from_pool(&store, tool, &account.id, roomy, room.map(|room| room.left))
     };
     if let (AgentId::ClaudeCode, Some(home)) = (&config.agent_id, &account.credential_home) {
-        account_homes::prepare_claude_home(Path::new(home)).map_err(|error| {
+        account_homes::prepare_claude_home(Path::new(home), cwd).map_err(|error| {
             format!("Could not prepare the Claude Code account folder: {error}")
         })?;
     }
