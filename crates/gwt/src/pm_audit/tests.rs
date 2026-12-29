@@ -481,3 +481,44 @@ fn a_second_audit_does_not_start_beside_the_first() {
     drop(first);
     assert_eq!(run(repo, Why::Asked).unwrap(), Outcome::NothingNew);
 }
+
+/// FR-010: the whole way through a tool that only looks like Claude Code.
+#[cfg(unix)]
+#[test]
+fn the_tool_gets_the_records_as_its_input_in_an_empty_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let Fixture { repo, .. } = &fixture();
+    report(repo, "#12 is done.");
+    report(repo, "#12 was sent back.");
+    let tools = tempfile::tempdir().unwrap();
+    let claude = tools.path().join("claude");
+    fs::write(
+        &claude,
+        r##"#!/bin/sh
+[ "$1" = "--version" ] && { echo "2.1.358 (Claude Code)"; exit 0; }
+input=$(cat)
+problem=""
+case "$input" in *'"R2"'*"#12 was sent back."*) ;; *) problem="no records" ;; esac
+[ -z "$(ls -A)" ] || problem="the folder is not empty"
+[ -z "$GWT_SESSION_ID$ANTHROPIC_API_KEY" ] || problem="it was given a key"
+[ -z "$problem" ] || { echo "{\"is_error\":true,\"result\":\"$problem\"}"; exit 0; }
+echo '{"is_error":false,"structured_output":{"findings":[{"kind":"old_information","about":"R2","evidence":["R1"],"what":"What.","should":"Should."}]}}'
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.path().display());
+    let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &path);
+    let _key = gwt_core::test_support::ScopedEnvOverride::set("ANTHROPIC_API_KEY", "key");
+
+    let material = all_so_far(repo);
+    let mut own = auditor(AgentId::ClaudeCode);
+    own.home = None;
+    let answer = auditor::ask(&own, &material).unwrap();
+    let (findings, dropped) = grounded(&answer, &material);
+    assert_eq!((findings.len(), dropped), (1, 0));
+
+    fs::write(&claude, "#!/bin/sh\nexit 3\n").unwrap();
+    let stopped = auditor::ask(&own, &material).unwrap_err();
+    assert!(stopped.to_string().contains("Claude Code"), "{stopped}");
+}
