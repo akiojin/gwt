@@ -2096,6 +2096,64 @@ fn antigravity_is_told_nothing_about_a_folder_that_is_not_the_one_of_the_issue()
     }
 }
 
+/// agent-management FR-254: a launch from Issues has only a folder at the
+/// place of gwt trusted, and goes on without it elsewhere.
+#[test]
+fn a_launch_from_issues_trusts_only_a_folder_at_the_place_of_gwt() {
+    let temp = tempdir().expect("tempdir");
+    let main = temp.path().join("project");
+    fs::create_dir_all(&main).unwrap();
+    init_repo_with_initial_commit(&main);
+    let candidate = super::super::SchedulerTrustCandidate {
+        issue_number: 42,
+        project_root: main.clone(),
+        session_mode: gwt_agent::SessionMode::Normal,
+        review_dispatch: false,
+    };
+    let trusted_by = |tool, folder: &Path| {
+        let config = gwt_agent::AgentLaunchBuilder::new(tool)
+            .working_dir(folder)
+            .branch("work/issue-42")
+            .linked_issue_number(42)
+            .build();
+        super::super::folder_of_issue_to_trust(Some(&candidate), &main, &config)
+            .expect("the launch goes on")
+            .is_some()
+    };
+    let trusted = |folder: &Path| {
+        let codex = trusted_by(gwt_agent::AgentId::Codex, folder);
+        let antigravity = trusted_by(gwt_agent::AgentId::Antigravity, folder);
+        assert_eq!(codex, antigravity, "one rule for both");
+        codex
+    };
+
+    git_in(&main, &["checkout", "-q", "-b", "work/issue-42"]);
+    assert!(!trusted(&main), "the project itself");
+    git_in(&main, &["checkout", "-q", "--detach"]);
+
+    let mut folder = temp.path().join("elsewhere");
+    let to = folder.to_str().unwrap();
+    git_in(&main, &["worktree", "add", to, "work/issue-42"]);
+    assert!(!trusted(&folder), "elsewhere");
+    fs::create_dir_all(temp.path().join("work")).unwrap();
+    for (name, expected) in [
+        ("work/issue-42", true),
+        ("work/issue-42-2", true),
+        ("work/issue-42-13", true),
+        ("work/issue-42-1", false),
+        ("work/issue-42-02", false),
+        ("work/issue-42-mine", false),
+        ("work/issue-421", false),
+        ("issue-42", false),
+    ] {
+        let next = temp.path().join(name);
+        let (from, to) = (folder.to_str().unwrap(), next.to_str().unwrap());
+        git_in(&main, &["worktree", "move", from, to]);
+        folder = next;
+        assert_eq!(trusted(&folder), expected, "{name}");
+    }
+}
+
 /// agent-management FR-252: the reservation stays, so a person can open the
 /// branch again later, when others may have added to it.
 #[test]
@@ -2478,7 +2536,7 @@ fn scheduler_codex_project_trust_precedes_runner_probe_and_session_creation() {
         .nth(1)
         .expect("launch worker source");
     let validate = worker
-        .find("validate_scheduler_managed_codex_worktree")
+        .find("folder_of_issue_to_trust(")
         .expect("managed provenance validation");
     let docker_prepare = worker
         .find("prepare_docker_runtime_for_launch")

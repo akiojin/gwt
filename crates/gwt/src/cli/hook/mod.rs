@@ -16,7 +16,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
 pub mod action_obligation_stop_check;
-mod antigravity_event;
+pub mod antigravity_event;
 pub mod autonomous_question_guard;
 pub mod block_bash_policy;
 pub mod block_cd_command;

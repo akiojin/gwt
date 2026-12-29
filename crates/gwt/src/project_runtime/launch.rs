@@ -317,17 +317,10 @@ pub fn prepare_agent_launch(
             resolve_and_hold_launch_worktree(Path::new(&project_root), &mut config)?;
         let managed_codex_worktree =
             if asks_to_trust_a_folder(&config.agent_id) && scheduler_trust_candidate.is_some() {
-                let main_worktree_root =
-                    gwt_git::worktree::main_worktree_root(Path::new(&project_root))
-                        .map_err(|error| error.to_string())?;
-                let worktrees = gwt_git::WorktreeManager::new(&main_worktree_root)
-                    .list()
-                    .map_err(|error| error.to_string())?;
-                validate_scheduler_managed_codex_worktree(
+                folder_of_issue_to_trust(
                     scheduler_trust_candidate.as_ref(),
                     Path::new(&project_root),
                     &config,
-                    &worktrees,
                 )?
             } else if started_by_hand {
                 hand_started_codex_worktree(Path::new(&project_root), &config)
@@ -1553,6 +1546,54 @@ pub fn trust_folder_for_this_start(
         .args
         .splice(0..0, ["--settings".to_string(), settings]);
     Ok(())
+}
+
+/// The folder that a launch from Issues has trusted before it starts: the
+/// proof of [`validate_scheduler_managed_codex_worktree`], at the place where
+/// gwt puts the branch (agent-management FR-254). Elsewhere the launch goes on
+/// and the tool asks.
+pub fn folder_of_issue_to_trust(
+    candidate: Option<&SchedulerTrustCandidate>,
+    project_root: &Path,
+    config: &gwt_agent::LaunchConfig,
+) -> Result<Option<ManagedCodexWorktree>, String> {
+    let main_worktree_root =
+        gwt_git::worktree::main_worktree_root(project_root).map_err(|error| error.to_string())?;
+    let worktrees = gwt_git::WorktreeManager::new(&main_worktree_root)
+        .list()
+        .map_err(|error| error.to_string())?;
+    let managed =
+        validate_scheduler_managed_codex_worktree(candidate, project_root, config, &worktrees)?;
+    Ok(managed.filter(|worktree| {
+        // A folder for a review is always one of gwt.
+        config.is_ephemeral
+            || config.branch.as_deref().is_some_and(|branch| {
+                is_where_gwt_puts(&main_worktree_root, branch, worktree.path())
+            })
+    }))
+}
+
+/// Whether the canonical `folder` is where gwt puts a new folder for `branch`.
+fn is_where_gwt_puts(main_worktree_root: &Path, branch: &str, folder: &Path) -> bool {
+    let canonical = |path: &Path| canonical_launch_path(path, "of gwt").ok();
+    if canonical(main_worktree_root).is_none_or(|main| main == folder) {
+        return false;
+    }
+    let place = gwt_git::worktree::sibling_worktree_path(main_worktree_root, branch);
+    let name_of = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
+    let (Some(name), Some(preferred)) = (name_of(folder), name_of(&place)) else {
+        return false;
+    };
+    // Where the place is taken, gwt adds a number from 2 on.
+    let number = name
+        .strip_prefix(&preferred)
+        .and_then(|rest| rest.strip_prefix('-'));
+    let numbered = number.is_some_and(|text| {
+        text.parse::<usize>()
+            .is_ok_and(|number| number >= 2 && number.to_string() == text)
+    });
+    let beside = place.parent().and_then(canonical);
+    beside.as_deref() == folder.parent() && (name == preferred || numbered)
 }
 
 pub fn scheduler_trust_candidate_from_feedback(
