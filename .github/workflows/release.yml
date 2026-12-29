@@ -786,23 +786,26 @@ jobs:
           # release, so the formal channel does not see it.
           FLAGS=()
           if [ "$PRERELEASE" = "true" ]; then
-            NOTES="Release candidate built from develop at ${GITHUB_SHA}. Changes since ${PREVIOUS:-the first commit}: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS:+${PREVIOUS}...}${TAG_NAME}"
+            {
+              echo "Release candidate built from develop at ${GITHUB_SHA}. Changes since ${PREVIOUS:-the first commit}: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS:+${PREVIOUS}...}${TAG_NAME}"
+              echo
+              cat spec-notes.txt
+            } > release-notes.md
             FLAGS+=(--prerelease)
-          elif [ -f CHANGELOG.md ]; then
-            NOTES=$(sed -n "/## \[${TAG_NAME#v}\]/,/## \[/p" CHANGELOG.md | head -n -1)
           else
-            NOTES="Release $TAG_NAME"
+            # A release with thousands of commits has a CHANGELOG section that
+            # neither a command line nor GitHub takes whole.
+            python3 scripts/release_notes.py --version "${TAG_NAME#v}" \
+              --changelog CHANGELOG.md --tail spec-notes.txt --out release-notes.md \
+              --full-list "https://github.com/${GITHUB_REPOSITORY}/blob/${TAG_NAME}/CHANGELOG.md"
           fi
-          NOTES="${NOTES}
-
-          $(cat spec-notes.txt)"
 
           # With assets, gh keeps the release unpublished until every upload
           # has finished, then publishes it.
           gh release create "$TAG_NAME" "${ASSETS[@]}" \
             --verify-tag \
             --title "$TAG_NAME" \
-            --notes "$NOTES" \
+            --notes-file release-notes.md \
             "${FLAGS[@]}"
       # A candidate is not the published result of a report; the formal
       # release promoted from it is.

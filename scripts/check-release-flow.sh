@@ -127,6 +127,11 @@ if ! python3 "$ROOT/scripts/test_compute_release_version.py" >/dev/null 2>&1; th
   fail=1
 fi
 
+if ! python3 "$ROOT/scripts/test_release_notes.py" >/dev/null 2>&1; then
+  echo "[FAIL] release_notes unit tests failed"
+  fail=1
+fi
+
 if ! python3 "$ROOT/scripts/test_release_issue_refs.py" >/dev/null 2>&1; then
   echo "[FAIL] release_issue_refs unit tests failed"
   fail=1
