@@ -271,6 +271,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ListCustomAgents` | 一部対応 | `agent.custom.list` | ID と表示名だけを返す。GUI はコマンドと環境変数も編集のために読む。 |
 | `ListSupportedAgents` | 対応 | `agent.tool.list` | 組み込みエージェントと検出状態を取得する。 |
 | `MaintainSupportedAgent` | 対応 | `agent.tool.maintain` | ホストの AI ツールを導入・更新する。利用者の確認が要る。 |
+| `ListAgentVersions` | 読み取り | — | ツールの選べる版の一覧を読む。 |
+| `KeepAgentVersion` | 人だけ | — | gwt が始めるエージェントで使うツールの版を固定する、固定をやめる。どの版に戻すかは不具合に当たった人が画面で選ぶ。 |
 | `SetAgentAutoUpdate` | 対応 | `agent.tool.auto_update.set` | AI ツールの自動更新設定を、全部のツールか 1 つのツール（`agent_id`）について切り替える。利用者の確認が要る。 |
 | `ListCustomAgentPresets` | 読み取り | — | カスタムエージェントを作るためのプリセットを列挙する。 前の画面のもので、今の画面は送らない。 |
 | `AddCustomAgentFromPreset` | 人だけ | — | バックエンド設定を伴うホストのカスタムエージェントを作成する。 前の画面のもので、今の画面は送らない。 |

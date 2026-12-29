@@ -1980,6 +1980,17 @@ pub enum FrontendEvent {
         agent_id: String,
         action: crate::agent_maintenance::MaintenanceAction,
     },
+    /// The versions of a tool to choose from. Response is
+    /// [`BackendEvent::AgentVersions`].
+    ListAgentVersions {
+        agent_id: String,
+    },
+    /// Keep one version of a tool for the agents gwt starts; no `version`
+    /// stops keeping it.
+    KeepAgentVersion {
+        agent_id: String,
+        version: Option<String>,
+    },
     /// Whether gwt updates the tools by itself. With `agent_id` it is the
     /// choice for that tool alone, and no `enabled` takes it away again.
     SetAgentAutoUpdate {
@@ -3554,6 +3565,13 @@ pub struct SupportedAgentView {
     /// Why gwt never updates it by itself, so there is nothing to choose.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_update_refusal: Option<String>,
+    /// The version the agents gwt starts use, whatever is installed
+    /// (tools-and-accounts FR-040).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_version: Option<String>,
+    /// Why gwt cannot keep an earlier version of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_refusal: Option<String>,
     pub install_supported: bool,
     /// What installing it from gwt does, while it is not installed
     /// (tools-and-accounts FR-012).
@@ -5401,6 +5419,13 @@ pub enum BackendEvent {
         auto_update: bool,
         maintenance_pending: bool,
     },
+    /// Response to [`FrontendEvent::ListAgentVersions`]: the newest first.
+    AgentVersions {
+        agent_id: String,
+        versions: Vec<crate::agent_maintenance::AgentVersion>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     SupportedAgentMaintenance {
         agent_id: String,
         pending: bool,
@@ -6879,6 +6904,7 @@ impl BackendEvent {
             BackendEvent::UpdateApplyError { .. } => "update_apply_error",
             BackendEvent::CustomAgentList { .. } => "custom_agent_list",
             BackendEvent::SupportedAgentList { .. } => "supported_agent_list",
+            BackendEvent::AgentVersions { .. } => "agent_versions",
             BackendEvent::SupportedAgentMaintenance { .. } => "supported_agent_maintenance",
             BackendEvent::CustomAgentPresetList { .. } => "custom_agent_preset_list",
             BackendEvent::CustomAgentSaved { .. } => "custom_agent_saved",

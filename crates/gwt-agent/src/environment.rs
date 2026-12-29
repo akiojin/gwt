@@ -374,9 +374,7 @@ impl LaunchEnvironment {
         runtime_target: LaunchRuntimeTarget,
     ) -> Result<Self, String> {
         match runtime_target {
-            LaunchRuntimeTarget::Host => {
-                Self::from_active_profile_with_base(config_path, host_process_env())
-            }
+            LaunchRuntimeTarget::Host => Self::on_host(config_path, None, host_process_env()),
             LaunchRuntimeTarget::Docker => Self::from_active_profile_with_base(
                 config_path,
                 std::iter::empty::<(String, String)>(),
@@ -398,11 +396,40 @@ impl LaunchEnvironment {
         runtime_target: LaunchRuntimeTarget,
     ) -> Result<Self, String> {
         let key = gwt_core::paths::project_scope_hash(project_root).to_string();
-        let base_env = match runtime_target {
-            LaunchRuntimeTarget::Host => host_process_env(),
-            LaunchRuntimeTarget::Docker => HashMap::new(),
-        };
-        Self::from_environment_profile_with_base(config_path, Some(&key), base_env)
+        match runtime_target {
+            LaunchRuntimeTarget::Host => Self::on_host(config_path, Some(&key), host_process_env()),
+            LaunchRuntimeTarget::Docker => {
+                Self::from_environment_profile_with_base(config_path, Some(&key), HashMap::new())
+            }
+        }
+    }
+
+    /// The environment of what gwt starts on this computer: the versions it
+    /// keeps of the tools come before the installed ones (tools-and-accounts
+    /// FR-040). A container has tools of its own.
+    fn on_host<I>(config_path: &Path, project: Option<&str>, base_env: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        let mut environment =
+            Self::from_environment_profile_with_base(config_path, project, base_env)?;
+        if config_path.exists() {
+            let kept = gwt_config::Settings::load_from_path(config_path)
+                .map_err(|error| error.to_string())?
+                .agent
+                .kept_versions;
+            normalize_windows_path_key(&mut environment.profile_env);
+            // A profile's own PATH replaces the one of the computer.
+            let env = if environment.profile_env.contains_key("PATH") {
+                &mut environment.profile_env
+            } else {
+                &mut environment.base_env
+            };
+            for (tool, version) in &kept {
+                crate::kept_version::use_kept_version(env, tool, version);
+            }
+        }
+        Ok(environment)
     }
 
     fn from_environment_profile_with_base<I>(
@@ -752,6 +779,95 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    /// tools-and-accounts AC-044: the version belongs to the tool, so moving to
+    /// another account, or going on in a conversation, keeps it.
+    #[test]
+    fn every_account_of_a_tool_starts_its_kept_version() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let config_path = home.path().join("config.toml");
+        let prefix = crate::kept_directory("claude", "2.1.300").unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        let mut settings = Settings::default();
+        settings
+            .agent
+            .kept_versions
+            .insert("claude".into(), "2.1.300".into());
+        settings.save(&config_path).unwrap();
+        for (account, mode) in [
+            ("first", crate::SessionMode::Normal),
+            ("second", crate::SessionMode::Continue),
+        ] {
+            let mut config = crate::AgentLaunchBuilder::new(crate::AgentId::ClaudeCode)
+                .session_mode(mode)
+                .build();
+            let account = home.path().join(account).to_string_lossy().into_owned();
+            config
+                .env_vars
+                .insert("CLAUDE_CONFIG_DIR".into(), account.clone());
+            LaunchEnvironment::on_host(
+                &config_path,
+                Some("project"),
+                [("PATH".to_string(), "/usr/bin".to_string())],
+            )
+            .unwrap()
+            .apply_to_config(&mut config);
+            assert_eq!(config.env_vars["CLAUDE_CONFIG_DIR"], account);
+            assert!(config.env_vars["PATH"].starts_with(&*prefix.to_string_lossy()));
+            assert_eq!(config.env_vars["DISABLE_AUTOUPDATER"], "1");
+        }
+    }
+
+    /// tools-and-accounts AC-044: what gwt starts finds the kept version first,
+    /// also where the profile has a PATH of its own; letting it go restores all.
+    #[test]
+    fn a_kept_version_comes_first_on_this_computer_only() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let config = home.path().join("config.toml");
+        let prefix = crate::kept_directory("codex", "0.160.0").unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        let base = || HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
+        for profile_path in [None, Some("/profile/bin")] {
+            let mut settings = Settings::default();
+            if let Some(path) = profile_path {
+                settings.profiles.profiles[0]
+                    .env_vars
+                    .insert("PATH".into(), path.into());
+            }
+            settings.save(&config).unwrap();
+            let without = LaunchEnvironment::on_host(&config, None, base()).unwrap();
+            settings
+                .agent
+                .kept_versions
+                .insert("codex".into(), "0.160.0".into());
+            settings.save(&config).unwrap();
+            let (env, _) = LaunchEnvironment::on_host(&config, None, base())
+                .unwrap()
+                .into_parts();
+            let own = profile_path.unwrap_or("/usr/bin");
+            assert!(env["PATH"].starts_with(&*prefix.to_string_lossy()));
+            assert!(env["PATH"].ends_with(own), "{}", env["PATH"]);
+
+            settings.agent.kept_versions.clear();
+            settings.save(&config).unwrap();
+            assert_eq!(
+                LaunchEnvironment::on_host(&config, None, base()).unwrap(),
+                without
+            );
+            settings
+                .agent
+                .kept_versions
+                .insert("codex".into(), "0.160.0".into());
+            settings.save(&config).unwrap();
+            let (docker, _) =
+                LaunchEnvironment::from_active_profile(&config, LaunchRuntimeTarget::Docker)
+                    .unwrap()
+                    .into_parts();
+            assert_eq!(docker.get("PATH").map(String::as_str), profile_path);
+        }
+    }
+
     #[test]
     fn host_process_env_lossily_decodes_non_unicode_entries() {
         use std::os::unix::ffi::OsStringExt;

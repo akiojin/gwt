@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { accountPools, accountRows, environmentRows, providerRows, toolRows, toolVersion, usagePoolAccountId, accountColumn, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
+import { NO_SUPPORTED_AGENTS, agentVersionsListed, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
 
 // Issue #7648 (SPEC #7007 T-030): rows of the Execution environments screen
 // are derived from the provider usage snapshot and the tool catalog.
@@ -531,6 +532,44 @@ test("FR-039: a tool follows the choice for all tools until it has its own", () 
   // A press shows before the answer, also when it takes the choice away.
   assert.equal(of("codex", { autoUpdate: true, toolAutoUpdateDrafts: { codex: null } }).own, null);
   assert.equal(of("codex", { toolAutoUpdateDrafts: { codex: true } }).own, true);
+});
+
+test("FR-040: a kept version is shown, and an update of it is only said", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.164.0" }
+    : agent.id === "claude" ? { ...agent, keep_refusal: "No way back." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id);
+  assert.equal(of("codex").keep.kept, "0.164.0");
+  assert.equal(of("codex").keep.lost, false);
+  assert.equal(of("codex").updateAvailable, true);
+  assert.deepEqual(kinds(of("codex")), ["addAccount"], "no Update while it is kept");
+  assert.equal(of("claude").keep.refusal, "No way back.");
+  assert.equal(of("claude").keep.kept, null);
+  const gone = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.150.0" } : agent);
+  assert.equal(tool(toolRows({ ...catalog, agents: gone }, used, canAdd), "codex").keep.lost, true);
+  assert.equal(of("codex", { maintenanceByAgent: { codex: { pending: true, keep: true } } }).busy, "Changing the version");
+});
+
+test("FR-040: the versions to choose from are asked for, and old once one is kept", () => {
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  const agents = createSupportedAgents({ send: message => sent.push(message), model });
+  const read = () => toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").keep;
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  assert.equal(read().reading, true);
+  model.update(current => agentVersionsListed(current, { agent_id: "codex", versions: [{ version: "0.163.0", published: "" }] }));
+  assert.deepEqual([read().reading, read().choices.length], [false, 1]);
+  agents.send({ kind: "keep_agent_version", agent_id: "codex", version: "0.163.0" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").busy, "Changing the version");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: false, message: "No." }));
+  assert.equal(read().choices.length, 1, "a failure leaves the choice");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: true, message: "" }));
+  assert.equal(read().choices, null);
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  model.update(current => supportedAgentsListed(current, { agents: catalog.agents }));
+  assert.equal(read().reading, false, "an answer lost with the connection does not wait forever");
+  assert.equal(sent.length, 3);
 });
 
 test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {

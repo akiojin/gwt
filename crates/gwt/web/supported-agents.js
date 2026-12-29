@@ -4,6 +4,9 @@
 // `supported_agent_list`: what the backend knows replaces what was pending.
 export function supportedAgentsListed(state, event) {
   const maintenanceByAgent = { ...state.maintenanceByAgent };
+  // A list of versions whose answer was lost with the connection is asked again.
+  const versionsByAgent = { ...state.versionsByAgent };
+  for (const [id, versions] of Object.entries(versionsByAgent)) if (versions.pending) delete versionsByAgent[id];
   delete maintenanceByAgent[""];
   if (event.maintenance_pending) {
     maintenanceByAgent[""] = { pending: true, message: "Agent maintenance is in progress." };
@@ -12,21 +15,30 @@ export function supportedAgentsListed(state, event) {
       if (result.pending) delete maintenanceByAgent[id];
     }
   }
-  return { agents: event.agents, autoUpdate: event.auto_update === true, autoUpdateDraft: null, toolAutoUpdateDrafts: {}, maintenanceByAgent };
+  return { agents: event.agents, autoUpdate: event.auto_update === true, autoUpdateDraft: null, toolAutoUpdateDrafts: {}, versionsByAgent, maintenanceByAgent };
 }
 
 // `supported_agent_maintenance`
 export function supportedAgentMaintained(state, event) {
   const refused = event.agent_id === "" && event.success === false;
+  const versionsByAgent = { ...state.versionsByAgent };
+  if (event.success) delete versionsByAgent[event.agent_id];
   return {
     ...state,
     autoUpdateDraft: refused ? null : state.autoUpdateDraft,
     toolAutoUpdateDrafts: refused ? {} : state.toolAutoUpdateDrafts,
-    maintenanceByAgent: { ...state.maintenanceByAgent, [event.agent_id]: event },
+    versionsByAgent,
+    // The answer that it began does not say again what was asked for.
+    maintenanceByAgent: { ...state.maintenanceByAgent, [event.agent_id]: event.pending && state.maintenanceByAgent[event.agent_id]?.keep ? { ...event, keep: true } : event },
   };
 }
 
-export const NO_SUPPORTED_AGENTS = { agents: null, autoUpdate: false, autoUpdateDraft: null, toolAutoUpdateDrafts: {}, maintenanceByAgent: {} };
+// `agent_versions`: what one tool can go back to.
+export function agentVersionsListed(state, event) {
+  return { ...state, versionsByAgent: { ...state.versionsByAgent, [event.agent_id]: event } };
+}
+
+export const NO_SUPPORTED_AGENTS = { agents: null, autoUpdate: false, autoUpdateDraft: null, toolAutoUpdateDrafts: {}, versionsByAgent: {}, maintenanceByAgent: {} };
 
 export function createSupportedAgents({ send, model }) {
   // Every view shows the request before it leaves.
@@ -35,6 +47,10 @@ export function createSupportedAgents({ send, model }) {
       model.update(state => supportedAgentMaintained(state, {
         agent_id: message.agent_id, pending: true, message: message.action === "install" ? "Installing…" : "Updating…",
       }));
+    } else if (message.kind === "keep_agent_version") {
+      model.update(state => supportedAgentMaintained(state, { agent_id: message.agent_id, pending: true, keep: true, message: "" }));
+    } else if (message.kind === "list_agent_versions") {
+      model.update(state => agentVersionsListed(state, { agent_id: message.agent_id, pending: true, versions: [] }));
     } else if (message.kind === "set_agent_auto_update") {
       model.update(state => message.agent_id
         ? { ...state, toolAutoUpdateDrafts: { ...state.toolAutoUpdateDrafts, [message.agent_id]: message.enabled } }

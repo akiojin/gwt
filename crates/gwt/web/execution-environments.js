@@ -271,7 +271,7 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
       accountId: environment.account_id,
       installed: Boolean(environment.tool_installed),
       toolVersion: agent?.installed_version?.trim() || null,
-      updateAvailable: Boolean(agent?.update_available),
+      updateAvailable: Boolean(agent?.update_available && !agent.kept_version),
       availability,
       account,
       runtime: environment.runtime || {},
@@ -494,6 +494,14 @@ function autoUpdateOf(tools, agent) {
   return { own, on: own ?? tools.autoUpdateDraft ?? tools.autoUpdate ?? false, refusal: agent.auto_update_refusal || null };
 }
 
+// Which version the agents gwt starts use (FR-040). `kept` is the one kept,
+// `lost` says that gwt's copy of it is gone.
+function versionOf(tools, agent) {
+  const kept = agent.kept_version || null;
+  const { pending = false, versions = null, error = null } = tools.versionsByAgent?.[agent.id] || {};
+  return { kept, lost: Boolean(kept) && toolVersion(agent.installed_version) !== kept, refusal: agent.keep_refusal || null, reading: pending, choices: pending ? null : versions, error };
+}
+
 export function toolRows(tools, column, choices, shown = {}, { problems = {}, left = {} } = {}) {
   const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
   return (tools?.agents || []).map(agent => {
@@ -508,12 +516,12 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       error: result && !result.pending && result.success === false ? result.message
         : agent.installed && !result?.pending ? problems[agent.id] || "" : "",
       left: (agent.installed && left[agent.id]) || null,
-      autoUpdate: autoUpdateOf(tools, agent),
+      autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent),
     };
     const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
-    if (result?.pending) return { ...row, busy: agent.installed ? "Updating" : "Installing" };
+    if (result?.pending) return { ...row, busy: result.keep ? "Changing the version" : agent.installed ? "Updating" : "Installing" };
     if (agent.installed) {
-      if (agent.update_available) act("update", "Update", false, busy);
+      if (agent.update_available && !agent.kept_version) act("update", "Update", false, busy);
       if (accounts.length) {
         row.accounts = { label: `${accounts.length} account${accounts.length === 1 ? "" : "s"}`, open: shown.accounts === agent.id, names: row.items };
       }
@@ -725,6 +733,8 @@ export function createExecutionEnvironments({
       refresh();
     },
     onCopy: text => document.defaultView.navigator.clipboard?.writeText(text),
+    onVersions: id => supportedAgents.send({ kind: "list_agent_versions", agent_id: id }),
+    onKeep: (id, version) => supportedAgents.send({ kind: "keep_agent_version", agent_id: id, version }),
     onAutoUpdate: (enabled, id = null) => supportedAgents.send({ kind: "set_agent_auto_update", ...(id && { agent_id: id }), enabled }),
     onAdd: input => request({ kind: "add_execution_environment", ...input }),
     onCheckAgain: () => request({ kind: "get_execution_environments" }),

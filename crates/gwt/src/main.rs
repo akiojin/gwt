@@ -2830,6 +2830,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::ListCustomAgents
             | FrontendEvent::ListSupportedAgents
             | FrontendEvent::MaintainSupportedAgent { .. }
+            | FrontendEvent::ListAgentVersions { .. }
+            | FrontendEvent::KeepAgentVersion { .. }
             | FrontendEvent::SetAgentAutoUpdate { .. }
             | FrontendEvent::ListCustomAgentPresets
             | FrontendEvent::AddCustomAgentFromPreset { .. }

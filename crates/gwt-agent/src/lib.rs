@@ -13,6 +13,7 @@ pub mod codex_shared_state;
 pub mod custom;
 pub mod detect;
 pub mod environment;
+pub mod kept_version;
 pub mod launch;
 pub mod model_connection;
 pub mod permission_mode;
@@ -59,6 +60,9 @@ pub use custom::CustomCodingAgent;
 pub use detect::{AgentDetector, DetectedAgent};
 pub use environment::{
     ambient_conversation_id, CodexAuthRoot, CodexAuthRootOrigin, LaunchEnvironment,
+};
+pub use kept_version::{
+    kept_directory, kept_route, kept_versions_directory, use_kept_version, KeptRoute,
 };
 pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,

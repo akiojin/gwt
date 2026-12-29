@@ -3,7 +3,7 @@ id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
 version: 6
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -3215,7 +3215,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Functional requirements
 
-- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。
+- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。（2026-12-29 追記：起動ごとに版を選ぶ画面は戻していない。不具合の時にツールの版を 1 つに固定する決まりは、tools-and-accounts の FR-040 にある。）
 
 - **FR-1921-L2** bunx / npx 経由の起動経路と、それを案内する診断文言（`launch_errors.rs`）を削除する。
 
@@ -3845,3 +3845,4 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - v4 r1（2026-12-27、#1921）：意味変更。始まる前に端末で止まる問いの決まりを足した（FR-248〜FR-251、AC-1921-248〜251）。フォルダーの信頼を自動で登録する範囲（FR-231）は変えていない。
 - v5 r1（2026-12-27、#1921）：意味変更。手で始めた担当のうち、gwt が作った作業フォルダーだけを信頼の登録の対象にした（FR-252、AC-1921-252。FR-231 をその範囲で置き換え）。
 - v6 r1（2026-12-29、#1921）：意味変更。`untrusted` のプロジェクトでの Codex の問いと、Codex 0.180 の文面も、フォルダーの信頼の問いと見分けることにした（FR-250）。
+- v6 r2（2026-12-29）：意味を変えない整理。FR-1921-L1 に、版の固定（tools-and-accounts の FR-040）への案内を足した。

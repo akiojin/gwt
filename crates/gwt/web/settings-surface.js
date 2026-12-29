@@ -23,7 +23,7 @@
 import { cleanMark } from "./side-list.js";
 import { drawPicture } from "./project-picture.js";
 import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
-import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, agentVersionsListed, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { firstRunSetupUrlPath } from "./first-run-setup.js";
@@ -420,6 +420,10 @@ export function createSettingsSurface({
     supportedAgentsModel.update(state => supportedAgentsListed(state, event));
   }
 
+  function applyAgentVersions(event) {
+    supportedAgentsModel.update(state => agentVersionsListed(state, event));
+  }
+
   function applySupportedAgentMaintenance(event) {
     supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
   }
@@ -661,6 +665,7 @@ export function createSettingsSurface({
     applyAutostartError,
     applySupportedAgentList,
     applySupportedAgentMaintenance,
+    applyAgentVersions,
     requestSupportedAgentRefresh,
     resyncSettings,
     renderSettingsWindow,

@@ -22,6 +22,8 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 pub enum MaintenanceAction {
     Install,
     Update,
+    /// Keep one version for the agents gwt starts, or stop keeping it.
+    Keep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +69,171 @@ pub fn auto_update_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String
     }
 }
 
+/// How many versions a person can choose from, the newest first.
+const OFFERED_VERSIONS: usize = 40;
+
+/// One version of a tool its maker published.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentVersion {
+    pub version: String,
+    /// When, as the registry says it.
+    pub published: String,
+}
+
+/// Why gwt cannot keep an earlier version of this tool, for the person to
+/// read. `None` when it can (tools-and-accounts FR-040).
+pub fn keep_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
+    let name = descriptor.display_name;
+    if gwt_agent::kept_route(descriptor).is_some() {
+        None
+    } else if descriptor.id == AgentId::OpenClaw {
+        Some(format!("An earlier {name} may not read what a newer one saved, so gwt does not go back to one."))
+    } else {
+        Some(format!(
+            "The maker of {name} gives gwt no way to install an earlier version."
+        ))
+    }
+}
+
+/// The versions of a tool, the newest first, without the trial ones.
+pub fn agent_versions(
+    agent_id: &str,
+    config_path: &Path,
+    cwd: &Path,
+) -> Result<Vec<AgentVersion>, String> {
+    let descriptor = gwt_agent::builtin_agent_descriptor_for_command(agent_id)
+        .ok_or_else(|| "Choose an agent from the supported catalog".to_string())?;
+    let route = gwt_agent::kept_route(descriptor)
+        .ok_or_else(|| keep_refusal(descriptor).unwrap_or_default())?;
+    let environment =
+        LaunchEnvironment::from_active_profile(config_path, gwt_agent::LaunchRuntimeTarget::Host)?
+            .into_parts();
+    let args = [
+        "view",
+        route.package,
+        "time",
+        "--json",
+        "--fetch-timeout=5000",
+        "--fetch-retries=0",
+    ]
+    .map(str::to_string);
+    let output = execute("npm", &args, &environment, cwd, METADATA_TIMEOUT)?;
+    if !output.success() {
+        return Err(redact_output(
+            &format!("Cannot read the versions: {}", process_failure(&output)),
+            &environment.0,
+        ));
+    }
+    offered_versions(&output.stdout)
+        .ok_or_else(|| "The list of versions could not be read. Try again.".into())
+}
+
+fn offered_versions(times: &str) -> Option<Vec<AgentVersion>> {
+    let times: HashMap<String, serde_json::Value> = serde_json::from_str(times.trim()).ok()?;
+    let mut versions: Vec<_> = times
+        .iter()
+        .filter_map(|(version, time)| {
+            // The list also holds `created` and `modified`.
+            let parsed = semver::Version::parse(version).ok()?;
+            (parsed.pre.is_empty() && parsed.build.is_empty()).then_some((parsed, time.as_str()?))
+        })
+        .collect();
+    versions.sort_by(|left, right| right.0.cmp(&left.0));
+    Some(
+        versions
+            .into_iter()
+            .take(OFFERED_VERSIONS)
+            .map(|(version, published)| AgentVersion {
+                version: version.to_string(),
+                published: published.to_string(),
+            })
+            .collect(),
+    )
+}
+
+/// Puts one version of a tool in gwt's own folder and checks that it runs. The
+/// installed tool is left as it is.
+pub fn prepare_kept_version(
+    agent_id: &str,
+    version: &str,
+    config_path: &Path,
+    cwd: &Path,
+) -> Result<(), String> {
+    let descriptor = gwt_agent::builtin_agent_descriptor_for_command(agent_id)
+        .ok_or_else(|| "Choose an agent from the supported catalog".to_string())?;
+    let route = gwt_agent::kept_route(descriptor)
+        .ok_or_else(|| keep_refusal(descriptor).unwrap_or_default())?;
+    let directory = gwt_agent::kept_directory(agent_id, version)
+        .ok_or_else(|| "Choose one exact version.".to_string())?;
+    let environment =
+        LaunchEnvironment::from_active_profile(config_path, gwt_agent::LaunchRuntimeTarget::Host)?
+            .into_parts();
+    let runs = || {
+        let mut env = environment.0.clone();
+        gwt_agent::use_kept_version(&mut env, agent_id, version)
+            && AgentDetector::detect_by_command_with_environment(
+                agent_id,
+                &env,
+                &environment.1,
+                Some(cwd),
+            )
+            .and_then(|agent| agent.version)
+            .and_then(|found| parse_version(&found))
+            .is_some_and(|found| semver::Version::parse(version).is_ok_and(|asked| asked == found))
+    };
+    if runs() {
+        return Ok(());
+    }
+    // What an interrupted download left would be in npm's way.
+    let _ = std::fs::remove_dir_all(&directory);
+    // npm looks for `lib` in the prefix before it makes it.
+    std::fs::create_dir_all(directory.join("lib"))
+        .map_err(|error| format!("Cannot make a folder for this version: {error}"))?;
+    let args = [
+        "install".to_string(),
+        "--global".into(),
+        "--prefix".into(),
+        directory.to_string_lossy().into_owned(),
+        // npm 12 leaves the maker's own install step out unless it is named.
+        format!("--allow-scripts={}", route.package),
+        format!("{}@{version}", route.package),
+    ];
+    let installed = execute("npm", &args, &environment, cwd, INSTALL_TIMEOUT).and_then(|output| {
+        if !output.success() {
+            Err(redact_output(&process_failure(&output), &environment.0))
+        } else if !runs() {
+            Err(format!(
+                "{} {version} was downloaded but does not run on this computer.",
+                descriptor.display_name
+            ))
+        } else {
+            Ok(())
+        }
+    });
+    if installed.is_err() {
+        // Only the folder made here.
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+    installed
+}
+
+/// Takes away gwt's copies of a tool, except the one it keeps now.
+pub fn remove_other_kept_versions(agent_id: &str, keep: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(gwt_agent::kept_versions_directory(agent_id)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_copy = semver::Version::parse(&name).is_ok()
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_copy && keep != Some(name.as_str()) {
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                tracing::warn!(%error, tool = agent_id, "a kept version could not be removed");
+            }
+        }
+    }
+}
+
 /// Execute only catalog-owned commands. The runtime owns admission against live agents.
 pub fn run_maintenance(
     agent_id: &str,
@@ -108,6 +275,9 @@ pub fn run_maintenance(
         let mut checked_target = None;
         let mut update_source = None;
         let (program, args) = match action {
+            MaintenanceAction::Keep => {
+                return Err("Choose the version to keep.".into());
+            }
             MaintenanceAction::Install => install_command(descriptor).ok_or_else(|| {
                 "No installer is available; install this CLI manually".to_string()
             })?,
@@ -247,6 +417,7 @@ pub fn run_maintenance(
             }
         }
         Ok(match action {
+            MaintenanceAction::Keep => String::new(),
             MaintenanceAction::Install => format!(
                 "Installed {} · {}",
                 descriptor.display_name,
@@ -917,6 +1088,23 @@ fn redact_output(value: &str, environment: &HashMap<String, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_are_offered_newest_first_without_trial_ones() {
+        let times = r#"{"created":"2025-01-01T00:00:00.000Z","modified":"2026-01-01T00:00:00.000Z",
+            "1.9.0":"2025-03-01T00:00:00.000Z","1.10.0":"2025-04-01T00:00:00.000Z",
+            "1.11.0-beta.1":"2025-05-01T00:00:00.000Z"}"#;
+        let versions = offered_versions(times).unwrap();
+        assert_eq!(
+            versions
+                .iter()
+                .map(|version| version.version.as_str())
+                .collect::<Vec<_>>(),
+            ["1.10.0", "1.9.0"]
+        );
+        assert_eq!(versions[0].published, "2025-04-01T00:00:00.000Z");
+        assert_eq!(offered_versions("not a list"), None);
+    }
 
     #[test]
     fn install_commands_come_from_the_supported_catalog() {

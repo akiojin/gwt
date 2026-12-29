@@ -6,7 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
 import { ExecutionEnvironments } from "../src/surfaces/ExecutionEnvironments.jsx";
-import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows } from "../../web/execution-environments.js";
+import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows, toolVersion } from "../../web/execution-environments.js";
 import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -119,6 +119,8 @@ async function mount(reported, {
     onNavigate: navigate,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
+    onVersions: id => calls.tools.push(["versions", id]),
+    onKeep: (id, version) => calls.tools.push(["keep", id, version]),
     onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
@@ -696,6 +698,32 @@ test("FR-039: a tool's details choose its own automatic update, and the list say
 
   const list = await mountTools({}, undefined, own);
   assert.deepEqual([...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent), ["Always offCodex", "Not updated by gwtClaude Code"]);
+});
+
+test("FR-040: a person goes back to a version, stays on it, and lets it go", async () => {
+  const at = (keep, id = "codex") => mountTools({}, { name: "tool", key: id }, { agents: [
+    { ...agents[0], keep_refusal: "No way back." }, { ...agents[1], ...keep.agent }], versionsByAgent: keep.versions || {} });
+  const start = await at({});
+  await start.click(start.button("Choose a version"));
+  assert.deepEqual(start.calls.tools, [["versions", "codex"]]);
+
+  const listed = await at({ versions: { codex: { versions: [{ version: "0.160.0", published: "2026-10-01T00:00:00Z" }] } } });
+  const use = () => listed.button("Use this version");
+  assert.equal(use().disabled, true, "nothing is chosen yet");
+  await press(listed.document.querySelector(".gwt-tools__versions select"), { value: "0.160.0" });
+  await listed.click(use());
+  assert.deepEqual(listed.calls.tools, [["keep", "codex", "0.160.0"]]);
+
+  const kept = await at({ agent: { kept_version: toolVersion(agents[1].installed_version) } });
+  assert.match(kept.document.body.textContent, /is not updated while gwt keeps/);
+  assert.equal(kept.document.querySelector('[role="radiogroup"]'), null);
+  await kept.click(kept.button("Stop keeping it"));
+  assert.deepEqual(kept.calls.tools, [["keep", "codex", null]]);
+
+  const gone = await at({ agent: { kept_version: "0.1.0" } });
+  assert.match(gone.document.body.textContent, /gwt's copy of 0\.1\.0 is gone/);
+  const refused = await at({}, "claude");
+  assert.match(refused.document.body.textContent, /No way back\./);
 });
 
 test("a tool's details never call an unknown version up to date", async () => {

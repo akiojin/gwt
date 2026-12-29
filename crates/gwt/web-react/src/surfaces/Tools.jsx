@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { CheckRow } from "./InitialSetup.jsx";
 
 // The tools of this computer (tools-and-accounts FR-028 and FR-029): one list,
@@ -11,12 +11,14 @@ const names = tools => tools.map(tool => tool.name).join(", ");
 // rows of the list hold no more than a name and buttons, so it is said here.
 function AutoUpdate({ model, onAutoUpdate }) {
   const installed = model.tools.filter(tool => tool.installed);
-  const chosen = installed.filter(tool => !tool.autoUpdate.refusal);
+  const kept = installed.filter(tool => tool.keep.kept);
+  const chosen = installed.filter(tool => !tool.autoUpdate.refusal && !tool.keep.kept);
   const facts = [
     ["Follow this", names(chosen.filter(tool => tool.autoUpdate.own == null))],
     ["Always on", names(chosen.filter(tool => tool.autoUpdate.own === true))],
     ["Always off", names(chosen.filter(tool => tool.autoUpdate.own === false))],
-    ["Not updated by gwt", names(installed.filter(tool => tool.autoUpdate.refusal))],
+    ["Not updated by gwt", names(installed.filter(tool => tool.autoUpdate.refusal && !tool.keep.kept))],
+    ["Version kept", kept.map(tool => `${tool.name} ${tool.keep.kept}`).join(", ")],
   ].filter(([, tools]) => tools);
   return (
     <section className="exec-env__detail" aria-label="Updates">
@@ -47,7 +49,7 @@ function ToolAutoUpdate({ model, tool, onAutoUpdate }) {
   return (
     <section className="exec-env__detail" aria-labelledby={`${name}-title`}>
       <h2 id={`${name}-title`}>Automatic updates</h2>
-      {refusal ? <p className="exec-env__hint">{refusal}</p> : (
+      {tool.keep.kept ? <p className="exec-env__hint">{`${tool.name} is not updated while gwt keeps ${tool.keep.kept}.`}</p> : refusal ? <p className="exec-env__hint">{refusal}</p> : (
         <div className="account-choice">
           <div className="account-choice__modes" role="radiogroup" aria-labelledby={`${name}-title`}>
             {ways.map(way => (
@@ -83,11 +85,55 @@ export function Tools({ model, headingRef, actions, children = null }) {
   );
 }
 
+const published = time => {
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? "" : ` · ${date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`;
+};
+
+// Going back to an earlier version and staying on it (FR-040).
+function KeepVersion({ tool, onVersions, onKeep }) {
+  const title = useId();
+  const [picked, setPicked] = useState("");
+  const { kept, lost, refusal, reading, choices, error } = tool.keep;
+  const busy = Boolean(tool.busy);
+  const others = (choices || []).filter(choice => choice.version !== kept || lost);
+  return (
+    <section className="exec-env__detail gwt-tools__keep" aria-labelledby={title}>
+      <h2 id={title}>Keep one version</h2>
+      {refusal ? <p className="exec-env__hint">{refusal}</p> : (
+        <>
+          <p>{lost ? `gwt's copy of ${kept} is gone. Choose a version again, or stop keeping one.`
+            : kept ? `Agents that gwt starts use ${kept} until you stop keeping it.`
+            : "If a new version causes trouble, go back to an earlier one and stay on it."}</p>
+          <p className="exec-env__hint">{`gwt uses a copy of its own. The ${tool.name} you installed, its settings and what you start outside gwt stay as they are, and running agents finish on the version they started with. gwt has not been tried with every earlier version.`}</p>
+          {others.length ? (
+            <label className="gwt-tools__versions">
+              <span>Version</span>
+              <select className="settings-select" value={picked} disabled={busy} onChange={event => setPicked(event.target.value)}>
+                <option value="">Choose…</option>
+                {others.map(choice => <option key={choice.version} value={choice.version}>{choice.version}{published(choice.published)}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {error ? <p className="exec-env__error" role="alert">{error}</p> : null}
+          {reading ? <p className="exec-env__hint" role="status">Reading the versions…</p> : null}
+          <div className="exec-env__actions">
+            {others.length ? <button type="button" disabled={busy || !picked} onClick={() => { onKeep(tool.id, picked); setPicked(""); }}>Use this version</button>
+              : reading ? null : <button type="button" disabled={busy} onClick={() => onVersions(tool.id)}>{kept ? "Choose another version" : "Choose a version"}</button>}
+            {kept ? <button type="button" disabled={busy} onClick={() => onKeep(tool.id, null)}>Stop keeping it</button> : null}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 // What a person has to put right: it failed, or none of its accounts is signed in.
 export const needsAttention = tool => Boolean(tool.installed && (tool.error
   || (tool.items.length && tool.items.every(item => item.state.kind === "signed_out"))));
 
-function versionNote({ version, latest, latestError, upToDate, updateAvailable }) {
+function versionNote({ version, latest, latestError, upToDate, updateAvailable, keep }) {
+  if (updateAvailable && keep.kept) return `New version ${latest}. Not installed while you keep this one.`;
   if (updateAvailable) return `New version ${latest}`;
   if (version && upToDate) return "Up to date";
   return latestError || "Whether a newer one exists is not known.";
@@ -126,7 +172,7 @@ function LeftAlone({ name, left: { unverified, disabled } }) {
 }
 
 export function Tool({ model, tool, headingRef, actions }) {
-  const { onNavigate, onTool, onAutoUpdate } = actions;
+  const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep } = actions;
   const update = tool?.actions.find(action => action.kind === "update");
   return (
     <>
@@ -139,7 +185,7 @@ export function Tool({ model, tool, headingRef, actions }) {
         <>
           <section className="exec-env__detail" aria-label="Version">
             <dl className="exec-env__facts">
-              <div><dt>Version</dt><dd>{tool.version || "Not known"}</dd></div>
+              <div><dt>Version</dt><dd>{tool.version || "Not known"}{tool.keep.kept && !tool.keep.lost ? " (kept)" : null}</dd></div>
               <div><dt>Updates</dt><dd>{versionNote(tool)}</dd></div>
             </dl>
             {tool.busy ? <p className="exec-env__hint" role="status">{`${tool.busy}…`}</p> : update ? (
@@ -162,6 +208,7 @@ export function Tool({ model, tool, headingRef, actions }) {
             {tool.canAdd ? <div className="exec-env__actions"><button type="button" onClick={() => onTool("addAccount", tool.id)}>Add account</button></div> : null}
           </section>
           {tool.left ? <LeftAlone name={tool.name} left={tool.left} /> : null}
+          <KeepVersion key={tool.id} tool={tool} onVersions={onVersions} onKeep={onKeep} />
           <ToolAutoUpdate model={model} tool={tool} onAutoUpdate={onAutoUpdate} />
         </>
       ) : null}

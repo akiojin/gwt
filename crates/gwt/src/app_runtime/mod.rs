@@ -12985,6 +12985,13 @@ impl AppRuntime {
             FrontendEvent::MaintainSupportedAgent { agent_id, action } => {
                 self.maintain_supported_agent_events(client_id, agent_id, action)
             }
+            FrontendEvent::ListAgentVersions { agent_id } => {
+                self.list_agent_versions(client_id, agent_id);
+                Vec::new()
+            }
+            FrontendEvent::KeepAgentVersion { agent_id, version } => {
+                self.keep_agent_version_events(client_id, agent_id, version)
+            }
             FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
                 self.set_agent_auto_update_events(client_id, agent_id, enabled)
             }
@@ -14732,6 +14739,13 @@ impl AppRuntime {
             }
             FrontendEvent::MaintainSupportedAgent { agent_id, action } => {
                 self.maintain_supported_agent_events(client_id, agent_id, action)
+            }
+            FrontendEvent::ListAgentVersions { agent_id } => {
+                self.list_agent_versions(client_id, agent_id);
+                Vec::new()
+            }
+            FrontendEvent::KeepAgentVersion { agent_id, version } => {
+                self.keep_agent_version_events(client_id, agent_id, version)
             }
             FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
                 self.set_agent_auto_update_events(client_id, agent_id, enabled)

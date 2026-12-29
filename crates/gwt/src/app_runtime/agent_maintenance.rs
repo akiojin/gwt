@@ -2,11 +2,12 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use gwt::agent_maintenance::{
-    auto_update_refusal, latest_version, run_maintenance, supports_updates, update_available,
+    agent_versions, auto_update_refusal, keep_refusal, latest_version, prepare_kept_version,
+    remove_other_kept_versions, run_maintenance, supports_updates, update_available,
     version_is_current, MaintenanceAction, MaintenanceResult,
 };
 
@@ -50,6 +51,20 @@ impl AutoUpdateChoices {
             agent.auto_update = self.tools.get(&agent.id).copied();
         }
     }
+}
+
+/// What the maintenance worker is asked to do.
+enum MaintenanceWork {
+    One(String, MaintenanceAction),
+    /// Every installed tool gwt can update, but the ones named.
+    UpdateAllExcept(Vec<String>),
+    /// Keep this version of the tool, or none.
+    Keep {
+        tool: String,
+        version: Option<String>,
+        /// No agent runs the tool, so the copies nobody keeps can go.
+        unused: bool,
+    },
 }
 
 enum MaintenanceScope {
@@ -110,7 +125,12 @@ pub(super) fn supported_agent_catalog(
     });
     let mut auto_update = false;
     gwt_config::Settings::load_from_path(config_path)
-        .map(|settings| AutoUpdateChoices::of(&settings.agent))
+        .map(|settings| {
+            for agent in &mut agents {
+                agent.kept_version = settings.agent.kept_versions.get(&agent.id).cloned();
+            }
+            AutoUpdateChoices::of(&settings.agent)
+        })
         .unwrap_or_default()
         .show(&mut agents, &mut auto_update);
     BackendEvent::SupportedAgentList {
@@ -143,6 +163,75 @@ fn failed_result(
         after_version: None,
         success: false,
         message,
+    }
+}
+
+/// Changes the agent settings in the file `explicit` names, or else in gwt's
+/// own, and returns what `change` made of them.
+fn save_agent_config<T>(
+    explicit: Option<&Path>,
+    change: impl FnOnce(&mut gwt_config::AgentConfig) -> T,
+) -> Result<T, String> {
+    let Some(path) = explicit else {
+        let mut changed = None;
+        gwt_config::Settings::update_global(|settings| {
+            changed = Some(change(&mut settings.agent));
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+        return changed.ok_or_else(|| "nothing was saved".into());
+    };
+    let mut settings = if path.exists() {
+        gwt_config::Settings::load_from_path(path).map_err(|error| error.to_string())?
+    } else {
+        gwt_config::Settings::default()
+    };
+    let changed = change(&mut settings.agent);
+    settings.save(path).map_err(|error| error.to_string())?;
+    Ok(changed)
+}
+
+/// Puts the version in place first, so that a failure changes nothing.
+fn keep_version(
+    tool: &str,
+    version: Option<String>,
+    unused: bool,
+    explicit_config: Option<&Path>,
+    config_path: &Path,
+    cwd: &Path,
+) -> MaintenanceResult {
+    let prepared = match &version {
+        Some(version) => prepare_kept_version(tool, version, config_path, cwd),
+        None => Ok(()),
+    };
+    let saved = prepared.and_then(|()| {
+        save_agent_config(explicit_config, |agent| match &version {
+            Some(version) => agent.kept_versions.insert(tool.into(), version.clone()),
+            None => agent.kept_versions.remove(tool),
+        })
+    });
+    match saved {
+        Ok(before) => {
+            if unused {
+                remove_other_kept_versions(tool, version.as_deref());
+            }
+            MaintenanceResult {
+                agent_id: tool.into(),
+                action: MaintenanceAction::Keep,
+                message: match &version {
+                    Some(version) => format!("Agents that gwt starts from now on use {version}."),
+                    None => "Agents that gwt starts from now on use the installed version.".into(),
+                },
+                before_version: before,
+                after_version: version,
+                success: true,
+            }
+        }
+        Err(message) => failed_result(
+            tool.into(),
+            MaintenanceAction::Keep,
+            format!("The version was not changed: {message}"),
+        ),
     }
 }
 
@@ -293,8 +382,18 @@ impl AppRuntime {
                 )),
             )];
         }
+        if let Some(version) = self.kept_version_of(&agent_id) {
+            return vec![OutboundEvent::reply(
+                client_id,
+                result_event(failed_result(
+                    agent_id,
+                    action,
+                    format!("gwt keeps version {version} of this tool. Stop keeping it before you update."),
+                )),
+            )];
+        }
         if let Err(message) =
-            self.spawn_agent_maintenance(Some((agent_id.clone(), action)), Vec::new())
+            self.spawn_agent_maintenance(MaintenanceWork::One(agent_id.clone(), action))
         {
             return vec![OutboundEvent::reply(
                 client_id,
@@ -307,6 +406,78 @@ impl AppRuntime {
                 pending: true,
                 success: None,
                 message: "Agent maintenance is in progress.".into(),
+                before_version: None,
+                after_version: None,
+            },
+        )]
+    }
+
+    fn kept_version_of(&self, tool: &str) -> Option<String> {
+        let path = self.profile_config_path().ok()?;
+        let settings = gwt_config::Settings::load_from_path(&path).ok()?;
+        settings.agent.kept_versions.get(tool).cloned()
+    }
+
+    pub(super) fn list_agent_versions(&self, client_id: ClientId, tool: String) {
+        let config_path = self.profile_config_path();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn_reading(move || {
+            let found = config_path.and_then(|path| agent_versions(&tool, &path, &cwd));
+            let (versions, error) = match found {
+                Ok(versions) => (versions, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::AgentVersions {
+                    agent_id: tool,
+                    versions,
+                    error,
+                },
+            )]));
+        });
+    }
+
+    /// Agents that run stay on the version they started with: the kept one is
+    /// a copy of its own, so nothing under them is replaced.
+    pub(super) fn keep_agent_version_events(
+        &mut self,
+        client_id: ClientId,
+        tool: String,
+        version: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let refused = if self.agent_maintenance.busy {
+            Some(AGENT_MAINTENANCE_BUSY.to_string())
+        } else if self.agent_maintenance.app_update_committing {
+            Some("gwt is applying an update. Choose the version after it restarts.".into())
+        } else {
+            match gwt_agent::builtin_agent_descriptor_for_command(&tool) {
+                Some(descriptor) => keep_refusal(descriptor),
+                None => Some("Unknown supported agent.".into()),
+            }
+        };
+        let work = MaintenanceWork::Keep {
+            tool: tool.clone(),
+            version,
+            unused: self.agent_maintenance_rejection(&tool).is_none(),
+        };
+        let started = match refused {
+            Some(message) => Err(message),
+            None => self.spawn_agent_maintenance(work),
+        };
+        if let Err(message) = started {
+            return vec![OutboundEvent::reply(
+                client_id,
+                result_event(failed_result(tool, MaintenanceAction::Keep, message)),
+            )];
+        }
+        vec![OutboundEvent::broadcast(
+            BackendEvent::SupportedAgentMaintenance {
+                agent_id: tool,
+                pending: true,
+                success: None,
+                message: "Changing the version gwt uses.".into(),
                 before_version: None,
                 after_version: None,
             },
@@ -331,7 +502,10 @@ impl AppRuntime {
         };
         let result = match refused {
             Some(message) => Err(message),
-            None => self.save_agent_auto_update(tool.as_deref(), enabled).map_err(|message| {
+            None => save_agent_config(self.profile_config_path.as_deref(), |agent| {
+                agent.choose_auto_update(tool.as_deref(), enabled);
+                AutoUpdateChoices::of(agent)
+            }).map_err(|message| {
                 format!("Cannot save automatic agent updates: {message}. Check configuration permissions and retry.")
             }),
         };
@@ -350,32 +524,6 @@ impl AppRuntime {
                 )),
             )],
         }
-    }
-
-    fn save_agent_auto_update(
-        &self,
-        tool: Option<&str>,
-        enabled: Option<bool>,
-    ) -> Result<AutoUpdateChoices, String> {
-        let path = self.profile_config_path()?;
-        if self.profile_config_path.is_none() {
-            let mut saved = AutoUpdateChoices::default();
-            gwt_config::Settings::update_global(|settings| {
-                settings.agent.choose_auto_update(tool, enabled);
-                saved = AutoUpdateChoices::of(&settings.agent);
-                Ok(())
-            })
-            .map_err(|error| error.to_string())?;
-            return Ok(saved);
-        }
-        let mut settings = if path.exists() {
-            gwt_config::Settings::load_from_path(&path).map_err(|error| error.to_string())?
-        } else {
-            gwt_config::Settings::default()
-        };
-        settings.agent.choose_auto_update(tool, enabled);
-        settings.save(&path).map_err(|error| error.to_string())?;
-        Ok(AutoUpdateChoices::of(&settings.agent))
     }
 
     /// Called once before startup can create agent panes. This never installs
@@ -399,6 +547,7 @@ impl AppRuntime {
             .iter()
             .filter(|tool| {
                 !settings.agent.updates_by_itself(tool)
+                    || settings.agent.kept_versions.contains_key(**tool)
                     || self.agent_maintenance_rejection(tool).is_some()
             })
             .map(|tool| tool.to_string())
@@ -406,16 +555,14 @@ impl AppRuntime {
         if skipped.len() == updatable.len() {
             return;
         }
-        if let Err(error) = self.spawn_agent_maintenance(None, skipped) {
+        if let Err(error) = self.spawn_agent_maintenance(MaintenanceWork::UpdateAllExcept(skipped))
+        {
             tracing::warn!(%error, "automatic agent maintenance could not start");
         }
     }
 
-    fn spawn_agent_maintenance(
-        &mut self,
-        manual: Option<(String, MaintenanceAction)>,
-        skipped: Vec<String>,
-    ) -> Result<(), String> {
+    fn spawn_agent_maintenance(&mut self, work: MaintenanceWork) -> Result<(), String> {
+        let explicit_config = self.profile_config_path.clone();
         let config_path = self.profile_config_path()?;
         let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
         let mut cache = self.launch_wizard_cache.clone();
@@ -426,18 +573,47 @@ impl AppRuntime {
             .checked_add(1)
             .expect("supported agent catalog generation exhausted");
         self.agent_maintenance.busy = true;
-        self.agent_maintenance.scope = Some(match &manual {
-            Some((tool, _)) => MaintenanceScope::Only(tool.clone()),
-            None => MaintenanceScope::AllExcept(skipped.clone()),
+        self.agent_maintenance.scope = Some(match &work {
+            MaintenanceWork::One(tool, _) | MaintenanceWork::Keep { tool, .. } => {
+                MaintenanceScope::Only(tool.clone())
+            }
+            MaintenanceWork::UpdateAllExcept(skipped) => {
+                MaintenanceScope::AllExcept(skipped.clone())
+            }
         });
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let fallback = manual
-                .clone()
-                .unwrap_or_else(|| ("auto-update".into(), MaintenanceAction::Update));
+            let fallback = match &work {
+                MaintenanceWork::One(tool, action) => (tool.clone(), *action),
+                MaintenanceWork::Keep { tool, .. } => (tool.clone(), MaintenanceAction::Keep),
+                MaintenanceWork::UpdateAllExcept(_) => {
+                    ("auto-update".into(), MaintenanceAction::Update)
+                }
+            };
             let completion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let targets = match manual {
-                    Some(target) => vec![target],
-                    None => {
+                let targets = match work {
+                    MaintenanceWork::One(tool, action) => vec![(tool, action)],
+                    MaintenanceWork::Keep {
+                        tool,
+                        version,
+                        unused,
+                    } => {
+                        let kept = keep_version(
+                            &tool,
+                            version,
+                            unused,
+                            explicit_config.as_deref(),
+                            &config_path,
+                            &cwd,
+                        );
+                        cache.refresh_agent_options_for_profile(&config_path, &cwd);
+                        let catalog = supported_agent_catalog(&cache, &config_path, &cwd);
+                        return AgentMaintenanceCompletion {
+                            results: vec![kept],
+                            cache: Some(cache),
+                            catalog: Some(catalog),
+                        };
+                    }
+                    MaintenanceWork::UpdateAllExcept(skipped) => {
                         cache.refresh_agent_options_for_profile(&config_path, &cwd);
                         cache
                             .supported_agents()

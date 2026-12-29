@@ -560,6 +560,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
     ),
     (
+        "KeepAgentVersion",
+        "Open the tool in Tools and accounts and choose the version to keep, or stop keeping one.",
+    ),
+    (
         "ModelServer",
         "Add or change a local model or a key of another company on gwt's Accounts screen. The user chooses where the work is sent.",
     ),

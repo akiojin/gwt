@@ -6299,6 +6299,8 @@ function ExecutionEnvironments({
   onTool = nothing,
   onCopy = nothing,
   onAutoUpdate = nothing,
+  onVersions = nothing,
+  onKeep = nothing,
   onAdd = nothing,
   onCheckAgain = nothing,
   onUpdate = nothing,
@@ -6353,7 +6355,7 @@ function ExecutionEnvironments({
         actions: { ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }
       }
     ),
-    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate }, children: agentTools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.MoreTools, { onNavigate }) : null }) : agentTool ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.AgentTool, { tool: agentTool, parts: agentTools, headingRef, onNavigate }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
+    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate }, children: agentTools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.MoreTools, { onNavigate }) : null }) : agentTool ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.AgentTool, { tool: agentTool, parts: agentTools, headingRef, onNavigate }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate, onVersions, onKeep } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
       onNavigate,
       onCheckAgain,
       onRename,
@@ -19954,12 +19956,14 @@ var import_InitialSetup = require("src/surfaces/InitialSetup.jsx");
 const names = (tools) => tools.map((tool) => tool.name).join(", ");
 function AutoUpdate({ model, onAutoUpdate }) {
   const installed = model.tools.filter((tool) => tool.installed);
-  const chosen = installed.filter((tool) => !tool.autoUpdate.refusal);
+  const kept = installed.filter((tool) => tool.keep.kept);
+  const chosen = installed.filter((tool) => !tool.autoUpdate.refusal && !tool.keep.kept);
   const facts = [
     ["Follow this", names(chosen.filter((tool) => tool.autoUpdate.own == null))],
     ["Always on", names(chosen.filter((tool) => tool.autoUpdate.own === true))],
     ["Always off", names(chosen.filter((tool) => tool.autoUpdate.own === false))],
-    ["Not updated by gwt", names(installed.filter((tool) => tool.autoUpdate.refusal))]
+    ["Not updated by gwt", names(installed.filter((tool) => tool.autoUpdate.refusal && !tool.keep.kept))],
+    ["Version kept", kept.map((tool) => `${tool.name} ${tool.keep.kept}`).join(", ")]
   ].filter(([, tools]) => tools);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Updates", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
@@ -19984,7 +19988,7 @@ function ToolAutoUpdate({ model, tool, onAutoUpdate }) {
   ];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-labelledby": `${name}-title`, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: `${name}-title`, children: "Automatic updates" }),
-    refusal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: refusal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-labelledby": `${name}-title`, children: ways.map((way) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+    tool.keep.kept ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${tool.name} is not updated while gwt keeps ${tool.keep.kept}.` }) : refusal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: refusal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-labelledby": `${name}-title`, children: ways.map((way) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name, checked: own === way.value, onChange: () => onAutoUpdate(way.value, tool.id) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: way.title }),
@@ -20007,8 +20011,46 @@ function Tools({ model, headingRef, actions, children = null }) {
     children
   ] });
 }
+const published = (time) => {
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? "" : ` · ${date.toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" })}`;
+};
+function KeepVersion({ tool, onVersions, onKeep }) {
+  const title = (0, import_react.useId)();
+  const [picked, setPicked] = (0, import_react.useState)("");
+  const { kept, lost, refusal, reading, choices, error } = tool.keep;
+  const busy = Boolean(tool.busy);
+  const others = (choices || []).filter((choice) => choice.version !== kept || lost);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail gwt-tools__keep", "aria-labelledby": title, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: title, children: "Keep one version" }),
+    refusal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: refusal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lost ? `gwt's copy of ${kept} is gone. Choose a version again, or stop keeping one.` : kept ? `Agents that gwt starts use ${kept} until you stop keeping it.` : "If a new version causes trouble, go back to an earlier one and stay on it." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `gwt uses a copy of its own. The ${tool.name} you installed, its settings and what you start outside gwt stay as they are, and running agents finish on the version they started with. gwt has not been tried with every earlier version.` }),
+      others.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "gwt-tools__versions", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Version" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", value: picked, disabled: busy, onChange: (event) => setPicked(event.target.value), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "Choose…" }),
+          others.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", { value: choice.version, children: [
+            choice.version,
+            published(choice.published)
+          ] }, choice.version))
+        ] })
+      ] }) : null,
+      error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: error }) : null,
+      reading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", role: "status", children: "Reading the versions…" }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
+        others.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: busy || !picked, onClick: () => {
+          onKeep(tool.id, picked);
+          setPicked("");
+        }, children: "Use this version" }) : reading ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: busy, onClick: () => onVersions(tool.id), children: kept ? "Choose another version" : "Choose a version" }),
+        kept ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: busy, onClick: () => onKeep(tool.id, null), children: "Stop keeping it" }) : null
+      ] })
+    ] })
+  ] });
+}
 const needsAttention = (tool) => Boolean(tool.installed && (tool.error || tool.items.length && tool.items.every((item) => item.state.kind === "signed_out")));
-function versionNote({ version, latest, latestError, upToDate, updateAvailable }) {
+function versionNote({ version, latest, latestError, upToDate, updateAvailable, keep }) {
+  if (updateAvailable && keep.kept) return `New version ${latest}. Not installed while you keep this one.`;
   if (updateAvailable) return `New version ${latest}`;
   if (version && upToDate) return "Up to date";
   return latestError || "Whether a newer one exists is not known.";
@@ -20033,7 +20075,7 @@ function LeftAlone({ name, left: { unverified, disabled } }) {
   ] });
 }
 function Tool({ model, tool, headingRef, actions }) {
-  const { onNavigate, onTool, onAutoUpdate } = actions;
+  const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep } = actions;
   const update = tool?.actions.find((action) => action.kind === "update");
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
@@ -20046,7 +20088,10 @@ function Tool({ model, tool, headingRef, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", { className: "exec-env__facts", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Version" }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: tool.version || "Not known" })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
+              tool.version || "Not known",
+              tool.keep.kept && !tool.keep.lost ? " (kept)" : null
+            ] })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Updates" }),
@@ -20068,6 +20113,7 @@ function Tool({ model, tool, headingRef, actions }) {
         tool.canAdd ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => onTool("addAccount", tool.id), children: "Add account" }) }) : null
       ] }),
       tool.left ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LeftAlone, { name: tool.name, left: tool.left }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeepVersion, { tool, onVersions, onKeep }, tool.id),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ToolAutoUpdate, { model, tool, onAutoUpdate })
     ] }) : null
   ] });

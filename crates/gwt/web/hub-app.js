@@ -34,7 +34,7 @@ import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js"
 import { createInitialSetup } from "./initial-setup.js";
 import { createGithubApps } from "./github-apps.js";
 import { createGithubSignIn } from "./github-sign-in.js";
-import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, agentVersionsListed, supportedAgentsListed } from "./supported-agents.js";
 import { createRegistrationNotice } from "./registration-notice.js";
 import { createProjectsFolder } from "./projects-folder.js";
 import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
@@ -325,6 +325,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         return true;
       case "supported_agent_maintenance":
         supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
+        return true;
+      case "agent_versions":
+        supportedAgentsModel.update(state => agentVersionsListed(state, event));
         return true;
       case "custom_agent_list":
       case "custom_agent_saved":

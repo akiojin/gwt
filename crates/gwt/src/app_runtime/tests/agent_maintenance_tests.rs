@@ -713,6 +713,199 @@ fn startup_updates_only_the_tools_chosen_to_update_by_themselves() {
     }
 }
 
+// tools-and-accounts AC-044: gwt's own copy of a version is used and left
+// alone, and the installed tool is never touched.
+#[cfg(unix)]
+#[test]
+fn a_kept_version_is_a_copy_of_its_own_and_letting_it_go_restores_the_installed_one() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, events, tasks) = startup_fixture(temp.path(), Some("1.2.3"), "1.2.4", false);
+    let bin = temp.path().join("agent-bin");
+    fs::write(
+        bin.join("npm"),
+        r#"#!/bin/sh
+base=${0%/*}
+printf '%s\n' "$*" >> "$base/calls"
+case "$1" in
+view) printf '"1.2.4"\n' ;;
+install)
+  if [ "$2" != --global ] || [ "$3" != --prefix ]; then exit 9; fi
+  version=${6##*@}
+  if [ "$version" = 0.9.0 ]; then echo 'no such version' >&2; exit 7; fi
+  /bin/mkdir -p "$4/bin"
+  if [ "$version" = 0.8.0 ]; then version=1.2.4; fi
+  printf '#!/bin/sh\nprintf "codex-cli %s\\n"\n' "$version" > "$4/bin/codex"
+  /bin/chmod +x "$4/bin/codex" ;;
+esac
+"#,
+    )
+    .unwrap();
+    let installed = fs::read_to_string(bin.join("codex")).unwrap();
+    let path = runtime.profile_config_path().unwrap();
+    let kept = || {
+        Settings::load_from_path(&path)
+            .unwrap()
+            .agent
+            .kept_versions
+            .get("codex")
+            .cloned()
+    };
+    let keep = |runtime: &mut AppRuntime, version: Option<&str>| {
+        let started = runtime.handle_frontend_event(
+            "settings".into(),
+            FrontendEvent::KeepAgentVersion {
+                agent_id: "codex".into(),
+                version: version.map(str::to_owned),
+            },
+        );
+        assert_eq!(maintenance_reply(&started)["pending"], true);
+        let finished: Vec<_> = finish_startup_worker(runtime, &events, &tasks)
+            .iter()
+            .map(|event| serde_json::to_value(&event.event).unwrap())
+            .collect();
+        let result = finished
+            .iter()
+            .find(|event| event["kind"] == "supported_agent_maintenance")
+            .unwrap()
+            .clone();
+        let list = finished
+            .iter()
+            .find(|event| event["kind"] == "supported_agent_list")
+            .unwrap();
+        let codex = list["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["id"] == "codex")
+            .unwrap()
+            .clone();
+        (result, codex)
+    };
+
+    // One that cannot be had, does not say its version, or is not a version.
+    for version in ["0.9.0", "0.8.0", "../../1.0.0", "latest"] {
+        let (result, codex) = keep(&mut runtime, Some(version));
+        assert_eq!(result["success"], false, "{version}: {result}");
+        assert_eq!(codex["installed_version"], "codex-cli 1.2.3");
+        assert_eq!(kept(), None, "{version}");
+    }
+    let copies = gwt_agent::kept_versions_directory("codex");
+    let held = || {
+        let mut names: Vec<_> = fs::read_dir(&copies)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert!(held().is_empty(), "a failure leaves nothing behind");
+
+    let (result, codex) = keep(&mut runtime, Some("1.1.0"));
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(codex["kept_version"], "1.1.0");
+    assert_eq!(codex["installed_version"], "codex-cli 1.1.0");
+    assert_eq!(codex["update_available"], true, "only said, not done");
+
+    // Its maker takes the version back: the copy does not need the registry.
+    let npm = fs::read_to_string(bin.join("npm")).unwrap();
+    fs::write(bin.join("npm"), "#!/bin/sh\nexit 7\n").unwrap();
+    let (result, codex) = keep(&mut runtime, Some("1.1.0"));
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(codex["installed_version"], "codex-cli 1.1.0");
+    // Going to another one then fails, and stays on this one.
+    let (result, codex) = keep(&mut runtime, Some("1.0.5"));
+    assert_eq!(result["success"], false);
+    assert_eq!(codex["installed_version"], "codex-cli 1.1.0");
+    assert_eq!(kept().as_deref(), Some("1.1.0"));
+    assert_eq!(held(), ["1.1.0"]);
+    fs::write(bin.join("npm"), npm).unwrap();
+
+    // gwt stopped while a copy was on its way: what is there is not taken for
+    // the version, neither before nor after a new start.
+    let half = gwt_agent::kept_directory("codex", "1.0.7").unwrap();
+    fs::create_dir_all(half.join("bin")).unwrap();
+    fs::create_dir_all(half.join("lib/node_modules/@openai")).unwrap();
+    fs::write(half.join("bin/codex"), "").unwrap();
+    assert_eq!(kept().as_deref(), Some("1.1.0"), "saved only once it runs");
+    let (result, codex) = keep(&mut runtime, Some("1.0.7"));
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(codex["installed_version"], "codex-cli 1.0.7");
+    let (result, _) = keep(&mut runtime, Some("1.1.0"));
+    assert_eq!(result["success"], true, "{result}");
+
+    // Neither the start of gwt nor a press updates it.
+    let calls = || fs::read_to_string(bin.join("calls")).unwrap();
+    fs::write(bin.join("calls"), "").unwrap();
+    runtime.start_agent_auto_update();
+    if runtime.agent_maintenance.busy {
+        finish_startup_worker(&mut runtime, &events, &tasks);
+    }
+    let refused = runtime.handle_frontend_event("settings".into(), request("update"));
+    let refused = maintenance_reply(&refused);
+    assert_eq!(refused["success"], false);
+    assert!(refused["message"].as_str().unwrap().contains("1.1.0"));
+    assert!(!calls().contains("install"), "{}", calls());
+
+    // Another version takes its place once no agent runs the tool.
+    let keep_again = |runtime: &mut AppRuntime, version: Option<&str>| {
+        runtime.handle_frontend_event(
+            "settings".into(),
+            FrontendEvent::KeepAgentVersion {
+                agent_id: "codex".into(),
+                version: version.map(str::to_owned),
+            },
+        );
+        finish_startup_worker(runtime, &events, &tasks);
+    };
+    runtime
+        .tabs
+        .push(starting_agent_tab("codex", "Fixture agent", 1));
+    keep_again(&mut runtime, Some("1.0.0"));
+    assert_eq!(kept().as_deref(), Some("1.0.0"));
+    assert_eq!(
+        held(),
+        ["1.0.0", "1.1.0"],
+        "an agent may still run the old one"
+    );
+    runtime.tabs.clear();
+    keep_again(&mut runtime, None);
+    assert_eq!(kept(), None);
+    assert!(held().is_empty());
+    assert_eq!(fs::read_to_string(bin.join("codex")).unwrap(), installed);
+}
+
+#[test]
+fn a_tool_without_a_way_back_cannot_be_kept() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    for (tool, reason) in [
+        ("agy", "no way"),
+        ("openclaw", "may not read"),
+        ("nothing", "Unknown"),
+        ("codex", "applying an update"),
+    ] {
+        runtime.agent_maintenance.app_update_committing = tool == "codex";
+        let events = runtime.handle_frontend_event(
+            "settings".into(),
+            FrontendEvent::KeepAgentVersion {
+                agent_id: tool.into(),
+                version: Some("1.0.0".into()),
+            },
+        );
+        let reply = maintenance_reply(&events);
+        assert_eq!(reply["success"], false);
+        assert!(
+            reply["message"].as_str().unwrap().contains(reason),
+            "{reply}"
+        );
+    }
+    assert!(tasks.lock().unwrap().is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn startup_updates_antigravity_but_never_unverified_native_routes() {

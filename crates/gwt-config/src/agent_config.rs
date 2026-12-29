@@ -29,6 +29,10 @@ pub struct AgentConfig {
     /// (tools-and-accounts FR-039).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub auto_update_tools: BTreeMap<String, bool>,
+    /// The version gwt keeps of a tool for the agents it starts, by the command
+    /// of the tool (tools-and-accounts FR-040).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kept_versions: BTreeMap<String, String>,
     /// Optional override for pre-registering trust of gwt-generated Codex hooks.
     /// `None` and `Some(true)` enable trust; `Some(false)` is the opt-out.
     pub codex_trust_managed_hooks: Option<bool>,
@@ -51,6 +55,7 @@ impl Default for AgentConfig {
             auto_install_deps: false,
             auto_update: false,
             auto_update_tools: BTreeMap::new(),
+            kept_versions: BTreeMap::new(),
             codex_trust_managed_hooks: None,
             resource: AgentResourceConfig::default(),
             terminal_close_grace_secs: DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
@@ -305,6 +310,7 @@ mod tests {
             auto_install_deps: true,
             auto_update: false,
             auto_update_tools: BTreeMap::from([("codex".to_string(), true)]),
+            kept_versions: BTreeMap::from([("claude".to_string(), "2.1.300".to_string())]),
             codex_trust_managed_hooks: Some(true),
             resource: AgentResourceConfig::default(),
             terminal_close_grace_secs: DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
@@ -314,6 +320,7 @@ mod tests {
         assert_eq!(loaded.default_agent, c.default_agent);
         assert_eq!(loaded.agent_paths.len(), 2);
         assert_eq!(loaded.auto_update_tools, c.auto_update_tools);
+        assert_eq!(loaded.kept_versions, c.kept_versions);
         assert!(loaded.auto_install_deps);
         assert_eq!(loaded.codex_trust_managed_hooks, Some(true));
     }

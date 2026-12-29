@@ -121,6 +121,7 @@ export function createHubMachineScreens({
     first_run_setup_error: settings.applySetupChecks,
     supported_agent_list: settings.applySupportedAgentList,
     supported_agent_maintenance: settings.applySupportedAgentMaintenance,
+    agent_versions: settings.applyAgentVersions,
     notification_settings: notifications.applySettings,
     native_notification_permission: ({ state }) => notifications.applyNativePermission(state),
     developer_mode: event => developerReplies.update(() => event),

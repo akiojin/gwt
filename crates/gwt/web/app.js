@@ -4479,6 +4479,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyAutostartError,
         applySupportedAgentList,
         applySupportedAgentMaintenance,
+        applyAgentVersions,
         requestSupportedAgentRefresh,
         resyncSettings,
         renderSettingsWindow,
@@ -5400,6 +5401,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "supported_agent_maintenance":
             applySupportedAgentMaintenance(event);
+            break;
+          case "agent_versions":
+            applyAgentVersions(event);
             break;
           // SPEC-1921 2026-05-18 amendment / FR-099: Agent Backends WebSocket
           // events. `agent_backend_list` is a snapshot reply per
