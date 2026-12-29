@@ -1265,6 +1265,13 @@ fn append_scheduler_completed_slice_handoff(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Launch facts prepared from scratch by this thread.
+    pub(super) static SCHEDULER_LAUNCH_PREPARATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_scheduler_launch(
     context: &super::ProjectContext,
@@ -1277,6 +1284,8 @@ fn prepare_scheduler_launch(
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
     handoff: SchedulerResumeHandoff,
 ) -> Result<SchedulerLaunchFacts, String> {
+    #[cfg(test)]
+    SCHEDULER_LAUNCH_PREPARATIONS.set(SCHEDULER_LAUNCH_PREPARATIONS.get() + 1);
     let mut phase_started = std::time::Instant::now();
     let project_root = &request.project_root;
     let base_branch = gwt::scheduler::scheduler_implementation_base_branch(project_root)?;

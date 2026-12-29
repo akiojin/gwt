@@ -14,6 +14,7 @@ pub mod cache;
 pub mod claude;
 pub mod codex;
 pub mod consumption;
+pub mod forecast;
 pub mod grok;
 pub(crate) mod incremental;
 pub mod limit_notice;
@@ -37,8 +38,8 @@ pub use source::{
     UsageSourceDescriptor, UsageSourceRegistry,
 };
 pub use types::{
-    CodexCredits, LimitObservation, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
-    UsageSnapshot, UsageState, UsageWindow, WindowKind,
+    CodexCredits, LimitObservation, ProviderUsage, SessionTelemetry, SessionUsage, UsageForecast,
+    UsageProvider, UsageSnapshot, UsageState, UsageWindow, WindowKind,
 };
 
 // Resolve the offset at this instant so local calendar operations respect
