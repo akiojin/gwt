@@ -7198,11 +7198,6 @@ pub struct AutonomousIssueRecord {
     /// authorize a healthy-provider bypass by deadline coincidence alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_hold_provider: Option<String>,
-    /// The tool whose usage limit stopped this work last. Unlike the hold, a
-    /// new launch keeps it: while that limit holds, the work goes on with the
-    /// next tool in the machine's order (launch-resolver FR-024).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub left_at_limit: Option<String>,
     /// SPEC #3200 T-044/T-045/FR-013: RFC3339 of the last observed liveness
     /// signal from the launched agent — the anchor for stuck/idle detection.
     #[serde(default)]
@@ -8254,7 +8249,6 @@ impl AutonomousIssueRecord {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -21862,23 +21856,13 @@ impl SchedulerState {
     /// FR-105: a review waits while every tool it may use is at its limit, so
     /// that no window opens only to be refused.
     fn review_limit_wait(&self, issue_number: u64, pr_number: u64, now: &str) -> Option<String> {
-        if self.launch_profiles.is_empty() {
+        if self.provider_quota_holds.is_empty() || self.launch_profiles.is_empty() {
             return None;
         }
         let shared = SharedPrefs::new();
-        // No review starts on what only stands in for the main tools
-        // (launch-resolver FR-029). They may be used up without a refusal.
-        let stand_ins = self.shared_prefs(&shared).stand_ins(issue_number);
-        if self.provider_quota_holds.is_empty() && stand_ins.is_empty() {
-            return None;
-        }
-        let pool = self
-            .shared_prefs(&shared)
-            .registered_launch_profiles_with_tool_filter(issue_number, |tool| {
-                !stand_ins.iter().any(|stand_in| stand_in == tool)
-            });
+        let pool = self.shared_launch_profiles(&shared, issue_number);
         let holds = self.shared_admission_holds(&shared);
-        if (pool.is_empty() && stand_ins.is_empty())
+        if pool.is_empty()
             || select_launch_profile(&pool, holds, None, now)
                 .selected
                 .is_some()
@@ -28356,9 +28340,6 @@ impl SchedulerState {
         let record = self.autonomous_record_mut(issue_number);
         record.retry_not_before = floor;
         record.retry_hold_reason = reason;
-        if retry_hold_provider.is_some() {
-            record.left_at_limit.clone_from(&retry_hold_provider);
-        }
         record.retry_hold_provider = retry_hold_provider;
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         if let Some(item) = self
@@ -37039,7 +37020,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37183,7 +37163,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
             had_started: false,
             pr_number: None,
@@ -37273,7 +37252,6 @@ mod tests {
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
-                left_at_limit: None,
                 last_heartbeat: None,
                 had_started: false,
                 pr_number: None,
@@ -37363,7 +37341,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37442,7 +37419,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -48534,7 +48510,6 @@ mod tests {
         successor_disk.autonomous_records = vec![AutonomousIssueRecord {
             phase: AutonomousPhase::Implementing,
             retry_hold_provider: None,
-            left_at_limit: None,
             ..AutonomousIssueRecord::new(42)
         }];
         let mut observer = test_monitor_with_prefs(SchedulerConfig::default(), durable_reopen);

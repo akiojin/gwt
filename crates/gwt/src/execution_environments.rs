@@ -1831,7 +1831,7 @@ pub fn candidate_as_started(
     let is_agent = profile.agent_member_id.is_some();
     let model_is_chosen = is_agent || work.level_decided;
     if model_is_chosen {
-        profile.model = match model_for(&profile.agent_id, work.level_on(&profile.agent_id)) {
+        profile.model = match model_for(&profile.agent_id, work.level) {
             RankedModel::Model(model) => Some(model),
             // Selection skips an environment without the level's model, so only
             // a list that changed since then ends here, and the launch check

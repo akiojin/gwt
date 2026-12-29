@@ -4398,10 +4398,10 @@ pub(crate) fn prepare_owner_agent_admission(
             let path = crate::scheduler_prefs_path_for_repo_path(input.project_root);
             let prefs = crate::load_scheduler_prefs(&path).ok()?;
             let store = crate::execution_environments::load_for_work().ok();
-            let own = Some(config.agent_id.command());
-            let work = prefs.work_to_start(store.as_ref(), number, own);
+            let own = config.agent_id.command();
+            let work = prefs.work_to_start(store.as_ref(), number, Some(own));
             let chosen = store.map(|store| {
-                let tool = companies::tool_of(own.unwrap_or_default(), config.model.as_deref());
+                let tool = companies::tool_of(own, config.model.as_deref());
                 let by_hand = config.launch_route.is_attended();
                 prefs.why_tool(&store, &work, &tool, by_hand)
             });

@@ -2,7 +2,7 @@
 id: model-capability-mapping
 title: "モデルの対応表（熟練度の段から、起動するモデルへ）"
 area: core
-version: 3
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -53,12 +53,11 @@ supersedes_issues: []
   | OpenAI | Terra | Sol | Astra |
   | Google | Gemini 4 Argon | Gemini 4 Hydrogen | Gemini 4 Neon、Gemini 4 Carbon |
   | xAI | Grok 4.7 | 無し | 無し |
-  | Z.ai | GLM-5.4、GLM-5.3 | 無し | 無し |
+  | Z.ai | GLM-5.3 | 無し | 無し |
   | Moonshot AI | Kimi K3.1 Pro | 無し | 無し |
   | DeepSeek | DeepSeek V4.1 Flash | 無し | 無し |
 
   - Anthropic と OpenAI の順位は、各社の公式の説明による（2026-12-24 に確認）。ほかの提供元のモデルは、同じ条件で測った公開の成績表（Artificial Analysis の Coding Agent Index、2026-12-24 時点）で決めた。Astra と同じかそれ以上を Level 3、Sol と同じかそれ以上を Level 2、40 点前後以上を Level 1 とし、それより下は載せない。
-  - GLM-5.4 は、2026-12-29 の時点で成績表に無い。GLM-5.3 の後に出た、同じ会社の上位のモデルなので、GLM-5.3 と同じ Level 1 に置く。成績が出たら見直す。Claude Code と Codex が全部上限の間の例外は、specs/monitor/launch-resolver.md の FR-029 のとおりとする。
   - 成績表は、gwt の作業での強さそのものではない。gwt の結果（launch-resolver FR-017）が貯まったら、それを根拠に見直す。
 - **FR-004**: 系列から実際のモデルへは、Claude Code では系列の別名をそのまま渡し、Codex ではモデルの一覧にある、同じ系列の先頭のモデルを使う。一覧を読めないときは同梱の一覧を使う。
 - **FR-005**: 新しい世代が同じ系列で出たときは、表を変えない。系列の顔ぶれ、順位、ほかの提供元の版が変わったときだけ、根拠と日付を添えて、本仕様の FR-003 と表を同じ PR で更新する。Codex の一覧の変化は、既存の週次の確認が PM へ知らせる。
@@ -121,4 +120,3 @@ supersedes_issues: []
 
 - v1 r1（2026-12-24、#9052）：初版。オーナー裁定（2026-12-08、2026-12-10）と agent-registry FR-031〜FR-034 から起草し、未決だった置き場と更新の手順を定めた。Level 3 を Fable と Astra にすることはオーナー裁定（2026-12-24）。
 - v2 r1（2026-12-24、#9052）：意味変更。熟練度を課題ごとの値から受け取る形に合わせ、FR-007・FR-009・FR-010・FR-013・FR-015 と対応する受け入れ基準に置き換えを書いた。
-- v3 r1（2026-12-29、#8149）：意味変更。GLM-5.4 を Level 1 に足した（FR-003）。
