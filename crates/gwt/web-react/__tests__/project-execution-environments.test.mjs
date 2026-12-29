@@ -61,7 +61,7 @@ async function mount(model) {
 const summary = document => document.querySelector(".account-choice__summary").textContent;
 const boxes = document => [...document.querySelectorAll(".account-choice__list label")].map(row => [row.dataset.account, row.querySelector("input").checked]);
 
-// tools-and-accounts FR-041: only what gwt uses without being asked is offered.
+// tools-and-accounts FR-042: only what gwt uses without being asked is offered.
 test("the key of another company can be chosen for a project, a model on this computer cannot", () => {
   const company = { id: "zai", name: "Z.ai", product: "GLM" };
   const key = { id: "key-1", name: "Z.ai …1234", address: "", company, key_end: "1234", starts_with: ["glm-5.3"], tools: [{ tool: "claude", name: "Claude Code", installed: true }] };

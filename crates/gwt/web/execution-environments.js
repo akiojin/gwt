@@ -388,7 +388,7 @@ export function accountColumn(view, rows, usage = []) {
     }];
   });
   // Two sign-ins of one person are told apart by the names gwt gave them
-  // (tools-and-accounts FR-042).
+  // (tools-and-accounts FR-043).
   const twin = row => !row.server && !row.named && column.some(other => other !== row && other.title === row.title);
   const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;
   return column.map((row, index) => ({
@@ -420,7 +420,7 @@ function serverRow(server, usage) {
   };
 }
 
-// The key of another company takes work by itself (tools-and-accounts FR-041),
+// The key of another company takes work by itself (tools-and-accounts FR-042),
 // unless gwt knows the strength of none of its models.
 function companyState(server, usage) {
   if (server.not_ready || !server.starts_with?.length) return {};

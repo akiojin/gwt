@@ -1,5 +1,5 @@
 //! Why the server of another company does no more work for a key (the
-//! tools-and-accounts specification, FR-044).
+//! tools-and-accounts specification, FR-045).
 //!
 //! Claude Code and Codex show the answer of such a server as an API error, in
 //! words of that company. One that a wait of some seconds can clear, a busy

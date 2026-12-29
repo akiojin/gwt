@@ -3,7 +3,7 @@
 //! the person has (tools-and-accounts FR-015 to FR-018 and FR-034,
 //! runtime-environment-model FR-035). gwt starts work with a local model only
 //! when the person chooses it. A key of another company takes work by itself
-//! (tools-and-accounts FR-041 and FR-042).
+//! (tools-and-accounts FR-042 and FR-043).
 //!
 //! The file keeps the address or the company, the models and the last four characters of a
 //! key. The key itself is only in the credential store of the OS, and no

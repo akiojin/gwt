@@ -181,6 +181,10 @@ struct Migration {
     projects: BTreeSet<String>,
     // Missing keys had no PM file. Rollback removes only the fence there.
     pm: BTreeMap<String, String>,
+    /// Sessions of the Project Managers the older gwt starts again by itself.
+    /// The newer gwt retires one when it starts another conversation.
+    #[serde(default)]
+    resuming_pms: BTreeSet<String>,
     /// A missing backup must never be mistaken for a mirror absent at cutover.
     mirrors: BTreeMap<String, [Option<String>; 2]>,
 }
@@ -276,6 +280,7 @@ fn prepare(projects: BTreeSet<String>) -> io::Result<Migration> {
         ));
     }
     let mut pm = BTreeMap::new();
+    let mut resuming_pms = BTreeSet::new();
     let core = old_core().try_exists()?;
     if core {
         if path().try_exists()? {
@@ -296,6 +301,7 @@ fn prepare(projects: BTreeSet<String>) -> io::Result<Migration> {
             let bytes = fs::read(old_pm(key))?;
             pm.insert(key.clone(), hex::encode(Sha256::digest(&bytes)));
             write(&backup(&old_pm(key)), &bytes)?;
+            resuming_pms.extend(resuming_pm(&bytes));
         }
         let mut hashes = [None, None];
         for (index, file) in mirrors(key)?.into_iter().enumerate() {
@@ -313,11 +319,23 @@ fn prepare(projects: BTreeSet<String>) -> io::Result<Migration> {
         core,
         projects,
         pm,
+        resuming_pms,
         mirrors: saved_mirrors,
     };
     write_plan(&pending(), &plan)?;
     Ok(plan)
 }
+
+/// The registered Session, if the older gwt resumes it at its next start.
+fn resuming_pm(prefs: &[u8]) -> Option<String> {
+    let prefs: crate::pm_registry::PmPrefs = serde_json::from_slice(prefs).ok()?;
+    let id = prefs.registration?.session_id;
+    gwt_agent::validate_session_id_path_component(&id).ok()?;
+    let file = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
+    let session = gwt_agent::Session::load(&file).ok()?;
+    session.restore_window_on_startup.then_some(id)
+}
+
 fn mirrors(key: &str) -> io::Result<[PathBuf; 2]> {
     let prefs = prefs_path(key)?;
     Ok([prefs.clone(), prefs.with_extension("committed.json")])
@@ -552,6 +570,18 @@ fn release_sessions_of_later_members() -> io::Result<()> {
     Ok(())
 }
 
+/// The older gwt refuses to start a Project Manager whose Session is retired,
+/// and starts a new one by itself where the Session is gone.
+fn resume_project_managers(sessions: &BTreeSet<String>) -> io::Result<()> {
+    let dir = gwt_core::paths::gwt_sessions_dir();
+    for id in sessions {
+        if gwt_agent::Session::load(&dir.join(format!("{id}.toml"))).is_ok() {
+            gwt_agent::persist_session_restore_window_on_startup(&dir, id, true)?;
+        }
+    }
+    Ok(())
+}
+
 /// Restore the pre-cutover generation. The caller has stopped the desktop
 /// app and daemon. Preserve the displaced generation for manual recovery.
 pub fn restore_schema5() -> io::Result<RegistryStatus> {
@@ -671,6 +701,7 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
     if plan.core {
         release_sessions_of_later_members()?;
     }
+    resume_project_managers(&plan.resuming_pms)?;
     clear_marker(&rolling_back())?;
     Ok(RegistryStatus {
         phase: RegistryPhase::Inactive,

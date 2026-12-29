@@ -61,11 +61,11 @@ export function ServerTools({ tools }) {
 }
 
 // What a person who adds the key of another company has to know
-// (tools-and-accounts FR-042).
+// (tools-and-accounts FR-043).
 const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
 
-// How gwt uses the key of another company (tools-and-accounts FR-041 and
-// FR-045): with which model, and where the work goes. Only GLM stands in for
+// How gwt uses the key of another company (tools-and-accounts FR-042 and
+// FR-046): with which model, and where the work goes. Only GLM stands in for
 // Claude and Codex (launch-resolver FR-029).
 export function CompanyUse({ service, startsWith = [] }) {
   const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;

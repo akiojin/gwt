@@ -129,7 +129,7 @@ fn previous_profile_from_session(session: gwt_agent::Session) -> LaunchWizardPre
     let codex_speed = session.codex_speed();
     let hermes = hermes_preferences_from_session(&session);
     // A model of another company runs only with that company's key, and the
-    // next start names no account yet (tools-and-accounts FR-045).
+    // next start names no account yet (tools-and-accounts FR-046).
     let on_a_key = crate::execution_environments::companies::company_of_session(&session);
     LaunchWizardPreviousProfile {
         agent_id: session.agent_id.command().to_string(),

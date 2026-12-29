@@ -380,7 +380,7 @@ test.describe("Agents and accounts of this computer", () => {
     await page.getByRole("button", { name: "Check the key" }).click();
     await page.getByLabel("Model when you start an agent yourself").selectOption("glm-5.4");
     await expect(page.getByText("Z.ai accepts this key")).toBeVisible();
-    // FR-042 and FR-045: that gwt uses it, with which model, and where the work goes.
+    // FR-043 and FR-046: that gwt uses it, with which model, and where the work goes.
     await expect(page.getByText(/gwt uses this account by itself, also when/)).toBeVisible();
     await expect(page.getByText(/by itself uses glm-5\.4, .*goes to Z\.ai\./)).toBeVisible();
     await picture(page, info, "accounts-add-other-company");
@@ -389,7 +389,7 @@ test.describe("Agents and accounts of this computer", () => {
       .toEqual({ kind: "add", company: "zai", model: "glm-5.4", key: "fixture-key" });
   });
 
-  test("tools-and-accounts FR-041: the keys of other companies stand in the order of use", async ({ page }, info) => {
+  test("tools-and-accounts FR-042: the keys of other companies stand in the order of use", async ({ page }, info) => {
     await openHub(page, info, "?view=environments&companies=1", false);
     const row = (id: string) => page.locator(`[data-account="key:${id}"]`);
     await expect(row("zai")).toContainText("Limit reached");

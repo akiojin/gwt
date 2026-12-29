@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -94,10 +94,22 @@ pub fn run_maintenance(
     let operation = (|| -> Result<String, String> {
         let mut checked_target = None;
         let mut update_source = None;
+        let other_grok = (descriptor.id == AgentId::GrokBuild)
+            .then(|| grok_npm_would_replace(&environment.0))
+            .flatten();
         let (program, args) = match action {
-            MaintenanceAction::Install => install_command(descriptor).ok_or_else(|| {
-                "No installer is available; install this CLI manually".to_string()
-            })?,
+            MaintenanceAction::Install => {
+                if let Some(grok) = other_grok {
+                    return Err(format!(
+                        "{} is already installed at {}, and npm would replace it. Add its folder to the active profile's PATH and restart gwt.",
+                        descriptor.display_name,
+                        grok.display()
+                    ));
+                }
+                install_command(descriptor).ok_or_else(|| {
+                    "No installer is available; install this CLI manually".to_string()
+                })?
+            }
             MaintenanceAction::Update => {
                 if detected.is_none() {
                     return Err(format!(
@@ -155,6 +167,12 @@ pub fn run_maintenance(
                             descriptor.command.into(),
                             vec!["update".into(), "--version".into(), latest.clone()],
                         ),
+                        GrokInstallSource::NpmGlobal if other_grok.is_some() => {
+                            return Err(format!(
+                                "This computer has two copies of {0}: one from npm and one from the Grok installer (~/.grok). Updating the npm one would replace the other, so gwt left both. Update it in a terminal, or remove the one you do not use.",
+                                descriptor.display_name
+                            ));
+                        }
                         GrokInstallSource::NpmGlobal => (
                             "npm".into(),
                             vec!["install".into(), "-g".into(), format!("{package}@{latest}")],
@@ -336,7 +354,7 @@ impl GrokInstallSource {
     }
 }
 
-fn home_directory(environment: &HashMap<String, String>) -> Option<std::path::PathBuf> {
+fn home_directory(environment: &HashMap<String, String>) -> Option<PathBuf> {
     ["HOME", "USERPROFILE"]
         .iter()
         .find_map(|key| {
@@ -395,6 +413,47 @@ fn grok_install_source(executable: &Path, package: &str, home: Option<&Path>) ->
         }
     }
     GrokInstallSource::Other
+}
+
+/// The Grok in `~/.grok/bin` that is the Grok installer's. The npm package's own
+/// install step can put its version in that place over the one that is there, so
+/// npm is not run beside it.
+fn grok_npm_would_replace(environment: &HashMap<String, String>) -> Option<PathBuf> {
+    let root = environment
+        .get("GROK_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(home_directory(environment)?.join(".grok")))?;
+    let grok = root
+        .join("bin")
+        .join(if cfg!(windows) { "grok.exe" } else { "grok" });
+    std::fs::symlink_metadata(&grok).ok()?;
+    // Only that installer keeps its downloads, and they stay after npm has put
+    // its version in the place once.
+    let installers = std::fs::read_dir(root.join("downloads")).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("grok"))
+    });
+    let from_npm = if installers {
+        false
+    } else if cfg!(windows) {
+        // A copy there, so only the settings tell who made it.
+        std::fs::read_to_string(root.join("config.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .and_then(|config| Some(config.get("cli")?.get("installer")?.as_str()? == "npm"))
+            .unwrap_or(true)
+    } else {
+        // npm links `grok` to `grok-<version>` beside it.
+        std::fs::read_link(&grok).is_ok_and(|target| {
+            target
+                .to_str()
+                .and_then(|name| name.strip_prefix("grok-"))
+                .is_some_and(|version| semver::Version::parse(version).is_ok())
+        })
+    };
+    (!from_npm).then_some(grok)
 }
 
 fn version_check_command(descriptor: &BuiltinAgentDescriptor) -> String {
@@ -1635,6 +1694,55 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
         let calls = fixture.calls();
         assert!(calls.contains("grok update --version 1.0.92"), "{calls}");
         assert!(!calls.contains("npm install"), "{calls}");
+    }
+
+    // The npm package puts its version in `~/.grok/bin`, so npm does not run
+    // while the Grok installer's one is there. What npm itself put there is fine.
+    #[cfg(unix)]
+    #[test]
+    fn npm_never_replaces_the_grok_of_its_own_installer() {
+        for (target, downloads, npm_runs) in [
+            ("../downloads/grok-macos-aarch64", true, false),
+            ("grok-stable-1.0.77", false, false),
+            // npm put its version there once before.
+            ("grok-1.0.77", true, false),
+            ("grok-1.0.77", false, true),
+        ] {
+            let fixture = grok_fixture(
+                "lib/node_modules/@xai-official/grok/bin/grok",
+                "printf 'grok 1.0.77\\n'",
+            );
+            let home = fixture.root.path();
+            let installers = home.join(".grok/bin");
+            std::fs::create_dir_all(&installers).unwrap();
+            std::os::unix::fs::symlink(target, installers.join("grok")).unwrap();
+            if downloads {
+                let kept = home.join(".grok/downloads");
+                std::fs::create_dir_all(&kept).unwrap();
+                std::fs::write(kept.join("grok-macos-aarch64"), "").unwrap();
+            }
+
+            let updated = run_grok_update(&fixture);
+            assert!(!updated.success);
+            assert_eq!(
+                updated.message.contains("two copies"),
+                !npm_runs,
+                "{target}"
+            );
+            // gwt does not find it, as when its folder is not on the PATH.
+            std::fs::remove_file(home.join("bin/grok")).unwrap();
+            let installed =
+                run_maintenance("grok", MaintenanceAction::Install, &fixture.config, home);
+            assert!(!installed.success);
+            assert_eq!(
+                installed.message.contains("already installed at"),
+                !npm_runs,
+                "{target}: {}",
+                installed.message
+            );
+            let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+            assert_eq!(calls.contains("npm install"), npm_runs, "{target}: {calls}");
+        }
     }
 
     // Issue #7819 AC-1: an npm global install keeps the npm route.

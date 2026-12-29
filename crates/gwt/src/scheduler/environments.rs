@@ -1713,7 +1713,7 @@ mod tests {
         assert!(prefs.registered_launch_profiles_for_issue(2).is_empty());
     }
 
-    /// tools-and-accounts AC-046 and AC-050, launch-resolver AC-025: a
+    /// tools-and-accounts AC-047 and AC-051, launch-resolver AC-025: a
     /// key of another company takes over at a limit like the next tool, in the
     /// order of the account list, with a model of the level.
     #[test]
@@ -1830,6 +1830,77 @@ mod tests {
         assert_eq!(pick(&prefs, 3), None, "Level 3 waits");
         prefs.provider_quota_holds.remove("codex");
         assert_eq!(pick(&prefs, 2).as_deref(), Some("codex"));
+    }
+
+    /// launch-resolver FR-029: no review is sent to a tool that only stands in,
+    /// so it waits instead of being refused once a minute.
+    #[test]
+    fn a_review_waits_while_only_a_stand_in_could_take_it() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex", "grok"], &["gpt-6.1-sol"]);
+        let mut prefs = roster_prefs();
+        decide(&mut prefs, 1, serde_json::json!({"level": "level_1"}));
+        decide(&mut prefs, 2, serde_json::json!({"level": "level_2"}));
+        for tool in ["claude", "codex"] {
+            prefs.provider_quota_holds.insert(tool.into(), LATER.into());
+        }
+        let state = SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone());
+        assert_eq!(pick(&prefs, 2).as_deref(), Some("grok"), "the work goes on");
+        let reason = state
+            .review_limit_wait(2, 9, NOW)
+            .expect("the review waits");
+        assert!(reason.contains(LATER), "{reason}");
+        assert_eq!(state.review_limit_wait(1, 9, NOW), None, "Grok has Level 1");
+
+        // Used up without a refusal is the same.
+        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState, UsageWindow, WindowKind};
+        let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(LATER);
+        let rows = [
+            gwt_core::usage::UsageProvider::ClaudeCode,
+            gwt_core::usage::UsageProvider::Codex,
+        ]
+        .map(|provider| ProviderUsage {
+            windows: vec![UsageWindow::new(WindowKind::Weekly, 100.0, reset)],
+            ..ProviderUsage::degraded(provider, UsageState::Ok)
+        });
+        let path = snapshot_store::provider_usage_snapshot_path();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        snapshot_store::write_provider_usage_snapshot(&path, &rows, now).unwrap();
+        prefs.provider_quota_holds.clear();
+        assert_eq!(pick(&prefs, 2).as_deref(), Some("grok"));
+        let state = SchedulerState::with_prefs(SchedulerConfig::default(), prefs);
+        assert!(state.review_limit_wait(2, 9, NOW).is_some());
+    }
+
+    /// tools-and-accounts FR-042: work saved for later goes on with the key it
+    /// ran on, which Claude Code by its own account cannot continue.
+    #[test]
+    fn work_saved_on_the_key_of_another_company_goes_on_there() {
+        use execution_environments::companies::tests::computer_with;
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &[]);
+        let key = ("model-server-plan", "zai", true);
+        let _keys = computer_with(&home, &["claude", "codex"], &[key]);
+        let mut prefs = roster_prefs();
+        let mut intent: AgentSwitchIntent = serde_json::from_value(serde_json::json!({
+            "request": {"operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "member_id": "m-claude", "expected_roster_revision": 1,
+                "disposition": "save_and_return"},
+            "source": {"assignment": {"reservation_id": "old", "issue_number": 1,
+                    "host_id": crate::process::current_hostname(), "host_pid": 1},
+                "window_id": "window", "claim_id": "claim",
+                "confirmation": {"window_id": "window", "confirmed_at": NOW}},
+            "stage": "returned",
+        }))
+        .unwrap();
+        let mut on = |tool: &str| {
+            intent.source_agent_id = Some(tool.into());
+            let id = intent.request.operation_id.clone();
+            prefs.agent_switch_intents = [(id, intent.clone())].into();
+            pick(&prefs, 1)
+        };
+        assert_eq!(on("company-zai").as_deref(), Some("company-zai"));
+        assert_eq!(on("claude").as_deref(), Some("claude"));
     }
 
     /// launch-resolver FR-024: only the work that the limit stopped follows the

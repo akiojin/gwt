@@ -9485,7 +9485,7 @@ mod limit_handover_tests {
         assert_eq!(append_handover("Do it.".into(), None, false), "Do it.");
     }
 
-    /// tools-and-accounts FR-045: the key of another company is left and taken
+    /// tools-and-accounts FR-046: the key of another company is left and taken
     /// like a tool, though Claude Code runs on both sides.
     #[test]
     fn work_goes_from_and_to_the_key_of_another_company_with_a_handover() {

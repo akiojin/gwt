@@ -45,7 +45,7 @@ fn session_on(account: Option<&str>) -> Session {
     session
 }
 
-/// tools-and-accounts FR-041 and FR-042.
+/// tools-and-accounts FR-042 and FR-043.
 #[test]
 fn a_key_counts_as_a_tool_of_its_own_once_it_may_take_work() {
     let home = tempfile::tempdir().unwrap();
@@ -71,7 +71,7 @@ fn a_key_counts_as_a_tool_of_its_own_once_it_may_take_work() {
     assert_eq!(tools(), ["claude", "company-deepseek"]);
 }
 
-/// tools-and-accounts FR-045.
+/// tools-and-accounts FR-046.
 #[test]
 fn the_model_decides_that_work_goes_to_another_company() {
     let home = tempfile::tempdir().unwrap();

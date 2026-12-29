@@ -155,7 +155,15 @@ pub fn run<E: CliEnv>(
             // The agent that waited for the answer writes it into its Issue.
             let waiter = super::pm::ambient_session_id()
                 .filter(|_| !super::pm::caller_is_registered_pm(env.repo_path()));
-            let decision = queue::record(&repo, &id, outcome, waiter.as_deref()).map_err(failed)?;
+            // Moved to another account, it is another session by now.
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let waited = waiter.map(|own| {
+                move |id: &str| id == own || gwt_agent::session_continues(&sessions, &own, id)
+            });
+            let waited = waited
+                .as_ref()
+                .map(|waited| waited as &dyn Fn(&str) -> bool);
+            let decision = queue::record(&repo, &id, outcome, waited).map_err(failed)?;
             render(out, serde_json::json!({"decision": decision}));
         }
         DecisionCommand::Withdraw {
@@ -479,6 +487,19 @@ mod tests {
         .unwrap();
         assert_eq!(recorded["decision"]["id"], kept.as_str());
         assert_eq!(listed(), json!([]));
+        drop(agent);
+        // At its limit it went on with another account, as another session.
+        let mut next = gwt_agent::Session::new(&repo, "work", gwt_agent::AgentId::ClaudeCode);
+        next.restore_source_session_id = Some("agent-a".into());
+        next.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &next.id);
+        let place = json!({"id": kept, "place": "#7742"});
+        invoke(&repo, "decision.record", place.clone()).unwrap();
+        // gwt started again, and opened that session under its own id.
+        next.carried_on_from = next.carries_on();
+        next.restore_source_session_id = Some(next.id.clone());
+        next.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        invoke(&repo, "decision.record", place).unwrap();
         drop(agent);
 
         // A session that asks later reads the recorded answer.

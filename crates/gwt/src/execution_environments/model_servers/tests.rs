@@ -437,7 +437,7 @@ fn a_key_of_another_company_is_added_without_an_address() {
     MODELS_URL.set(None);
 }
 
-/// tools-and-accounts FR-042: the switch alone decides. A key takes work from
+/// tools-and-accounts FR-043: the switch alone decides. A key takes work from
 /// when the person adds it, and one from an earlier gwt from when they turn it
 /// on: an update starts no use that nobody asked for.
 #[test]

@@ -322,7 +322,7 @@ test("every account is one row in the order of use, whatever its tool or its mak
   assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
 });
 
-// tools-and-accounts FR-042
+// tools-and-accounts FR-043
 test("two sign-ins that look the same are told apart", () => {
   const { whole } = inOrder();
   const details = extra => {
@@ -334,7 +334,7 @@ test("two sign-ins that look the same are told apart", () => {
   assert.deepEqual(details({ claude: { email: "team@example.com" } }).map(([, detail]) => detail), ["", "", ""]);
 });
 
-// tools-and-accounts FR-034, FR-041 to FR-043
+// tools-and-accounts FR-034, FR-042 to FR-044
 test("a key of another company is a row of that company, used like the other accounts", () => {
   const { whole } = inOrder();
   const company = { id: "zai", name: "Z.ai", product: "GLM", tools: [] };

@@ -1585,7 +1585,7 @@ impl LaunchWizardState {
     }
 
     /// Whether `model` is one of another company's key. It decides that the
-    /// work goes there (tools-and-accounts FR-045).
+    /// work goes there (tools-and-accounts FR-046).
     fn company_has(&self, model: &str) -> bool {
         let agent = self.effective_agent_id();
         crate::execution_environments::companies::company_of(agent, Some(model)).is_some()

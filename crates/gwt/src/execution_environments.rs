@@ -1840,7 +1840,7 @@ pub fn candidate_as_started(
         };
     }
     // From here on it is the tool that runs on the key of another company. Its
-    // model says whose key that is (tools-and-accounts FR-045).
+    // model says whose key that is (tools-and-accounts FR-046).
     let of_company = gwt_agent::model_connection::OtherCompany::from_tool(&profile.agent_id);
     if of_company.is_some() {
         profile.agent_id = store

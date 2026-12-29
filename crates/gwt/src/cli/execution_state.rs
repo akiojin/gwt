@@ -1087,10 +1087,11 @@ pub(crate) fn live_active_owner_generation(
     {
         return None;
     }
-    matches!(
+    // Nobody else may take a task whose agent only waits for the end of a limit.
+    (matches!(
         classify_exact_session_runtime(&sessions_dir, &identity).ok()?,
         ExactSessionRuntimeDisposition::Live
-    )
+    ) || crate::persistence::waits_at_a_limit(project_root, &record.primary_session_id))
     .then(|| current.identity.generation_id.clone())
 }
 
@@ -26720,6 +26721,31 @@ mod tests {
                 generation_authority_bytes(worktree.path(), owner),
                 authority_before
             );
+
+            // A seat that waits for the end of a limit has no process, and
+            // keeps its task as long as it waits.
+            let runtime = gwt_agent::runtime_state_path(&sessions_dir, &identity.session_id);
+            let running = std::fs::read(&runtime).unwrap();
+            std::fs::remove_file(&runtime).unwrap();
+            let window_rows = crate::persistence::workspace_state_path(worktree.path());
+            let wait_at_a_limit = |at_limit: bool| {
+                let saved = serde_json::from_value(serde_json::json!({
+                    "windows": [{
+                        "id": "agent-1", "title": "Claude Code", "preset": "agent",
+                        "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
+                        "z_index": 1, "status": "waiting", "session_id": identity.session_id,
+                        "at_limit": at_limit,
+                    }],
+                    "next_z_index": 2,
+                }))
+                .unwrap();
+                crate::save_workspace_state(&window_rows, &saved).unwrap();
+                live_active_owner_generation(worktree.path(), owner.number)
+            };
+            assert_eq!(wait_at_a_limit(false), None);
+            assert_eq!(wait_at_a_limit(true), Some(candidate.generation_id.clone()));
+            std::fs::remove_file(&window_rows).unwrap();
+            std::fs::write(&runtime, running).unwrap();
 
             let settlement = if kind == ExecutionOwnerKind::Issue {
                 ExecutionSettlement::Completed

@@ -400,7 +400,7 @@ test("the key of another company needs no address, and a model of it is chosen",
   assert.doesNotMatch(document.body.textContent, /uses this account by itself/);
   await look({ found: { models: ["glm-5.3", "glm-5.4"], tools: ZAI.tools, starts_with: ["glm-5.3"] } });
   assert.match(document.body.textContent, /Z\.ai accepts this key/);
-  // tools-and-accounts FR-042: that is said, and nothing is asked.
+  // tools-and-accounts FR-043: that is said, and nothing is asked.
   assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
   assert.equal(document.querySelector('input[type="radio"]'), null);
   assert.match(document.body.textContent, /Work that gwt starts by itself uses glm-5\.3, and only for small tasks\. While every Claude and Codex .* When a task moves here .* in a new conversation .* goes to Z\.ai\./);
