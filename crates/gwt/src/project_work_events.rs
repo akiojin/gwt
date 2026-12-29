@@ -3323,6 +3323,16 @@ fn group_header_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
     Some(Sha256::digest(format!("{len}:{}", modified.as_nanos())).into())
 }
 
+/// Whether a scan of this worktree was ever kept whole. A directory is kept
+/// only once it stood still, and Git has just written those of a new worktree.
+fn was_scanned_at_rest(dir: &Path, group: &str) -> bool {
+    let mut snapshots = ShardBucketSnapshots {
+        path: Some(shard_snapshot_path(dir, group)),
+        ..Default::default()
+    };
+    snapshots.group_record().is_some()
+}
+
 impl ShardBucketSnapshots {
     fn ensure_loaded(&mut self) {
         if self.loaded.is_some() {

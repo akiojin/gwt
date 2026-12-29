@@ -534,6 +534,12 @@ fn a_new_worktree_is_asked_only_for_the_events_its_commit_does_not_hold() {
             .current_dir(status));
     })));
     assert_eq!(stats(&pass), 2);
+    // Nothing of that was kept while the directories did not stand still, and
+    // the next passes are spared the same files too.
+    assert!(stats(&pass) <= 2);
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    assert!(stats(&pass) <= 2);
+    assert_eq!(stats(&pass), 0);
     assert_eq!(project.items().len(), 4);
     assert!(project
         .item("work-2")

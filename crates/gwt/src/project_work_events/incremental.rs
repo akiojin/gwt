@@ -25,7 +25,7 @@ use gwt_git::blob::{TreeBlobEntry, WorkEventBlobContents, WorkEventTrees};
 
 use super::{
     group_snapshot, is_ignorable_work_event_store_entry, is_work_event_bucket_name,
-    scan_recovered_events, shard_snapshot_path, validate_work_event_shard,
+    scan_recovered_events, shard_snapshot_path, validate_work_event_shard, was_scanned_at_rest,
     work_event_shard_path_hash, workspace_state_load_error, worktree_group_name,
     worktree_group_scans, CheckedOutShards, LocalGroupScan, VerifiedGroupLookup,
     WorkEventsIngestSummary, WorkEventsRebuildCause, WorkEventsSourceKind, CHECKED_OUT_SHARD,
@@ -243,9 +243,9 @@ fn take_in_worktrees(
             branch: entry.branch.clone(),
             root: Some(entry.path.clone()),
         };
-        let first_scan = !folded.contains_key(&name)
-            && std::fs::symlink_metadata(shard_snapshot_path(&scans_dir, &name)).is_err();
-        let checked_out = if cfg!(unix) && first_scan {
+        // A pass that comes right after the checkout keeps nothing, so the next
+        // one is spared the same files again.
+        let checked_out = if cfg!(unix) && !was_scanned_at_rest(&scans_dir, &name) {
             checked_out_shards(history, &entry.path)?
         } else {
             CheckedOut::default()
