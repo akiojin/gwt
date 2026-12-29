@@ -431,8 +431,17 @@ jobs:
     # build-gwt built from the stamped version, so the app reports the same
     # version as the portable archive. Pinned by
     # crates/gwt/tests/release_workflow_contract_test.rs.
-    needs: [create-tag, build-gwt]
-    if: needs.create-tag.outputs.tag_name != ''
+    #
+    # A candidate that failed a check is never published, and Apple can take
+    # hours to answer (v9.187.0-rc.470), with every later merge waiting behind
+    # the run. So it is sent to Apple only after the checks upload-release asks
+    # for. A formal release skips them, and a skipped need must not skip this.
+    needs: [create-tag, build-gwt, verify-build, verify-test]
+    if: >-
+      ${{ !cancelled() &&
+      needs.build-gwt.result == 'success' &&
+      (needs.create-tag.outputs.prerelease != 'true' ||
+      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success')) }}
     runs-on: macos-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}

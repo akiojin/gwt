@@ -53,9 +53,15 @@ impl Project {
 
     /// Commit shards on a branch only `origin` keeps.
     fn origin_branch(&self, branch: &str, shards: &[(&str, &str)]) {
+        self.origin_branch_of(branch, || {
+            let write = |(id, work): &(&str, &str)| write_shard(&self.repo, id, work);
+            shards.iter().map(write).collect()
+        });
+    }
+
+    fn origin_branch_of(&self, branch: &str, shards: impl FnOnce() -> Vec<PathBuf>) {
         self.git(&["checkout", "-q", "-b", branch, "main"]);
-        for (id, work) in shards {
-            let shard = write_shard(&self.repo, id, work);
+        for shard in shards() {
             self.git(&["add", shard.to_str().unwrap()]);
         }
         self.git(&["commit", "-q", "-m", "events"]);
@@ -123,9 +129,10 @@ fn portable_line(id: &str, work: &str, branch: &str) -> String {
     )
 }
 
-fn write_shard_line(worktree: &Path, id: &str, line: &str) {
+fn write_shard_line(worktree: &Path, id: &str, line: &str) -> PathBuf {
     let shard = write_shard(worktree, id, "placeholder");
-    std::fs::write(shard, format!("{line}\n")).unwrap();
+    std::fs::write(&shard, format!("{line}\n")).unwrap();
+    shard
 }
 
 #[test]
@@ -472,6 +479,142 @@ fn a_checkout_with_windows_line_ends_is_not_read_again() {
     assert_eq!(decodes() - before, events.len(), "only the ref's blobs");
     assert_eq!(project.items().len(), 2);
     assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// FR-005e, AC-018: a new worktree holds every event of its commit, tens of
+/// thousands of files that only Git wrote. The disk is asked about the others.
+#[cfg(unix)]
+#[test]
+fn a_new_worktree_is_asked_only_for_the_events_its_commit_does_not_hold() {
+    let project = Project::new();
+    project.origin_branch_of("other", || {
+        let ours = portable_line("evt-2", "work-2", "one");
+        vec![
+            write_shard(&project.repo, "evt-1", "work-1"),
+            write_shard_line(&project.repo, "evt-2", &ours),
+        ]
+    });
+    // Another version of an event that is known by now.
+    project.origin_branch_of("fork", || {
+        let other = event_line("evt-1", "work-1", "Fork", "2026-09-15T01:00:00Z");
+        vec![
+            write_shard_line(&project.repo, "evt-1", &other),
+            write_shard(&project.repo, "evt-3", "work-3"),
+        ]
+    });
+    let checkout = |name: &str, branch: &str| {
+        let path = project.temp.path().join(name);
+        project.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            name,
+            path.to_str().unwrap(),
+            branch,
+        ]);
+        dunce::canonicalize(path).unwrap()
+    };
+    let stats = |pass: &dyn Fn() -> WorkEventsIngestSummary| {
+        let count = || super::super::WORK_EVENT_SHARD_STATS.with(std::cell::Cell::get);
+        let before = count();
+        pass();
+        count() - before
+    };
+    let pass = || project.pass();
+
+    let one = checkout("one", "origin/other");
+    write_shard(&one, "evt-own", "work-own");
+    // `evt-1` could be either version, and Git does not know `evt-own`.
+    // `git status` puts a new index in place, and changes no file.
+    let status = one.clone();
+    BEFORE_LISTING.set(Some(Box::new(move || {
+        run(gwt_core::process::hidden_command("git")
+            .args(["update-index", "--force-write-index"])
+            .current_dir(status));
+    })));
+    assert_eq!(stats(&pass), 2);
+    // Nothing of that was kept while the directories did not stand still, and
+    // the next passes are spared the same files too.
+    assert!(stats(&pass) <= 2);
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    assert!(stats(&pass) <= 2);
+    assert_eq!(stats(&pass), 0);
+    assert_eq!(project.items().len(), 4);
+    assert!(project
+        .item("work-2")
+        .execution_containers
+        .iter()
+        .any(|container| container.worktree_path.as_deref() == Some(one.as_path())));
+    assert_eq!(project.answer(), project.complete_answer());
+
+    // The rest of the bucket is still known when one event is added to it.
+    write_shard(&one, "evt-later", "work-later");
+    pass();
+    assert_eq!(project.answer(), project.complete_answer());
+
+    // A version that comes to be known later puts the name in doubt again.
+    project.origin_branch("late", &[("evt-2", "work-2")]);
+    write_shard(&one, "evt-last", "work-last");
+    pass();
+    assert_eq!(project.answer(), project.complete_answer());
+
+    checkout("two", "origin/fork");
+    pass();
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// FR-005e, AC-018: Git writes another version of an event under the same name
+/// when the checkout moves, after a pass or in the middle of the first one.
+#[cfg(unix)]
+#[test]
+fn a_checkout_that_moves_is_looked_at_again() {
+    const MOVES: [&[&str]; 5] = [
+        &["checkout", "-q", "--detach", "next"],
+        &["pull", "-q", "--ff-only", ".", "next"],
+        &["reset", "-q", "--hard", "next"],
+        &["rebase", "-q", "next"],
+        &["checkout", "-q", "next", "--", ".gwt/work/events"],
+    ];
+    for (moved, during) in MOVES.map(|moved| [(moved, false), (moved, true)]).concat() {
+        let project = Project::new();
+        project.origin_branch("other", &[("evt-1", "work-1"), ("evt-2", "work-2")]);
+        project.git(&["checkout", "-q", "-b", "next", "origin/other"]);
+        let line = event_line("evt-2", "work-2", "Rewritten", "2026-09-15T01:00:00Z");
+        write_shard_line(&project.repo, "evt-2", &line);
+        project.git(&["commit", "-q", "-a", "-m", "another version"]);
+        project.git(&["checkout", "-q", "main"]);
+        let worktree = project.temp.path().join("one");
+        let path = worktree.to_str().unwrap();
+        project.git(&["worktree", "add", "-q", "-b", "one", path, "origin/other"]);
+        if moved[0] == "rebase" {
+            let git = ["-C", path, "commit", "-q", "--allow-empty", "-m", "own"];
+            project.git(&git);
+        }
+
+        let move_it = move || {
+            run(gwt_core::process::hidden_command("git")
+                .args(moved)
+                .current_dir(&worktree));
+        };
+        if during {
+            BEFORE_LISTING.set(Some(Box::new(move_it)));
+            project.pass();
+            assert!(BEFORE_LISTING.take().is_none());
+        } else {
+            project.pass();
+            move_it();
+            project.pass();
+        }
+        let mut history = WorkHistory::open(&project.works()).unwrap().unwrap();
+        assert_eq!(
+            history.event_count().unwrap(),
+            3,
+            "both versions of evt-2: {moved:?}, in the middle of a pass: {during}"
+        );
+        drop(history);
+        assert_eq!(project.answer(), project.complete_answer());
+    }
 }
 
 /// FR-005b: two versions of one event cannot be told apart by name and size,
