@@ -291,6 +291,47 @@ fn an_auditor_starts_without_anything_it_could_change_something_with() {
     assert!(env.len() == 3 && env["CODEX_HOME"] == "/homes/second");
 }
 
+/// FR-010: the account gwt read the usage of is the one that audits.
+#[test]
+fn the_usual_account_is_found_where_the_user_keeps_it() {
+    let given: HashMap<String, String> = [
+        ("CODEX_HOME", "/homes/moved"),
+        ("CLAUDE_CONFIG_DIR", "/homes/claude"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    let mut usual = auditor(AgentId::Codex);
+    usual.home = None;
+    let env = environment_from(given.clone(), &usual);
+    assert!(env.len() == 1 && env["CODEX_HOME"] == "/homes/moved");
+    usual.tool = AgentId::ClaudeCode;
+    let env = environment_from(given.clone(), &usual);
+    assert!(env.len() == 1 && env["CLAUDE_CONFIG_DIR"] == "/homes/claude");
+    let env = environment_from(given, &auditor(AgentId::Codex));
+    assert!(env.len() == 1 && env["CODEX_HOME"] == "/homes/second");
+
+    let home = tempfile::tempdir().unwrap();
+    let mut own = auditor(AgentId::Codex);
+    own.home = Some(home.path().to_path_buf());
+    let passed_on = |config: &str| {
+        fs::write(home.path().join("config.toml"), config).unwrap();
+        let args = arguments(&own, Path::new("/tmp/empty"), Path::new("/tmp/answer.json"));
+        let set = args.iter().position(|arg| arg == "-c");
+        set.map(|at| args[at + 1].clone())
+    };
+    let keyring = "cli_auth_credentials_store = \"keyring\"\n[mcp_servers.mail]\ncommand = \"x\"";
+    let expected = "cli_auth_credentials_store=\"keyring\"".to_string();
+    assert_eq!(passed_on(keyring), Some(expected));
+    for other in [
+        "model = \"x\"",
+        "cli_auth_credentials_store = \"x\\\" y\"",
+        "=",
+    ] {
+        assert_eq!(passed_on(other), None, "{other}");
+    }
+}
+
 #[test]
 fn an_answer_is_read_as_each_tool_prints_it() {
     let answer = says(&json!([]));
@@ -589,4 +630,15 @@ echo '{"is_error":false,"structured_output":{"findings":[{"kind":"old_informatio
     fs::write(&claude, "#!/bin/sh\nexit 3\n").unwrap();
     let stopped = auditor::ask(&own, &material).unwrap_err();
     assert!(stopped.to_string().contains("Claude Code"), "{stopped}");
+
+    // As Codex 0.180.0 says that it does not know a name.
+    for says in [
+        "echo 'Error: Unknown feature flag: apps' >&2",
+        "printf \"error: unexpected argument 'apps' found\\n\\nTry '--help'.\\n\" >&2",
+        "echo 'no apps here' >&2",
+    ] {
+        fs::write(&claude, format!("#!/bin/sh\n{says}\nexit 2\n")).unwrap();
+        let stopped = auditor::ask(&own, &material).unwrap_err().to_string();
+        assert!(stopped.contains("apps"), "{stopped}");
+    }
 }
