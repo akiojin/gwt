@@ -593,9 +593,7 @@ mod tests {
         assert_eq!((worst.quality, worst.weight), (0.0, 0.25));
     }
 
-    /// AC-032: a review, a person or the Project Manager that returns the work
-    /// lowers its quality, once for each time.
-    /// A tool that just began does not make the others more or less likely.
+    /// AC-032: a tool that just began does not make the others more or less likely.
     #[test]
     fn the_first_work_of_a_tool_moves_no_other_one() {
         let mut project = Told::default();
@@ -614,6 +612,8 @@ mod tests {
         assert!(of(&scores, "codex").weight < 1.0);
     }
 
+    /// AC-032: a review, a person or the Project Manager that returns the work
+    /// lowers its quality, once for each time.
     #[test]
     fn work_that_came_back_is_of_lower_quality() {
         let mut told = Told::default();
