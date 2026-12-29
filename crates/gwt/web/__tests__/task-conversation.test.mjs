@@ -494,6 +494,76 @@ test("a pending question is answered in the conversation", async () => {
   page.close();
 });
 
+const asks = (questions, id = "q1") => ({ conversation: { asking: { id, message_id: "m2", questions } } });
+const database = { question: "Which database?", multiple: false, options: [{ label: "PostgreSQL (Recommended)", description: "Needs a server" }, { label: "SQLite" }] };
+const waits = () => agent("a", { state: "waiting", stateLabel: "Needs you", reason: "Claude Code asks you something." });
+const asked = [words("m1", "user", "Set it up.", 1), words("m2", "assistant", "Which database?\n- PostgreSQL (Recommended)\n- SQLite", 2)];
+
+test("what an agent asks in its terminal is answered with one press below the conversation (FR-089)", () => {
+  const page = screen(task([waits()]));
+  page.history("a", asked, asks([database]));
+  assert.deepEqual(page.text("[data-item]").length, 1, "the question stands once, with its choices");
+  assert.match(page.text("[data-agent-question]")[0], /Needs your answer.*Which database\?.*PostgreSQLRecommendedNeeds a server.*SQLite/);
+  assert.equal(page.container.querySelector("[data-reason]"), null);
+  page.click('[data-home-option="0"]');
+  assert.deepEqual({ ...page.last("answer_agent_question"), request_id: 0 }, { kind: "answer_agent_question", session_id: "a", request_id: 0,
+    answers: [{ question: "Which database?", multiple: false, options: ["PostgreSQL (Recommended)", "SQLite"], chosen: [0] }] });
+  page.click('[data-home-option="1"]');
+  const sent = () => page.sent.filter(message => message.kind === "answer_agent_question");
+  assert.equal(sent().length, 1, "one answer at a time");
+
+  // It did not arrive: the question takes an answer again.
+  const reply = (ok, error) => page.model.receive({ kind: "pane_send_result", request_id: sent().at(-1).request_id, ok, error });
+  reply(false, "The answer did not go through. Look at its terminal.");
+  assert.match(page.text("[data-agent-question] [role=alert]")[0], /did not go through/);
+  // What is written below is the person's own answer to it.
+  assert.match(page.container.querySelector("textarea").getAttribute("placeholder"), /own words/);
+  page.model.actions.edit("MySQL, please ");
+  page.model.actions.submit();
+  assert.deepEqual(sent().at(-1).answers, [{ question: "Which database?", multiple: false, options: ["PostgreSQL (Recommended)", "SQLite"], chosen: [], words: "MySQL, please" }]);
+  assert.equal(page.last("pane_send_input"), undefined);
+  reply(true);
+  assert.equal(page.model.store.read().composer.draft, "");
+
+  page.model.show(task([agent("a")]));
+  assert.equal(page.container.querySelector("[data-agent-question]"), null, "an agent that works again asks nothing");
+  assert.equal(page.text("[data-item]").length, 2);
+  page.close();
+});
+
+test("several questions, and one that takes several answers, are sent together", () => {
+  const page = screen(task([waits()]));
+  const checks = { question: "Which checks?", multiple: true, options: [{ label: "Lint" }, { label: "Test" }, { label: "Build" }] };
+  page.history("a", asked, asks([database, checks]));
+  assert.equal(page.container.querySelector("textarea").disabled, true);
+  assert.match(page.text(".task-talk__composer")[0], /Answer the question above first/);
+  const send = () => page.container.querySelector('[data-action="send-answers"]'), { chooseOption, writeAnswer, sendAnswers } = page.model.actions;
+  for (const option of [2, 1, 0, 1]) chooseOption("a", 1, option);
+  assert.equal(send().disabled, true, "the first question has no answer yet");
+  chooseOption("a", 0, 1);
+  writeAnswer("a", 0, " ");
+  assert.equal(send().disabled, true);
+  writeAnswer("a", 0, "MySQL");
+  assert.equal(send().disabled, false);
+  sendAnswers("a");
+  assert.deepEqual(page.last("answer_agent_question").answers.map(({ chosen, words }) => [chosen, words]), [[[], "MySQL"], [[0, 2], undefined]]);
+  assert.equal(page.container.querySelectorAll("fieldset[disabled]").length, 2);
+  page.model.lost();
+  assert.match(page.text("[data-agent-question] [role=alert]")[0], /connection was lost/);
+
+  // Its terminal says where it is answered.
+  page.model.actions.showTerminal("a");
+  assert.match(page.text(".task-talk__asks")[0], /Which database\?/);
+  page.click('[data-action="answer-in-conversation"]');
+  assert.equal(page.container.querySelector("[data-task]").dataset.tab, "conversation");
+  // The next question starts afresh.
+  page.model.refresh("a");
+  page.history("a", asked, asks([checks], "q2"));
+  assert.equal(page.container.querySelectorAll("[data-agent-question] [checked]").length, 0);
+  assert.equal(page.container.querySelector("[data-agent-question] [role=alert]"), null);
+  page.close();
+});
+
 test("the conversation goes on into the agents who worked on the task before, one at a time", () => {
   const page = screen(task([agent("a")], { earlier: [agent("b", { running: false, windowId: null }), agent("c", { running: false, windowId: null })] }));
   page.history("a", [words("a1", "assistant", "The third part.", 30)]);

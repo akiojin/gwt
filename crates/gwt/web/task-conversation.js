@@ -37,7 +37,7 @@ import { notResumed } from "./task-sessions.js";
 
 const EMPTY_SESSION = Object.freeze({
   stale: true, loaded: false, loading: false, loadingOlder: false, error: "", record: null, conversation: null, history: [],
-  historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", files: [], staged: null, sending: null, sendError: "",
+  historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", files: [], staged: null, sending: null, sendError: "", chosen: null,
 });
 // What is written in a finished task becomes a new task that follows it.
 const NO_FOLLOW_UP = Object.freeze({ draft: "", asked: null, error: "", made: null });
@@ -119,6 +119,34 @@ function withSent(session, ok, message) {
     : { ...session, sending: null, sendError: message || "The text did not reach the agent. It is kept here." };
 }
 
+// ---- The question an agent asks with the tool of its own ----
+
+// It stands in the agent's record until it has its answer, and only an agent
+// that waits still takes one.
+const askingOf = (session, identity) => identity?.running && identity.state === "waiting" ? session?.conversation?.asking ?? null : null;
+const NOTHING_CHOSEN = Object.freeze({ options: [], words: null });
+const chosenOf = (session, asking) => session.chosen?.id === asking.id ? session.chosen : { id: asking.id, picks: asking.questions.map(() => NOTHING_CHOSEN), busy: false, error: "" };
+// One question with one answer is settled by a press.
+const isOnePress = ({ questions }) => questions.length === 1 && !questions[0].multiple;
+const isAnswered = ({ options, words }) => words === null ? options.length > 0 : words.trim() !== "";
+const RECOMMENDED = /\s*[(（](?:recommended|推奨|おすすめ)[)）]\s*$/i;
+
+function askingView(session, identity, several) {
+  const asking = askingOf(session, identity);
+  if (!asking) return null;
+  const { picks, busy, error } = chosenOf(session, asking), onePress = isOnePress(asking);
+  return { sessionId: identity.id, id: asking.id, name: several ? identity.name : "", onePress, busy, error, ready: !busy && picks.every(isAnswered),
+    questions: asking.questions.map(({ question, multiple, options }, at) => ({ question, multiple, words: picks[at].words,
+      options: options.map(({ label, description }, index) => ({ label: label.replace(RECOMMENDED, "") || label, recommended: RECOMMENDED.test(label), effect: description ?? "", chosen: picks[at].options.includes(index) })) })) };
+}
+
+function withAnswerReply(session, event, { answer }) {
+  if (session.chosen?.id !== answer) return session;
+  // The record says when the question is over; until then it stays closed.
+  if (event.ok) return { ...session, stale: true, chosen: { ...session.chosen, error: "" }, draft: session.chosen.own && session.draft.trim() === session.chosen.own ? "" : session.draft };
+  return { ...session, stale: true, chosen: { ...session.chosen, busy: false, error: event.error || "The answer did not reach the agent." } };
+}
+
 const followUpOf = ({ task, followUps }) => followUps[task?.key] ?? NO_FOLLOW_UP;
 const withFollowUp = (current, key, change) => ({ ...current, followUps: { ...current.followUps, [key]: { ...(current.followUps[key] ?? NO_FOLLOW_UP), ...change } } });
 function withFollowUpReply(current, key, event) {
@@ -181,7 +209,10 @@ function sessionFeed(session, identity, selected) {
     for (const row of work.get(after) || []) add({ kind: "work", key: `${identity.id}:work:${row.id}`, row }, row.started_at);
   };
   addWork(null);
+  const asked = askingOf(session, identity)?.message_id;
   for (const message of session.history) {
+    // It stands below everything, with its choices.
+    if (message.id === asked) { addWork(message.id); continue; }
     // The tool's own words for the limit that gwt already tells above, which it
     // does for the selected agent.
     if (selected && identity.limitTold && message === session.history.at(-1) && message.role !== "user" && LIMIT_SAID.test(String(message.text).trim())) {
@@ -271,6 +302,8 @@ function taskConversationView(state) {
   const unread = read => !read.loaded && !read.error;
   const continuation = own?.record?.continuation;
   // An agent still at work takes the text itself.
+  const asking = task.sessions.map(session => state.sessions[session.id] && askingView(state.sessions[session.id], session, several)).filter(Boolean);
+  const question = asking.find(({ sessionId }) => sessionId === selected?.id);
   const followUp = task.finished && !running && !task.sessions.some(session => session.running) ? followUpOf(state) : null;
   const refused = !running && own?.loaded && continuation && !continuation.available;
   return {
@@ -289,14 +322,17 @@ function taskConversationView(state) {
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
     waits: task.waits ?? [], together: task.together ?? [], githubStop: task.githubStop ?? null, place: task.place ?? null, stuck: task.question ? null : task.stuck ?? null, question: task.question ?? null, checks: task.checks ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
+    asking,
     followUp: followUp && { draft: followUp.draft, busy: followUp.asked !== null, error: followUp.error, made: followUp.made },
     composer: !selected || followUp ? null : {
       sessionId: selected.id, name: selected.name, draft: own.draft, sending: own.sending !== null, error: own.sendError,
-      blocked: refused ? continuation.unavailable : own.loaded || selected.running ? null : own.error ? "unread" : "loading",
+      // What is written while it asks one thing is the answer to that.
+      answers: Boolean(question?.onePress),
+      blocked: question && !question.onePress ? "question" : refused ? continuation.unavailable : own.loaded || selected.running ? null : own.error ? "unread" : "loading",
       // Without its earlier conversation the agent starts from the record.
       fresh: !running && Boolean(continuation?.available) && !continuation.keeps_conversation,
       resumes: !running, files: own.files,
-      ready: !refused && (own.loaded || selected.running) && own.sending === null && Boolean(own.draft.trim() || own.files.length) && own.files.every(file => file.state === "ready"),
+      ready: !refused && !(question && (!question.onePress || question.busy || own.files.length)) && (own.loaded || selected.running) && own.sending === null && Boolean(own.draft.trim() || own.files.length) && own.files.every(file => file.state === "ready"),
     },
   };
 }
@@ -332,6 +368,27 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       if (asked) waiting.set(sending.id, { kind: "session_continue_result", sessionId });
     }
     if (!asked) change(sessionId, session => withSent(session, false, LOST));
+  }
+
+  // `words` are the person's own, in place of the choices.
+  function answerQuestion(sessionId, words = null) {
+    const { task } = state.read(), session = sessionOf(sessionId), asking = askingOf(session, task?.sessions.find(({ id }) => id === sessionId));
+    if (!asking) return;
+    const chosen = chosenOf(session, asking), picks = words === null ? chosen.picks : [{ options: [], words }];
+    if (chosen.busy || !picks.every(isAnswered)) return;
+    const asked = ask({ kind: "answer_agent_question", session_id: sessionId, answers: asking.questions.map(({ question, multiple, options }, at) => ({
+      question, multiple, options: options.map(({ label }) => label), chosen: picks[at].words === null ? picks[at].options : [], ...(picks[at].words === null ? {} : { words: picks[at].words.trim() }) })) },
+      { kind: "pane_send_result", sessionId, answer: asking.id });
+    change(sessionId, own => ({ ...own, sendError: "", chosen: { ...chosen, picks, own: words?.trim(), busy: asked, error: asked ? "" : LOST } }));
+  }
+  function choose(sessionId, at, update) {
+    const { task } = state.read(), asking = askingOf(sessionOf(sessionId), task?.sessions.find(({ id }) => id === sessionId));
+    if (!asking) return;
+    change(sessionId, session => {
+      const chosen = chosenOf(session, asking);
+      return chosen.busy ? session : { ...session, chosen: { ...chosen, error: "", picks: chosen.picks.map((pick, index) => index === at ? update(pick, asking.questions[at]) : pick) } };
+    });
+    if (isOnePress(asking)) answerQuestion(sessionId);
   }
 
   function readHistory(sessionId, output) {
@@ -447,9 +504,17 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       files.drop(id, fileId);
       change(id, session => ({ ...session, sendError: "" }));
     },
+    chooseOption(sessionId, at, option) {
+      choose(sessionId, at, ({ options }, { multiple }) => ({ words: null,
+        options: !multiple ? [option] : options.includes(option) ? options.filter(index => index !== option) : [...options, option].sort((left, right) => left - right) }));
+    },
+    // Null goes back to the choices.
+    writeAnswer(sessionId, at, words) { choose(sessionId, at, pick => ({ ...pick, words })); },
+    sendAnswers(sessionId) { answerQuestion(sessionId); },
     submit() {
       const { composer } = store.read() ?? {};
       if (!composer?.ready) return;
+      if (composer.answers) { answerQuestion(composer.sessionId, composer.draft); return; }
       const { sessionId, draft } = composer, session = sessionOf(sessionId), prompt = stagedFor(session);
       const placed = !session.files.length || prompt !== null;
       change(sessionId, session => ({ ...session, sendError: "", sending: { id: makeId(), draft, text: prompt === null ? draft : withPlaces(draft, prompt) } }));
@@ -518,6 +583,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     state.update(current => ({ ...current, followUps: Object.fromEntries(Object.entries(current.followUps).map(([key, own]) => [key, own.asked === null ? own : { ...own, asked: null, error: FOLLOW_UP_LOST }])),
       sessions: Object.fromEntries(Object.entries(current.sessions).map(([id, session]) => [id, {
       ...withSent(session, false, "The connection was lost while this was sent. Look whether it arrived before you send it again."), loading: false, loadingOlder: false,
+      chosen: session.chosen?.busy ? { ...session.chosen, busy: false, error: "The connection was lost while this was sent." } : session.chosen,
       opened: Object.fromEntries(Object.entries(session.opened).map(([work, details]) => [work, { ...details, loading: false, stale: details.stale || details.loading }])),
     }])) }));
   }
@@ -542,6 +608,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
         event.kind === "session_history" ? withHistoryReply(session, event, expected)
           : event.kind === "session_work" ? withWorkReply(session, expected.workId, event)
           : event.kind === "session_files" ? withFilesReply(session, event)
+          : expected.answer ? withAnswerReply(session, event, expected)
             : withSent(session, event.kind === "pane_send_result" ? Boolean(event.ok)
               : ["started", "continued_conversation", "started_with_handoff"].includes(event.outcome), event.error ?? event.message));
     });

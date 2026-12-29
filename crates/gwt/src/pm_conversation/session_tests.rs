@@ -354,6 +354,40 @@ fn questions_and_plans_are_words_and_what_the_tool_adds_is_not() {
 }
 
 #[test]
+fn a_question_stands_open_until_it_has_its_answer() {
+    let asked = |id: &str| {
+        call(
+            id,
+            "AskUserQuestion",
+            json!({"questions": [{"question": "Which one?", "multiSelect": true,
+            "options": [{"label": "The first", "description": "It is fast"}, {"label": "The second"}]}]}),
+        )
+    };
+    let result = json!([{"type": "tool_result", "tool_use_id": "q1", "content": "x"}]);
+    let open = |records: &[Value]| fixture(AgentId::ClaudeCode, records).page();
+    let page = open(&[asked("q1")]);
+    let asking = page.asking.as_ref().expect("the question is open");
+    assert_eq!(asking.id, "q1");
+    assert_eq!(asking.message_id, page.latest.messages[0].id);
+    assert!(asking.questions[0].multiple);
+    assert_eq!(asking.questions[0].options[0].description, "It is fast");
+    assert_eq!(asking.questions[0].options[1].label, "The second");
+    // An answer, a question that was put aside, and a person who went on.
+    for later in [
+        claude("a", "user", result),
+        claude("b", "user", json!("Go on")),
+    ] {
+        assert!(open(&[asked("q1"), later.clone()]).asking.is_none());
+        assert!(open(&[asked("q0"), later, asked("q2")]).asking.is_some());
+    }
+    assert!(
+        open(&[call("p1", "ExitPlanMode", json!({"plan": "1. Do it"}))])
+            .asking
+            .is_none()
+    );
+}
+
+#[test]
 fn codex_calls_are_named_and_read_like_the_others() {
     let mut fixture = fixture(
         AgentId::Codex,

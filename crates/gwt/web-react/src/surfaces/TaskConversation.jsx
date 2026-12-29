@@ -7,6 +7,7 @@ import { followEnd, restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js"
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
+import { AgentQuestion } from "../components/AgentQuestion.jsx";
 import { MergedChecks } from "../components/MergedChecks.jsx";
 import { NoteReply } from "../components/NoteReply.jsx";
 import { QueuePlace } from "../components/QueuePlace.jsx";
@@ -38,6 +39,7 @@ const LAUNCH_STAGES = {
 const BLOCKED = {
   loading: "Reading the conversation…",
   unread: "The conversation could not be read, so nothing can be sent yet.",
+  question: "Answer the question above first.",
   running: "This agent is running. Its state is being read again.",
   project_manager: "Write to the Project Manager in its own conversation.",
   no_conversation: "This agent left no conversation to go on from. Start the task again instead.",
@@ -416,7 +418,7 @@ function Composer({ composer, actions }) {
   return (
     <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}>
       <ComposerFiles files={composer.files} disabled={composer.sending} actions={actions} />
-      <textarea rows={2} aria-label={`Message to ${composer.name}`} placeholder={`Message ${composer.name}…`} value={composer.draft}
+      <textarea rows={2} aria-label={composer.answers ? `Your own answer to ${composer.name}` : `Message to ${composer.name}`} placeholder={composer.answers ? "Or answer in your own words…" : `Message ${composer.name}…`} value={composer.draft}
         disabled={Boolean(blocked) && !["loading", "unread"].includes(composer.blocked)} readOnly={composer.sending}
         onChange={event => actions.edit(event.target.value)}
         onPaste={event => { const pasted = Array.from(event.clipboardData?.files ?? []); if (pasted.length) { event.preventDefault(); actions.addFiles(pasted); } }}
@@ -425,7 +427,7 @@ function Composer({ composer, actions }) {
           event.preventDefault();
           actions.submit();
         }} />
-      <AttachButton disabled={Boolean(blocked) || composer.sending} onChoose={actions.addFiles} />
+      <AttachButton disabled={Boolean(blocked) || composer.sending || composer.answers} onChoose={actions.addFiles} />
       <button type="submit" className="wizard-button primary" data-action="send" disabled={!composer.ready}>Send</button>
       <p className={composer.error && !blocked ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{note}</p>
     </form>
@@ -491,7 +493,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
@@ -532,6 +534,7 @@ function Conversation({ view, actions, askToStop }) {
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}
       {view.question ? <Question question={view.question} actions={actions} /> : null}
+      {view.asking.map(asking => <AgentQuestion key={asking.sessionId} asking={asking} actions={actions} />)}
     </div>
   );
 }
@@ -539,6 +542,7 @@ function Conversation({ view, actions, askToStop }) {
 // A running agent's own terminal, or what an ended one showed last.
 function Terminal({ view, actions, openTerminal }) {
   const { selected, output } = view;
+  const asking = view.asking.find(({ sessionId }) => sessionId === selected.id);
   const live = output.state === "live", id = selected.windowId ?? selected.id;
   return (
     <div className="task-talk__terminal">
@@ -547,6 +551,10 @@ function Terminal({ view, actions, openTerminal }) {
         <p><b>Needs your answer</b>{view.question.question}</p>
         <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>Answer in the conversation</button>
       </section> : <Question question={view.question} actions={actions} />}
+      {asking && !view.question ? <section className="task-talk__asks" data-agent-question={asking.id} aria-label="Needs your answer">
+        <p><b>Needs your answer</b>{asking.questions[0].question}</p>
+        <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>Answer in the conversation</button>
+      </section> : null}
       {actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">
         {live && actions.selectKey ? <span className="task-talk__hint">Hold {actions.selectKey} to select text</span> : null}
         <button type="button" className="text-button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={() => actions.copyOutput(id)}>Copy</button>
@@ -573,7 +581,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   // A text that was begun in the terminal goes on in the box.
   useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
   useEffect(() => { if (facts && view?.number) actions.readTokens?.(); }, [facts, view?.key]);
-  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending;
+  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending && !view.composer.answers;
   const drop = useFileDrop(takesFiles ? actions.addFiles : null);
   if (!view) return null;
   const { selected } = view;
@@ -603,7 +611,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       {view.together?.length ? <p className="task-talk__quiet" data-together="">One agent does this task together with {view.together.map((other, index) => <span key={other}>{index ? ", " : ""}
         <button type="button" className="text-button" onClick={() => actions.openTask(other)}>#{other}</button></span>)}.</p> : null}
       <Stalled notes={view.notes} />
-      {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
+      {selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
         {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
         {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} openFact={actions.openFact} />

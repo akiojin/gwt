@@ -84,6 +84,33 @@ pub struct SessionWorkPage {
     pub has_older: bool,
 }
 
+/// What the agent asks the person with the question tool of its own, until it
+/// has the answer. An ended agent leaves it, so read it together with whether
+/// the agent is running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionAsking {
+    /// The tool call.
+    pub id: String,
+    /// The message that holds the same words.
+    pub message_id: String,
+    pub questions: Vec<SessionQuestion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionQuestion {
+    pub question: String,
+    /// Whether it takes several options.
+    pub multiple: bool,
+    pub options: Vec<SessionQuestionOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionQuestionOption {
+    pub label: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionStep {
     pub id: String,
@@ -125,6 +152,7 @@ pub(super) struct WorkLog {
     by_id: HashMap<String, usize>,
     /// The message that the next chunk goes on with, by its index.
     speaking: Option<usize>,
+    asking: Option<SessionAsking>,
 }
 
 /// What one record adds to a conversation, in the order it says it.
@@ -139,6 +167,9 @@ enum Said {
         id: String,
         failed: bool,
     },
+    Asking(SessionAsking),
+    /// The question with this id has its answer, or was put aside.
+    Answered(String),
     /// A piece of a message. One without an id of its own goes on with the
     /// message that the same side is in the middle of.
     Chunk {
@@ -187,6 +218,10 @@ impl WorkLog {
         for said in said {
             match said {
                 Said::Message(message) => {
+                    // The person went on without an answer.
+                    if message.role == PmConversationRole::User {
+                        self.asking = None;
+                    }
                     put_message(message, messages, message_indices);
                 }
                 Said::Chunk { id, role, text } => {
@@ -212,6 +247,10 @@ impl WorkLog {
                     }
                 }
                 Said::Pause => self.speaking = None,
+                Said::Asking(asking) => self.asking = Some(asking),
+                Said::Answered(id) => {
+                    self.asking.take_if(|asking| asking.id == id);
+                }
                 Said::Step(news) => {
                     self.speaking = None;
                     self.hear(news, at, &time, messages.len().checked_sub(1));
@@ -296,6 +335,10 @@ impl WorkLog {
             step.state = state;
             step.ended_at = time.clone();
         }
+    }
+
+    pub(super) fn asking(&self) -> Option<&SessionAsking> {
+        self.asking.as_ref()
     }
 
     /// The entries below the messages of `ranges`, oldest first.
@@ -620,10 +663,13 @@ fn claude_said(value: &Value, key: &ConversationKey, identity_seen: &mut bool) -
                 };
                 // A question and a plan are words, though a tool carries them.
                 if let Some(words) = claude_asked(block) {
-                    if !text.is_empty() {
-                        text.push_str("\n\n");
-                    }
+                    say(&mut text, &mut said);
                     text.push_str(&words);
+                    say(&mut text, &mut said);
+                    if let Some(Said::Message(message)) = said.last() {
+                        let message_id = message.id.clone();
+                        said.extend(claude_asking(id, message_id, block).map(Said::Asking));
+                    }
                     continue;
                 }
                 say(&mut text, &mut said);
@@ -637,6 +683,7 @@ fn claude_said(value: &Value, key: &ConversationKey, identity_seen: &mut bool) -
                 let Some(id) = block["tool_use_id"].as_str() else {
                     continue;
                 };
+                said.push(Said::Answered(id.to_owned()));
                 if let Some(answer) = claude_answered(&value["toolUseResult"]) {
                     text.push_str(&answer);
                     continue;
@@ -707,6 +754,29 @@ fn claude_asked(block: &Value) -> Option<String> {
         "ExitPlanMode" => block["input"]["plan"].as_str().map(str::to_owned),
         _ => None,
     }
+}
+
+fn claude_asking(id: &str, message_id: String, block: &Value) -> Option<SessionAsking> {
+    let words = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let questions: Vec<_> = block["input"]["questions"]
+        .as_array()?
+        .iter()
+        .map(|question| SessionQuestion {
+            question: words(&question["question"]),
+            multiple: question["multiSelect"].as_bool() == Some(true),
+            options: (question["options"].as_array().into_iter().flatten())
+                .map(|option| SessionQuestionOption {
+                    label: words(&option["label"]),
+                    description: words(&option["description"]),
+                })
+                .collect(),
+        })
+        .collect();
+    (!questions.is_empty()).then(|| SessionAsking {
+        id: id.to_owned(),
+        message_id,
+        questions,
+    })
 }
 
 fn claude_answered(result: &Value) -> Option<String> {

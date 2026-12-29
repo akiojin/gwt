@@ -363,6 +363,7 @@ fn home_ties_the_chat_to_the_channels() {
         older_messages: vec![shown("u1", said.delivered(), "2001-01-01T00:00:00.000Z")],
         has_older: false,
         work: Vec::new(),
+        asking: None,
     };
     let project = home::Project {
         key: fixture.key("a"),

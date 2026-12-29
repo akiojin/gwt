@@ -12639,6 +12639,7 @@ impl AppRuntime {
                 .get(board_id)
                 .map(|address| address.tab_id.as_str()),
             FrontendEvent::PaneSendInput { session_id, .. }
+            | FrontendEvent::AnswerAgentQuestion { session_id, .. }
             | FrontendEvent::ResumeWorkspaceAgent { session_id, .. } => self
                 .active_agent_sessions
                 .iter()
@@ -13935,7 +13936,10 @@ impl AppRuntime {
                 decision_id,
                 pm_chat::DecisionRequest::Reopen,
             ),
-            FrontendEvent::PaneName { .. } => Vec::new(),
+            // Both are answered on the project's own connection.
+            FrontendEvent::PaneName { .. } | FrontendEvent::AnswerAgentQuestion { .. } => {
+                Vec::new()
+            }
             FrontendEvent::PaneSendInput {
                 session_id,
                 text,

@@ -345,6 +345,12 @@ pub enum OwnerCommand {
         incarnation: u64,
         text: String,
     },
+    /// Answer the question that the agent asks in its terminal.
+    AnswerQuestion {
+        id: String,
+        incarnation: u64,
+        answers: Vec<super::agent_question::QuestionAnswer>,
+    },
     PmWakeInput {
         id: String,
         incarnation: u64,

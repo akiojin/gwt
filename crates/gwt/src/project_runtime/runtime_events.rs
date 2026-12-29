@@ -456,6 +456,9 @@ pub struct RuntimePolicyState {
     pub pending_account_post: Option<std::sync::Arc<()>>,
     pub restart_account_dialog: bool,
     pub approval: Option<ApprovalPromptState>,
+    /// The agent called the tool that asks the person something, and it has
+    /// not come back. Whether it asks or was turned away is on the screen.
+    pub asked: bool,
     pub approval_settle_at: Option<std::time::Instant>,
     /// When a question that stands in the terminal of a starting agent counts
     /// as one for the person.
@@ -557,6 +560,8 @@ pub struct ApprovalPromptState {
     pub usage_credits: bool,
     /// Its terminal asks something before the agent has started.
     pub at_start: bool,
+    /// Waits for the answer to its own question, in the menu of its tool.
+    pub question: bool,
     pub active_fingerprint: Option<u64>,
     pub resolving_fingerprint: Option<u64>,
     pub resolution_started: bool,
@@ -602,13 +607,21 @@ pub(crate) fn note_rest_before_the_first_hook(
     }
 }
 
-pub(crate) fn start_question_detail(agent_id: Option<&str>) -> String {
-    let tool = agent_id
+fn tool_name(agent_id: Option<&str>) -> String {
+    agent_id
         .and_then(gwt_agent::resolve_agent_id)
         .map_or("The agent".to_string(), |agent| {
             agent.display_name().to_string()
-        });
+        })
+}
+
+pub(crate) fn start_question_detail(agent_id: Option<&str>) -> String {
+    let tool = tool_name(agent_id);
     format!("{tool} asks something in its terminal. Answer it there; gwt does not answer it.")
+}
+
+pub(crate) fn question_detail(agent_id: Option<&str>) -> String {
+    format!("{} asks you something.", tool_name(agent_id))
 }
 
 pub struct ExitPolicyInput<'a> {
@@ -1110,6 +1123,30 @@ pub fn observe_screen_policy(
     }
     if credits_choice {
         return outcome;
+    }
+    // agent-management FR-253: the tool that asks runs until it has an answer,
+    // so its hooks alone say that the agent works.
+    if let Some(screen) = input.screen {
+        let asks = state.asked
+            && crate::window_state::choice_is_open(provider, screen)
+            && crate::window_state::approval_prompt_fingerprint(provider, screen).is_none();
+        let told = state.approval.is_some_and(|prompt| prompt.question);
+        if asks {
+            if !told {
+                state.approval = Some(ApprovalPromptState {
+                    question: true,
+                    ..Default::default()
+                });
+                outcome.detail = Some(question_detail(input.agent_id));
+            }
+            state.approval_settle_at = None;
+            return outcome;
+        }
+        if told {
+            state.approval = None;
+            state.approval_settle_at = None;
+            outcome.clear_detail = true;
+        }
     }
     let trust_question = input.screen.is_some_and(|screen| {
         crate::window_state::directory_trust_prompt_fingerprint(provider, screen).is_some()
