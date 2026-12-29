@@ -138,7 +138,7 @@ async function mount(reported, {
     onRename: (id, name) => calls.pool.push(["rename", id, name]),
     onUseForPm: (id, used) => calls.pool.push(["pm", id, used]),
     onDeletePoolAccount: id => calls.pool.push(["delete", id]),
-    onResumeNextPoolAccount: id => calls.pool.push(["resume", id]),
+    onResumeNextPoolAccount: (id, account) => calls.pool.push(["resume", id, account]),
   })));
   const click = async element => { await act(async () => { element.click(); }); };
   const change = async (select, value) => {
@@ -620,14 +620,15 @@ test("a refused request is shown where it was made", async () => {
   assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
-test("a task can go on with the next account", async () => {
+test("a task can go on with each other account", async () => {
   const definitions = { ...withSecond(definition("claude")), active_sessions: [
-    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, next_account_id: "claude-2", account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
+    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, other_account_ids: ["claude-2", "claude-3"], account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
   ] };
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions });
   assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude work@example\.test.*Claude Code 2 → Claude work@example\.test \(rate limit\)/s);
   await click(button("Go on with Claude Code 2"));
-  assert.deepEqual(calls.pool, [["resume", "w1"]]);
+  await click(button("Go on with claude-3"));
+  assert.deepEqual(calls.pool, [["resume", "w1", "claude-2"], ["resume", "w1", "claude-3"]]);
 });
 
 // SPEC #7347 AC-1 / AC-2: every provider with a label and its usage, or n/a

@@ -817,6 +817,22 @@ impl Store {
         self.never_signed_in = waiting;
     }
 
+    /// The account whose plan the first sign-in of a new one turned out to be.
+    /// Both would use up the same limits, so the new one adds nothing. Another
+    /// workspace of the same person is a plan of its own.
+    pub fn already_added(&self, account_id: &str) -> Option<&Account> {
+        let new = self
+            .account(account_id)
+            .filter(|new| self.never_signed_in.contains(&new.id))?;
+        let owner = crate::account_homes::sign_in_owner(new)?;
+        self.accounts.iter().find(|account| {
+            account.id != new.id
+                && account.tool == new.tool
+                && crate::account_homes::sign_in_owner(account).as_ref() == Some(&owner)
+                && crate::account_homes::pool_sign_in(account).is_some()
+        })
+    }
+
     /// What the user turned off, and what waits for that yes.
     pub fn accounts_not_used(&self) -> BTreeSet<String> {
         let mut off = self.accounts_off.clone();
@@ -1574,18 +1590,21 @@ pub fn adopt_signed_in_accounts() -> io::Result<Store> {
 /// The definitions as the project at `root` uses them: without the sign-ins it
 /// turned off. Nothing is removed from this computer.
 impl Store {
-    /// The account a conversation goes on with when a person asks for another
-    /// one: the first of the same tool that is signed in.
-    pub fn account_after_asking(
+    /// The accounts a person can have a conversation go on with: the others of
+    /// the same tool that are signed in.
+    pub fn accounts_to_go_on_with(
         &self,
         current: &str,
         signed_in: impl Fn(&Account) -> bool,
-    ) -> Option<&str> {
-        let tool = &self.accounts.iter().find(|item| item.id == current)?.tool;
+    ) -> Vec<String> {
+        let Some(account) = self.accounts.iter().find(|item| item.id == current) else {
+            return Vec::new();
+        };
         self.accounts
             .iter()
-            .find(|item| item.id != current && item.tool == *tool && signed_in(item))
-            .map(|item| item.id.as_str())
+            .filter(|item| item.id != current && item.tool == account.tool && signed_in(item))
+            .map(|item| item.id.clone())
+            .collect()
     }
 }
 
@@ -3606,5 +3625,44 @@ mod tests {
             ..Default::default()
         }];
         assert_eq!(ids(&prefs), (true, vec!["claude".to_string()]));
+    }
+
+    #[test]
+    fn a_second_sign_in_of_the_same_account_is_known_until_it_was_used() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let signed_in = |account: &Account, workspace: &str| {
+            let folder = std::path::Path::new(account.credential_home.as_deref().unwrap());
+            let auth = serde_json::json!({
+                "tokens": {"account_id": workspace, "refresh_token": account.id}
+            });
+            std::fs::write(folder.join("auth.json"), auth.to_string()).unwrap();
+        };
+        let (store, [first, same, other]) = mutate(|store| {
+            store.register_account("codex");
+            Ok([
+                store.add_pool_account("codex")?,
+                store.add_pool_account("codex")?,
+                store.add_pool_account("codex")?,
+            ])
+        })
+        .unwrap();
+        assert_eq!(store.already_added(&same.id), None, "nobody signed in yet");
+        signed_in(&first, "workspace-a");
+        mutate(|_| Ok(())).unwrap();
+        signed_in(&same, "workspace-a");
+        signed_in(&other, "workspace-b");
+        let store = load().unwrap();
+        let kept = |id: &str| store.already_added(id).map(|account| account.id.as_str());
+        assert_eq!(kept(&same.id), Some(first.id.as_str()));
+        assert_eq!(
+            kept(&other.id),
+            None,
+            "another workspace has its own limits"
+        );
+        assert_eq!(kept(&first.id), None, "it was here before");
+        // Who has two rows of one account from before keeps both.
+        let (store, ()) = mutate(|_| Ok(())).unwrap();
+        assert_eq!(store.already_added(&same.id), None);
     }
 }

@@ -324,6 +324,9 @@ pub enum OwnerCommand {
         incarnation: u64,
         #[serde(default)]
         deleted_account_id: Option<String>,
+        /// The account the person chose to go on with.
+        #[serde(default)]
+        to_account_id: Option<String>,
     },
     LaunchAgent {
         id: String,
