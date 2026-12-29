@@ -357,6 +357,8 @@ const PLAN_PAGES = {
 };
 
 // A sign-in that costs money each time (tools-and-accounts FR-008).
+// One that somebody signed in to outside gwt (FR-051).
+const FOUND_TEXT = "Signed in outside gwt, so gwt uses it only after you turn it on";
 const paidText = off => off ? "Billed for each use, so gwt uses it only after you turn it on" : "Billed for each use";
 
 // Every account of this computer in the order of use, one row each, whatever
@@ -368,6 +370,8 @@ export function accountColumn(view, rows, usage = []) {
   const servers = new Map((view?.model_servers || []).map(server => [server.id, server]));
   const off = new Set(view?.accounts_off || []);
   const paid = new Set(view?.accounts_paid_by_use || []);
+  const found = new Set(view?.accounts_found || []);
+  const note = id => paid.has(id) ? paidText(off.has(id)) : found.has(id) && off.has(id) ? FOUND_TEXT : "";
   const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
   const column = order.flatMap(id => {
     const server = servers.get(id);
@@ -383,8 +387,8 @@ export function accountColumn(view, rows, usage = []) {
     return [{
       id, kind: account.key_end ? "api_key" : "sign_in",
       maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named,
-      detail: [named ? who : "", paid.has(id) ? paidText(off.has(id)) : ""].filter(Boolean).join(" · "),
-      paid: paid.has(id) ? paidText(off.has(id)) : "",
+      detail: [named ? who : "", note(id)].filter(Boolean).join(" · "),
+      paid: note(id),
       tools: toolsOf(view, account), usage: row.usage, state: row.state,
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
       planPage: paid.has(id) ? null : PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,

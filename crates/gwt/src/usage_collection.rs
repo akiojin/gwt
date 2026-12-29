@@ -250,8 +250,8 @@ fn default_account_id(
 
 /// The rows Issues' quota handling and `issue.monitor.status` read: the
 /// default home's Codex and Claude rows, as before accounts were pooled, and the
-/// plans of other companies' keys (tools-and-accounts FR-044). A forecast is for
-/// people, so none of them sees it (FR-055).
+/// plans of other companies' keys (tools-and-accounts FR-044) and of Google
+/// (FR-050). A forecast is for people, so none of them sees it (FR-055).
 pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
     let mut seen = HashSet::new();
     accounts
@@ -259,7 +259,7 @@ pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
         .filter(|account| {
             let of_a_tool = matches!(
                 account.provider,
-                UsageProvider::Codex | UsageProvider::ClaudeCode
+                UsageProvider::Codex | UsageProvider::ClaudeCode | UsageProvider::Antigravity
             );
             account.provider == UsageProvider::ZAi || of_a_tool && seen.insert(account.provider)
         })

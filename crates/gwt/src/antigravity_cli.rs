@@ -164,10 +164,11 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let now = UtcTimestamp::now();
-        let list = "gemini-4-hydrogen-high  Gemini Hydrogen (High)\n";
+        // As agy printed it on a real account.
+        let list = "Fetching available models...\ngemini-4-hydrogen-high\tGemini Hydrogen (High)\n";
         let first = ask(
             &|args| match args {
-                ["login", "--status"] => said(0, "Signed in as dev@example.com.\n"),
+                ["login", "--status"] => said(0, "Signed in as dev@example.com (Google OAuth).\n"),
                 ["models"] => said(0, list),
                 other => panic!("{other:?}"),
             },

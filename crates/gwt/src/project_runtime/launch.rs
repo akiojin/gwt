@@ -310,31 +310,30 @@ pub fn prepare_agent_launch(
         let phase = LaunchPhaseTimer::start("worktree");
         emit(AgentLaunchEvent::Stage(LaunchStage::Worktree));
         // Read before the worktree is there, which fills in the base.
-        let started_by_hand = config.agent_id == gwt_agent::AgentId::Codex
+        let started_by_hand = asks_to_trust_a_folder(&config.agent_id)
             && scheduler_trust_candidate.is_none()
             && starts_new_branch_of_gwt(Path::new(&project_root), &config);
         let worktree_hold =
             resolve_and_hold_launch_worktree(Path::new(&project_root), &mut config)?;
-        let managed_codex_worktree = if config.agent_id == gwt_agent::AgentId::Codex
-            && scheduler_trust_candidate.is_some()
-        {
-            let main_worktree_root =
-                gwt_git::worktree::main_worktree_root(Path::new(&project_root))
+        let managed_codex_worktree =
+            if asks_to_trust_a_folder(&config.agent_id) && scheduler_trust_candidate.is_some() {
+                let main_worktree_root =
+                    gwt_git::worktree::main_worktree_root(Path::new(&project_root))
+                        .map_err(|error| error.to_string())?;
+                let worktrees = gwt_git::WorktreeManager::new(&main_worktree_root)
+                    .list()
                     .map_err(|error| error.to_string())?;
-            let worktrees = gwt_git::WorktreeManager::new(&main_worktree_root)
-                .list()
-                .map_err(|error| error.to_string())?;
-            validate_scheduler_managed_codex_worktree(
-                scheduler_trust_candidate.as_ref(),
-                Path::new(&project_root),
-                &config,
-                &worktrees,
-            )?
-        } else if started_by_hand {
-            hand_started_codex_worktree(Path::new(&project_root), &config)
-        } else {
-            None
-        };
+                validate_scheduler_managed_codex_worktree(
+                    scheduler_trust_candidate.as_ref(),
+                    Path::new(&project_root),
+                    &config,
+                    &worktrees,
+                )?
+            } else if started_by_hand {
+                hand_started_codex_worktree(Path::new(&project_root), &config)
+            } else {
+                None
+            };
         phases.mark("worktree");
         phase.finish();
 
@@ -426,7 +425,11 @@ pub fn prepare_agent_launch(
             .map_or((None, None, None), |selected| {
                 (Some(selected.account), selected.copilot, selected.key)
             });
-        if let Some(managed_worktree) = managed_codex_worktree.as_ref() {
+        if config.agent_id == gwt_agent::AgentId::Antigravity {
+            if let Some(managed_worktree) = managed_codex_worktree.as_ref() {
+                trust_folder_for_this_start(&mut config, managed_worktree)?;
+            }
+        } else if let Some(managed_worktree) = managed_codex_worktree.as_ref() {
             let report = register_codex_managed_project_trust_for_resolved_launch(
                 &profile_config_path,
                 managed_worktree,
@@ -1514,11 +1517,49 @@ impl ManagedCodexWorktree {
     }
 }
 
+/// The tools that stop at a folder they do not know, and that gwt can tell
+/// about the ones it made itself (agent-management FR-252, FR-253).
+pub fn asks_to_trust_a_folder(agent_id: &gwt_agent::AgentId) -> bool {
+    matches!(
+        agent_id,
+        gwt_agent::AgentId::Codex | gwt_agent::AgentId::Antigravity
+    )
+}
+
+/// Tell Antigravity CLI that this one folder is trusted, for this start only
+/// (agent-management FR-253). `--settings` is never saved, so neither the
+/// person's settings nor another start of theirs changes.
+pub fn trust_folder_for_this_start(
+    config: &mut gwt_agent::LaunchConfig,
+    managed_worktree: &ManagedCodexWorktree,
+) -> Result<(), String> {
+    let folder = managed_worktree.path();
+    if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
+        return Ok(());
+    }
+    // The person's own arguments decide instead.
+    let given = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
+    if config.args.iter().any(given) {
+        return Ok(());
+    }
+    let name = folder.to_str().ok_or_else(|| {
+        format!(
+            "{} is no name that Antigravity CLI can take",
+            folder.display()
+        )
+    })?;
+    let settings = serde_json::json!({ "trustedWorkspaces": [name] }).to_string();
+    config
+        .args
+        .splice(0..0, ["--settings".to_string(), settings]);
+    Ok(())
+}
+
 pub fn scheduler_trust_candidate_from_feedback(
     agent_id: &gwt_agent::AgentId,
     context: Option<&LaunchFeedbackContext>,
 ) -> Result<Option<SchedulerTrustCandidate>, String> {
-    if agent_id != &gwt_agent::AgentId::Codex {
+    if !asks_to_trust_a_folder(agent_id) {
         return Ok(None);
     }
     let Some((context, issue_number)) = context.and_then(|context| {
@@ -1906,7 +1947,7 @@ pub fn validate_scheduler_managed_codex_worktree(
     config: &gwt_agent::LaunchConfig,
     worktrees: &[gwt_git::WorktreeInfo],
 ) -> Result<Option<ManagedCodexWorktree>, String> {
-    if config.agent_id != gwt_agent::AgentId::Codex {
+    if !asks_to_trust_a_folder(&config.agent_id) {
         return Ok(None);
     }
     let Some(candidate) = candidate else {

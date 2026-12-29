@@ -25,6 +25,7 @@ const LEVELS: [Proficiency; 3] = [
 const CLAUDE: [&str; 3] = ["sonnet", "opus", "fable"];
 const OPENAI: [&str; 3] = ["terra", "sol", "astra"];
 
+// Of one level and one maker, the one to use first stands above the others.
 const OTHER_MODELS: [(&str, Proficiency); 8] = [
     ("gemini-4-neon", Proficiency::Level3),
     ("gemini-4-carbon", Proficiency::Level3),
@@ -94,10 +95,15 @@ fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
     }
 }
 
-/// The models of the signed-in Google account, the strongest first.
+/// The models of the signed-in Google account in the order of the table: the
+/// strongest first, and of one level the one to use first. The order the tool
+/// lists them in says nothing.
 pub(super) fn google_models() -> Vec<gwt_agent::AntigravityModel> {
     let mut models = gwt_agent::antigravity_models();
-    models.sort_by_key(|model| std::cmp::Reverse(google_level(&model.id).map(|level| level as u8)));
+    models.sort_by_key(|model| {
+        let place = OTHER_MODELS.iter().position(|(name, _)| *name == model.id);
+        place.unwrap_or(OTHER_MODELS.len())
+    });
     models
 }
 
@@ -247,8 +253,10 @@ mod tests {
         ]);
         let hydrogen = model("gemini-4-hydrogen");
         assert_eq!(models("agy"), vec![none.clone(), hydrogen.clone(), none]);
+        // The table says which one of a level comes first, not the tool.
         lists(&[
             "gemini-4-argon-low",
+            "gemini-4-carbon-high",
             "gemini-4-hydrogen-high",
             "gemini-4-neon-high",
         ]);

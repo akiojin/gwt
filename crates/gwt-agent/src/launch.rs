@@ -1648,6 +1648,9 @@ impl AgentLaunchBuilder {
     }
 
     fn build_antigravity_args(&self, args: &mut Vec<String>) {
+        // The server that sessions share would run gwt's hooks without the
+        // environment that names this one.
+        args.push("--no-server".to_string());
         match self.session_mode {
             SessionMode::Continue => args.push("--continue".to_string()),
             SessionMode::Resume => {
@@ -2810,6 +2813,8 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair[0] == "--prompt-interactive" && pair[1] == "start here"));
+        // The hooks have to run under this process, which names the session.
+        assert!(config.args.contains(&"--no-server".to_string()));
         assert!(config
             .args
             .contains(&"--dangerously-skip-permissions".to_string()));

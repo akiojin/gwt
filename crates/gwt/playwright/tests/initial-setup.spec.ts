@@ -44,8 +44,9 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       id, tool, name: id, tool_name, service_name, sign_in: "signed_in", ...more });
     // Keys of other companies, for the pages that ask for them.
     const withCompanies = location.search.includes("companies=1");
-    // The one Google account of Antigravity CLI, signed in.
-    const withGoogle = location.search.includes("google=1");
+    // The one Google account of Antigravity CLI, signed in from gwt or outside.
+    const foundGoogle = location.search.includes("google=found");
+    const withGoogle = foundGoogle || location.search.includes("google=1");
     const companyKey = (id: string, name: string, product: string, more = {}) => ({
       id: `key:${id}`, name: `${name} key`, address: "", company: { id, name, product, tools: [] },
       tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: true }], ...more });
@@ -58,7 +59,8 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         ...(withGoogle ? [account("agy", "agy", "Antigravity CLI", "Google", { email: "dev@example.com",
           delete_blocked_reason: "This is the tool's own sign-in. Sign out in the tool itself to remove it." })] : [])],
       account_order: ["claude", "codex", "claude-2", "claude-3", "local:1", ...(withGoogle ? ["agy"] : []), ...(withCompanies ? ["key:zai", "key:deepseek"] : [])],
-      accounts_off: ["claude-3", ...(withCompanies ? ["key:deepseek"] : [])],
+      accounts_found: foundGoogle ? ["agy"] : [],
+      accounts_off: ["claude-3", ...(foundGoogle ? ["agy"] : []), ...(withCompanies ? ["key:deepseek"] : [])],
       model_servers: [{ id: "local:1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", key_end: "9c1d", model: "qwen3-coder",
         models: ["qwen3-coder", "gpt-oss"], tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] },
         ...(withCompanies ? [companyKey("zai", "Z.ai", "GLM", { key_end: "77aa", model: "glm-5.4", models: ["glm-5.4", "glm-5.3"], starts_with: ["glm-5.4"] }),
@@ -413,6 +415,14 @@ test.describe("Agents and accounts of this computer", () => {
     await picture(page, info, "account-google-replace");
     await dialog.getByRole("button", { name: "Sign out and sign in" }).click();
     await expect(page.getByRole("dialog")).toContainText("choose your plan by its number");
+  });
+
+  test("tools-and-accounts FR-051: a Google account from outside gwt starts off", async ({ page }, info) => {
+    await openHub(page, info, "?view=environments&google=found", false);
+    const row = page.locator('[data-account="agy"]');
+    await expect(row).toContainText("Signed in outside gwt, so gwt uses it only after you turn it on");
+    await expect(row.getByRole("switch")).not.toBeChecked();
+    await picture(page, info, "account-google-found");
   });
 
   test("tools-and-accounts FR-042: the keys of other companies stand in the order of use", async ({ page }, info) => {

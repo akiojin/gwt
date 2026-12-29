@@ -776,7 +776,7 @@ impl SchedulerPrefs {
         let reason = |tool: &String| {
             let name = tool_name(tool);
             used.tool_waits_for_a_yes(tool)
-                .then(|| execution_environments::paid_use_reason(tool))
+                .then(|| execution_environments::waits_for_a_yes_reason(tool))
                 .or_else(|| level_unavailable(tool, work.level))
                 .or_else(|| {
                     (has_levels(tool) != known)
@@ -2048,6 +2048,43 @@ mod tests {
         assert_eq!(prefs.unavailable_tools_reason(1), "");
         used(10.0);
         assert_eq!(pick(&prefs, 1).as_deref(), Some("claude"));
+    }
+
+    /// tools-and-accounts FR-050 to FR-052: Google's models take the work of
+    /// their level like any other, once the person uses that account.
+    #[test]
+    fn google_takes_work_of_its_level_and_waits_at_its_limit() {
+        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageProvider, UsageState};
+        use gwt_core::usage::{UsageWindow, WindowKind};
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["agy"], &[]);
+        crate::antigravity_cli::tests::signed_in_with(&["gemini-4-hydrogen-high"]);
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("agy", "agy")]);
+        for (issue, level) in [(1, "level_2"), (2, "level_3")] {
+            decide(&mut prefs, issue, serde_json::json!({ "level": level }));
+        }
+        assert_eq!(pick(&prefs, 1), None, "an update alone starts nothing");
+        let reason = prefs.unavailable_tools_reason(1);
+        assert!(reason.contains("signed in outside gwt"), "{reason}");
+
+        execution_environments::set_account_used("agy", true).unwrap();
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("agy"));
+        assert_eq!(pick(&prefs, 2), None, "the plan has no model of level 3");
+
+        let row = ProviderUsage {
+            windows: vec![UsageWindow::new(
+                WindowKind::Weekly,
+                100.0,
+                gwt_core::timestamp::UtcTimestamp::parse_rfc3339(LATER),
+            )],
+            limit_reached: true,
+            ..ProviderUsage::degraded(UsageProvider::Antigravity, UsageState::Ok)
+        };
+        let path = snapshot_store::provider_usage_snapshot_path();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        snapshot_store::write_provider_usage_snapshot(&path, &[row], now).unwrap();
+        assert_eq!(pick(&prefs, 1), None, "nothing is left");
     }
 
     /// What waits for a yes must not keep a plan with fewer models from

@@ -129,7 +129,7 @@ impl AgentId {
     pub fn supports_monitor_initial_prompt(&self) -> bool {
         matches!(
             self,
-            Self::ClaudeCode | Self::Codex | Self::GrokBuild | Self::Hermes
+            Self::ClaudeCode | Self::Codex | Self::GrokBuild | Self::Antigravity | Self::Hermes
         )
     }
 

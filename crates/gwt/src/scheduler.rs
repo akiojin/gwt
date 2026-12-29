@@ -2411,7 +2411,7 @@ fn is_start_wait_refusal(message: &str) -> bool {
 }
 
 fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
-    message.contains(crate::execution_environments::PAID_USE_WAITS)
+    message.contains(crate::execution_environments::WAITS_FOR_A_YES)
 }
 
 /// Last attempt, last successful readback, and last failure remain inspectable
@@ -5778,6 +5778,7 @@ pub fn usage_provider_for_agent(agent_id: &str) -> Option<gwt_core::usage::Usage
     match normalize_scheduler_provider(agent_id)?.as_str() {
         "codex" => Some(UsageProvider::Codex),
         "claude" => Some(UsageProvider::ClaudeCode),
+        "agy" => Some(UsageProvider::Antigravity),
         tool if tool == UsageProvider::ZAi.agent_command() => Some(UsageProvider::ZAi),
         _ => None,
     }
@@ -15560,9 +15561,12 @@ impl SchedulerState {
             .filter(|(_, reset)| *reset == PROVIDER_QUOTA_UNKNOWN_RESET_AT);
         let over: Vec<String> = held
             .filter_map(|(tool, _)| {
-                // Grok Build gives no time either.
-                let grok = gwt_agent::resolve_agent_id(tool) == Some(gwt_agent::AgentId::GrokBuild);
-                (grok || gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some())
+                // These give no time either.
+                let silent = matches!(
+                    gwt_agent::resolve_agent_id(tool),
+                    Some(gwt_agent::AgentId::GrokBuild | gwt_agent::AgentId::Antigravity)
+                );
+                (silent || gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some())
                     .then_some(())?;
                 let evidence = self.provider_quota_hold_evidence.get(tool)?;
                 let refused = parse_rfc3339_utc(&evidence.recorded_at)?;
@@ -52789,7 +52793,7 @@ mod tests {
             // Each use of the tool is billed and nobody has said yes to that.
             format!(
                 "{}.",
-                crate::execution_environments::paid_use_reason("codex")
+                crate::execution_environments::waits_for_a_yes_reason("codex")
             ),
             format!("{DEPENDENCY_ADMISSION_REFUSAL}42: Issue #41 is open"),
             format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),

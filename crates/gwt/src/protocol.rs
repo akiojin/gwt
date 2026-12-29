@@ -4108,6 +4108,9 @@ pub struct ExecutionEnvironmentsView {
     /// The sign-ins whose every use is billed (tools-and-accounts FR-008).
     /// One that waits for the user's yes to that is also among `accounts_off`.
     pub accounts_paid_by_use: std::collections::BTreeSet<String>,
+    /// The sign-ins that gwt only found (tools-and-accounts FR-051), which
+    /// wait for that yes too.
+    pub accounts_found: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     /// The companies whose keys can be added beside the makers of the tools.

@@ -659,12 +659,31 @@ pub fn quota_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsagePr
 
 /// Whose request to sign in again gwt knows on the agent's screen.
 fn sign_in_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsageProvider> {
-    let grok = runs_grok(agent_id).then_some(gwt_core::usage::UsageProvider::GrokBuild);
-    quota_provider(agent_id).or(grok)
+    let grok = gwt_core::usage::UsageProvider::GrokBuild;
+    quota_provider(agent_id).or(tells_of_its_plan(agent_id).filter(|provider| *provider == grok))
 }
 
-fn runs_grok(agent_id: Option<&str>) -> bool {
-    agent_id.and_then(gwt_agent::resolve_agent_id) == Some(gwt_agent::AgentId::GrokBuild)
+/// A tool that says with a failed turn, and in words of its own, that nothing
+/// is left of its plan (launch-resolver FR-024).
+fn tells_of_its_plan(agent_id: Option<&str>) -> Option<gwt_core::usage::UsageProvider> {
+    match gwt_agent::resolve_agent_id(agent_id?)? {
+        gwt_agent::AgentId::GrokBuild => Some(gwt_core::usage::UsageProvider::GrokBuild),
+        gwt_agent::AgentId::Antigravity => Some(gwt_core::usage::UsageProvider::Antigravity),
+        _ => None,
+    }
+}
+
+/// When the limit that is used up is back, as gwt read it.
+fn used_up_until(
+    accounts: &[gwt_core::usage::ProviderUsage],
+    now: gwt_core::timestamp::UtcTimestamp,
+) -> Option<gwt_core::timestamp::UtcTimestamp> {
+    let windows = accounts.iter().flat_map(|account| &account.windows);
+    windows
+        .filter(|window| window.used_percent.round() >= 100.0)
+        .filter_map(|window| window.resets_at)
+        .filter(|reset| *reset > now)
+        .max()
 }
 
 pub fn composed_policy_status(
@@ -1024,16 +1043,8 @@ fn company_notice(
     accounts: &[gwt_core::usage::ProviderUsage],
     now: gwt_core::timestamp::UtcTimestamp,
 ) -> (gwt_core::usage::ProviderLimitNotice, String) {
-    let used_up = || {
-        let windows = accounts.iter().flat_map(|account| &account.windows);
-        windows
-            .filter(|window| window.used_percent.round() >= 100.0)
-            .filter_map(|window| window.resets_at)
-            .filter(|reset| *reset > now)
-            .max()
-    };
     let resets_at = (refusal.lacks == KeyLacks::Room)
-        .then(|| used_up().or(refusal.resets_at.filter(|reset| *reset > now)))
+        .then(|| used_up_until(accounts, now).or(refusal.resets_at.filter(|reset| *reset > now)))
         .flatten();
     let notice = gwt_core::usage::ProviderLimitNotice {
         provider: None,
@@ -1086,7 +1097,8 @@ fn provider_of_session(session: &gwt_agent::Session) -> Option<gwt_core::usage::
     let on_a_server =
         (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server());
     if !on_a_server {
-        return quota_provider(Some(session.agent_id.command()));
+        let tool = Some(session.agent_id.command());
+        return quota_provider(tool).or_else(|| tells_of_its_plan(tool));
     }
     let company = crate::execution_environments::companies::company_of_session(session)?;
     crate::scheduler::usage_provider_for_agent(company.tool())
@@ -1309,20 +1321,29 @@ pub fn observe_screen_policy(
                             == LimitUsage::Full
                 })
         });
-        // Grok Build tells it with its failed turn (launch-resolver FR-024).
-        let of_grok = (state.turn_failure.as_ref())
-            .filter(|failure| failure.grok_is_used_up && runs_grok(input.agent_id))
-            .map(|failure| failure.error.summary.clone());
+        let of_tool = tells_of_its_plan(input.agent_id).and_then(|provider| {
+            let failure = state.turn_failure.as_ref()?;
+            let said = &failure.error.summary;
+            // A busy server refuses too, so another refusal counts where gwt
+            // read that the plan is used up.
+            let used_up = failure.used_up == Some(provider)
+                || provider == gwt_core::usage::UsageProvider::Antigravity
+                    && failure.passes
+                    && limit_usage(input.accounts, said, input.now, input.now) == LimitUsage::Full;
+            used_up.then(|| (said.clone(), provider))
+        });
         let certain =
-            of_grok.is_some() || (of_company.as_ref()).is_some_and(|(.., refusal)| refusal.certain);
+            of_tool.is_some() || (of_company.as_ref()).is_some_and(|(.., refusal)| refusal.certain);
         let (refusal, notice, detail) = match &of_company {
-            None if of_grok.is_some() => {
+            None if of_tool.is_some() => {
+                let (said, provider) = of_tool.as_ref().expect("just checked");
                 let notice = gwt_core::usage::ProviderLimitNotice {
-                    provider: Some(gwt_core::usage::UsageProvider::GrokBuild),
-                    resets_at: None,
+                    provider: Some(*provider),
+                    resets_at: used_up_until(input.accounts, input.now),
                 };
-                let detail = limit_detail(&notice, Some("Grok Build"));
-                (of_grok.as_deref().unwrap_or_default(), Some(notice), detail)
+                let tool = input.agent_id.and_then(gwt_agent::resolve_agent_id);
+                let detail = limit_detail(&notice, tool.as_ref().map(|tool| tool.display_name()));
+                (said.as_str(), Some(notice), detail)
             }
             Some((text, company, refusal)) => {
                 let (notice, detail) =
@@ -2023,6 +2044,13 @@ mod tests {
             Some(crate::SchedulerFailure::ProviderUsageLimit { provider, resets_at: None, .. })
                 if provider == "grok"
         ));
+        let google = "Individual quota reached. Resets in 6h.";
+        assert!(matches!(
+            held("agy", google),
+            Some(crate::SchedulerFailure::ProviderUsageLimit { provider, .. }) if provider == "agy"
+        ));
+        assert!(held("grok", google).is_none() && held("agy", used_up).is_none());
+        assert!(held("agy", "RESOURCE_EXHAUSTED (code 429)").is_none());
         assert!(held("claude", used_up).is_none());
         let pause =
             "You've hit the rate limit for your plan. Upgrade your account or try again later.";

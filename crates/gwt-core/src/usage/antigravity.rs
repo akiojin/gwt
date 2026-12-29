@@ -79,10 +79,12 @@ fn limit(bucket: &Value) -> Option<UsageWindow> {
 mod tests {
     use super::*;
 
-    const PRINTED: &str = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
-        {"name":"Gemini","buckets":[
+    /// As agy printed it on a real account, with the limit of five hours and the
+    /// other group that some plans have.
+    const PRINTED: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t0%\t2027-01-02T07:50:32Z\n","usage":{"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit.","groups":[
+        {"name":"Gemini Models","description":"Models within this group: Gemini Helium, Gemini Hydrogen","buckets":[
           {"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-29T14:00:00Z"},
-          {"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2027-01-02T07:50:32Z"}]},
+          {"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used your weekly limit.","window":"weekly","remaining_fraction":0,"reset_time":"2027-01-02T07:50:32Z"}]},
         {"name":"Claude and GPT","buckets":[
           {"id":"3p-weekly","window":"weekly","remaining_fraction":0.1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
 

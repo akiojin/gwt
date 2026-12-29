@@ -194,7 +194,7 @@ fn account_for_launch(
             if !started_by_hand(config) && used.tool_waits_for_a_yes(tool) {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -257,7 +257,7 @@ fn account_for_launch(
             if !started_by_hand(config) && store.without_accounts_off().tool_waits_for_a_yes(tool) {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -334,7 +334,7 @@ fn account_for_launch(
     if preferred.is_some_and(gone) || (had > 0 && ones_of_tool(&store) == 0) {
         return Err(format!(
             "{}.",
-            execution_environments::paid_use_reason(tool)
+            execution_environments::waits_for_a_yes_reason(tool)
         ));
     }
     let left_out_paid = ones_of_tool(&store) < had;
@@ -419,7 +419,7 @@ fn account_for_launch(
     })
     .map_err(|error| match left_out_paid {
         // Signing in again is one way on, and allowing the other is one.
-        true => format!("{error} {}.", execution_environments::paid_use_reason(tool)),
+        true => format!("{error} {}.", execution_environments::waits_for_a_yes_reason(tool)),
         false => error,
     })?;
     let Some((account, credentials)) = selected else {
@@ -483,7 +483,7 @@ fn refuse_unread_paid_use(config: &LaunchConfig, tool: &str) -> Result<(), Strin
     }
     Err(format!(
         "{}.",
-        execution_environments::paid_use_reason(tool)
+        execution_environments::waits_for_a_yes_reason(tool)
     ))
 }
 

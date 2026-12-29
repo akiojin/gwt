@@ -198,12 +198,17 @@ pub struct Store {
 }
 
 /// What every such reason says.
-pub const PAID_USE_WAITS: &str = "is billed for each use, so gwt does not start it by itself";
+pub const WAITS_FOR_A_YES: &str = "so gwt does not start it by itself";
 
 /// Why nothing starts by itself on a tool whose sign-in waits for a yes.
-pub(crate) fn paid_use_reason(tool: &str) -> String {
+pub(crate) fn waits_for_a_yes_reason(tool: &str) -> String {
+    let why = if keeps_one_account(tool) {
+        "was signed in outside gwt"
+    } else {
+        "is billed for each use"
+    };
     format!(
-        "{} {PAID_USE_WAITS}. To allow that, turn its account on in Settings, under Accounts",
+        "{} {why}, {WAITS_FOR_A_YES}. To allow that, turn its account on in Settings, under Accounts",
         tool_name(tool)
     )
 }
@@ -230,6 +235,13 @@ pub(crate) fn takes_work(tool: &str) -> bool {
 /// as an API key.
 fn paid_by_use(account: &Account) -> bool {
     !account.uses_api_key() && crate::account_homes::is_billed_by_api_key(account)
+}
+
+/// The Google account that somebody signed in to in Antigravity CLI itself.
+/// Earlier releases of gwt gave it no work, and an update alone changes nothing
+/// about that (tools-and-accounts FR-051).
+fn found_outside_gwt(account: &Account) -> bool {
+    keeps_one_account(&account.tool) && account.origin != Some(AccountOrigin::Added)
 }
 
 /// Where the accounts cannot be read: whether the sign-in of the tool itself
@@ -693,7 +705,8 @@ impl Store {
         }
         if on {
             self.accounts_off.remove(account_id);
-            if self.account(account_id).is_some_and(paid_by_use) {
+            let asks = |account: &Account| paid_by_use(account) || found_outside_gwt(account);
+            if self.account(account_id).is_some_and(asks) {
                 self.paid_use_allowed.insert(account_id.to_owned());
             }
             return Ok(());
@@ -722,6 +735,15 @@ impl Store {
     pub fn accounts_paid_by_use(&self) -> BTreeSet<String> {
         let paid = self.accounts.iter().filter(|account| paid_by_use(account));
         paid.map(|account| account.id.clone()).collect()
+    }
+
+    /// The accounts that nobody signed in to from gwt, where that matters.
+    pub fn accounts_found_outside(&self) -> BTreeSet<String> {
+        let found = self
+            .accounts
+            .iter()
+            .filter(|account| found_outside_gwt(account));
+        found.map(|account| account.id.clone()).collect()
     }
 
     /// Before an account goes: what may be billed now goes on, and nothing
@@ -772,7 +794,9 @@ impl Store {
                 } else {
                     unasked = true;
                 }
-            } else if crate::account_homes::pool_sign_in(account).is_some() {
+            } else if crate::account_homes::pool_sign_in(account).is_some()
+                && (!found_outside_gwt(account) || self.paid_use_is_allowed(&account.id))
+            {
                 plan = true;
             }
         }
@@ -790,11 +814,17 @@ impl Store {
 
     /// The sign-ins here that nothing starts on by itself: each use is billed
     /// and nobody chose them (tools-and-accounts FR-008). The one the person
-    /// put first, or that is the only kind there ever was, is chosen.
+    /// put first, or that is the only kind there ever was, is chosen. What
+    /// gwt only found (FR-051) is chosen by turning it on alone.
     pub fn accounts_that_wait_for_a_yes(&self) -> BTreeSet<String> {
         if let Some(waiting) = &self.waiting {
             return waiting.clone();
         }
+        let found = self
+            .accounts
+            .iter()
+            .filter(|account| found_outside_gwt(account) && !self.paid_use_is_allowed(&account.id));
+        let found: BTreeSet<String> = found.map(|account| account.id.clone()).collect();
         let paid: Vec<&String> = self
             .accounts
             .iter()
@@ -802,7 +832,7 @@ impl Store {
             .map(|account| &account.id)
             .collect();
         if paid.is_empty() {
-            return BTreeSet::new();
+            return found;
         }
         let order = self.account_order(&[]);
         let first = order
@@ -811,8 +841,9 @@ impl Store {
                 // Nothing starts by itself on the others, so they are no plan
                 // to wait for.
                 self.account(id).is_some_and(|account| {
-                    (takes_work(&account.tool)
-                        || crate::pm_registry::pm_agent_is_supported(&account.tool))
+                    !found.contains(&account.id)
+                        && (takes_work(&account.tool)
+                            || crate::pm_registry::pm_agent_is_supported(&account.tool))
                         && !self.was_never_signed_in(account)
                 })
             })
@@ -820,6 +851,7 @@ impl Store {
         paid.into_iter()
             .filter(|id| Some(*id) != first || self.was_a_plan.contains(*id))
             .cloned()
+            .chain(found.iter().cloned())
             .collect()
     }
 
@@ -1693,10 +1725,23 @@ pub fn account_to_sign_in(account_id: &str) -> Result<Account, String> {
     let account = load().map_err(|error| error.to_string())?;
     let account = account.account(account_id).cloned();
     let account = account.ok_or("Account not found.")?;
-    if keeps_one_account(&account.tool) && crate::account_homes::pool_sign_in(&account).is_some() {
+    if !keeps_one_account(&account.tool) {
+        return Ok(account);
+    }
+    if crate::account_homes::pool_sign_in(&account).is_some() {
         crate::antigravity_cli::sign_out()?;
     }
-    Ok(account)
+    // Whoever signs in now does it for gwt.
+    let added = mutate(|store| {
+        let mut accounts = store.accounts.iter_mut();
+        let account = accounts.find(|account| account.id == account_id);
+        let account = account.ok_or_else(|| io::Error::other("Account not found."))?;
+        account.origin = Some(AccountOrigin::Added);
+        Ok(account.clone())
+    });
+    added
+        .map(|(_, account)| account)
+        .map_err(|error| error.to_string())
 }
 
 /// Look again who is signed in, after the sign-in of `tool` closed, and keep
@@ -2767,6 +2812,55 @@ mod tests {
             store_with(&["codex"]).how_work_is_paid(),
             Some(WorkIsPaid::Plan)
         );
+    }
+
+    /// tools-and-accounts FR-051 and AC-057: an update alone gives no work to
+    /// a Google account that was signed in before.
+    #[test]
+    fn a_google_account_found_outside_gwt_waits_until_the_person_turns_it_on() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        crate::antigravity_cli::tests::signed_in_with(&["gemini-4-hydrogen-high"]);
+        // From before gwt looked who is signed in, and after it did.
+        let unseen = store_with(&["agy"]);
+        let mut found = unseen.clone();
+        found.was_signed_in("agy");
+        for mut store in [unseen, found] {
+            assert!(store.tool_waits_for_a_yes("agy"), "also as the only one");
+            assert_eq!(store.accounts_not_used(), ["agy".to_string()].into());
+            assert_eq!(store.how_work_is_paid(), None);
+            let by_hand = store.with_tool_chosen_by_hand("agy");
+            assert!(!by_hand.tool_waits_for_a_yes("agy"));
+            store
+                .set_account_order(&ids(&["agy"]), &[])
+                .expect("its own order");
+            assert!(store.tool_waits_for_a_yes("agy"));
+
+            store.set_account_used("agy", true, &[]).unwrap();
+            assert!(!store.tool_waits_for_a_yes("agy"));
+            assert_eq!(store.how_work_is_paid(), Some(WorkIsPaid::Plan));
+        }
+        // It keeps no other account waiting.
+        let mut both = store_with(&["agy", "claude"]);
+        both.was_signed_in("claude");
+        assert_eq!(both.accounts_not_used(), ["agy".to_string()].into());
+
+        // Signed in from gwt.
+        assert!(waits_for_a_yes_reason("agy").contains("outside gwt"));
+        mutate(|store| {
+            store.was_signed_in("agy");
+            Ok(())
+        })
+        .unwrap();
+        let signed_out = gwt_agent::AntigravityAccount {
+            signed_in: false,
+            ..(*gwt_agent::antigravity_account().unwrap()).clone()
+        };
+        gwt_agent::save_antigravity_account(&signed_out).unwrap();
+        account_to_sign_in("agy").unwrap();
+        let store = load().unwrap();
+        assert!(!store.tool_waits_for_a_yes("agy"));
+        assert!(store.accounts_found_outside().is_empty());
     }
 
     #[test]

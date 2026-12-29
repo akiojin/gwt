@@ -207,6 +207,7 @@ pub(crate) fn execution_environments_view(
         account_order: environments::account_order(store),
         accounts_off: store.accounts_not_used(),
         accounts_paid_by_use: store.accounts_paid_by_use(),
+        accounts_found: store.accounts_found_outside(),
         model_servers: Vec::new(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
@@ -2017,10 +2018,12 @@ mod tests {
     #[test]
     fn tools_gwt_cannot_check_are_named() {
         let named = view(&[], None).tools_without_hooks;
-        for tool in ["gh", "agy", "qwen"] {
+        for tool in ["gh", "qwen"] {
             assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
-        for tool in ["claude", "codex", "grok", "hermes", "openclaw", "opencode"] {
+        for tool in [
+            "claude", "codex", "grok", "agy", "hermes", "openclaw", "opencode",
+        ] {
             assert!(!named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
     }

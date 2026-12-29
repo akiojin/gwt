@@ -213,9 +213,9 @@ pub struct TurnFailure {
     pub plan_limit: Option<String>,
     /// What the key lacks, where the turn ran on a key of another company.
     pub company_refusal: Option<super::company_refusal::CompanyRefusal>,
-    /// The words Grok Build uses when nothing is left of its plan. They count
-    /// only for a turn of Grok Build.
-    pub grok_is_used_up: bool,
+    /// Whose words these are for a plan of which nothing is left. They count
+    /// only for a turn of that tool.
+    pub used_up: Option<super::UsageProvider>,
 }
 
 impl TurnFailure {
@@ -265,7 +265,7 @@ impl TurnFailure {
             },
             passes: passes && !plan_limit,
             company_refusal: super::company_refusal::in_report(cause, said),
-            grok_is_used_up: grok_says_used_up(said),
+            used_up: says_used_up(said),
             // On a screen this line tells a refusal from talk about one, and a
             // report does not carry it.
             plan_limit: plan_limit.then(|| format!("{}\n/usage-credits ", said.trim())),
@@ -273,12 +273,13 @@ impl TurnFailure {
     }
 }
 
-/// Whether Grok Build says that its plan or its credits are used up. It gives
-/// no time at which they come back. "You've hit the rate limit for your plan"
-/// is left out: it is also what a short pause between two requests gets.
-fn grok_says_used_up(said: &str) -> bool {
+/// Whether Grok Build says that its plan or its credits are used up, or
+/// Antigravity CLI that the quota of the account is. gwt reads no time in
+/// either. What only a busy server also says is left out, such as Grok Build's
+/// "You've hit the rate limit for your plan".
+fn says_used_up(said: &str) -> Option<super::UsageProvider> {
     let said = said.to_lowercase().replace('\u{2019}', "'");
-    [
+    let grok = [
         "usage balance exhausted",
         "run out of credits",
         "ran out of credits",
@@ -286,9 +287,12 @@ fn grok_says_used_up(said: &str) -> bool {
         "spending limit",
         "spending-limit",
         "grok build usage limit",
-    ]
-    .iter()
-    .any(|words| said.contains(words))
+    ];
+    if grok.iter().any(|words| said.contains(words)) {
+        return Some(super::UsageProvider::GrokBuild);
+    }
+    let google = ["quota reached", "quota will reset"];
+    (google.iter().any(|words| said.contains(words))).then_some(super::UsageProvider::Antigravity)
 }
 
 /// Whether this line is prose *about* an error rather than the error itself.
@@ -369,11 +373,13 @@ fn is_transient(http_status: Option<u16>, summary: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// skill-system-and-hooks FR-237.
     /// The words are those of Grok Build's own source.
     #[test]
     fn grok_build_tells_a_used_up_plan_from_a_short_pause() {
-        let used_up = |said: &str| TurnFailure::new("unknown", Some(said)).grok_is_used_up;
+        let used_up = |said: &str| {
+            let used_up = TurnFailure::new("unknown", Some(said)).used_up;
+            used_up == Some(crate::usage::UsageProvider::GrokBuild)
+        };
         for said in [
             "Turn failed: Request failed (402): Grok Build usage balance exhausted",
             "Turn failed: status 403: run out of credits",
@@ -390,6 +396,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn antigravity_tells_a_used_up_quota_from_a_busy_server() {
+        let used_up = |said: &str| TurnFailure::new("rate_limit", Some(said)).used_up;
+        let google = Some(crate::usage::UsageProvider::Antigravity);
+        assert_eq!(used_up("Individual quota reached. Resets in 6h."), google);
+        assert_eq!(used_up("RESOURCE_EXHAUSTED (code 429): no capacity"), None);
+    }
+
+    /// skill-system-and-hooks FR-237.
     #[test]
     fn the_cause_a_cli_names_says_whether_the_turn_can_go_on() {
         let overloaded = TurnFailure::new(

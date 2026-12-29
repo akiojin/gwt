@@ -198,8 +198,10 @@ pub(crate) fn antigravity_model_launch_error(model: &str, version: Option<&str>)
 mod tests {
     use super::*;
 
-    /// What agy 1.6.5 printed on the plan without neon and the paid models.
+    /// What agy 1.6.5 printed on the plan without neon and the paid models, with
+    /// one of another maker.
     const LISTED: &str = "\
+Fetching available models...
 gemini-helium-low          Gemini Helium (Low)
 gemini-helium-high         Gemini Helium (High)
 gemini-helium-medium       Gemini Helium (Medium)
