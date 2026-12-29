@@ -200,9 +200,10 @@ pub struct Poller {
     primary: AccountState,
     /// Issue #7841: the other pool accounts, by pool account id.
     pool: HashMap<String, AccountState>,
-    /// Codex conversation id → the pool account with its own home that ran
-    /// it. Account homes share `sessions/`, so rollouts are attributed here.
-    codex_owners: HashMap<String, String>,
+    /// Which account ran each Codex conversation that a pool account with its
+    /// own home had a part in. Account homes share `sessions/`, so what the
+    /// rollouts say is attributed here.
+    codex_owners: CodexOwners,
     cached_user_agent: Option<String>,
     cached_consumption: Vec<ProviderConsumption>,
     last_consumption_at: Option<UtcTimestamp>,
@@ -250,38 +251,66 @@ pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
         .collect()
 }
 
-/// Codex conversations run by pool accounts that have a home of their own.
-fn codex_owners(sessions: &[Arc<gwt_agent::Session>]) -> HashMap<String, String> {
-    let mut owners = HashMap::new();
+/// Conversation id → when an account began to run it, oldest first. `None` is
+/// the account of the default home.
+type CodexOwners = HashMap<String, Vec<(UtcTimestamp, Option<String>)>>;
+
+fn codex_owners(sessions: &[Arc<gwt_agent::Session>]) -> CodexOwners {
+    let mut owners = CodexOwners::new();
     for session in sessions {
-        let Some(account) = session
-            .execution_account
-            .as_ref()
-            .filter(|account| account.credential_home.is_some())
-        else {
-            continue;
-        };
         if session_provider(&session.agent_id) != Some(UsageProvider::Codex) {
             continue;
         }
+        let account = session
+            .execution_account
+            .as_ref()
+            .filter(|account| account.credential_home.is_some())
+            .map(|account| account.account_id.clone());
         for id in session.agent_session_id.iter().chain(
             session
                 .session_history
                 .iter()
                 .map(|entry| &entry.agent_session_id),
         ) {
-            owners.insert(id.clone(), account.account_id.clone());
+            let runs = owners.entry(id.clone()).or_default();
+            runs.push((session.created_at, account.clone()));
         }
+    }
+    owners.retain(|_, runs| runs.iter().any(|(_, account)| account.is_some()));
+    for runs in owners.values_mut() {
+        runs.sort();
     }
     owners
 }
 
-/// One Codex account's row from the rollouts `include` accepts.
+/// Whether `account` ran the conversation of `rollout` at a time, or ever. A
+/// conversation goes on from one account to another, and what it said of the
+/// first one's limits before that is not the second one's.
+fn codex_ran(
+    owners: &CodexOwners,
+    account: Option<&str>,
+    rollout: &std::path::Path,
+    at: Option<UtcTimestamp>,
+) -> bool {
+    let Some(runs) = codex::rollout_session_id(rollout).and_then(|id| owners.get(id)) else {
+        return account.is_none();
+    };
+    match at {
+        None => runs.iter().any(|(_, ran)| ran.as_deref() == account),
+        Some(at) => runs
+            .iter()
+            .rfind(|(began, _)| *began <= at)
+            .or(runs.first())
+            .is_some_and(|(_, ran)| ran.as_deref() == account),
+    }
+}
+
+/// One Codex account's row from what `ran` says is its own.
 fn codex_row(
     transcripts: &mut UsageCache,
     state: &mut AccountState,
     home: &std::path::Path,
-    include: impl Fn(&std::path::Path) -> bool,
+    ran: impl Fn(&std::path::Path, Option<UtcTimestamp>) -> bool,
     now: UtcTimestamp,
 ) -> (ProviderUsage, bool) {
     let identity = codex::read_auth_account_identity(home);
@@ -295,8 +324,7 @@ fn codex_row(
         state.codex_account_id = identity;
         state.codex_auth_observed = true;
     }
-    let account =
-        transcripts.codex_account_matching(home, now, state.codex_authenticated_at, include);
+    let account = transcripts.codex_account_matching(home, now, state.codex_authenticated_at, ran);
     if account.account_id != state.codex_account_id {
         // The auth file changed during collection. Publish identity only;
         // the next tick will establish the new observation boundary.
@@ -565,11 +593,7 @@ impl Poller {
                         &mut self.transcripts,
                         state,
                         &home,
-                        |path| {
-                            codex::rollout_session_id(path)
-                                .and_then(|id| owners.get(id))
-                                .is_some_and(|owner| owner == &account.id)
-                        },
+                        |rollout, at| codex_ran(owners, Some(&account.id), rollout, at),
                         now,
                     )
                     .0
@@ -669,7 +693,7 @@ impl Poller {
             &mut self.transcripts,
             &mut self.primary,
             &home,
-            |path| codex::rollout_session_id(path).is_none_or(|id| !owners.contains_key(id)),
+            |rollout, at| codex_ran(owners, None, rollout, at),
             now,
         );
         if changed {
@@ -2267,7 +2291,10 @@ mod tests {
                     ..state()
                 },
             )]),
-            codex_owners: HashMap::from([(other.to_string(), "codex-2".to_string())]),
+            codex_owners: HashMap::from([(
+                other.to_string(),
+                vec![(now(), Some("codex-2".to_string()))],
+            )]),
             ..Default::default()
         };
         let config = UsageConfig {
@@ -2283,6 +2310,70 @@ mod tests {
         assert_eq!(rows[0].pool_account_id.as_deref(), Some("codex-2"));
         assert_eq!(rows[0].windows[0].used_percent, 90.0);
         assert_ne!(rows[0].account_id, default_row.account_id);
+
+        // A conversation goes on from the first account, at its limit, to the
+        // second and back: each reads what was said while it ran.
+        let ago = |seconds| now() - SignedDuration::seconds(seconds);
+        let said = |used, at: UtcTimestamp, resets_at| {
+            format!(
+                "{}\n",
+                serde_json::json!({"timestamp":at.to_rfc3339(), "type":"event_msg",
+                    "payload":{"type":"token_count", "rate_limits":{"primary":{"used_percent":used,
+                    "window_minutes":300,"resets_at":resets_at}}}})
+            )
+        };
+        let moved = "019a1b2c-3d4e-7f60-8a9b-000000000003";
+        for state in [&mut poller.primary, poller.pool.get_mut("codex-2").unwrap()] {
+            state.codex_authenticated_at = Some(ago(3600));
+        }
+        let ran = |from, home: Option<&std::path::Path>| {
+            let mut session = gwt_agent::Session::new("/work", "work/a", AgentId::Codex);
+            session.agent_session_id = Some(moved.to_string());
+            session.created_at = from;
+            session.execution_account = Some(gwt_agent::ExecutionAccount {
+                account_id: if home.is_some() { "codex-2" } else { "codex" }.to_string(),
+                env_key: "CODEX_HOME".to_string(),
+                credential_home: home.map(|home| home.display().to_string()),
+                owner_identity: None,
+            });
+            Arc::new(session)
+        };
+        let mut runs = vec![ran(ago(600), None), ran(ago(300), Some(&added_home))];
+        let mut transcript = said(100, ago(400), 1780003600) + &said(100, ago(350), 1780003602);
+        let mut read = |transcript: &str, runs: &[Arc<gwt_agent::Session>]| {
+            for home in [&default_home, &added_home] {
+                std::fs::write(
+                    home.join(format!(
+                        "sessions/rollout-2026-11-24T02-00-00-{moved}.jsonl"
+                    )),
+                    transcript,
+                )
+                .unwrap();
+                for id in [own, other] {
+                    let name = format!("sessions/rollout-2026-11-24T01-00-00-{id}.jsonl");
+                    let _ = std::fs::remove_file(home.join(name));
+                }
+            }
+            poller.codex_owners = codex_owners(runs);
+            let first = poller.codex_account(&config, now());
+            let second = tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(poller.pool_accounts(&config, &store, now(), false))
+                .remove(0);
+            [first, second].map(|row| {
+                let used = row.windows.first().map(|window| window.used_percent);
+                (used, row.fetched_at)
+            })
+        };
+        let at_its_limit = (Some(100.0), Some(ago(350)));
+        assert_eq!(read(&transcript, &runs), [at_its_limit, (None, None)]);
+        transcript += &said(3, ago(200), 1780009000);
+        let second = (Some(3.0), Some(ago(200)));
+        assert_eq!(read(&transcript, &runs), [at_its_limit, second]);
+        runs.push(ran(ago(100), None));
+        transcript += &said(1, ago(50), 1780020000);
+        let back = (Some(1.0), Some(ago(50)));
+        assert_eq!(read(&transcript, &runs), [back, second]);
     }
 
     // Issue #7841 AC-2: pool accounts of tools without an official usage
