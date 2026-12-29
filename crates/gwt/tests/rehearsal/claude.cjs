@@ -113,8 +113,11 @@ const heard = (content, more = {}) => record("user", { message: { role: "user", 
 let typed = "", busy = false, drawn = 0, limited = null;
 const width = () => process.stdout.columns || 100;
 function clear() { if (drawn) process.stdout.write(`\x1b[${drawn}A\r\x1b[J`); drawn = 0; }
+// What 2.1.358 asks at a limit in place of its input line, with credits for money.
+const menu = () => ["What do you want to do?", "", "❯ 1. Stop and wait for limit to reset", `  2. Wait here, then continue automatically at ${limited}`, "  3. Add funds to continue with usage credits", "", "Enter to confirm · Esc to cancel"];
 function draw() {
   clear();
+  if (limited && weather().menu) { process.stdout.write(menu().join("\r\n") + "\r\n"); drawn = menu().length; return; }
   const line = "─".repeat(Math.max(10, width() - 1)), shown = typed.replace(/\n/g, " ").slice(0, width() - 4);
   const rows = [...(busy ? ["✻ Working… (esc to interrupt)", ""] : [""]), line, `❯ ${shown}`, line, argv.includes("--dangerously-skip-permissions") ? "  ⏵⏵ bypass permissions on (shift+tab to cycle)" : "  ? for shortcuts"];
   if (limited) rows.splice(-1, 0, `  ⚠ Usage limit reached · limit resets ${limited}`, `    Continuing automatically at ${limited} · esc to cancel`);
@@ -224,7 +227,7 @@ const api = {
 function guard() {
   if (interrupted) throw new Interrupted();
   const now = weather();
-  if (now.limit || now.signedOut) throw new Refused(now.limit ? `You've hit your 5-hour limit · resets ${now.limit} (UTC)` : "Please run /login · API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.");
+  if (now.limit || now.signedOut) throw new Refused(now.menu ? "You've hit your monthly spend limit · raise it at clau.de/usage-credits" : now.limit ? `You've hit your 5-hour limit · resets ${now.limit} (UTC)` : "Please run /login · API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.");
 }
 async function accept(text, midTurn = false) {
   const said = await hook("UserPromptSubmit", { prompt: text });
@@ -270,7 +273,7 @@ async function turn(text) {
       }
       spoke([{ type: "text", text: error.message }], { isApiErrorMessage: true, error: limit ? "rate_limit" : "authentication_failed", ...(limit ? {} : { apiErrorStatus: 401 }) });
       limited = limit ?? null;
-      print(limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
+      print(limit && weather().menu ? `  ⎿  ${error.message}` : limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
       if (limit && until) setTimeout(goOn, until - Date.now()).unref();
       const cause = limit ? "rate_limit" : "authentication_failed";
       await hook("StopFailure", { error: cause, last_assistant_message: error.message }, cause);
@@ -302,6 +305,7 @@ function submit() {
 async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
 let pasting = false, held = "";
 function input(chunk) {
+  if (limited && weather().menu) return log("chosen.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
   let text = held + chunk; held = "";
   while (text) {
     if (pasting) { const end = text.indexOf("\x1b[201~"); if (end < 0) { typed += text; text = ""; } else { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; } continue; }
