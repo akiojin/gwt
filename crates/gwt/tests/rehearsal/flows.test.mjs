@@ -138,6 +138,8 @@ function watching(rig) {
       assert.deepEqual(rig.latest("side_list").tasks.map(task => task.title), [TITLE], "one task, and the PM is none");
       return question;
     },
+    // Between two accounts gwt takes no words for the PM, and says so.
+    takes: words => rig.until("gwt takes the words", async () => (await rig.tell(words)).ok, 60_000, 1000),
     answer: question => rig.send({ kind: "home_answer_decision", project_key: rig.key, decision_id: question.id, answer: question.options[0], request_id: 10 }),
     async finishes() {
       await rig.until("the pull request is merged", async () => (await rig.github()).pulls.some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
@@ -335,7 +337,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       }));
       await step("it works on", () => rig.until("the agent works on the second account", () => second.works(isAgent) > 3));
       const HOW = "How is this project doing?";
-      const pmStays = await step("the PM reaches the limit at a question", () => moves("the PM", isPm, () => rig.tell(HOW)));
+      const pmStays = await step("the PM reaches the limit at a question", () => moves("the PM", isPm, () => rig.takes(HOW)));
       await step("and answers it from the second account", () => rig.until("the answer", () => rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && row.ok && row.params.question === HOW), 90_000, 1000));
       const first = second.first().length;
       await step("checked, reviewed, merged and reported", () => rig.finishes());
@@ -412,8 +414,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
           for (let look = 0; look < 15 && !woken(); look++) await sleep(1000);
           if (woken()) await rig.until("the PM is refused by both", () => rig.lines("hooks.jsonl").some(row => row.event === "StopFailure" && second.sessions(isPm).has(row.session)), 60_000);
         }
-        // Between two accounts gwt takes no words, and says so.
-        await rig.until("gwt takes the question", async () => (await rig.tell(HOW)).ok, 60_000, 1000);
+        await rig.takes(HOW);
         await rig.until("the PM started on both", () => second.starts(isPm).length === 1, 60_000);
         await sleep(3000);
         assert.equal(await rig.answers(), 0);
