@@ -3,10 +3,9 @@
 //! Controls which provider usage axes gwt collects.
 //!
 //! - **Codex** usage reads local rollout files only, so it defaults **on**.
-//! - **Claude account** usage reads OAuth credentials (Keychain) and contacts
-//!   Anthropic, so it is **opt-in** and defaults **off**. Enable it in
-//!   Settings → Usage & Limits. Until then the Claude account row shows
-//!   `Enable in Settings` and no Keychain read / external request happens.
+//! - **Claude account** usage starts Claude Code, which asks Anthropic, so it
+//!   is **opt-in** and defaults **off**. Enable it in the details of a Claude
+//!   account. Until then gwt starts nothing for it.
 //! - Claude per-session usage (local transcript) is not gated here.
 
 use serde::{Deserialize, Serialize};
@@ -22,8 +21,8 @@ pub struct UsageConfig {
     /// Collect Codex usage (local rollout files). Defaults on.
     #[serde(default = "default_enabled")]
     pub codex_enabled: bool,
-    /// Collect Claude account usage (Keychain + Anthropic request). Opt-in;
-    /// defaults off and is enabled from Settings.
+    /// Ask Claude Code how much of each Claude plan is left. Opt-in; defaults
+    /// off.
     #[serde(default)]
     pub claude_account_enabled: bool,
 }
