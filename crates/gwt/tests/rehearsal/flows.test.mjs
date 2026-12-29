@@ -431,7 +431,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       });
       const HOW = "How is this project doing?";
       await step("the PM waits too, with a question it was asked", async () => {
-        await rig.tell(HOW);
+        const sent = await rig.tell(HOW);
+        assert.ok(sent.ok, JSON.stringify(sent));
         await rig.until("the PM started on both", () => second.starts(isPm).length === 1, 60_000);
         await sleep(3000);
         assert.equal(await rig.answers(), 0);

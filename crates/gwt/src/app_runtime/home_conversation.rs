@@ -489,9 +489,14 @@ impl AppRuntime {
         let Some(session_id) = session_id else {
             return home_send_refusal(&client_id, request_id, NO_PM);
         };
+        // On the way to another account the window has its next session already,
+        // and the agent of that session is not known yet.
+        let window = self
+            .live_pm_window_id(&session_id)
+            .or_else(|| self.project_window_of_session(&key, &session_id));
         // What waits already goes first, so that it all comes in its order.
         if self.keeps_words_for(key.as_str())
-            || self.live_pm_window_id(&session_id).is_some_and(|window| {
+            || window.is_some_and(|window| {
                 self.window_status(&window) == Some(WindowProcessStatus::Starting)
                     || self.pm_waits_to_resume(&window)
             })
