@@ -2770,6 +2770,10 @@ fn settled_buckets(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentit
     if let Some(entries) = folder_listing::list(events_dir) {
         return settled_buckets_of(entries);
     }
+    settled_buckets_one_by_one(events_dir)
+}
+
+fn settled_buckets_one_by_one(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentity>> {
     let mut buckets = BTreeMap::new();
     for entry in std::fs::read_dir(events_dir).ok()? {
         let entry = entry.ok()?;
@@ -2794,7 +2798,7 @@ fn settled_buckets(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentit
     Some(buckets)
 }
 
-/// [`settled_buckets`] from what macOS says of all entries in one go.
+/// [`settled_buckets_one_by_one`] from what macOS says of all entries in one go.
 #[cfg(target_os = "macos")]
 fn settled_buckets_of(
     entries: Vec<folder_listing::ListedEntry>,

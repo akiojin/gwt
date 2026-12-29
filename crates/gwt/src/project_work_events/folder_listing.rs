@@ -211,22 +211,11 @@ mod tests {
         assert_eq!(read(&[0; 64], 1, &mut entries), None);
     }
 
-    /// The identity of a folder is kept from one start to the next, and either
-    /// way of asking may have written it.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_says_the_same_in_one_go_as_of_each_entry() {
+    fn asked_one_by_one(folder: &std::path::Path) -> Vec<ListedEntry> {
         use std::os::unix::fs::MetadataExt;
 
-        let temp = tempfile::tempdir().unwrap();
-        for number in 0..700 {
-            std::fs::create_dir(temp.path().join(format!("folder-{number:03}"))).unwrap();
-        }
-        std::fs::write(temp.path().join("ファイル.jsonl"), "{}\n").unwrap();
-        std::os::unix::fs::symlink("folder-000", temp.path().join("link")).unwrap();
-        let mut listed = list(temp.path()).expect("APFS answers in one go");
-        listed.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut each: Vec<_> = std::fs::read_dir(temp.path())
+        let mut entries: Vec<_> = std::fs::read_dir(folder)
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
@@ -247,9 +236,97 @@ mod tests {
                 }
             })
             .collect();
-        each.sort_by(|a, b| a.name.cmp(&b.name));
-        assert_eq!(listed.len(), 702);
-        assert_eq!(listed, each);
-        assert_eq!(list(&temp.path().join("not-there")), None);
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries
+    }
+
+    #[cfg(target_os = "macos")]
+    fn asked_in_one_go(folder: &std::path::Path) -> Option<Vec<ListedEntry>> {
+        let mut entries = list(folder)?;
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Some(entries)
+    }
+
+    /// The identity of a folder is kept from one start to the next, and either
+    /// way of asking may have written it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_says_the_same_in_one_go_as_of_each_entry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let at = |name: &str| temp.path().join(name);
+        assert_eq!(asked_in_one_go(temp.path()), Some(Vec::new()));
+        // More than one answer holds.
+        for number in 0..2000 {
+            std::fs::create_dir(at(&format!("a-folder-of-some-length-{number:04}"))).unwrap();
+        }
+        for name in [
+            "日本語 と 空白",
+            "は\u{3099}",
+            "'\"$*?\\",
+            "é.jsonl",
+            ".hidden",
+        ] {
+            std::fs::write(at(name), "{}\n").unwrap();
+        }
+        std::fs::create_dir(at("full")).unwrap();
+        for number in 0..3000 {
+            std::fs::write(at("full").join(format!("{number}.jsonl")), "").unwrap();
+        }
+        std::os::unix::fs::symlink("full", at("link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", at("dangling")).unwrap();
+        std::fs::create_dir(at("closed")).unwrap();
+        std::fs::set_permissions(at("closed"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let old = UNIX_EPOCH + Duration::new(1_000_000_000, 123_456_789);
+        std::fs::File::open(at("full"))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+
+        let listed = asked_in_one_go(temp.path()).expect("the volume answers in one go");
+        assert_eq!(listed, asked_one_by_one(temp.path()));
+        assert_eq!(listed.len(), 2009);
+        assert!(listed.iter().any(|entry| entry.modified == old));
+        assert_eq!(list(&at("not-there")), None);
+        assert_eq!(list(&at("é.jsonl")), None);
+        assert_eq!(list(&at("closed")), None);
+        std::fs::set_permissions(at("closed"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_stays_is_listed_while_others_come_and_go() {
+        let temp = tempfile::tempdir().unwrap();
+        for number in 0..256 {
+            std::fs::create_dir(temp.path().join(format!("{number:02x}"))).unwrap();
+        }
+        let stays = asked_one_by_one(temp.path());
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut wrong = Vec::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    for number in 0..50 {
+                        let _ = std::fs::create_dir(temp.path().join(format!("goes-{number}")));
+                    }
+                    for number in 0..50 {
+                        let _ = std::fs::remove_dir(temp.path().join(format!("goes-{number}")));
+                    }
+                }
+            });
+            for _ in 0..200 {
+                // None is an answer too: each entry is then asked on its own.
+                let Some(mut listed) = asked_in_one_go(temp.path()) else {
+                    continue;
+                };
+                listed.retain(|entry| !entry.name.to_string_lossy().starts_with("goes-"));
+                if listed != stays {
+                    wrong.push(listed.len());
+                }
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert_eq!(wrong, Vec::<usize>::new(), "of {} entries", stays.len());
     }
 }
