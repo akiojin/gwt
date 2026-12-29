@@ -6519,7 +6519,7 @@ fn monitor_profiles_projection(prefs: &crate::SchedulerPrefs) -> serde_json::Val
                 if !initial_prompt_supported {
                     object.insert(
                         "initial_prompt_recovery".to_string(),
-                        serde_json::json!("Use issue.monitor.profiles.set to select Claude Code, Codex, Grok Build, or Hermes for initial prompt delivery"),
+                        serde_json::json!("Use issue.monitor.profiles.set to select Claude Code, Codex, or Grok Build for initial prompt delivery"),
                     );
                 }
                 object.insert(
