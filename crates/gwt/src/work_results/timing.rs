@@ -144,7 +144,8 @@ fn task_times(lines: &[Line]) -> Vec<TaskTimes> {
             | Event::GatesPassed { .. }
             | Event::Merged { .. }
             | Event::MergeSeen { .. }
-            | Event::EndTold => {}
+            | Event::EndTold
+            | Event::OwnDecisions { .. } => {}
         }
     }
     let mut tasks: Vec<Seen> = tasks.into_values().collect();

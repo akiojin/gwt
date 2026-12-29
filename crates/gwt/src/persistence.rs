@@ -678,6 +678,15 @@ fn load_or_set_aside<T>(
     Ok(fallback())
 }
 
+/// A seat whose every account is at its limit has no process, and goes on with
+/// this very work once one has room again.
+pub fn waits_at_a_limit(worktree: &Path, session_id: &str) -> bool {
+    load_workspace_state(&workspace_state_path(worktree)).is_ok_and(|saved| {
+        let mut rows = saved.windows.iter();
+        rows.any(|row| row.at_limit && row.session_id.as_deref() == Some(session_id))
+    })
+}
+
 pub fn load_workspace_state(path: &Path) -> std::io::Result<PersistedWindowRegistry> {
     read_workspace_state(path).map(|(workspace, _)| workspace)
 }

@@ -27,6 +27,7 @@ import { notResumed } from "./task-sessions.js";
 //     finished: whether its issue is closed or its change is in,
 //     finishedAt: when that was, in words, as far as the page knows,
 //     result: what came of it once it is finished, { text, pr: { number, url } | null } | null,
+//     decided: what its agents decided without asking, { items: [{ id, text }], note } | null,
 //     answered: { id, question, answer, busy, error } | null, the last answer
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry, inDocker } | null,
 //     stuck: what it waits for before it can go on, { kind, label, reason } | null,
@@ -279,7 +280,7 @@ function taskConversationView(state) {
     sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
     writing: state.writing, items, typing, notes: task.notes || [],
-    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", result: task.result ?? null, answered: task.answered ?? null,
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", result: task.result ?? null, decided: task.decided ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set([...reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean), ...(written && unsupported(own) ? [`gwt cannot read ${selected.tool}'s conversation yet.`] : [])])],
@@ -425,6 +426,12 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       const { followUp, composer } = store.read() ?? {}, joined = before => [before, text].filter(Boolean).join(before && !/\s$/.test(before) ? "\n" : "");
       state.update(current => ({ ...current, ...(followUp ? withFollowUp(current, current.task.key, { draft: joined(followUpOf(current).draft), error: "" }) : {}), writing: current.writing + 1 }));
       if (composer) change(composer.sessionId, session => ({ ...session, draft: joined(session.draft), sendError: "" }));
+    },
+    // What an agent decided goes into the box, for the person to say what
+    // it should be instead (FR-086).
+    changeDecision(decision) {
+      const about = said(decision);
+      actions.continueDraft(`Change this: ${about.length > 300 ? `${about.slice(0, 299).trimEnd()}…` : about}\nInstead: `);
     },
     edit(text) { const id = store.read()?.composer?.sessionId; if (id) change(id, session => ({ ...session, draft: text, sendError: "" })); },
     addFiles(chosen) {
