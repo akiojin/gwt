@@ -7325,6 +7325,7 @@ impl OwnerState {
             let output_operation_id = operation_id.clone();
             let mut purpose_title = None;
             let mut manual_successor_prepared = None;
+            let mut review_held_before_its_folder = false;
             let result = restore_stop_result
                 .and(manual_stop_result)
                 .map_err(AgentLaunchError::from)
@@ -7367,6 +7368,16 @@ impl OwnerState {
                         _ => None,
                     };
                     let _worktree_hold = preparation.map_err(AgentLaunchError::from)?;
+                    if let Some(hold) = super::installation::review_hold_before_its_folder(
+                        metadata.launch_feedback_context.as_ref(),
+                        &root,
+                        &sessions_dir,
+                        input.origin,
+                    ) {
+                        input.launch_feedback_context = metadata.launch_feedback_context.clone();
+                        review_held_before_its_folder = true;
+                        return Err(AgentLaunchError::from(hold));
+                    }
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
                     let reservation = metadata.launch_reservation_id.clone();
                     let mut admitted = super::installation::prepare_owner_agent_admission(
@@ -8029,6 +8040,9 @@ impl OwnerState {
                     && crate::machine_agent_admission::is_capacity_hold(&error.detail);
                 if deferred_review {
                     let cleanup = (|| {
+                        if review_held_before_its_folder && input.current.load(Ordering::Acquire) {
+                            return cleanup_monitor_window_record();
+                        }
                         let (active, stopped) = input
                             .failure_session
                             .as_ref()

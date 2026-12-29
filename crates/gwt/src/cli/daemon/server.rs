@@ -20171,8 +20171,17 @@ exit 0
             "the exhausted provider must gate every queued Issue while it is held"
         );
         assert!(
-            restored.pending_effects().is_empty(),
-            "a provider hold must not burn a claim"
+            matches!(
+                restored.pending_effects(),
+                [crate::PendingSchedulerEffect {
+                    payload: crate::SchedulerEffectPayload::ReleaseClaim {
+                        issue_number: 42,
+                        ..
+                    },
+                    ..
+                }]
+            ),
+            "a provider hold must not burn a claim, and gives back the one it had"
         );
         assert_eq!(restored.attempt_count(42), 1);
         assert_eq!(restored.attempt_count(43), 0);

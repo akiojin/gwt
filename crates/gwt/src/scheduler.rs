@@ -28265,6 +28265,9 @@ impl SchedulerState {
                 None,
             ),
         };
+        // Nobody renews it from here on, and until it expires it refuses the
+        // next launch, also the one of another tool that could start now.
+        self.release_confirmed_claim_for_issue(issue_number);
         self.release_provider_limited_source_tracking(issue_number);
         if provider.is_some() {
             self.compensate_uncommitted_provider_claims(now);
@@ -37748,6 +37751,31 @@ mod tests {
             Some("2026-08-01T00:00:00Z".to_string()),
             "but it must be visible so the PM can act on it"
         );
+    }
+
+    /// The task goes on with another tool at once, and its own claim would
+    /// refuse that start until it expires.
+    #[test]
+    fn a_provider_quota_block_releases_the_claim_of_the_stopped_launch() {
+        let mut monitor = acked_delivery_monitor();
+        let outcome = monitor.try_hold_provider_usage_limit(
+            42,
+            "tab-1::agent-42",
+            "Claude Code",
+            "claude usage limit reached",
+            Some("2026-08-22T03:46:00Z"),
+            None,
+            "2026-08-16T02:26:00Z",
+        );
+        assert_eq!(outcome, SchedulerProviderUsageLimitOutcome::Held);
+        assert!(monitor.prefs().claim_identities.is_empty());
+        assert!(matches!(
+            monitor.pending_effects(),
+            [PendingSchedulerEffect {
+                payload: SchedulerEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner },
+                ..
+            }] if claim_id == "claim-42" && owner == "host/session"
+        ));
     }
 
     /// Issue #3616 AC-2/AC-6: a provider quota block is held, never failed.

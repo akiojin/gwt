@@ -6393,7 +6393,8 @@ function FinishedTasks({ view: { days, error, loading, searching }, selected, on
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("small", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: row.work }),
-          row.time ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `Took ${row.time}` }) : null
+          row.time ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `Took ${row.time}` }) : null,
+          row.decided ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-decided": "", children: row.decided }) : null
         ] })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: row.at })
@@ -18858,6 +18859,32 @@ function FollowUp({ followUp, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: error ? "task-talk__error" : "task-talk__quiet", "aria-live": "polite", children: error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.") })
   ] });
 }
+const FIRST_DECISIONS = 3;
+const isLong = (text) => text.replace(/[^ -~]/g, "xx").length > 180;
+function Decided({ decided, actions }) {
+  const [all, setAll] = (0, import_react.useState)(false);
+  const [opened, setOpened] = (0, import_react.useState)(EMPTY_ACTIONS);
+  const shown = all ? decided.items : decided.items.slice(0, FIRST_DECISIONS), more = decided.items.length - shown.length;
+  if (!decided.items.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-decided-note": "", children: decided.note });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__decided", "aria-labelledby": "task-decided", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "task-decided", children: "Decided without asking you" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: shown.map(({ id, text }) => {
+      const long = isLong(text), open = opened[id];
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-decision": id, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-folded": long && !open ? "" : void 0, children: text }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+          long ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "whole-decision", "aria-expanded": Boolean(open), onClick: () => setOpened({ ...opened, [id]: !open }), children: open ? "Show less" : "Show all" }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "change-decision", title: "Say below what it should be instead", onClick: () => actions.changeDecision(text), children: "Change this" })
+        ] })
+      ] }, id);
+    }) }),
+    more ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "text-button", "data-action": "more-decisions", onClick: () => setAll(true), children: [
+      "Show ",
+      more,
+      " more"
+    ] }) : null
+  ] });
+}
 function Conversation({ view, actions, askToStop }) {
   const list = (0, import_react.useRef)(null);
   const following = (0, import_react.useRef)(true);
@@ -18869,7 +18896,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
@@ -18911,7 +18938,7 @@ function Conversation({ view, actions, askToStop }) {
           view.stuck.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__plain", children: view.stuck.reason }) : null
         ] }) : null,
         view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Failure, { failure: view.failure, actions }) : null,
-        view.finishedAt || view.result ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__ended", "data-finished-at": "", children: [
+        view.finishedAt || view.result || view.decided ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__ended", "data-finished-at": "", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "done" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
@@ -18925,7 +18952,8 @@ function Conversation({ view, actions, askToStop }) {
             ] }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
               "Pull request #",
               view.result.pr.number
-            ] })
+            ] }),
+            view.decided ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Decided, { decided: view.decided, actions }) : null
           ] })
         ] }) : null,
         view.checks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MergedChecks.MergedChecks, { checks: view.checks, onReport: actions.reportCheck }) : null,

@@ -1153,6 +1153,51 @@ pub struct InstallAgentLaunchInput {
     pub incarnation: u64,
 }
 
+/// Who asks this computer for a place.
+fn monitor_admission_scope<'a>(
+    feedback: &'a LaunchFeedbackContext,
+    project_root: &'a Path,
+    origin: gwt_agent::SessionLaunchOrigin,
+) -> crate::machine_agent_admission::AdmissionScope<'a> {
+    let root = (feedback.scheduler_project_root.as_deref()).unwrap_or(project_root);
+    // Only launch routes with a deferral path may turn an Auto refusal
+    // into a retry without spending an attempt.
+    let can_wait = (feedback.scheduler_review_dispatch
+        && origin == gwt_agent::SessionLaunchOrigin::Launch)
+        || (feedback.scheduler_launch_binding_issue_number().is_some()
+            && feedback.scheduler_delivery_id.is_some()
+            && feedback.scheduler_autonomous_handoff.is_none());
+    crate::machine_agent_admission::AdmissionScope::Monitor {
+        unattended: can_wait
+            && crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+                .is_ok_and(|prefs| prefs.autonomous_mode),
+        review: feedback.scheduler_review_dispatch.then_some(root),
+    }
+}
+
+/// Why this computer has no place for a review now. Its folder is a whole
+/// checkout, made only to be removed when the check at its start refuses it.
+/// That check still decides: another start can come first.
+pub(super) fn review_hold_before_its_folder(
+    feedback: Option<&LaunchFeedbackContext>,
+    project_root: &Path,
+    sessions_dir: &Path,
+    origin: gwt_agent::SessionLaunchOrigin,
+) -> Option<String> {
+    let feedback = feedback.filter(|feedback| {
+        feedback.scheduler_review_dispatch
+            && feedback.scheduler_issue_number.is_some()
+            && origin == gwt_agent::SessionLaunchOrigin::Launch
+    })?;
+    crate::machine_agent_admission::with_admission(
+        sessions_dir,
+        monitor_admission_scope(feedback, project_root, origin),
+        || Ok(()),
+    )
+    .err()
+    .filter(|error| crate::machine_agent_admission::is_capacity_hold(error))
+}
+
 fn is_autonomous_review_source(source: &gwt_agent::Session) -> bool {
     source.review_dispatch && source.launch_route == gwt_agent::LaunchRoute::Autonomous
 }
@@ -1494,11 +1539,10 @@ pub fn install_agent_launch(
         ),
     };
     let incarnation = input.incarnation;
-    let monitor_admission = pm_root.is_none()
-        && input
-            .launch_feedback_context
-            .as_ref()
-            .is_some_and(|context| context.scheduler_issue_number.is_some());
+    let monitor_feedback = input
+        .launch_feedback_context
+        .as_ref()
+        .filter(|feedback| pm_root.is_none() && feedback.scheduler_issue_number.is_some());
     let spawn_attempted = std::cell::Cell::new(false);
     let delivery = input
         .launch_feedback_context
@@ -1539,7 +1583,7 @@ pub fn install_agent_launch(
                 policy_gate,
                 incarnation,
                 Some((&input.sessions_dir, &session_id)),
-                monitor_admission || automatic_review_restore,
+                monitor_feedback.is_some() || automatic_review_restore,
                 on_attempt,
             )
         }
@@ -1554,39 +1598,10 @@ pub fn install_agent_launch(
             AdmissionScope::AutomaticReviewRestore,
             spawn_pane,
         )
-    } else if monitor_admission {
-        // Only launch routes with a deferral path may turn an Auto refusal
-        // into a retry without spending an attempt.
-        let recheck_auto = input
-            .launch_feedback_context
-            .as_ref()
-            .filter(|feedback| {
-                (feedback.scheduler_review_dispatch
-                    && input.origin == gwt_agent::SessionLaunchOrigin::Launch)
-                    || (feedback.scheduler_launch_binding_issue_number().is_some()
-                        && feedback.scheduler_delivery_id.is_some()
-                        && feedback.scheduler_autonomous_handoff.is_none())
-            })
-            .is_some_and(|feedback| {
-                let root = feedback
-                    .scheduler_project_root
-                    .as_deref()
-                    .unwrap_or(&input.project_root);
-                let path = crate::scheduler_prefs_path_for_repo_path(root);
-                crate::load_scheduler_prefs(&path).is_ok_and(|prefs| prefs.autonomous_mode)
-            });
+    } else if let Some(feedback) = monitor_feedback {
         crate::machine_agent_admission::with_admission(
             &input.sessions_dir,
-            AdmissionScope::Monitor {
-                unattended: recheck_auto,
-                review: input
-                    .launch_feedback_context
-                    .as_ref()
-                    .filter(|feedback| feedback.scheduler_review_dispatch)
-                    .map(|feedback| {
-                        (feedback.scheduler_project_root.as_deref()).unwrap_or(&input.project_root)
-                    }),
-            },
+            monitor_admission_scope(feedback, &input.project_root, input.origin),
             spawn_pane,
         )
     } else {
