@@ -1987,6 +1987,17 @@ fn a_decision_answer_follows_the_conversation_that_waits() {
     runtime.scan_decision_answers();
     drain_decision_queue(&mut runtime);
     assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+
+    // Another tool took the work over at the limit of the one that asked.
+    session.restore_source_session_id = None;
+    session.took_over_from = Some("session-of-another-tool".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    let asked = decision_registration("session-of-another-tool", "format");
+    let item = queue::register(&repo, &asked).unwrap().item;
+    queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
 }
 
 /// decision-queue FR-026: an agent that is still starting loses what is typed

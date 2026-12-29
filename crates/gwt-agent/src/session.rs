@@ -704,8 +704,8 @@ pub struct SessionRuntimeState {
 }
 
 /// Whether gwt session `current` carries on what `earlier` was doing: both ran
-/// one conversation, or one was restored from the other, directly or through
-/// sessions in between.
+/// one conversation, or one was restored from the other or took its unfinished
+/// work over, directly or through sessions in between.
 pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> bool {
     /// More restores in a row than a conversation has, against a loop.
     const LONGEST_CHAIN: usize = 64;
@@ -724,7 +724,8 @@ pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> b
         return true;
     }
     for _ in 0..LONGEST_CHAIN {
-        let Some(source) = session.restore_source_session_id.take() else {
+        let restored_from = session.restore_source_session_id.take();
+        let Some(source) = restored_from.or_else(|| session.took_over_from.take()) else {
             return false;
         };
         if source == earlier {
