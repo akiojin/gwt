@@ -2,7 +2,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
 import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
 import { uploadAttachmentFile } from "./attachment-upload.js";
-import { OUT_OF_QUEUE, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
+import { OUT_OF_QUEUE, decidedOf, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
 import { TASK_GROUPS } from "./tasks-view.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 
@@ -72,7 +72,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   // and again after the project's messages changed, one read at a time.
   // An agent that runs answers whoever called it first, then goes on.
   const pausedOf = (session, paused) => session.running && paused.find(item => item.session_id === session.id) || null;
-  const nothing = number => ({ number, list: [], paused: [], answers: [], question: null, said: null });
+  const nothing = number => ({ number, list: [], paused: [], answers: [], decided: null, question: null, said: null });
   let notes = nothing(null), answered = null, reading = null, changed = false, reads = 0;
   // The row of the queue whose checks were read, while the task waits for them.
   let checked = null;
@@ -122,7 +122,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // Only a read from before the answer can still bring that question; a later
     // one brings it because the answer was taken back, here or elsewhere.
     const old = question && question.id === answered?.id && readId <= answered.reads;
-    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), paused: event.paused || (event.error ? before.paused : []), answers: event.answers || (event.error ? before.answers : []), question: old ? null : question, said: question && !old ? null : before.said };
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), paused: event.paused || (event.error ? before.paused : []), answers: event.answers || (event.error ? before.answers : []), decided: event.own_decisions ?? (event.error ? before.decided : null), question: old ? null : question, said: question && !old ? null : before.said };
     draw();
     if (changed) readNotes();
     return true;
@@ -234,7 +234,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // When it finished, and with which pull request, is on record.
     if (found.finished && !found.finishedAt && recordsRead !== number) { recordsRead = number; onFinished(); }
     drawn = number ?? loneWindow;
-    const task = { ...withQueue(found), githubStop: read().githubStop ?? null, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list,
+    const task = { ...withQueue(found), githubStop: read().githubStop ?? null, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, decided: found.over ? decidedOf(notes.decided) : null,
       // The one just given stands at the end, where it can be taken back.
       answers: notes.answers.filter(({ id }) => id !== notes.said?.id), sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.

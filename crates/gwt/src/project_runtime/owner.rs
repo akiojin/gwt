@@ -3940,9 +3940,9 @@ impl OwnerState {
                 .map(|issue| format!("issue:{issue}")),
         );
         if let Ok(Some(works)) =
-            gwt_core::workspace_projection::load_workspace_work_items(&self.root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&self.root)
         {
-            for work in works.work_items {
+            for work in &works.work_items {
                 if work
                     .agents
                     .iter()
@@ -7325,6 +7325,7 @@ impl OwnerState {
             let output_operation_id = operation_id.clone();
             let mut purpose_title = None;
             let mut manual_successor_prepared = None;
+            let mut review_held_before_its_folder = false;
             let result = restore_stop_result
                 .and(manual_stop_result)
                 .map_err(AgentLaunchError::from)
@@ -7367,6 +7368,16 @@ impl OwnerState {
                         _ => None,
                     };
                     let _worktree_hold = preparation.map_err(AgentLaunchError::from)?;
+                    if let Some(hold) = super::installation::review_hold_before_its_folder(
+                        metadata.launch_feedback_context.as_ref(),
+                        &root,
+                        &sessions_dir,
+                        input.origin,
+                    ) {
+                        input.launch_feedback_context = metadata.launch_feedback_context.clone();
+                        review_held_before_its_folder = true;
+                        return Err(AgentLaunchError::from(hold));
+                    }
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
                     let reservation = metadata.launch_reservation_id.clone();
                     let mut admitted = super::installation::prepare_owner_agent_admission(
@@ -8029,6 +8040,9 @@ impl OwnerState {
                     && crate::machine_agent_admission::is_capacity_hold(&error.detail);
                 if deferred_review {
                     let cleanup = (|| {
+                        if review_held_before_its_folder && input.current.load(Ordering::Acquire) {
+                            return cleanup_monitor_window_record();
+                        }
                         let (active, stopped) = input
                             .failure_session
                             .as_ref()
@@ -8919,6 +8933,15 @@ impl OwnerState {
         if let Some(restore) = restore.as_ref().filter(|_| result.is_ok()) {
             if restore.account_switch.is_some() {
                 self.arm_account_input_replay(&id, incarnation);
+            } else {
+                self.go_on_with_opened_conversation(&restore.source.id, &id, incarnation);
+            }
+            // gwt can end before the new pane has heard what it goes on with.
+            if self.stands_at_a_limit(&id) {
+                let status = Self::runtime_status(&self.runtimes[&id]);
+                if let Err(error) = self.persist_registry_status(&id, Some(&session_id), status) {
+                    tracing::warn!(%error, window_id = %id, "the wait of a moved agent was not saved");
+                }
             }
             if let Err(error) = super::installation::retire_same_session_restore_placeholders(
                 &self.root,
@@ -13263,7 +13286,8 @@ impl OwnerState {
             .windows
             .iter()
             .filter(|row| {
-                row.preset.is_agent_terminal() && row.status == crate::WindowProcessStatus::Running
+                row.preset.is_agent_terminal()
+                    && (row.at_limit || row.status == crate::WindowProcessStatus::Running)
             })
             .map(|row| row.id.clone())
             .collect::<Vec<_>>();
@@ -13285,6 +13309,11 @@ impl OwnerState {
         expected_session: Option<&str>,
         status: crate::WindowProcessStatus,
     ) -> Result<(), String> {
+        let ended = matches!(
+            status,
+            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
+        );
+        let at_limit = !ended && self.stands_at_a_limit(id);
         let Some(raw) = id.strip_prefix(&format!("{}::", self.project_key)) else {
             return Ok(());
         };
@@ -13297,6 +13326,9 @@ impl OwnerState {
             return Err("owner registry Session changed before terminal status".into());
         }
         registry.set_status(raw, status);
+        if at_limit {
+            registry.set_at_limit(raw);
+        }
         crate::persistence::save_workspace_state_durable(
             &crate::persistence::workspace_state_path(&self.root),
             &registry.persistable_state(),
@@ -16522,7 +16554,8 @@ mod tests {
             statuses.collect::<Vec<_>>(),
             [Status::Stopped, Status::Waiting]
         );
-        assert!(!registry.lock().unwrap().take_worked_at_end("works"));
+        let left = registry.lock().unwrap().take_worked_at_end("works");
+        assert_eq!(left, None);
     }
 
     #[test]
