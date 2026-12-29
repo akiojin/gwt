@@ -37,8 +37,8 @@ const NOTES_WAIT: time::Duration = time::Duration::minutes(10);
 /// Notes older than this no longer say where the work stands.
 const NOTES_LAST: time::Duration = time::Duration::minutes(30);
 
-/// The room of a handover in the first turn, in characters. Claude Code keeps
-/// at most 10,000 from all hooks together.
+/// The room of a handover in the first turn, in characters. All that gwt says
+/// there has to fit in 10,000.
 const HANDOVER_CHARS: usize = 5_000;
 const LAST_MESSAGES: usize = 8;
 const MESSAGE_CHARS: usize = 900;
@@ -910,11 +910,31 @@ mod tests {
         use crate::cli::hook::{event_dispatcher, HookOutput};
         use gwt_core::coordination;
 
-        // Board posts, decisions about the Issue, and what is still whole.
-        for (posts, decisions, history) in [(0, 0, true), (20, 1, true), (20, 6, false)] {
+        // What each tool shows of a longer text. Claude Code: its start. Codex:
+        // the start and the end, half of its 2,500 tokens of 4 bytes each.
+        let claude = |text: &str| match text.encode_utf16().count() {
+            0..=10_000 => text.to_owned(),
+            _ => text.chars().take(2_000).collect(),
+        };
+        let codex = |text: &str| match text.len() {
+            0..=10_000 => text.to_owned(),
+            length => {
+                let bytes = text.as_bytes();
+                let part = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                part(&bytes[..5_000]) + "\n" + &part(&bytes[length - 5_000..])
+            }
+        };
+        // Board posts, decisions about the Issue, the letter most is written
+        // in, and whether nothing had to be cut.
+        for (posts, decisions, letter, is_whole) in [
+            (0, 0, "y", true),
+            (20, 1, "y", false),
+            (20, 6, "y", false),
+            (20, 6, "\u{3042}", false),
+        ] {
             isolated!(root);
-            let newest = format!("The newest words {} end here.", "x".repeat(800));
-            let long = "y".repeat(1_200);
+            let newest = format!("The newest words {} end here.", letter.repeat(800));
+            let long = letter.repeat(1_200);
             let messages: Vec<(&str, &str)> = (0..19)
                 .map(|index| (["user", "assistant"][index % 2], long.as_str()))
                 .chain([("assistant", newest.as_str())])
@@ -922,7 +942,7 @@ mod tests {
             let mut before = claude_session(root.path(), 100, &messages);
             before.linked_issue_number = Some(2);
             before.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-            let note = "z".repeat(1_300);
+            let note = letter.repeat(1_300);
             save_notes(
                 &before.id,
                 Notes {
@@ -967,6 +987,14 @@ mod tests {
                 gwt_agent::GWT_SESSION_ID_ENV,
                 &session.id,
             );
+            let _automatic = gwt_core::test_support::ScopedEnvOverride::set(
+                crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+                "1",
+            );
+            let _issue = gwt_core::test_support::ScopedEnvOverride::set(
+                crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV,
+                "2",
+            );
             let output = event_dispatcher::handle_with_input(
                 "SessionStart",
                 r#"{"source":"startup"}"#,
@@ -980,14 +1008,20 @@ mod tests {
             let length = text.chars().count();
             let case = format!("{posts} posts, {decisions} decisions: {length} in {text}");
             assert!(length <= 10_000, "{case}");
-            assert!(text.contains(&format!("Agent: {newest}")), "{case}");
-            assert!(
-                text.contains("# You go on from another conversation"),
-                "{case}"
-            );
-            assert!(text.contains("## Agent name"), "{case}");
-            assert_eq!(text.contains("Cached Issue comments"), history, "{case}");
-            assert_ne!(text.contains("left out the rest here"), history, "{case}");
+            assert_eq!(!text.contains("(gwt left out what"), is_whole, "{case}");
+            for (tool, shown) in [("Claude Code", claude(&text)), ("Codex", codex(&text))] {
+                assert!(
+                    shown.contains(&format!("Agent: {newest}")),
+                    "{tool}, {case}"
+                );
+                // The rules for a task that started by itself. Codex shows less
+                // of a text that is not in Latin letters.
+                if tool == "Claude Code" || letter == "y" {
+                    for told in ["# Autonomous execution policy", "must not be bypassed."] {
+                        assert!(shown.contains(told), "{told}: {tool}, {case}");
+                    }
+                }
+            }
         }
     }
 

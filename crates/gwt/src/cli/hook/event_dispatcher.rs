@@ -1235,41 +1235,56 @@ fn conversation_handover(
 /// only, and the rest is in a file that nobody tells the agent to read.
 const SHOWN_CHARS: usize = 10_000;
 
-/// A handover ends with what was said last, so it has to fit. The oldest posts
-/// of the Board make room first, then the rules for posts get shorter. What
-/// still does not fit is cut here, behind the handover and not in it.
+/// As Claude Code counts: an emoji is two.
+fn shown_length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The start of a conversation has to fit. The oldest posts of the Board make
+/// room first, then the rules for posts get shorter. What still does not fit is
+/// cut here, from the top: the Board and the records of the Issue can be read
+/// again, and behind them is what is told once. The handover stays whole and
+/// last, where Codex, which cuts out the middle, shows it too.
 fn append_handover(
     output: HookOutput,
     event: IntentBoundaryEvent,
     handover: Option<String>,
 ) -> HookOutput {
-    // Room for the notices that come behind a handover.
+    // Room for the notices that come behind it.
     const BEHIND: usize = 700;
-    const CUT: &str = "\n\n(gwt left out the rest here: it did not fit.)";
-    let (handover, before) = match (handover, output) {
-        (Some(handover), HookOutput::HookSpecificAdditionalContext { text, .. })
+    const CUT: &str = "(gwt left out what stood before this: it did not fit. Read `board.show` and `issue.comments` for it.)\n\n";
+    let mut text = match output {
+        HookOutput::HookSpecificAdditionalContext { text, .. }
             if event == IntentBoundaryEvent::SessionStart =>
         {
-            (handover, text)
+            text
         }
-        (handover, output) => return append_additional_context(output, event, handover),
+        output => return append_additional_context(output, event, handover),
     };
-    let room = (SHOWN_CHARS - BEHIND).saturating_sub(handover.chars().count() + 2);
-    let missing = |text: &str| text.chars().count().saturating_sub(room);
-    let mut text = before;
+    let handover = handover.map_or_else(String::new, |handover| format!("\n\n{handover}"));
+    let room = (SHOWN_CHARS - BEHIND).saturating_sub(shown_length(&handover));
+    let missing = |text: &str| shown_length(text).saturating_sub(room);
     if missing(&text) > 0 {
         text = board_reminder::without_oldest_posts(&text, missing(&text));
     }
     if missing(&text) > 0 {
         text = board_reminder::with_short_post_rules(&text);
     }
-    let text = if missing(&text) == 0 {
-        format!("{text}\n\n{handover}")
-    } else {
-        let shown: String = text.chars().take(room.saturating_sub(CUT.len())).collect();
-        format!("{handover}\n\n{shown}{CUT}")
-    };
-    HookOutput::hook_specific_additional_context(event, text)
+    if missing(&text) > 0 {
+        let mut left = room.saturating_sub(CUT.len());
+        let kept = text
+            .char_indices()
+            .rev()
+            .take_while(|(_, character)| {
+                let fits = character.len_utf16() <= left;
+                left = left.saturating_sub(character.len_utf16());
+                fits
+            })
+            .last()
+            .map_or(text.len(), |(at, _)| at);
+        text = format!("{CUT}{}", &text[kept..]);
+    }
+    HookOutput::hook_specific_additional_context(event, format!("{text}{handover}"))
 }
 
 fn append_pm_standing_context(
@@ -1332,7 +1347,7 @@ fn has_room_for_kept_messages(output: &HookOutput, event: IntentBoundaryEvent) -
         return true;
     };
     !matches!(event, IntentBoundaryEvent::SessionStart)
-        || text.chars().count() + FRAME + crate::pm_registry::messages::PM_HELD_MESSAGE_CHARS
+        || shown_length(text) + FRAME + crate::pm_registry::messages::PM_HELD_MESSAGE_CHARS
             <= SHOWN_CHARS
 }
 
@@ -2207,6 +2222,35 @@ mod tests {
         }
     }
 
+    /// agent-seat-and-conversation FR-030: what is told once stands behind the
+    /// Board and before the handover, and both tools show it.
+    #[test]
+    fn a_long_start_is_cut_from_the_top() {
+        let start = IntentBoundaryEvent::SessionStart;
+        let once = format!("Waits for an answer: {} until here.", "w".repeat(2_450));
+        let handover = format!("# You go on {} the last words.", "h".repeat(4_900));
+        for (above, emoji) in [(0, ""), (500, ""), (4_000, ""), (9_000, "\u{1F600}")] {
+            for handover in [None, Some(handover.clone())] {
+                let output = HookOutput::hook_specific_additional_context(
+                    start,
+                    format!("{}{}\n\n{once}", "b".repeat(above), emoji.repeat(1_500)),
+                );
+                let HookOutput::HookSpecificAdditionalContext { text, .. } =
+                    append_handover(output, start, handover.clone())
+                else {
+                    panic!("a start stays one");
+                };
+                let whole = above + once.len() + handover.as_ref().map_or(0, String::len) < 9_000;
+                assert!(shown_length(&text) <= SHOWN_CHARS - 700, "{text}");
+                assert_eq!(text.starts_with("(gwt left out"), !whole, "{text}");
+                assert!(text.contains(&once), "{text}");
+                assert!(text.ends_with(handover.as_deref().unwrap_or(&once)));
+                // Not much more than what has to go.
+                assert!(whole || shown_length(&text) > 9_200, "{text}");
+            }
+        }
+    }
+
     /// Issue #9163: what the PM left for an Issue comes with the first input of
     /// the session that leads it, once.
     #[test]
@@ -2261,6 +2305,8 @@ mod tests {
             | HookOutput::PreToolUseAdditionalContext(text) => text,
             _ => String::new(),
         };
+        // The start has no room for it, so it waits for the first prompt.
+        assert!(!text("SessionStart", r#"{"source":"startup"}"#).contains("Rebase"));
         let told = text("UserPromptSubmit", r#"{"prompt":"go on"}"#);
         assert!(told.contains("Rebase onto the base branch"), "{told}");
         assert!(told.contains("pm.message.reply"), "{told}");
