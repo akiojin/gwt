@@ -2585,28 +2585,26 @@ pub fn poll_registered_project_index_sources(
                 // File scopes share one overlay target and the existing path
                 // policy. Git supplies tracked/unignored files without walking
                 // build outputs; metadata observes edits as well as branch moves.
-                let output = run_project_index_git_probe(
-                    root,
-                    &[
-                        "ls-files",
-                        "--cached",
-                        "--others",
-                        "--exclude-standard",
-                        "-z",
-                    ],
-                )
-                .map_err(|error| error.to_string())?;
-                if !output.success() {
-                    return Err("index source file inventory failed".to_string());
-                }
+                let listed = |selection: &[&str]| -> Result<Vec<PathBuf>, String> {
+                    let args = [&["ls-files", "--exclude-standard", "-z"], selection].concat();
+                    let output = run_project_index_git_probe(root, &args)
+                        .map_err(|error| error.to_string())?;
+                    if !output.success() {
+                        return Err("index source file inventory failed".to_string());
+                    }
+                    Ok(output
+                        .stdout
+                        .split('\0')
+                        .filter(|name| !name.is_empty())
+                        .map(|name| root.join(name))
+                        .collect())
+                };
                 let policy = gwt_core::index::path_policy::default_index_path_policy();
-                let files: Vec<_> = output
-                    .stdout
-                    .split('\0')
-                    .filter(|name| !name.is_empty())
-                    .map(|name| root.join(name))
-                    .collect();
-                let files = policy.filter_builtin_denied_paths(root, files);
+                let files =
+                    policy.filter_builtin_denied_paths(root, listed(&["--cached", "--others"])?);
+                let files = policy.apply_ignore_files(root, files, || {
+                    listed(&["--others", "--ignored", "--directory"])
+                })?;
                 let snapshot = refresh_source_snapshot(&files)?;
                 poll.submit(target, snapshot)?;
             }
@@ -4795,6 +4793,67 @@ mod tests {
         let project = registered_refresh_project(repo_hash.as_str()).unwrap();
         assert!(project.worktree_roots.contains(&first_root));
         assert!(project.worktree_roots.contains(&second_root));
+    }
+
+    /// SPEC semantic-search-infrastructure AC-382: a change of `.ignore` updates
+    /// the index, and a change of a file it hides does not.
+    #[test]
+    fn source_poll_follows_the_ignore_file_of_a_project() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _env_guard = GWT_INDEX_TEST_FIXTURE_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let broker =
+            RefreshBroker::open(temp.path().join("broker"), Duration::from_secs(30)).unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join("runs")).unwrap();
+        init_git_repo_with_origin(&root);
+        run_git_at(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/example/source-poll-ignore-file.git",
+            ],
+        );
+        std::fs::write(root.join("lib.rs"), "fn initial() {}\n").unwrap();
+        std::fs::write(root.join("runs/one.json"), "{}").unwrap();
+        run_git_at(&root, &["add", "-A"]);
+        let root = dunce::canonicalize(root).unwrap();
+        let repo_hash = detect_repo_hash(&root).unwrap();
+        register_refresh_project(repo_hash.as_str(), &root, &temp.path().join("index"));
+        let target = RefreshTarget::overlay(
+            repo_hash.as_str(),
+            compute_worktree_hash(&root).unwrap().as_str(),
+            REFRESH_FILE_SCOPES,
+        );
+        let look = || {
+            poll_registered_project_index_sources(&broker, SourceLook::All).unwrap();
+            let state = broker.inspect().unwrap();
+            state.target(&target).unwrap().desired_snapshot().to_owned()
+        };
+
+        let everything = look();
+        std::fs::write(root.join(".ignore"), "runs/\n").unwrap();
+        let hidden = look();
+        assert_ne!(everything, hidden, "added");
+        std::fs::write(root.join("runs/one.json"), "{\"seconds\": 1}").unwrap();
+        std::fs::write(root.join("runs/two.json"), "{}").unwrap();
+        assert_eq!(hidden, look(), "a hidden file does not start an update");
+
+        std::fs::write(root.join(".ignore"), "runs/two.json\n").unwrap();
+        let changed = look();
+        assert_ne!(hidden, changed, "changed");
+        std::fs::write(root.join("runs/one.json"), "{\"seconds\": 22}").unwrap();
+        let edited = look();
+        assert_ne!(changed, edited, "a file that is back is watched again");
+        std::fs::remove_file(root.join(".ignore")).unwrap();
+        assert_ne!(edited, look(), "removed");
     }
 
     #[test]
