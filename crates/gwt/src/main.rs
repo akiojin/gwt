@@ -40,6 +40,7 @@ use gwt::docker_launch;
 mod embedded_server;
 mod embedded_web;
 use gwt::launch_runtime;
+mod pm_audit_watch;
 mod project_index_bootstrap;
 mod project_lane_watch;
 mod repo_browser;
@@ -12526,6 +12527,11 @@ fn main() -> std::io::Result<()> {
         std::sync::Arc::new(move |accounts| {
             let _ = usage_proxy.send_event(UserEvent::ProviderUsageSnapshot { accounts });
         }),
+    );
+    drop(
+        runtime
+            .handle()
+            .spawn(pm_audit_watch::run(clients.clone(), usage_projects.clone())),
     );
     let monitor_projects = Arc::new(RwLock::new(BTreeMap::new()));
     // Capacity observation belongs to the host, independently of browser clients.

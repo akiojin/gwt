@@ -647,8 +647,9 @@ fn left_out_refusal(config: &LaunchConfig) -> String {
     )
 }
 
-fn has_auth_override(config: &LaunchConfig, home_key: &str) -> bool {
-    let provider_keys: &[&str] = match config.agent_id {
+/// What makes a tool use another account than the one its home is signed in to.
+pub(crate) fn provider_env_keys(tool: &AgentId) -> &'static [&'static str] {
+    match tool {
         AgentId::ClaudeCode => &[
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
@@ -675,7 +676,11 @@ fn has_auth_override(config: &LaunchConfig, home_key: &str) -> bool {
             "COPILOT_PROVIDERS_CONFIG",
         ],
         _ => &[],
-    };
+    }
+}
+
+fn has_auth_override(config: &LaunchConfig, home_key: &str) -> bool {
+    let provider_keys = provider_env_keys(&config.agent_id);
     let is_key = |actual: &str, expected: &str| {
         if cfg!(windows) {
             actual.eq_ignore_ascii_case(expected)
