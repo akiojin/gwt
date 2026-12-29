@@ -67,7 +67,7 @@ test("the bell of Home counts every project without opening one, and a second pr
   assert.deepEqual(page.assigned, [], "no project page is opened");
   assert.equal(page.bell.getAttribute("aria-expanded"), "true");
   assert.deepEqual(page.rows().map(row => row.querySelector(".notification-center__source").textContent),
-    ["Beta #19", "Alpha #8", "Alpha", "This machine"]);
+    ["Beta #19", "Alpha #8", "Alpha", "This computer"]);
   page.bell.click();
   assert.equal(page.view(), "projects");
   page.bell.click();

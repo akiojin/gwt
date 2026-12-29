@@ -54,7 +54,7 @@ test("the page's own rows and those of gwt are one history, without other projec
     waiting("wait"), notice("machine", { project_key: null, latest_at: "2026-12-26T03:00:00Z" }));
   assert.deepEqual(texts(), ["Message new", "The list could not be read", "Fix the login is waiting for your input.", "Message machine"]);
   name("gwt");
-  assert.deepEqual(sources(), ["gwt #8", "gwt #19", "This machine"], "the name of the project came later");
+  assert.deepEqual(sources(), ["gwt #8", "gwt #19", "This computer"], "the name of the project came later");
   assert.deepEqual([center.unreadCount(), center.unreadDecisions(), center.unreadHasError()], [4, 1, true]);
   const before = unread.length;
   change([notice("other", { project_key: ELSEWHERE, count: 2 })]);

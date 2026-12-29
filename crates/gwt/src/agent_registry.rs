@@ -1067,7 +1067,7 @@ struct StorageSchema {
 fn reject_newer_schema(schema_version: u32) -> io::Result<()> {
     if schema_version > PROJECT_RECORDS_SCHEMA_VERSION {
         return Err(invalid(format!(
-            "The Agent registry on this machine was written by a newer gwt (schema {schema_version}; \
+            "The Agent registry on this computer was written by a newer gwt (schema {schema_version}; \
              this gwt reads up to {PROJECT_RECORDS_SCHEMA_VERSION}). Update gwt to continue."
         )));
     }

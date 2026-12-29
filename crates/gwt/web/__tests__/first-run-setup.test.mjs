@@ -90,7 +90,7 @@ test("AC-4: without a registered tool the setup does not go on and says why", ()
   assert.equal(setup().dataset.setupStep, "tools");
   assert.equal(next().disabled, true);
   assert.equal(setup().querySelector("[data-setup-reason]").textContent,
-    "Next is unavailable because no tool is registered on this machine.");
+    "Next is unavailable because no tool is registered on this computer.");
   assert.match(setup().querySelector("[data-setup-tools-empty]").textContent, /Install a supported agent tool/);
   // A later step never opens ahead of the gate.
   app.setup.showStep("pm");

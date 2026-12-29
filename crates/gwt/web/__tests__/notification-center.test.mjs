@@ -589,7 +589,7 @@ test("AC-031: a row shows its project and issue, and expands only when there is 
   assert.equal(plain.querySelector(".notification-center__source").textContent, "gwt #19");
   assert.equal(plain.querySelector(".notification-center__expand"), null);
   assert.equal(center.record({ kind: "host", title: "Update ready", project: null })
-    .querySelector(".notification-center__source").textContent, "This machine");
+    .querySelector(".notification-center__source").textContent, "This computer");
   clock = new Date(2026, 11, 24, 9, 45);
   const again = center.record({ kind: "attention", level: "warn", category: "decision", title: "Waiting", issueNumber: 19 });
   assert.ok(again === plain);

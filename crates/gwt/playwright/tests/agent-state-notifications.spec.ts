@@ -127,7 +127,7 @@ test("Issue #3922: Issues notices name their project; host notices stay unattrib
   await expect(projectRows).toHaveCount(3);
   await expect(projectRows.locator(".notification-center__source")).toHaveText(Array(3).fill("Notification project #3752"));
   const host = page.locator("#notification-center .notification-center__item", { hasText: "Host update ready" });
-  await expect(host.locator(".notification-center__source")).toHaveText("This machine");
+  await expect(host.locator(".notification-center__source")).toHaveText("This computer");
   await page.screenshot({ path: testInfo.outputPath("project-named-notices.png"), fullPage: true });
 });
 
