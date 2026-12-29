@@ -252,21 +252,50 @@ fn takes_away(event: &notify::Event) -> bool {
 /// Which folder it is that stands at a path.
 #[derive(PartialEq, Eq)]
 struct FolderId {
+    /// Unix may give the number of a folder that is gone to a new one. Windows
+    /// gives a new folder the time of one that just stood at the same path.
     created: Option<SystemTime>,
-    #[cfg(unix)]
     file: (u64, u64),
 }
 
 impl FolderId {
     fn of(folder: &Path) -> Option<Self> {
         let metadata = std::fs::metadata(folder).ok()?;
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
         Some(Self {
             created: metadata.created().ok(),
-            #[cfg(unix)]
-            file: (metadata.dev(), metadata.ino()),
+            file: Self::file(folder, &metadata)?,
         })
+    }
+
+    #[cfg(unix)]
+    fn file(_folder: &Path, metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+
+    #[cfg(windows)]
+    fn file(folder: &Path, _metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+                FILE_READ_ATTRIBUTES,
+            },
+        };
+        // The right to read the attributes stands in nobody's way.
+        let folder = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(folder)
+            .ok()?;
+        let mut information = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open for the call, which only writes `information`.
+        unsafe { GetFileInformationByHandle(HANDLE(folder.as_raw_handle()), &mut information) }
+            .ok()?;
+        let number =
+            u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
+        Some((information.dwVolumeSerialNumber.into(), number))
     }
 }
 
