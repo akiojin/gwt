@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - crates/gwt/src/agent_maintenance.rs
+      - crates/gwt-agent/src/environment.rs
       - .github/workflows/official-installers.yml
 
 permissions:
@@ -54,6 +55,14 @@ jobs:
       - name: Build
         run: cargo test --locked -p gwt --lib --no-run
         timeout-minutes: 60
+      # Pull requests into develop run no test on Windows.
+      - name: Test what only Windows does
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --locked -p gwt --lib agent_maintenance
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p gwt-agent --lib environment
+        timeout-minutes: 30
       - name: Install the real tools
         run: cargo test --locked -p gwt --lib -- --ignored --exact agent_maintenance::tests::an_installed_tool_is_found_and_runs_right_away --nocapture
         timeout-minutes: 25

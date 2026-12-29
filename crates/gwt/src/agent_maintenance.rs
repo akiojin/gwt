@@ -240,7 +240,12 @@ pub fn run_maintenance(
         ))?;
         result.after_version = after.version;
         if action == MaintenanceAction::Install {
-            installed_path = Some(after.path);
+            // A `.cmd` runs in `cmd.exe`, whose folder is not the one to name.
+            let own = environment
+                .0
+                .get("PATH")
+                .and_then(|path| which::which_in(descriptor.command, Some(path), cwd).ok());
+            installed_path = Some(own.unwrap_or(after.path));
         }
         if let Some(target) = checked_target {
             let actual = result
@@ -1964,6 +1969,15 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
             let result = run_maintenance(tool, MaintenanceAction::Install, &config, folder.path());
             println!("== {tool}: {} {}", result.success, result.message);
             if !result.success || result.after_version.is_none() {
+                failed.push(tool);
+            }
+        }
+        // What gwt does when it starts, here with the `PATH` from before.
+        gwt_agent::environment::apply_host_path_hydration_to_std_env();
+        for tool in ["claude", "agy", "muse"] {
+            let found = which::which(tool);
+            println!("== {tool} after a new start: {found:?}");
+            if found.is_err() {
                 failed.push(tool);
             }
         }
