@@ -494,6 +494,11 @@ mod tests {
         next.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
         let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &next.id);
         let place = json!({"id": kept, "place": "#7742"});
+        invoke(&repo, "decision.record", place.clone()).unwrap();
+        // gwt started again, and opened that session under its own id.
+        next.carried_on_from = next.carries_on();
+        next.restore_source_session_id = Some(next.id.clone());
+        next.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
         invoke(&repo, "decision.record", place).unwrap();
         drop(agent);
 
