@@ -366,11 +366,40 @@ struct ActiveWorkProjectionFingerprint {
 /// directory late, so there each record is still looked at.
 const SESSIONS_STAND_WITH_THEIR_DIRECTORY: bool = cfg!(unix);
 
-/// Whether a record that is replaced from now on moves the directory's time.
-fn sessions_directory_is_settled(sessions_dir: &Path) -> bool {
-    !SESSIONS_STAND_WITH_THEIR_DIRECTORY
-        || gwt_core::file_version::FileVersion::read(sessions_dir)
-            .is_none_or(|version| version.is_settled())
+/// The time of a directory moves in steps of up to 10 ms.
+const DIRECTORY_TIME_STEP: Duration = Duration::from_millis(20);
+
+/// Whether a change after `looked_at` gives the directory another time than the
+/// one `stamp` has.
+fn directory_time_has_passed(stamp: Option<(SystemTime, u64)>, looked_at: SystemTime) -> bool {
+    let Some((modified, _)) = stamp else {
+        return true;
+    };
+    // Whole seconds are all some file systems write.
+    let whole = modified
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .is_ok_and(|time| time.subsec_nanos() == 0);
+    let step = if whole {
+        Duration::from_secs(2)
+    } else {
+        DIRECTORY_TIME_STEP
+    };
+    looked_at
+        .duration_since(modified)
+        .is_ok_and(|age| age >= step)
+}
+
+/// Let the time of the last Session record that was replaced pass, and say
+/// since when it has. A build often starts because of that record.
+fn await_sessions_directory_time(sessions_dir: &Path) -> SystemTime {
+    if SESSIONS_STAND_WITH_THEIR_DIRECTORY {
+        let stamp = projection_dependency_stamp(sessions_dir).ok().flatten();
+        let age = stamp.and_then(|(modified, _)| modified.elapsed().ok());
+        if let Some(rest) = age.and_then(|age| DIRECTORY_TIME_STEP.checked_sub(age)) {
+            std::thread::sleep(rest);
+        }
+    }
+    SystemTime::now()
 }
 
 type ProjectionDependencyStamp = (PathBuf, Option<(SystemTime, u64)>);
@@ -545,6 +574,16 @@ thread_local! {
 }
 
 impl ActiveWorkProjectionFingerprint {
+    /// Whether a Session record that was replaced after `looked_at`, when this
+    /// capture began, changes the next one.
+    fn tells_sessions_apart(&self, sessions_dir: &Path, looked_at: SystemTime) -> bool {
+        !SESSIONS_STAND_WITH_THEIR_DIRECTORY
+            || self
+                .files
+                .binary_search_by(|(path, _)| path.as_path().cmp(sessions_dir))
+                .is_ok_and(|index| directory_time_has_passed(self.files[index].1, looked_at))
+    }
+
     fn capture(
         input: &ActiveWorkProjectionPrepareInput,
         items: &gwt_core::workspace_projection::WorkItemsProjection,
@@ -3817,7 +3856,7 @@ fn prepare_active_work_projection_with_identities(
     drop(work_items_cache);
     let hook_dependencies = gwt::cli::hook::health::managed_hook_health_dependency_revision();
     let previous_manifest = lock_recover(&input.dependency_manifest).clone();
-    let sessions_settled = sessions_directory_is_settled(&input.sessions_dir);
+    let sessions_looked_at = await_sessions_directory_time(&input.sessions_dir);
     let captured = ActiveWorkProjectionFingerprint::capture_with_manifest(
         &input,
         &work_items,
@@ -4071,7 +4110,7 @@ fn prepare_active_work_projection_with_identities(
         // Keep the normal refresh behavior, but never memoize that mixed read.
         memo: dependencies
             .filter(|(fingerprint, directories)| {
-                sessions_settled
+                fingerprint.tells_sessions_apart(&input.sessions_dir, sessions_looked_at)
                     && work_items_stamp.is_some()
                     && work_items_stamp == projection_work_items_stamp(&input.project_root)
                     && projection_dependencies_unchanged(directories, || input.overtaken())
@@ -10023,30 +10062,37 @@ mod projection_fingerprint_manifest_tests {
                 .expect("capture")
                 .0
         };
-        let stand = |age: Duration| {
-            let time = SystemTime::now() + Duration::from_secs(30) - age;
-            let directory = std::fs::File::open(&input.sessions_dir).unwrap();
-            directory.set_modified(time).unwrap();
-        };
         for id in ["one", "two", "three"] {
             save(id, "Before");
         }
-        stand(Duration::from_secs(60));
+        await_sessions_directory_time(&input.sessions_dir);
         let before = capture();
         let mut looked_at = before.files.iter().map(|(path, _)| path);
         assert!(looked_at.clone().any(|path| *path == input.sessions_dir));
         assert!(looked_at.all(|path| path.extension().is_none_or(|ext| ext != "toml")));
         assert_eq!(capture(), before);
 
-        // Two of them within one tick of the directory's clock look like one.
-        // So nothing is kept until the directory stood still, and what comes
-        // after that is told apart.
-        assert!(sessions_directory_is_settled(&input.sessions_dir));
+        // Two of them within one step of the directory's time look like one. So
+        // a build waits for the step to pass, and keeps nothing when the
+        // directory moved again meanwhile.
+        let now = SystemTime::now();
+        assert!(before.tells_sessions_apart(&input.sessions_dir, now));
         save("two", "Later!");
         save("two", "Once more");
-        assert_ne!(capture(), before);
-        stand(Duration::ZERO);
-        assert!(!sessions_directory_is_settled(&input.sessions_dir));
+        let after = capture();
+        assert_ne!(after, before);
+        assert!(!after.tells_sessions_apart(&input.sessions_dir, now));
+        let looked_at = await_sessions_directory_time(&input.sessions_dir);
+        assert!(capture().tells_sessions_apart(&input.sessions_dir, looked_at));
+
+        let whole = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        for (age, passed) in [(1, false), (3, true)] {
+            let looked_at = whole + Duration::from_secs(age);
+            assert_eq!(
+                directory_time_has_passed(Some((whole, 0)), looked_at),
+                passed
+            );
+        }
     }
 
     /// Issue #8121: a worktree that no longer exists is one dependency, the
