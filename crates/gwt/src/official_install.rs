@@ -262,7 +262,7 @@ impl OfficialPlaces {
         let programs = set("LOCALAPPDATA").filter(|_| cfg!(windows));
         match descriptor.id {
             AgentId::ClaudeCode => {
-                places.roots = vec![bin.clone(), home.join(".local/share/claude")];
+                places.roots = with_command(&bin, home.join(".local/share/claude"));
                 places.commands = vec![bin];
             }
             AgentId::Codex => {
@@ -285,7 +285,7 @@ impl OfficialPlaces {
                 places.grok = Some(grok);
             }
             AgentId::QwenCode => {
-                places.roots = vec![bin.clone(), home.join(".local/lib/qwen-code")];
+                places.roots = with_command(&bin, home.join(".local/lib/qwen-code"));
                 places.commands = vec![bin];
                 if let Some(programs) = programs {
                     let qwen = programs.join("qwen-code");
@@ -348,6 +348,15 @@ impl OfficialPlaces {
             true => Way::Official,
             false => Way::Unknown,
         }
+    }
+}
+
+/// The folder of an installer, and the one its command is a file of its own in.
+/// Without the former, what is in the latter came from somewhere else.
+fn with_command(bin: &Path, installed: PathBuf) -> Vec<PathBuf> {
+    match installed.is_dir() {
+        true => vec![bin.to_path_buf(), installed],
+        false => vec![installed],
     }
 }
 
@@ -686,23 +695,29 @@ fn switch(
     };
     result.before_version = version_of(&first.path, environment, cwd);
     let others: Vec<_> = before.iter().filter(|copy| !copy.official).collect();
-    let places = OfficialPlaces::of(descriptor, &environment.0).commands;
-    // The installer puts its command there, over what the person made.
-    if let Some(own) = others.iter().find(|copy| {
-        copy.way == Way::Unknown
-            && (copy.path.parent()).is_some_and(|folder| places.iter().any(|to| to == folder))
-    }) {
-        return Err(format!(
-            "The installer would replace {}, and gwt cannot tell where that came from. Move it to another folder first. Nothing was changed.",
-            own.path.display()
-        ));
-    }
+    let places = OfficialPlaces::of(descriptor, &environment.0);
     let program = format!(
         "{}{}",
         program_name(descriptor),
         std::env::consts::EXE_SUFFIX
     );
-    let commands: Vec<_> = (places.iter().map(|folder| folder.join(&program)))
+    // The installer puts its command there, over what the person made. The
+    // `PATH` may lead to it by another name.
+    if let Some(own) = (places.commands.iter())
+        .map(|folder| folder.join(&program))
+        .find(|there| {
+            let resolved = canonical(there);
+            std::fs::symlink_metadata(there).is_ok()
+                && places.way_of(there, &resolved, package(descriptor)) == Way::Unknown
+                && !places.is_left_by_npm(&resolved)
+        })
+    {
+        return Err(format!(
+            "The installer would replace {}, and gwt cannot tell where that came from. Move it to another folder first. Nothing was changed.",
+            own.display()
+        ));
+    }
+    let commands: Vec<_> = (places.commands.iter().map(|folder| folder.join(&program)))
         .chain(others.iter().map(|copy| copy.path.clone()))
         .collect();
     let earlier = Commands::remember(&commands)?;
@@ -1145,6 +1160,45 @@ printf '%s' \"{from}\""
         assert_eq!(machine.calls(), "");
         let mine = std::fs::read_to_string(machine.at(".local/bin/codex")).unwrap();
         assert!(mine.contains("mine"));
+    }
+
+    /// The same, where the `PATH` leads there by a link.
+    #[test]
+    fn a_program_of_the_persons_is_known_by_every_name() {
+        let machine = Machine::new("npm");
+        std::fs::remove_dir_all(machine.at("npm")).unwrap();
+        machine.program(".local/bin/codex", "printf 'mine 9.9.9\\n'");
+        std::fs::create_dir_all(machine.at("npm")).unwrap();
+        symlink(machine.at(".local/bin"), machine.at("npm/bin")).unwrap();
+        let result = machine.switch();
+        assert!(!result.success);
+        assert_eq!(machine.calls(), "");
+        let mine = std::fs::read_to_string(machine.at(".local/bin/codex")).unwrap();
+        assert!(mine.contains("mine"));
+    }
+
+    /// Claude Code and Qwen Code may have a command that is a file of its own.
+    #[test]
+    fn a_command_without_its_installers_folder_is_the_persons() {
+        for (tool, folder) in [
+            ("claude", ".local/share/claude"),
+            ("qwen", ".local/lib/qwen-code"),
+        ] {
+            let machine = Machine::new("npm");
+            machine.program(&format!(".local/bin/{tool}"), "printf '1.0.0\\n'");
+            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool).unwrap();
+            let official = || {
+                let environment = host_environment(&machine.config).unwrap();
+                let copies = tool_copies(descriptor, &environment.0);
+                assert_eq!(copies.len(), 1, "{tool}");
+                copies[0].official
+            };
+            assert!(!official(), "{tool}");
+            let result = use_official_copy(tool, &machine.config, machine.root.path());
+            assert!(!result.success && machine.calls().is_empty(), "{tool}");
+            std::fs::create_dir_all(machine.at(folder)).unwrap();
+            assert!(official(), "{tool}");
+        }
     }
 
     #[test]
