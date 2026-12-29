@@ -32,8 +32,10 @@ async function pm(api, text) {
   // What was typed while it was busy is its next piece of work.
   for (const more of api.heard()) await pm(api, more);
 }
-async function part(api, text) {
+async function part(api, text, takesOver = false) {
   if (text.trim() === "$gwt-pm") {
+    const open = api.unanswered();
+    if (/^How is /.test(open)) return part(api, open, true);
     await api.gwtd("scheduler.status");
     await acknowledge(api, "waiting", "Your next request", "A message from you");
     return;
@@ -42,7 +44,7 @@ async function part(api, text) {
   if (/^\$gwt-pm\s+You take over from a Project Manager/.test(text)) {
     const before = [await api.gwtd("pm.request_tasks.read"), await api.gwtd("handover.read")];
     const open = /How is this project doing\?/.exec(JSON.stringify(before));
-    if (open) return part(api, open[0]);
+    if (open) return part(api, open[0], true);
     await acknowledge(api, "waiting", "Your next request", "A message from you");
     return;
   }
@@ -51,7 +53,8 @@ async function part(api, text) {
     const now = await api.gwtd("scheduler.status");
     const words = `${path.basename(await origin(api), ".git")}: ${now.queue?.length ? "work waits" : "nothing waits"}, and I changed nothing.`;
     if (api.reports) await api.gwtd("pm.summary.set", { text: words });
-    await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
+    // Only a turn that the person's own words began may record them.
+    if (!takesOver) await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
     api.question = true;
     api.say(words);
     return;

@@ -171,6 +171,12 @@ const api = {
     if (done.code !== 0 && !allowFailure) throw new Error(`${command} exited ${done.code}: ${said.slice(0, 1500)}`);
     return done;
   },
+  // What a person asked in this conversation, when only a limit followed it.
+  unanswered() {
+    const words = row => { const { content } = row.message ?? {}; return typeof content === "string" ? content : content?.find(part => part.type === "text")?.text; };
+    const said = past.filter(row => words(row) && !row.isApiErrorMessage), at = said.findLastIndex(row => row.type === "assistant");
+    return said.slice(at + 1).filter(row => row.type === "user").map(words).findLast(text => !text.startsWith("$gwt-pm")) ?? "";
+  },
   // One gwtd operation, as an agent sends it.
   async gwtd(operation, params = {}, { allowFailure = false, timeout } = {}) {
     const done = await api.bash("gwtd", { input: JSON.stringify({ schema_version: 1, operation, params }), allowFailure: true, timeout });
