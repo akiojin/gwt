@@ -482,10 +482,38 @@ impl Store {
                 runtime: RuntimeOptions::default(),
             });
         }
-        self.accounts.push(account.clone());
+        let slot = self.slot_of_a_new_sign_in(&account.tool);
+        self.accounts.insert(slot, account.clone());
         self.add_to_order(&account.id);
         self.never_signed_in.insert(account.id.clone());
         Ok(account)
+    }
+
+    /// Where a new sign-in of `tool` goes. Until the person ordered the
+    /// accounts, the list and the Project Manager have the API keys last, and
+    /// so has new work, which goes by the order here. Afterwards it comes last.
+    fn slot_of_a_new_sign_in(&self, tool: &str) -> usize {
+        if !self.account_order.is_empty() {
+            return self.accounts.len();
+        }
+        let keys_at_the_end = self
+            .accounts
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, account)| account.tool == tool)
+            .take_while(|(_, account)| account.uses_api_key());
+        keys_at_the_end
+            .last()
+            .map_or(self.accounts.len(), |(index, _)| index)
+    }
+
+    /// A new API key goes after the ones that are there.
+    fn use_last(&mut self, account_id: &str) {
+        if let Some(index) = self.accounts.iter().position(|a| a.id == account_id) {
+            let account = self.accounts.remove(index);
+            self.accounts.push(account);
+        }
     }
 
     /// A new account comes last in the order across the tools, as the person
@@ -983,7 +1011,8 @@ impl Store {
             sign_in_identity: None,
             api_key_end: None,
         };
-        self.accounts.push(account);
+        let slot = self.slot_of_a_new_sign_in(tool);
+        self.accounts.insert(slot, account);
         self.add_to_order(tool);
         if self.environment_for_tool(tool).is_none() {
             self.environments.push(ExecutionEnvironment {
@@ -994,7 +1023,7 @@ impl Store {
                 runtime: RuntimeOptions::default(),
             });
         }
-        self.accounts.last_mut().expect("just added")
+        &mut self.accounts[slot]
     }
 
     fn adopt_defaults(&mut self, mut probe: impl FnMut(&str) -> Option<Option<String>>) {

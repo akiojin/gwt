@@ -1162,16 +1162,12 @@ mod tests {
             choose(&[&key]).unwrap();
             assert!(by_hand(Some(&root)).unwrap().is_none());
 
-            // A plan added later is used once the person puts it first.
+            // A plan added later comes first until the person orders them.
             let (_, plan) =
                 execution_environments::mutate(|store| store.add_pool_account(tool)).unwrap();
             let file = Path::new(plan.credential_home.as_deref().unwrap()).join(sign_in);
             std::fs::write(file, saved).unwrap();
-            let used = || launch(&Keys(Some(KEY))).unwrap().1;
-            assert_eq!(used().account.account_id, key);
-            execution_environments::mutate(|store| Ok(store.move_pool_account(&plan.id, true)?))
-                .unwrap();
-            let started = used();
+            let (_, started) = launch(&Keys(Some(KEY))).unwrap();
             assert_eq!(started.account.account_id, plan.id);
             assert!(started.key.is_none());
         }

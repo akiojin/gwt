@@ -86,6 +86,7 @@ fn add_checked(
         account.name = default_name(&tool, &end);
         account.api_key_end = Some(end.clone());
         let account = account.clone();
+        store.use_last(&account.id);
         store.let_running_work_take(&account.id);
         Ok(account)
     });
@@ -197,31 +198,48 @@ mod tests {
         assert!(again.to_string().contains("Anthropic …1234"));
     }
 
+    /// The list, the Project Manager and new work start with the same account
+    /// (tools-and-accounts AC-023).
     #[test]
-    fn an_account_added_later_comes_after_the_key_until_the_person_moves_it() {
+    fn a_plan_added_later_comes_before_the_keys_until_the_person_orders_them() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let keys = Keys::default();
         let key = add_checked(&keys, "codex", KEY, taken).unwrap().id;
-        let plan = mutate(|store| store.add_pool_account("codex"))
-            .unwrap()
-            .1
-            .id;
-        let (store, ()) = mutate(|store| {
-            store.register_account("claude");
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(order(&store, "codex"), [key.as_str(), plan.as_str()]);
-        let (store, ()) = mutate(|store| {
-            store.move_pool_account(&plan, true)?;
-            store.add_pool_account("codex")?;
-            Ok(())
-        })
-        .unwrap();
-        let after = order(&store, "codex");
-        assert_eq!(after[..2], [plan, key]);
-        assert_eq!(after.len(), 3);
+        let add_plan = || {
+            let (_, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
+            let home = std::path::PathBuf::from(plan.credential_home.unwrap());
+            let auth = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+            std::fs::write(home.join("auth.json"), auth).unwrap();
+            plan.id
+        };
+        let plan = add_plan();
+        let other = add_checked(&keys, "codex", "sk-fixture-0000000005678", taken);
+        let all = [plan.clone(), key.clone(), other.unwrap().id];
+        let all_agree = |expected: &[String]| {
+            let store = load().unwrap();
+            assert_eq!(store.account_order(&[]), expected, "the list");
+            let places = crate::pm_registry::project_manager_places(
+                &store,
+                "codex",
+                &std::collections::BTreeMap::new(),
+            );
+            let places: Vec<_> = places.into_iter().filter_map(|it| it.account).collect();
+            assert_eq!(places, expected, "the Project Manager");
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            let (first, _) =
+                crate::usage_reading::account_with_room(&[], &store, "codex", "any", 20.0, now);
+            assert_eq!(first, expected[0], "new work");
+            assert_eq!(order(&store, "codex"), expected, "what a limit goes on to");
+        };
+        all_agree(&all);
+
+        // Once the person ordered them, a new one comes last whatever it is.
+        let mut moved = all.to_vec();
+        moved.rotate_left(1);
+        crate::execution_environments::set_account_order(&moved).unwrap();
+        moved.push(add_plan());
+        all_agree(&moved);
     }
 
     #[test]
