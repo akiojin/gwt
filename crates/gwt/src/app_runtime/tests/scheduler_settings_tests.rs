@@ -4147,6 +4147,9 @@ fn app_runtime_project_start_without_a_launch_list_uses_the_accounts() {
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let autonomy = runtime.hub_state_view().projects.remove(0).autonomy;
     assert!(autonomy.unwrap().start_notice, "the notice comes first");
+    // test-hygiene: allow-wall-clock-deadline Epoch for the injected ScopedOperationClock only; the list is what is checked, not how fast it is saved.
+    let start = std::time::Instant::now();
+    let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(start);
 
     runtime.handle_frontend_event(
         "client-1".to_string(),

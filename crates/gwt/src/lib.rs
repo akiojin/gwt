@@ -101,6 +101,7 @@ pub mod native_notification_permission;
 pub mod native_notifications;
 pub mod notices;
 pub mod overall_pm;
+pub mod own_decisions;
 #[doc(hidden)]
 pub mod perf;
 pub mod persistence;
