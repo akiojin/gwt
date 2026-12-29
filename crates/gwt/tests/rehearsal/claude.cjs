@@ -3,7 +3,7 @@
 // `people.cjs`. It reaches nothing outside this machine and holds no account.
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 
 const HOME = process.env.REHEARSAL_HOME;
@@ -45,8 +45,9 @@ if (written) words[0] = fs.readFileSync(written[1], "utf8");
 if (!codex) log("claude-starts.jsonl", { at: new Date().toISOString(), pid: process.pid, cwd: process.cwd(), argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GWT_|CLAUDE)/.test(k))) });
 if (argv.includes("-p") || argv.includes("--print")) { console.log(""); process.exit(0); }
 // In a folder it has not run in, it first waits for a key at its welcome, with
-// or without a sign-in. The real one also asks there, for each project, whether
-// it may work in it: that answer is the person's, and is not played here.
+// or without a sign-in. Then it asks whether it may work in this repository, one
+// time for all its worktrees. The person said yes in their usual home; anywhere
+// else nobody is there to say it.
 if (!codex) {
   const own = path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json");
   const seen = () => { try { return JSON.parse(fs.readFileSync(own, "utf8")); } catch { return {}; } };
@@ -56,6 +57,23 @@ if (!codex) {
     process.stdout.write("\n  Let's get started.\n\n  Choose the text style that looks best with your terminal\n  To change this later, run /theme\n\n  \u276f 1. Auto (match terminal)\n    2. Dark mode\n\n  Enter to continue\n");
     for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
     fs.writeFileSync(own, JSON.stringify({ ...seen(), hasCompletedOnboarding: true, theme: "auto" }));
+  }
+  let place = process.cwd();
+  if (fs.existsSync(path.join(place, ".git"))) {
+    const common = fs.realpathSync(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim());
+    place = path.basename(common) === ".git" ? path.dirname(common) : common;
+  }
+  const projects = seen().projects ?? {};
+  if (!projects[place]?.hasTrustDialogAccepted) {
+    if (process.env.CLAUDE_CONFIG_DIR) {
+      log("trust-questions.jsonl", { place, account });
+      if (process.stdin.isTTY) process.stdin.setRawMode(true);
+      process.stdout.write(`\n  Trust this repository?\n\n  ${place}\n\n  Files here can run code without asking.\n\n  \u276f No, exit\n    Yes, I trust this repository\n\n  enter to confirm \u00b7 esc to cancel\n`);
+      for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
+      process.exit(1);
+    }
+    fs.writeFileSync(`${own}.${process.pid}`, JSON.stringify({ ...seen(), projects: { ...seen().projects, [place]: { hasTrustDialogAccepted: true } } }));
+    fs.renameSync(`${own}.${process.pid}`, own);
   }
 }
 
