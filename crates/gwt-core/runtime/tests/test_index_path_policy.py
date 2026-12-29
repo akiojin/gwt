@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -108,6 +109,82 @@ class IndexPathPolicyTests(unittest.TestCase):
             }.items():
                 with self.subTest(collector=collector):
                     self.assertEqual({name for name in names if name in found}, expected)
+
+    def test_ignore_files_select_the_files_ripgrep_selects(self):
+        # The Rust test reads the same table and compares it with ripgrep's walker.
+        cases = json.loads(
+            Path(__file__).with_name("project_ignore_cases.json").read_text(encoding="utf-8")
+        )
+        by_gwt = cases["decided_by_gwt"]
+        names = {*cases["indexed"], *cases["hidden"], *by_gwt["indexed"], *by_gwt["hidden"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            subprocess.run(
+                ["git", "init", str(root)], check=True, capture_output=True, env=git_fixture_env()
+            )
+            texts = {name: "\n".join(lines) + "\n" for name, lines in cases["rules"].items()}
+            for name, text in {**texts, **dict.fromkeys(names, "text\n")}.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+
+            # The walk never enters `.gwt`, so its allowed files are not listed here.
+            for collector, found in {
+                "legacy": {path.relative_to(root).as_posix() for path in runner.collect_files(root)},
+                "strict": {name for name, _ in runner._collect_file_index_v2_files_strict(root)},
+            }.items():
+                with self.subTest(collector=collector):
+                    self.assertEqual(found & names, set(cases["indexed"]))
+
+    def test_an_ignore_file_added_changed_and_removed_moves_tracked_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            env = git_fixture_env()
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                     *args], check=True, capture_output=True, env=env,
+                )
+
+            def indexed():
+                """What a search can return: the canonical tree, corrected by the worktree."""
+                tree = runner._canonical_git_tree(root)
+                base = runner._canonical_base_records(root, tree)
+                visible = runner._capture_visible_file_records(
+                    root, tree, {record["path"]: record for record in base})
+                plan = runner._plan_file_index_v2_overlay(base, visible)
+                shadow = {*plan["files_shadow"], *plan["files_docs_shadow"]}
+                names = {record["path"] for record in base} - shadow
+                names |= {record["path"] for record in plan["upserts"]}
+                return names - {runner.IGNORE_FILE}, {record["path"] for record in base}
+
+            git("init")
+            for name in ["src/a.rs", "docs/perf/run.json", "docs/perf/README.md"]:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("text\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-m", "fixture")
+            everything = {"src/a.rs", "docs/perf/run.json", "docs/perf/README.md"}
+            self.assertEqual(indexed()[0], everything)
+
+            rules = root / runner.IGNORE_FILE
+            rules.write_text("docs/perf/\n", encoding="utf-8")
+            self.assertEqual(indexed()[0], {"src/a.rs"}, "added, not committed")
+            git("add", "-A")
+            git("commit", "-m", "leave the measurements out")
+            found, base = indexed()
+            self.assertEqual(found, {"src/a.rs"})
+            self.assertEqual(base, {"src/a.rs", runner.IGNORE_FILE}, "nothing hidden is embedded")
+
+            rules.write_bytes(b"\xef\xbb\xbfdocs/perf/*\r\n!docs/perf/README.md\r\n")
+            self.assertEqual(indexed()[0], {"src/a.rs", "docs/perf/README.md"}, "changed")
+
+            rules.unlink()
+            self.assertEqual(indexed()[0], everything, "removed")
 
     def test_collect_files_denies_common_generated_directories(self):
         with tempfile.TemporaryDirectory() as tmp:

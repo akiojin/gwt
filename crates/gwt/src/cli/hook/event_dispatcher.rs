@@ -376,6 +376,11 @@ fn handle_session_start(
         IntentBoundaryEvent::SessionStart,
         autonomous_decision_policy_context(),
     );
+    let output = append_additional_context(
+        output,
+        IntentBoundaryEvent::SessionStart,
+        text_search_context(worktree_root),
+    );
     let pending_goal = run_value(event, "discussion-goal-start", || {
         load_pending_goal_for_hook_worktree(worktree_root)
     });
@@ -384,6 +389,19 @@ fn handle_session_start(
         IntentBoundaryEvent::SessionStart,
         pending_goal,
     ))
+}
+
+/// Which command keeps to the project's `.ignore`, for a project that has one.
+///
+/// The index reads that file by itself. An agent's own search reads it only
+/// through ripgrep: the `grep` that Claude Code puts in its shell reads
+/// `.gitignore` alone, and `git grep` lists every tracked file.
+fn text_search_context(worktree_root: &Path) -> Option<String> {
+    worktree_root.join(".ignore").is_file().then(|| {
+        "This project's `.ignore` names files that Git keeps but a search leaves out. \
+         Search text with `rg`, which reads it; `grep` and `git grep` do not."
+            .to_string()
+    })
 }
 
 /// The autonomous decision policy for this session, or `None` for every
@@ -2121,6 +2139,16 @@ mod tests {
         std::fs::write(&notices, "in the way").unwrap();
         shown(&worktree, &entry("second"));
         assert_eq!(times(), (false, false));
+    }
+
+    /// SPEC semantic-search-infrastructure AC-384.
+    #[test]
+    fn only_a_project_with_an_ignore_file_is_told_how_to_search_text() {
+        let project = tempfile::tempdir().unwrap();
+        assert_eq!(text_search_context(project.path()), None);
+        std::fs::write(project.path().join(".ignore"), "runs/\n").unwrap();
+        let told = text_search_context(project.path()).unwrap();
+        assert!(told.contains("`rg`"), "{told}");
     }
 
     /// Issue #9163: an agent cuts off a long start, and the message was its end.

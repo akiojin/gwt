@@ -2095,6 +2095,10 @@ gwt は project knowledge を Agent workspace の近くに置きます。
   `partial` と `unavailable_scopes` が含まれます。
   `reports` scope では保存済みの digest と Q&A の質問・回答・Issue 参照を検索できます。
   Index には報告の種類・日時・関連 Issue が表示されます。
+- Git には入れるけれど検索しないファイルは、プロジェクトか、その中のフォルダーに置いた
+  `.ignore` に書きます。書き方は `.gitignore` と同じです。書き換えると索引は自動で追い付きます。
+  `rg`（ripgrep）も同じファイルを読むので、エージェントには、言葉を探す時に `rg` を使うよう
+  伝えます。`grep` と `git grep` は読みません。リポジトリの画面には、今までどおり出ます。
 - Work Item Knowledge Bridge は plain Issue と `gwt-spec` label 付き Issue の
   cache-backed list/detail、semantic ranking、exact match priority、match percentage
   を組み合わせます。
