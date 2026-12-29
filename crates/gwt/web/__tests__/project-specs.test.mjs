@@ -242,8 +242,7 @@ test("a task names its specs, and a spec opened from it is read there and leads 
   assert.match(row("FR-002").textContent, /In progress#8/);
   await page.click("[data-spec-back-issue]");
   assert.deepEqual(page.issues, [7]);
-  assert.equal(page.find("[data-spec-back-issue]"), null);
-  assert.equal(page.specs.fromTask(), false);
+  assert.equal(page.specs.fromTask(), true, "the browser's Back finds the spec as it was read, in the task");
 
   // The spec left the branch: that is said where the reader stands.
   page.specs.openSpec("gamma", { fromIssue: 7 });

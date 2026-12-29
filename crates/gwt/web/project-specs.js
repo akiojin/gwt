@@ -149,8 +149,8 @@ export function createProjectSpecs({
     showList: () => model.update(state => ({ ...state, showing: false })),
     openIssue: number => onOpenIssue(number),
     backToIssue: () => {
+      // The spec stays read in its task: the browser's Back finds it that way.
       const { fromIssue } = model.read();
-      model.update(state => ({ ...state, fromIssue: null }));
       if (fromIssue != null) onOpenIssue(fromIssue);
     },
     askProjectManager: ({ id, title }) => onAskProjectManager({ id, title }),

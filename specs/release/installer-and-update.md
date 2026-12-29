@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 18
+version: 19
 revision: 1
 status: current
 depends_on:
@@ -145,7 +145,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 ### 2026-04-21 更新: macOS signed/notarized DMG 契約
 
 - **FR-021**: macOS Release workflow は `APPLE_CERT_APP_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD`, `APPLE_TEAM_ID` を使い、`GWT.app` と `gwt-macos-universal.dmg` を Developer ID Application 署名・notarization・staple 済みで公開しなければならない。
-- **FR-022**: macOS DMG 生成後、CI は `codesign --verify`, `xcrun stapler validate`, `spctl --assess`, `hdiutil attach` による検証を行い、いずれかが失敗した場合は release asset upload 前に fail しなければならない。
+- **FR-022**: macOS DMG 生成後、CI は `codesign --verify`, `xcrun stapler validate`, `spctl --assess`, `hdiutil attach` による検証を行い、いずれかが失敗した場合は release asset upload 前に fail しなければならない。（2026-12-29 追加：署名は、どれも Apple の時刻の印を付ける。時刻の印が返らない時だけ、間を空けて合計3回まで同じ署名を試す。ほかの失敗はすぐ止める。印の無い署名や、別の身元での署名に替えることはしない。署名の後に、印が付いていることを確かめる）
 - **FR-023**: macOS portable archive に含める `gwt` / `gwtd` は Developer ID Application 署名済み binary とし、npm / bunx install でも未署名 binary を配布しない。（廃止済み：この行のうち、npm・bunx に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 
 ### 2026-04-21 更新: Windows per-user MSI usability 契約
@@ -532,6 +532,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-122**: 夜だけにした端末で、5:59 に適用の予告が出ていて 6:00 になると、予告が取り下げられ、新しいタスクが始まるようになる。取得した版は残り、23:00 に同じ版の drain が始まる。昼に見つかった版は、23:00 に取得が始まる。人が押した更新は、昼でも進む。（検証方法：`an_automatic_update_waits_for_the_next_update_hours`、`night_hours_run_from_23_to_6_in_local_time`）
 - **AC-123**: MSI が 3010 で終わった後に古い版で開くと、失敗の記録が増えず、Windows の再起動を求める知らせが出て、更新の画面に更新の操作が出ない。Windows の再起動の後に新しい版で開くと成功、古い版のままなら失敗になる。（検証方法：自動テストと画面の確認。実際の Windows の MSI では未確認）（FR-108）
 - **AC-124**: 取得の途中は `Download`、全部届くと `Check`、再起動を確かめた後は `Restart` が、いまの段になる。接続が切れる前に古い gwt が版を答えても閉じず、つながり直した gwt が答えると閉じる。古い版で戻った時は、更新の失敗が出て、`ready` には戻らない。再起動を断られた時は `failed` になる。取得し直す時は `Download` から始まる。（検証方法：frontend unit）（FR-123）
+- **AC-125**: Mac の署名で、時刻の印が2回返らず3回目に返ると、署名が済む。3回とも返らない時、ほかの理由で断られた時、印の無い署名ができた時は、公開の前に失敗する。（検証方法：`release_workflow_contract_test` の `sign` の試験。本物の Mac では、次の RC の実行で確かめる）（FR-022）
 
 ## 非機能要件
 
@@ -580,3 +581,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v16 r3（2026-12-27、#2041）：意味を変えない補足。FR-084 の説明を書く場所を README と明記した。どこにも書かれていなかったためである。
 - v17 r1（2026-12-27、#7007、全体のモックとの比べ直し）：意味変更。更新のいまの段と、再起動の後につながり直すまでの表示を足した（FR-123、AC-124）。
 - v18 r1（2026-12-27、#7007）：意味変更。更新の失敗の `Open log` は、プロジェクトを開いていないページでも、gwt のログをその場の画面で開く（FR-065、AC-025。画面の決まりは logs-window FR-028）。
+- v19 r1（2026-12-29）：意味追加。Mac の署名で、Apple の時刻の印が返らない時だけ合計3回まで試し、印が付いていることを確かめる定め（FR-022、AC-125）を加えた。印が1回返らなかっただけで、約30分の組み立てごと失敗した RC があったためである。
