@@ -223,8 +223,8 @@ fn handle_with_observation(
     let result = result.map(|output| {
         let advisory = matches!(event, "UserPromptSubmit" | "PreToolUse")
             .then(|| {
-                run_value(event, "conversation-renewal", || {
-                    crate::conversation_renewal::look(event, input, current_session)
+                run_value(event, "save-request", || {
+                    crate::save_request::look(event, current_session)
                 })
             })
             .flatten();
@@ -903,11 +903,6 @@ fn handle_stop(
     // What the person asked in this turn waits for the PM by itself.
     run_value(event, "pm-request-intake", || {
         super::pm_request_intake::settle(IntentBoundaryEvent::Stop, worktree_root, current_session)
-    });
-    // Before the checks: a full conversation that ends its turn now is not
-    // held for work that goes on in the next one.
-    run_value(event, "conversation-renewal", || {
-        crate::conversation_renewal::look(event, input, current_session)
     });
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.

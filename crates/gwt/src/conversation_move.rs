@@ -225,16 +225,6 @@ const HOW_TO_WRITE_NOTES: &str = "run `handover.save` once with `params.decision
      files, and leave out credentials. gwt adds the waiting decisions, the unanswered messages \
      and the last exchange itself. Do not start new work for this.";
 
-/// What a conversation is told once it gets full, while it can still go on.
-pub(crate) fn ask_a_full_conversation(used_pct: u8, ends_at_pct: u8) -> String {
-    format!(
-        "# This conversation is getting full\n\n\
-         It has used {used_pct}% of its room. From {ends_at_pct}% on, gwt goes on with this work in \
-         a new conversation as soon as a turn ends. When you finish the piece of work you are on, \
-         {HOW_TO_WRITE_NOTES}"
-    )
-}
-
 /// What a conversation is told with its turn while it is asked for its notes.
 pub(crate) fn ask_for_notes(session_id: &str, now: UtcTimestamp) -> Option<String> {
     read_record(session_id)
