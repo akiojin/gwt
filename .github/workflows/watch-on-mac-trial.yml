@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -38,9 +38,31 @@ jobs:
           save-if: 'false'
           shared-key: ${{ runner.os == 'macOS' && 'macos-workspace-v3' || 'windows-workspace' }}
         continue-on-error: true
-      - name: The old test as it stands in develop
+      - name: Both forms of the file
         shell: bash
         run: |
-          sed -i 's|^    fn wait_for_change|    #[track_caller]\n&|' crates/gwt/src/app_runtime/work_scans.rs
-          git diff --stat
-          cargo test --locked -p gwt --bin gwt -- a_root_that_goes --nocapture
+          git fetch -q --depth=2 origin bridge/replaced-worktree-watch
+          file=crates/gwt/src/app_runtime/work_scans.rs
+          git show FETCH_HEAD:$file > "$RUNNER_TEMP/fixed.rs"
+          # The tests of the change below the code of develop.
+          git show HEAD:$file | sed '/^#\[cfg(test)\]$/,$d' > "$RUNNER_TEMP/mixed.rs"
+          sed -n '/^#\[cfg(test)\]$/,$p' "$RUNNER_TEMP/fixed.rs" >> "$RUNNER_TEMP/mixed.rs"
+          wc -l "$RUNNER_TEMP"/*.rs
+      - name: The new test without the change of the code
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cp "$RUNNER_TEMP/mixed.rs" crates/gwt/src/app_runtime/work_scans.rs
+          cargo test --locked -p gwt --bin gwt --no-run
+          if cargo test --locked -p gwt --bin gwt -- another_folder_in_the_place --nocapture 2>&1 | tee "$RUNNER_TEMP/before.log"; then
+            echo "passed without the change"; exit 1
+          fi
+          grep -q "filesystem change did not invalidate the scan" "$RUNNER_TEMP/before.log"
+      - name: All tests of the watch with the change, three times
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cp "$RUNNER_TEMP/fixed.rs" crates/gwt/src/app_runtime/work_scans.rs
+          touch crates/gwt/src/app_runtime/work_scans.rs
+          cargo test --locked -p gwt --bin gwt --no-run
+          for round in 1 2 3; do cargo test --locked -p gwt --bin gwt -- work_scans; done
