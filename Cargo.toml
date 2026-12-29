@@ -24,7 +24,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "9.186.0"
+version = "9.187.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/akiojin/gwt"
