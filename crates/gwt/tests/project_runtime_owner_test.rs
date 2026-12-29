@@ -956,6 +956,10 @@ const SEAT_HOST_SETTINGS: &str = "[project_owner]\nseat_host = true\n";
 
 impl HostedAgent {
     async fn launch(fixture: &RealOwnerFixture) -> Self {
+        Self::launch_on(fixture, Some(42)).await
+    }
+
+    async fn launch_on(fixture: &RealOwnerFixture, issue: Option<u64>) -> Self {
         use gwt::project_runtime::events::OwnerCommand;
         let client = fixture.client().await;
         let id = format!("{}::hosted", fixture.scope.repo_hash);
@@ -969,11 +973,12 @@ impl HostedAgent {
         config.command = "/bin/sh".into();
         config.args = vec![
             "-c".into(),
-            r#"printf '%s\n%s\n%s\n' "$GWT_PANE_WS_URL" "$GWT_HOOK_FORWARD_TOKEN" "$GWT_SESSION_RUNTIME_PATH" > "$1"; while read -r line; do printf 'heard:%s\n' "$line"; done"#.into(),
+            r#"printf '%s\n%s\n%s\n' "$GWT_PANE_WS_URL" "$GWT_HOOK_FORWARD_TOKEN" "$GWT_SESSION_RUNTIME_PATH" > "$1"; while read -r line; do case $line in hook*) event=${line#hook }; wait=${event#* }; event=${event%% *}; while [ "$wait" != "$event" ] && [ ! -e "$wait" ]; do sleep 0.1; done; echo "{\"session_id\":\"talk\",\"cwd\":\"$PWD\"}" | "$2" hook event "$event" > "$1.$event" 2>&1; printf 'hooked:%s:%s\n' "$event" "$?";; *) printf 'heard:%s\n' "$line";; esac; done"#.into(),
             "owner-fixture".into(),
             told.display().to_string(),
+            env!("CARGO_BIN_EXE_gwtd").into(),
         ];
-        config.linked_issue_number = Some(42);
+        config.linked_issue_number = issue;
         config.explicit_follow_up = true;
         let launched = client
             .command(OwnerCommand::LaunchAgent {
@@ -1045,6 +1050,10 @@ impl HostedAgent {
     /// Ask the owner for its windows as the agent does, with the address and
     /// the bearer the agent was started with.
     async fn lists_itself(&self) {
+        assert_eq!(self.window().await["session_id"], self.session_id);
+    }
+
+    async fn window(&self) -> Value {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
         let mut request = self.pane_url.as_str().into_client_request().unwrap();
@@ -1073,10 +1082,7 @@ impl HostedAgent {
         })
         .await
         .expect("the owner answers its agent");
-        assert_eq!(
-            listed["workspace"]["tabs"][0]["workspace"]["windows"][0]["session_id"],
-            self.session_id
-        );
+        listed["workspace"]["tabs"][0]["workspace"]["windows"][0].clone()
     }
 
     /// The same process goes on under the present owner.
@@ -1180,6 +1186,38 @@ fn a_hosted_agent_survives_the_crash_of_its_owner() {
         .unwrap();
         assert_eq!(session.status, gwt_agent::AgentStatus::Stopped);
         assert!(!session.restore_window_on_startup);
+    });
+}
+
+#[test]
+fn scratch_a_turn_that_ends_between_two_owners_is_heard() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let mut fixture = RealOwnerFixture::start_with_settings(None, SEAT_HOST_SETTINGS);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let agent = HostedAgent::launch_on(&fixture, None).await;
+        let go = fixture.home.join("go");
+        for text in ["hook UserPromptSubmit".to_string(), format!("hook Stop {}", go.display())] {
+            fixture.client().await.command(OwnerCommand::Input { id: agent.id.clone(), incarnation: agent.incarnation, data: format!("{text}\r").into_bytes() }).await.unwrap();
+            if !text.contains("Stop") { agent.shows(&fixture, "hooked:UserPromptSubmit").await; }
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        println!("before: {}", agent.window().await);
+        fixture.child.0.kill().unwrap();
+        fixture.child.0.wait().unwrap();
+        fs::write(&go, "").unwrap();
+        while !fixture.home.join("agent-was-told.Stop").exists() { fixture.wait("stop hook").await; }
+        tokio::time::sleep(Duration::from_millis(4000)).await;
+        println!("stop said: {:?}", fs::read_to_string(fixture.home.join("agent-was-told.Stop")));
+        fixture.restart(None);
+        agent.shows(&fixture, "hooked:Stop").await;
+        for _ in 0..25 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let w = agent.window().await; println!("{} {}", w["status"], w["detail"]);
+            if w["status"] != "running" { break; }
+        }
+        let out = std::process::Command::new("sh").arg("-c").arg("cd \"$0/.gwt/sessions\"; find hook-live runtime runtime-moved -type f; cat hook-live/*/*.json; echo; cat runtime-moved/*").arg(&fixture.home).output().unwrap();
+        println!("{}", String::from_utf8_lossy(&out.stdout));
     });
 }
 
