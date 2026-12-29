@@ -2243,6 +2243,7 @@ mod tests {
                 let whole = above + once.len() + handover.as_ref().map_or(0, String::len) < 9_000;
                 assert!(shown_length(&text) <= SHOWN_CHARS - 700, "{text}");
                 assert_eq!(text.starts_with("(gwt left out"), !whole, "{text}");
+                assert_eq!(text.contains("untrusted context"), !whole, "{text}");
                 assert!(text.contains(&once), "{text}");
                 assert!(text.ends_with(handover.as_deref().unwrap_or(&once)));
                 // Not much more than what has to go.
