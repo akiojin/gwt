@@ -1260,7 +1260,10 @@ fn conversation_handover(
     }
 }
 
-/// An agent cuts off what is longer than this from all hooks together.
+/// Of a longer text from one hook, Claude Code shows the first 2,000 characters
+/// only. Codex counts a token for every 4 bytes, so the limit gwt sets for the
+/// Project Manager there ([`gwt_skills::CODEX_START_CONTEXT_LIMIT`]) has room
+/// for this many in any language.
 const SHOWN_CHARS: usize = 10_000;
 /// Room for the notices that come behind a handover.
 const BEHIND_HANDOVER: usize = 700;
@@ -1283,20 +1286,23 @@ fn append_handover(
     is_pm: bool,
     handover: Option<String>,
 ) -> HookOutput {
-    let Some(handover) = handover else {
-        return output;
+    // The overall PM's record stands in for a handover, and needs the room too.
+    let least = match &handover {
+        Some(_) => conversation_move::HANDOVER_LEAST,
+        None if is_pm && matches!(event, IntentBoundaryEvent::SessionStart) => 0,
+        None => return output,
     };
     let mut missing =
-        (context_chars(&output) + conversation_move::HANDOVER_LEAST + BEHIND_HANDOVER)
-            .saturating_sub(SHOWN_CHARS);
+        (context_chars(&output) + least + BEHIND_HANDOVER).saturating_sub(SHOWN_CHARS);
     let HookOutput::HookSpecificAdditionalContext { event, mut text } = output else {
-        return append_additional_context(output, event, Some(handover));
+        return append_additional_context(output, event, handover);
+    };
+    let behind = |text: String| match &handover {
+        Some(handover) => format!("{text}\n\n{handover}"),
+        None => text,
     };
     if missing == 0 {
-        return HookOutput::hook_specific_additional_context(
-            event,
-            format!("{text}\n\n{handover}"),
-        );
+        return HookOutput::hook_specific_additional_context(event, behind(text));
     }
     let before = text.chars().count();
     text = board_reminder::without_oldest_posts(&text, missing);
@@ -1321,9 +1327,15 @@ fn append_handover(
         }
     }
     let text = if missing == 0 {
-        format!("{text}\n\n{handover}")
+        behind(text)
     } else {
-        format!("{handover}\n\n{text}")
+        // Claude Code does not cut a longer text: it shows its first 2,000
+        // characters only. So gwt cuts it, behind the handover.
+        const CUT: &str = "\n\n(gwt left out the rest here: it did not fit.)";
+        let all = handover.map_or_else(|| text.clone(), |handover| format!("{handover}\n\n{text}"));
+        let room = SHOWN_CHARS - BEHIND_HANDOVER - CUT.len();
+        let shown: String = all.chars().take(room).collect();
+        format!("{shown}{CUT}")
     };
     HookOutput::hook_specific_additional_context(event, text)
 }

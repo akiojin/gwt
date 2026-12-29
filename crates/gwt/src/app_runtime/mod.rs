@@ -1455,8 +1455,8 @@ pub(crate) use launch::AgentLaunchRuntimeContext;
 use launch::{
     codex_hook_discovery_mode_for_launch_config,
     codex_hook_discovery_mode_from_codex_version_output,
-    codex_hook_discovery_mode_from_detected_codex_version, dispatch_agent_launch_success,
-    effective_host_codex_config_path, hand_started_codex_worktree,
+    codex_hook_discovery_mode_from_detected_codex_version, codex_knows_start_context_limit,
+    dispatch_agent_launch_success, effective_host_codex_config_path, hand_started_codex_worktree,
     maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
     scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt,

@@ -348,11 +348,19 @@ pub fn standing_context_within(
                     } else {
                         200
                     };
-                    let mut shown: String = summary.chars().take(usual.min(longest)).collect();
-                    if longest < usual && shown.len() < summary.len() {
-                        cut = true;
-                        shown.push('…');
-                    }
+                    let length = summary.chars().count();
+                    let room = usual.min(longest);
+                    let shown = if length <= room {
+                        summary
+                    } else {
+                        // Memory has the usual form whole, as said above it.
+                        cut |= longest < usual;
+                        // The end stays too: Japanese says "do not" there.
+                        let end = room / 2;
+                        let start: String = summary.chars().take(room - end).collect();
+                        let end: String = summary.chars().skip(length - end).collect();
+                        format!("{start} … {end}")
+                    };
                     format!("- {}: {}", record.id, shown)
                 })
                 .collect()
@@ -721,6 +729,40 @@ mod tests {
             serde_json::Value::Null
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_cut_instruction_keeps_its_end_where_the_not_stands() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let rule = format!(
+            "develop への取り込みは、{}私が言うまでしないでください",
+            "検査が全部合格した物でも、".repeat(6)
+        );
+        add_standing(&instructions_path(&repo), &rule).unwrap();
+        let full = standing_context(&repo, None).unwrap();
+        assert!(full.contains(&rule), "{full}");
+        let short = standing_context_within(&repo, None, 10).unwrap();
+        assert!(short.contains("1 oldest are not listed"), "{short}");
+        for index in 0..10 {
+            add_standing(&instructions_path(&repo), &format!("{index} {rule}")).unwrap();
+        }
+        let short = standing_context_within(&repo, None, 1_600).unwrap();
+        assert!(short.matches("しないでください").count() >= 8, "{short}");
+
+        // What came from a conversation shows 200 characters at most.
+        let long = format!("{}{rule}", "見回りの時は、".repeat(40));
+        let instruction = record(&repo, request(&long)).unwrap();
+        let full = standing_context(&repo, None).unwrap();
+        let line = full.lines().find(|line| line.contains(&instruction.id));
+        let line = line.unwrap();
+        assert!(
+            line.contains(" … ") && line.ends_with("しないでください"),
+            "{line}"
+        );
+        assert!(!full.contains("too many"), "{full}");
     }
 
     #[test]
