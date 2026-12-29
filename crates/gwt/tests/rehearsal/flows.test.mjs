@@ -457,9 +457,12 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     const HOW = "How is this project doing?";
     // gwt trusts the worktrees it makes, and leaves this folder to the person.
     await step("the PM goes to Codex too, which asks about its folder once", async () => {
-      await rig.tell(HOW);
+      const sent = await rig.tell(HOW);
       const asks = await rig.until("Codex asks", () => rig.messages.findLast(said => said.kind === "terminal_status" && /Codex asks something/.test(said.detail)), 120_000);
       rig.sendPage({ kind: "terminal_input", id: asks.id, data: "\r" });
+      // Asked while Codex shows its question, the person is told that nothing
+      // was sent, and asks again.
+      if (!sent.ok) await rig.until("the question is sent", async () => (await rig.tell(HOW)).ok, 60_000, 1000);
     });
     await step("the PM answers the question it was asked before", async () => {
       await rig.until("the answer", rig.answers, 120_000, 1000);
