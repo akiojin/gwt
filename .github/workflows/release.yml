@@ -562,7 +562,7 @@ jobs:
         # Apple's answer, and every later push waited behind it. The next one
         # brings the same changes. An official release has nothing behind it, so
         # it keeps GitHub's own limit.
-        timeout-minutes: ${{ github.ref == 'refs/heads/main' && 360 || 30 }}
+        timeout-minutes: ${{ needs.create-tag.outputs.prerelease == 'true' && 30 || 360 }}
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}

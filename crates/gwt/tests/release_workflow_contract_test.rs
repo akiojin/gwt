@@ -215,7 +215,7 @@ fn notarizing_a_candidate_is_cut_off_before_it_blocks_later_pushes() {
     let step = |name: &str| steps.iter().find(|step| step["name"] == name).unwrap();
     assert_eq!(
         step("Sign and notarize DMG")["timeout-minutes"].as_str(),
-        Some("${{ github.ref == 'refs/heads/main' && 360 || 30 }}")
+        Some("${{ needs.create-tag.outputs.prerelease == 'true' && 30 || 360 }}")
     );
     assert_eq!(
         step("Cleanup macOS signing keychain")["if"].as_str(),
