@@ -56,9 +56,17 @@ jobs:
                       std::fs::write(folder.join("a.jsonl"), "x").unwrap();
                       let (go, each) = (asked_in_one_go(&folder), asked_one_by_one(&folder));
                       eprintln!("{volume}: answered {:?}, the same {}", go.as_ref().map(Vec::len), go.as_ref() == Some(&each));
-                      if let Some(go) = go.filter(|go| *go != each) {
-                          eprintln!("  {:?}\n  {:?}", go[1], each[1]);
+                      for (go, each) in go.iter().flatten().zip(&each).filter(|(go, each)| go != each).take(2) {
+                          eprintln!("  {go:?}\n  {each:?}");
                       }
+                      std::thread::sleep(Duration::from_secs(4));
+                      use super::super::{buckets_stand_as, settled_buckets, settled_buckets_in_one_go, shard_buckets_digest};
+                      let digest = shard_buckets_digest(&settled_buckets(&folder).unwrap());
+                      let at_once = settled_buckets_in_one_go(&folder).is_some_and(|buckets| shard_buckets_digest(&buckets) == digest);
+                      eprintln!("  one go is enough {at_once}, stands {}", buckets_stand_as(&digest, &folder));
+                      std::fs::write(folder.join("0a/new.jsonl"), "x").unwrap();
+                      std::fs::File::open(folder.join("0a")).unwrap().set_modified(UNIX_EPOCH + Duration::new(1_000_000_000, 0)).unwrap();
+                      eprintln!("  stands after a bucket moved {}", buckets_stand_as(&digest, &folder));
                   }
               }
 
