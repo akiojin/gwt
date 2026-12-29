@@ -13,6 +13,14 @@ export function startProjectPage({ window, document, chrome, mount }) {
   const islands = markIslands(document);
   const resetParts = keepProjectParts(document);
   let shown = null, left = false;
+  // The scripts of a page are those of the gwt that served it. Once another
+  // version answers, the next project loads its address and gets the new ones.
+  let served = "", outdated = false;
+  const gwtAnswered = version => {
+    if (!version) return;
+    served ||= version;
+    outdated = version !== served;
+  };
 
   function show(projectKey, { first = false, startedAt = window.performance.now(), place = null } = {}) {
     const project = new window.AbortController();
@@ -23,13 +31,17 @@ export function startProjectPage({ window, document, chrome, mount }) {
     shown = { projectKey, project, endStores: holdStores(), leave: () => {} };
     // An answer that a project still waited for when it was left moves nobody.
     const openFromHere = url => { if (!signal.aborted) open(url); };
-    shown.leave = mount({ signal, open: openFromHere, first, startedAt, place, ...(!first && { touched: () => used }) });
+    shown.leave = mount({ signal, open: openFromHere, gwtAnswered, first, startedAt, place, ...(!first && { touched: () => used }) });
   }
 
   // Whatever goes wrong on the way, the browser loads the address as it always
   // did, so nobody stays on half a project.
   function change(projectKey, settings, url = null) {
     if (left) return;
+    if (outdated) {
+      if (url) window.location.assign(url); else window.location.reload();
+      return;
+    }
     let moved = !url;
     try {
       shown.project.abort();
@@ -74,6 +86,9 @@ export function startProjectPage({ window, document, chrome, mount }) {
     const { kind, projectKey } = parseFrontendRoute(window.location.pathname);
     if (kind === "project" && projectKey !== shown.projectKey) change(projectKey, { place: event.state?.gwtPlace ?? null });
   });
+
+  // Back can bring this page out of the browser's memory after it gave up.
+  window.addEventListener("pageshow", event => { if (event.persisted && left) window.location.reload(); });
 
   show(parseFrontendRoute(window.location.pathname).projectKey, { first: true, startedAt: 0 });
 }
