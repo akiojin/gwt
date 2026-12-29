@@ -170,7 +170,7 @@ async function turnOf(api, text, told) {
 
 // ---------------------------------------------------------- the second opinion
 async function review(api, text) {
-  const file = /`([^`]+initial-prompt[^`]*)`/.exec(api.past.map(row => row.message?.content).filter(c => typeof c === "string").join("\n"))?.[1];
+  const file = /`([^`]+initial-prompt[^`]*)`/.exec([...api.past.map(row => row.message?.content).filter(c => typeof c === "string"), ...api.context].join("\n"))?.[1];
   const task = file ? fs.readFileSync(file, "utf8") : text;
   await api.gwtd("pane.name");
   const pr = /gh pr checks (\d+)/.exec(task)[1], sha = /Reviewed commit SHA: (\w+)/.exec(task)[1], number = Number(/"issue_number": (\d+)/.exec(task)[1]);
