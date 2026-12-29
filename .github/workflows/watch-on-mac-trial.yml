@@ -1,0 +1,50 @@
+# A trial for one branch, never merged: the watch of the worktrees with what
+# macOS and Windows themselves tell of a change (PR #9694).
+name: Watch trial
+on:
+  push:
+    branches: [bridge/watch-on-mac-trial]
+permissions:
+  contents: read
+jobs:
+  watch:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Reset broken pre-installed Rust on macOS runners
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -e
+          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+          shared-key: ${{ runner.os == 'macOS' && 'macos-workspace-v3' || 'windows-workspace' }}
+        continue-on-error: true
+      - name: The watch, told by the system
+        shell: bash
+        run: |
+          cargo test --locked -p gwt --bin gwt -- work_scans
+          for round in 1 2 3 4 5; do
+            cargo test --locked -p gwt --bin gwt -- the_watch_tells_the_intake --nocapture
+          done
+      - name: The intake
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test --locked -p gwt --lib -- project_work_events::store_watch project_work_events::incremental
