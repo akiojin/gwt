@@ -346,6 +346,20 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     }));
   }
 
+  // launch-resolver FR-024. The first words of a long task only name its file.
+  test("two accounts: a reviewer meets a limit nobody knew of with its first words", () => walk({ pace: 12 }, async (rig, step) => {
+    const second = await step("the person adds a second account", () => signedInTwice(rig)), isReviewer = cwd => cwd.endsWith("/.intake");
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), in: "/.intake" } } });
+    rig.answer(question);
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    assert.equal(second.first(isReviewer).length, 1);
+    assert.deepEqual(second.starts(isAgent), [], "the agent at work met no limit");
+    const review = rig.lines("operations.jsonl").filter(row => row.operation === "scheduler.review_verdict");
+    assert.deepEqual(review.map(row => [row.ok, second.sessions(isReviewer).has(row.session)]), [[true, true]]);
+  }));
+
   // The person's own "go on with the next account", at no limit at all.
   test("two accounts: the person moves an agent that waits for an answer", () => walk({ pace: 12 }, async (rig, step) => {
     const second = await step("the person adds a second account", () => signedInTwice(rig));

@@ -52,6 +52,57 @@ pub(super) fn session_start_text(entries: &[BoardEntry], match_keys: &[String]) 
     out
 }
 
+/// The text of a session's start with `chars` fewer characters of Board posts,
+/// or with as many fewer as there are. The oldest go first, and those meant for
+/// this Session last.
+pub(in crate::cli::hook) fn without_oldest_posts(text: &str, chars: usize) -> String {
+    let Some(start) = text
+        .find(SESSION_START_HEADER)
+        .map(|at| at + SESSION_START_HEADER.len())
+    else {
+        return text.to_owned();
+    };
+    // A post is a line of its own and indented ones, so an empty line ends them.
+    let length = text[start..]
+        .find("\n\n")
+        .map_or(text.len() - start, |at| at + 1);
+    let (posts, rest) = text[start..].split_at(length);
+    if posts == NO_RECENT_POSTS_LINE {
+        return text.to_owned();
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for line in posts.split_inclusive('\n') {
+        match kept.last_mut() {
+            Some(post) if !line.starts_with("- ") => post.push_str(line),
+            _ => kept.push(line.to_owned()),
+        }
+    }
+    let for_me = format!("- {FOR_YOU_MARKER}");
+    const NOTE: usize = 80;
+    let (mut gone, mut left_out) = (0, 0);
+    for mine in [false, true] {
+        kept.retain(|post| {
+            if gone >= chars + NOTE || post.starts_with(&for_me) != mine {
+                return true;
+            }
+            gone += post.chars().count();
+            left_out += 1;
+            false
+        });
+    }
+    format!(
+        "{}- ({left_out} older posts are left out here: read `board.show`.)\n{}{rest}",
+        &text[..start],
+        kept.concat()
+    )
+}
+
+/// The text of a session's start with the short rules for posts. The first
+/// prompt brings them in full.
+pub(in crate::cli::hook) fn with_short_post_rules(text: &str) -> String {
+    text.replacen(user_prompt_reminder(false), user_prompt_reminder(true), 1)
+}
+
 pub(super) fn entry_targets_self(entry: &BoardEntry, match_keys: &[String]) -> bool {
     coordination::board_entry_targets_self(entry, match_keys)
 }
@@ -369,6 +420,35 @@ mod tests {
             !line.contains("END"),
             "expected tail beyond the context cap to be omitted, got:\n{line}"
         );
+    }
+
+    #[test]
+    fn the_oldest_posts_make_room_first_and_those_for_this_session_last() {
+        let post = |body: &str, owners: Vec<&str>| {
+            let mut post = make_entry(owners.into_iter().map(String::from).collect());
+            post.body = body.into();
+            post
+        };
+        let posts = [
+            post("for me", vec!["sess-1"]),
+            post("old\n\nin two parts", vec![]),
+            post("new", vec![]),
+        ];
+        let text = session_start_text(&posts, &["sess-1".into()]);
+        let shorter = without_oldest_posts(&text, 1);
+        assert!(shorter.chars().count() < text.chars().count(), "{shorter}");
+        assert!(!shorter.contains("old") || !shorter.contains("in two parts"));
+        for kept in ["for me", "older posts are left out", "Board Post Reminder"] {
+            assert!(shorter.contains(kept), "{kept}: {shorter}");
+        }
+        let none = without_oldest_posts(&text, 10_000);
+        assert!(
+            none.contains("(3 older posts") && !none.contains("for me"),
+            "{none}"
+        );
+        assert!(none.contains("Board Post Reminder"), "{none}");
+        let empty = session_start_text(&[], &[]);
+        assert_eq!(without_oldest_posts(&empty, 100), empty);
     }
 
     #[test]

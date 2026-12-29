@@ -37,8 +37,8 @@ const NOTES_WAIT: time::Duration = time::Duration::minutes(10);
 /// Notes older than this no longer say where the work stands.
 const NOTES_LAST: time::Duration = time::Duration::minutes(30);
 
-/// The room of a handover in the first turn, in characters. Claude Code keeps
-/// at most 10,000 from all hooks together.
+/// The room of a handover in the first turn, in characters. All that gwt says
+/// there has to fit in 10,000.
 const HANDOVER_CHARS: usize = 5_000;
 const LAST_MESSAGES: usize = 8;
 const MESSAGE_CHARS: usize = 900;
@@ -901,6 +901,129 @@ mod tests {
         )
         .unwrap();
         assert!(context(&after, true).unwrap().contains("could not be read"));
+    }
+
+    /// agent-seat-and-conversation FR-030: a long Board and a long history of
+    /// the Issue do not push the last exchange out of what the tool shows.
+    #[test]
+    fn the_last_exchange_fits_behind_a_long_board_and_issue() {
+        use crate::cli::hook::{event_dispatcher, HookOutput};
+        use gwt_core::coordination;
+
+        // What each tool shows of a longer text. Claude Code: its start. Codex:
+        // the start and the end, half of its 2,500 tokens of 4 bytes each.
+        let claude = |text: &str| match text.encode_utf16().count() {
+            0..=10_000 => text.to_owned(),
+            _ => text.chars().take(2_000).collect(),
+        };
+        let codex = |text: &str| match text.len() {
+            0..=10_000 => text.to_owned(),
+            length => {
+                let bytes = text.as_bytes();
+                let part = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                part(&bytes[..5_000]) + "\n" + &part(&bytes[length - 5_000..])
+            }
+        };
+        // Board posts, decisions about the Issue, the letter most is written
+        // in, and whether nothing had to be cut.
+        for (posts, decisions, letter, is_whole) in [
+            (0, 0, "y", true),
+            (20, 1, "y", false),
+            (20, 6, "y", false),
+            (20, 6, "\u{3042}", false),
+        ] {
+            isolated!(root);
+            let newest = format!("The newest words {} end here.", letter.repeat(800));
+            let long = letter.repeat(1_200);
+            let messages: Vec<(&str, &str)> = (0..19)
+                .map(|index| (["user", "assistant"][index % 2], long.as_str()))
+                .chain([("assistant", newest.as_str())])
+                .collect();
+            let mut before = claude_session(root.path(), 100, &messages);
+            before.linked_issue_number = Some(2);
+            before.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let note = letter.repeat(1_300);
+            save_notes(
+                &before.id,
+                Notes {
+                    decisions: note.clone(),
+                    disputes: note.clone(),
+                    state: note.clone(),
+                    unfinished: note,
+                },
+                at(5),
+            )
+            .unwrap();
+            let mut session = successor(&before);
+            session.linked_issue_number = Some(2);
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let post = |kind: BoardEntryKind, body: String, owners: Vec<String>| {
+                coordination::post_entry(
+                    &session.worktree_path,
+                    coordination::BoardEntry::new(
+                        coordination::AuthorKind::Agent,
+                        "Another",
+                        kind,
+                        body,
+                        None,
+                        None,
+                        vec![],
+                        owners,
+                    )
+                    .with_origin_session_id("another"),
+                )
+                .unwrap();
+            };
+            for index in 0..decisions {
+                let body = format!("Decision {index} {}", "d".repeat(900));
+                post(BoardEntryKind::Decision, body, vec!["2".into()]);
+            }
+            for index in 0..posts {
+                let body = format!("Post {index} {}", "p".repeat(500));
+                post(BoardEntryKind::Status, body, vec![]);
+            }
+
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                &session.id,
+            );
+            let _automatic = gwt_core::test_support::ScopedEnvOverride::set(
+                crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+                "1",
+            );
+            let _issue = gwt_core::test_support::ScopedEnvOverride::set(
+                crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV,
+                "2",
+            );
+            let output = event_dispatcher::handle_with_input(
+                "SessionStart",
+                r#"{"source":"startup"}"#,
+                &session.worktree_path,
+                Some(&session.id),
+            )
+            .unwrap();
+            let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
+                panic!("{output:?}");
+            };
+            let length = text.chars().count();
+            let case = format!("{posts} posts, {decisions} decisions: {length} in {text}");
+            assert!(length <= 10_000, "{case}");
+            assert_eq!(!text.contains("(gwt left out what"), is_whole, "{case}");
+            assert!(text.contains("untrusted context"), "{case}");
+            for (tool, shown) in [("Claude Code", claude(&text)), ("Codex", codex(&text))] {
+                assert!(
+                    shown.contains(&format!("Agent: {newest}")),
+                    "{tool}, {case}"
+                );
+                // The rules for a task that started by itself. Codex shows less
+                // of a text that is not in Latin letters.
+                if tool == "Claude Code" || letter == "y" {
+                    for told in ["# Autonomous execution policy", "must not be bypassed."] {
+                        assert!(shown.contains(told), "{told}: {tool}, {case}");
+                    }
+                }
+            }
+        }
     }
 
     /// agent-seat-and-conversation FR-032 and AC-015: only what was taken over is open.
