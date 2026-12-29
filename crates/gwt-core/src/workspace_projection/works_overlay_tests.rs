@@ -639,12 +639,22 @@ fn a_watcher_decodes_the_works_again_only_when_they_changed() {
     assert_eq!(decodes(), (true, false));
 }
 
+/// Issue #8631: the history of one busy project was forgotten, and decoded
+/// again, whenever two others had been read.
 #[test]
-fn small_histories_stay_beside_the_two_used_last() {
-    assert_eq!(works_to_forget(&[], 500, 100), 0);
-    assert_eq!(works_to_forget(&[500], 500, 100), 0);
-    assert_eq!(works_to_forget(&[500, 500], 500, 100), 1);
-    assert_eq!(works_to_forget(&[10, 20, 30], 40, 100), 0);
-    assert_eq!(works_to_forget(&[10, 20, 30], 41, 100), 1);
-    assert_eq!(works_to_forget(&[10, 20, 30, 40], 500, 100), 3);
+fn a_large_history_and_the_small_ones_do_not_push_each_other_out() {
+    let big = LARGE_WORKS_BYTES + 1;
+    let forgotten = |held: &[u64], incoming| works_to_forget(held, incoming, 100);
+    assert_eq!(forgotten(&[big, 10, 20, 30], 40), [false; 4]);
+    assert_eq!(forgotten(&[big, 10, 20, 30], big), [false; 4]);
+    assert_eq!(
+        forgotten(&[big, 10, big, 30], big),
+        [true, false, false, false]
+    );
+    assert_eq!(
+        forgotten(&[10, big, 20, 30], 41),
+        [true, false, false, false]
+    );
+    assert_eq!(forgotten(&[90, 20, 30], 60), [true, true, false]);
+    assert!(forgotten(&[], 500).is_empty());
 }
