@@ -42,6 +42,9 @@ test("finished tasks stand under their day with the tool, the model and the time
   assert.deepEqual(days[0].rows.map(({ title, at, work, time }) => [title, at, work, time]),
     [["Shared status bar", "14:00", "Codex · gpt-6.1", "1h 15m"], ["Issue #8", "09:00", "Codex", "12m"]]);
   assert.equal(days[2].rows[0].time, "");
+  // task-conversation-screen FR-086.
+  const decided = own_decisions => finishedView({ error: "", loading: false, finished: [task(1, "Tabs", at(0, 9), { own_decisions })] }, { now: NOW }).days[0].rows[0].decided;
+  assert.deepEqual([decided(2), decided(undefined)], ["2 decided without asking you", ""]);
   const found = query => finishedView(work, { now: NOW, query }).days.flatMap(day => day.rows.map(row => row.number));
   assert.deepEqual([found("queue"), found("#9"), found("nothing")], [[7], [9], []]);
   assert.equal(finishedView({ finished: null, error: "", loading: true }).days, null);
