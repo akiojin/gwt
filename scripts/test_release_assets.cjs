@@ -140,10 +140,16 @@ run("macOS app is signed before it is packed, and notarized before it is uploade
     const end = job.indexOf("\n      - ", start + 1);
     return { start, text: job.slice(start, end < 0 ? undefined : end) };
   };
+  // The one place that calls codesign to sign: with the identity of the
+  // release and the time stamp of Apple.
+  assertRulesNotice(
+    [["signs with the identity and the time stamp", /codesign --force --timestamp --sign "\$GWT_CODESIGN_IDENTITY" "\$@"/]],
+    fs.readFileSync(path.join(__dirname, "macos-sign.sh"), "utf8")
+  );
   const sign = step("Sign app bundle");
   const signs = (target) =>
     new RegExp(
-      `codesign --force --options runtime --timestamp --sign "\\$GWT_CODESIGN_IDENTITY" \\\\\\s+${target}\\n`
+      `scripts/macos-sign\\.sh --options runtime \\\\\\s+${target}\\n`
     );
   // The app seals what is inside it, so its own signature comes last.
   const inside = ["dist/GWT\\.app/Contents/MacOS/gwtd", "dist/GWT\\.app/Contents/MacOS/gwt"];
@@ -165,7 +171,7 @@ run("macOS app is signed before it is packed, and notarized before it is uploade
   const notarize = step("Sign and notarize DMG");
   assertRulesNotice(
     [
-      ["signs the DMG", /codesign --force --timestamp --sign "\$GWT_CODESIGN_IDENTITY" \\\s+dist\/\$\{\{ matrix\.dmg_name \}\}/],
+      ["signs the DMG", /scripts\/macos-sign\.sh dist\/\$\{\{ matrix\.dmg_name \}\}/],
       ["submits it to Apple", /xcrun notarytool submit /],
       ["waits for the answer", /xcrun notarytool wait /],
       ["staples the ticket", /xcrun stapler staple /],
