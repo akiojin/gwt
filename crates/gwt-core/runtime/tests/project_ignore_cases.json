@@ -1,0 +1,79 @@
+{
+  "comment": [
+    "Which project files the index holds when `.gitignore`, `.git/info/exclude` and `.ignore` meet.",
+    "The Rust policy and the Python runner both read this table; the Rust test also asks the walker of ripgrep."
+  ],
+  "rules": {
+    ".git/info/exclude": [
+      "notes.txt",
+      "private.txt"
+    ],
+    ".gitignore": [
+      "logs/",
+      "*.gen",
+      "cache/*",
+      "secret.txt"
+    ],
+    ".ignore": [
+      "# kept in Git, not searched",
+      "docs/perf/",
+      "*.big",
+      "logs/drop.txt",
+      "!logs/",
+      "!keep.gen",
+      "!cache/kept.txt",
+      "!notes.txt",
+      "!.gwt/",
+      "!dist/",
+      ".gwt/work/memory.md"
+    ],
+    "app/.gitignore": [
+      "local.txt",
+      "!shown.big"
+    ],
+    "app/.ignore": [
+      "!small.big",
+      "!local.txt",
+      "/only-here.txt"
+    ],
+    "docs/perf/.ignore": [
+      "!raw.txt"
+    ]
+  },
+  "indexed": [
+    "app/in/local.txt",
+    "app/in/only-here.txt",
+    "app/in/small.big",
+    "app/local.txt",
+    "app/small.big",
+    "cache/kept.txt",
+    "docs/guide/a.md",
+    "keep.gen",
+    "logs/x.txt",
+    "notes.txt",
+    "only-here.txt",
+    "plain.txt"
+  ],
+  "hidden": [
+    "app/only-here.txt",
+    "app/shown.big",
+    "big.big",
+    "cache/other.txt",
+    "docs/perf/raw.txt",
+    "docs/perf/in/raw.txt",
+    "logs/a.gen",
+    "logs/drop.txt",
+    "other.gen",
+    "private.txt",
+    "secret.txt"
+  ],
+  "decided_by_gwt": {
+    "indexed": [
+      ".gwt/work/memory.md"
+    ],
+    "hidden": [
+      ".gwt/work/events.jsonl",
+      "dist/bundle.js"
+    ]
+  }
+}
