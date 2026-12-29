@@ -1613,19 +1613,18 @@ mod tests {
 
     #[test]
     fn who_asks_does_not_wait_for_a_tool_that_takes_too_long_nor_stops_it() {
-        let wait = Duration::from_millis(50);
-        assert_eq!(said_within(Duration::from_secs(5), || Some(7)), Some(7));
-        assert_eq!(said_within(wait, || None::<u8>), None);
+        assert_eq!(said_within(USAGE_WAIT, || Some(7)), Some(7));
+        assert_eq!(said_within(USAGE_WAIT, || None::<u8>), None);
         let (go_on, waits) = std::sync::mpsc::channel::<()>();
         let (ended, ends) = std::sync::mpsc::channel();
-        let said = said_within(wait, move || {
+        let said = said_within(Duration::ZERO, move || {
             waits.recv().unwrap();
             ended.send(()).unwrap();
             Some(7)
         });
         assert_eq!(said, None);
         go_on.send(()).unwrap();
-        ends.recv_timeout(Duration::from_secs(5)).unwrap();
+        ends.recv().unwrap();
     }
 
     #[test]
