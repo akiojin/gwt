@@ -292,7 +292,11 @@ test("asks GitHub again at a press, but not before the time GitHub set", async (
 
 test("says when a code can be shown again, and what is left of an ended access", async () => {
   const until = soon();
-  const at = new Date(Math.ceil(until / 60) * 60_000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const then = new Date(Math.ceil(until / 60) * 60_000);
+  const day = date => date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  const clock = then.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  // Shortly before midnight the time is tomorrow's, and the day stands before it.
+  const at = day(then) === day(new Date()) ? clock : `${day(then)}, ${clock}`;
   const text = () => screen.container.textContent;
   const has = label => [...screen.container.querySelectorAll("button")].some(node => node.textContent === label);
   const screen = setUp(state({ link: { pairing_wait_until: until } }));
