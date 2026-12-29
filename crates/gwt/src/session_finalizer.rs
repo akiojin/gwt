@@ -635,7 +635,7 @@ pub fn persist_terminal_after_exit(
     // The finalizer resolves the same home as its caller, so it installs the
     // caller's environment overrides (SPEC #4072; none in production).
     let env_overrides = gwt_core::env::overrides();
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-session-end", move || {
         let _env_overrides = env_overrides.install();
         let started = Instant::now();
         let mut last_failure = None;

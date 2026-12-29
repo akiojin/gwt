@@ -2338,6 +2338,16 @@ mod tests {
         assert_eq!(output_until_the_goodbye(live.browser_events).await, b"");
     }
 
+    // mobile-remote-access FR-024: ending an access waits for no network. A
+    // hang here fails by the test runner's timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_goodbye_that_cannot_leave_holds_nothing_up() {
+        let mut live = live_session().await;
+        let stuck = live.session.socket.stuck();
+        crate::mobile_transport::say_goodbye(&mut live.session.peer, &stuck).await;
+        assert!(live.session.peer.is_alive(), "the goodbye left after all");
+    }
+
     // mobile-remote-access FR-024: the goodbye opens no way back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn nothing_passes_either_way_once_the_access_ended() {
