@@ -269,6 +269,11 @@ impl WorkHistory {
         Ok(self.corpus()?.shard(hash, file_bytes))
     }
 
+    /// The one event of this shard name. `None`: there is none, or more.
+    pub fn only_shard(&mut self, hash: &[u8; 32]) -> Result<Option<EntryId>> {
+        Ok(self.corpus()?.only_shard(hash))
+    }
+
     pub fn set_source(&mut self, name: &str, revision: &str, place: SourcePlace, held: EntrySet) {
         let source = Source {
             revision: revision.to_owned(),

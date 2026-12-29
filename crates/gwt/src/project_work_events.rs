@@ -612,7 +612,8 @@ fn load_pending_sources_for_rebuild(
     let replay_lookup = std::cell::Cell::new(replayable.as_ref().map(VerifiedGroupLookup::Intake));
     for entry in worktree_entries {
         let Some(group) =
-            scan_worktree_entry(entry, shard_snapshots_dir, Some(&replay_lookup))?.into_group()
+            scan_worktree_entry(entry, shard_snapshots_dir, Some(&replay_lookup), None)?
+                .into_group()
         else {
             continue;
         };
@@ -1177,6 +1178,7 @@ where
         worktree_entries,
         Some(&shard_snapshots_dir),
         Some(&verified_lookup),
+        None,
     ) {
         let group = match group {
             Ok(group) => group,
@@ -2577,13 +2579,20 @@ enum VerifiedGroupLookup<'a> {
 
 type GroupDiscoveryLookup<'a> = std::cell::Cell<Option<VerifiedGroupLookup<'a>>>;
 
-fn worktree_group_scans<'a>(
+/// Names of event files that Git wrote into a worktree when it was made, and
+/// that need no stat: the history holds the one event each can be. Only the
+/// incremental engine, which knows the history, names any. The other one
+/// passes `None` and does not take over a scan that left them out either.
+type CheckedOutShards = HashSet<String>;
+
+fn worktree_group_scans<'a, 'known>(
     entries: &'a [crate::worktree_inventory::WorktreeEntry],
     shard_snapshots_dir: Option<&'a Path>,
-    verified: Option<&'a GroupDiscoveryLookup<'a>>,
-) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + 'a {
+    verified: Option<&'a GroupDiscoveryLookup<'known>>,
+    checked_out: Option<&'a CheckedOutShards>,
+) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + use<'a, 'known> {
     entries.iter().filter_map(move |entry| {
-        scan_worktree_entry(entry, shard_snapshots_dir, verified)
+        scan_worktree_entry(entry, shard_snapshots_dir, verified, checked_out)
             .map(WorktreeEventScan::into_group)
             .transpose()
     })
@@ -2784,7 +2793,7 @@ fn worktree_event_sources(
 ) -> gwt_core::Result<Vec<WorkEventsSource>> {
     let mut sources = Vec::new();
     for entry in entries {
-        let mut scan = scan_worktree_entry(entry, shard_snapshots_dir, None)?;
+        let mut scan = scan_worktree_entry(entry, shard_snapshots_dir, None, None)?;
         sources.append(&mut scan.sources);
         scan.snapshots.save();
     }
@@ -2814,6 +2823,7 @@ fn scan_worktree_entry(
     entry: &crate::worktree_inventory::WorktreeEntry,
     shard_snapshots_dir: Option<&Path>,
     verified: Option<&GroupDiscoveryLookup<'_>>,
+    checked_out: Option<&CheckedOutShards>,
 ) -> gwt_core::Result<WorktreeEventScan> {
     scan_event_store(
         worktree_group_name(entry),
@@ -2822,6 +2832,7 @@ fn scan_worktree_entry(
         entry.path.join(EVENTS_TREE_DIR),
         shard_snapshots_dir,
         verified,
+        checked_out,
     )
 }
 
@@ -2839,6 +2850,7 @@ fn scan_recovered_events(
         events_dir,
         Some(shard_snapshots_dir),
         Some(verified),
+        None,
     )
     .map(WorktreeEventScan::into_group)
 }
@@ -2850,6 +2862,7 @@ fn scan_event_store(
     events_dir: PathBuf,
     shard_snapshots_dir: Option<&Path>,
     verified: Option<&GroupDiscoveryLookup<'_>>,
+    checked_out: Option<&CheckedOutShards>,
 ) -> gwt_core::Result<WorktreeEventScan> {
     let context = container_context(container.as_deref());
     let mut snapshots = ShardBucketSnapshots::default();
@@ -2898,7 +2911,7 @@ fn scan_event_store(
         let flat_stamp = ShardDirStamp::of(&std::fs::symlink_metadata(&events_dir)?)?;
         facts.events_dir = Some(flat_stamp.identity);
         facts.settled = flat_stamp.settled;
-        let flat_memo = memoized_shard_dir(&events_dir, flat_stamp);
+        let flat_memo = memoized_shard_dir(&events_dir, flat_stamp, checked_out);
         let mut flat_scanned = Vec::new();
         let mut buckets = BTreeMap::new();
         let mut store_entries = std::fs::read_dir(&events_dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -2922,14 +2935,14 @@ fn scan_event_store(
                             // (timestamp granularity). Stat it as an unmemoised
                             // scan would; the memo is rebuilt once the mtime moves.
                             Err(_) => {
-                                if let Some(shard) = scanned_shard(&store_entry)? {
+                                if let Some(shard) = scanned_shard(&store_entry, None)? {
                                     sources.push(shard.source(&events_dir, container.clone()));
                                 }
                             }
                         }
                     }
                     None => {
-                        if let Some(shard) = scanned_shard(&store_entry)? {
+                        if let Some(shard) = scanned_shard(&store_entry, None)? {
                             sources.push(shard.source(&events_dir, container.clone()));
                             flat_scanned.push(shard);
                         }
@@ -2943,8 +2956,13 @@ fn scan_event_store(
                     store_entry.path().display()
                 )));
             }
-            let bucket_stamp =
-                push_bucket_shards(&mut sources, &store_entry, &container, &mut snapshots)?;
+            let bucket_stamp = push_bucket_shards(
+                &mut sources,
+                &store_entry,
+                &container,
+                &mut snapshots,
+                checked_out,
+            )?;
             facts.settled &= bucket_stamp.settled;
             buckets.insert(
                 store_entry.file_name().to_string_lossy().into_owned(),
@@ -2974,6 +2992,7 @@ fn push_bucket_shards(
     bucket: &std::fs::DirEntry,
     container: &Option<Arc<WorkspaceExecutionContainerRef>>,
     snapshots: &mut ShardBucketSnapshots,
+    checked_out: Option<&CheckedOutShards>,
 ) -> gwt_core::Result<ShardDirStamp> {
     let bucket_dir = bucket.path();
     let bucket_name = bucket.file_name().to_string_lossy().into_owned();
@@ -2981,9 +3000,10 @@ fn push_bucket_shards(
     // Stat the bucket itself: on Windows the parent listing's copy of a
     // directory's timestamps can lag behind.
     let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(&bucket_dir)?)?;
-    let known = memoized_shard_dir(&bucket_dir, stamp).or_else(|| {
+    let known = memoized_shard_dir(&bucket_dir, stamp, checked_out).or_else(|| {
         snapshots
             .take_bucket(&bucket_name, stamp)
+            .filter(|shards| usable_scan(shards, checked_out))
             .map(|cached| memoize_shard_dir(&bucket_dir, stamp, cached))
     });
     let (shards, scanned_now) = match known {
@@ -3003,7 +3023,7 @@ fn push_bucket_shards(
                 if is_ignorable_work_event_store_entry(&entry.path()) {
                     continue;
                 }
-                if let Some(shard) = scanned_shard(&entry)? {
+                if let Some(shard) = scanned_shard(&entry, checked_out)? {
                     scanned.push(shard);
                 }
             }
@@ -3019,8 +3039,19 @@ fn push_bucket_shards(
     Ok(stamp)
 }
 
-/// Stats one listed shard; `None` when it was removed since the listing.
-fn scanned_shard(entry: &std::fs::DirEntry) -> gwt_core::Result<Option<ScannedShard>> {
+/// Stats one listed shard, unless Git just wrote it; `None` when it was removed
+/// since the listing.
+fn scanned_shard(
+    entry: &std::fs::DirEntry,
+    checked_out: Option<&CheckedOutShards>,
+) -> gwt_core::Result<Option<ScannedShard>> {
+    let name = entry.file_name();
+    if checked_out.is_some_and(|names| name.to_str().is_some_and(|name| names.contains(name))) {
+        return Ok(Some(ScannedShard {
+            name: name.into(),
+            stat: None,
+        }));
+    }
     #[cfg(test)]
     WORK_EVENT_SHARD_STATS.with(|stats| stats.set(stats.get() + 1));
     let metadata = match entry.metadata() {
@@ -3029,11 +3060,10 @@ fn scanned_shard(entry: &std::fs::DirEntry) -> gwt_core::Result<Option<ScannedSh
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let (len, modified) = immutable_metadata_identity(&entry.path(), &metadata)?;
+    let stat = immutable_metadata_identity(&entry.path(), &metadata)?;
     Ok(Some(ScannedShard {
-        name: entry.file_name().into(),
-        len,
-        modified,
+        name: name.into(),
+        stat: Some(stat),
     }))
 }
 
@@ -3056,8 +3086,19 @@ const MAX_MEMOIZED_SHARDS: usize = 2_000_000;
 /// size/mtime behind its `immutable-metadata-v1` fingerprint.
 struct ScannedShard {
     name: Arc<std::ffi::OsStr>,
-    len: u64,
-    modified: std::time::Duration,
+    /// `None` for one of [`CheckedOutShards`].
+    stat: Option<(u64, std::time::Duration)>,
+}
+
+/// In place of the metadata of a shard that was not looked at.
+const CHECKED_OUT_SHARD: &str = "checked-out-shard-v1";
+
+/// The size a sidecar gives a shard that was not looked at. No file has it, so
+/// an older gwt opens the file.
+const CHECKED_OUT_SHARD_LEN: u64 = u64::MAX;
+
+fn usable_scan(shards: &[ScannedShard], checked_out: Option<&CheckedOutShards>) -> bool {
+    checked_out.is_some() || shards.iter().all(|shard| shard.stat.is_some())
 }
 
 impl ScannedShard {
@@ -3070,7 +3111,10 @@ impl ScannedShard {
             events_path: dir.join(&*self.name),
             kind: WorkEventsSourceKind::Shard,
             container,
-            metadata: immutable_metadata_fingerprint_of(self.len, self.modified),
+            metadata: self.stat.map_or_else(
+                || CHECKED_OUT_SHARD.to_owned(),
+                |(len, modified)| immutable_metadata_fingerprint_of(len, modified),
+            ),
         }
     }
 }
@@ -3162,10 +3206,14 @@ fn shard_dir_memo() -> std::sync::MutexGuard<'static, ShardDirMemo> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn memoized_shard_dir(dir: &Path, stamp: ShardDirStamp) -> Option<Arc<[ScannedShard]>> {
+fn memoized_shard_dir(
+    dir: &Path,
+    stamp: ShardDirStamp,
+    checked_out: Option<&CheckedOutShards>,
+) -> Option<Arc<[ScannedShard]>> {
     let memo = shard_dir_memo();
     let (identity, shards) = memo.dirs.get(dir)?;
-    (*identity == stamp.identity).then(|| Arc::clone(shards))
+    (*identity == stamp.identity && usable_scan(shards, checked_out)).then(|| Arc::clone(shards))
 }
 
 fn memoize_shard_dir(
@@ -3273,6 +3321,16 @@ fn group_header_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
     let (len, modified) = (metadata.len(), metadata.modified().ok()?);
     let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(Sha256::digest(format!("{len}:{}", modified.as_nanos())).into())
+}
+
+/// Whether a scan of this worktree was ever kept whole. A directory is kept
+/// only once it stood still, and Git has just written those of a new worktree.
+fn was_scanned_at_rest(dir: &Path, group: &str) -> bool {
+    let mut snapshots = ShardBucketSnapshots {
+        path: Some(shard_snapshot_path(dir, group)),
+        ..Default::default()
+    };
+    snapshots.group_record().is_some()
 }
 
 impl ShardBucketSnapshots {
@@ -3385,10 +3443,10 @@ impl ShardBucketSnapshots {
                     return None;
                 }
                 let seconds = u64::try_from(nanos / 1_000_000_000).ok()?;
+                let modified = std::time::Duration::new(seconds, (nanos % 1_000_000_000) as u32);
                 Some(ScannedShard {
                     name: name.into(),
-                    len,
-                    modified: std::time::Duration::new(seconds, (nanos % 1_000_000_000) as u32),
+                    stat: (len != CHECKED_OUT_SHARD_LEN).then_some((len, modified)),
                 })
             })
             .collect()
@@ -3418,7 +3476,12 @@ impl ShardBucketSnapshots {
             .filter_map(|(name, (identity, shards))| {
                 let shards = shards
                     .iter()
-                    .map(|shard| Some((shard.name.to_str()?, shard.len, shard.modified.as_nanos())))
+                    .map(|shard| {
+                        let (len, modified) = shard
+                            .stat
+                            .unwrap_or((CHECKED_OUT_SHARD_LEN, std::time::Duration::ZERO));
+                        Some((shard.name.to_str()?, len, modified.as_nanos()))
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 Some((
                     name.clone(),
@@ -3831,7 +3894,7 @@ mod tests {
         });
         std::fs::create_dir_all(entries[0].path.join(".gwt/work")).unwrap();
         std::fs::write(entries[0].path.join(EVENTS_TREE_PATH), "first payload").unwrap();
-        let mut scans = worktree_group_scans(&entries, None, None);
+        let mut scans = worktree_group_scans(&entries, None, None, None);
         // The iterator must not inspect the later worktree while retaining the first.
         std::fs::create_dir_all(entries[1].path.join(".gwt")).unwrap();
         std::fs::write(entries[1].path.join(".gwt/work"), "invalid managed parent").unwrap();
@@ -3901,7 +3964,7 @@ mod tests {
         let first = scan();
         assert_eq!(first.len(), 1);
         let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(bucket).unwrap()).unwrap();
-        assert!(memoized_shard_dir(bucket, stamp).is_some());
+        assert!(memoized_shard_dir(bucket, stamp, None).is_some());
         assert_eq!(scan(), first);
 
         std::fs::write(bucket.join(format!("{}.jsonl", "f".repeat(64))), "{}\n").unwrap();
@@ -3973,8 +4036,7 @@ mod tests {
             (0..count)
                 .map(|index| ScannedShard {
                     name: Arc::from(std::ffi::OsStr::new(&index.to_string())),
-                    len: 1,
-                    modified: std::time::Duration::ZERO,
+                    stat: Some((1, std::time::Duration::ZERO)),
                 })
                 .collect::<Arc<[_]>>()
         };

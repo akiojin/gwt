@@ -1293,7 +1293,7 @@ pub fn finalize_continue_work_launch(
             return Ok(false);
         }
         let work_readback =
-            gwt_core::workspace_projection::load_workspace_work_items(&pending.project_root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&pending.project_root)
                 .ok()
                 .flatten()
                 .is_some_and(|projection| {
@@ -1454,7 +1454,7 @@ pub fn continue_work_commit_readback_matches(pending: &PendingContinueWork) -> b
     {
         return false;
     }
-    gwt_core::workspace_projection::load_workspace_work_items(&pending.project_root)
+    gwt_core::workspace_projection::load_shared_workspace_work_items(&pending.project_root)
         .ok()
         .flatten()
         .is_some_and(|projection| {
@@ -1653,60 +1653,61 @@ pub fn fresh_execution_readiness_receipt(
     {
         return Err(fresh_execution_readiness_conflict());
     }
-    let work_id = gwt_core::workspace_projection::load_workspace_work_items(&pending.project_root)
-        .ok()
-        .flatten()
-        .and_then(|works| {
-            let work_id = gwt_core::workspace_projection::current_work_id(
-                &works,
-                &pending.project_root,
-                Some(&pending.session_identity.branch),
-                Some(&pending.worktree_path),
-            )?;
-            works
-                .work_items
-                .iter()
-                .find(|work| {
-                    if work.id != work_id || work.is_terminal() {
-                        return false;
-                    }
-                    let owner_matches = projection_only_continue_owner(work).is_ok_and(|owner| {
-                        owner.number == pending.owner.number
-                            && owner
-                                .declared_kind
-                                .is_none_or(|kind| kind == pending.owner.kind)
-                    });
-                    // Fresh activation already proved this local target. Other
-                    // hosts' historical containers need not exist on this host.
-                    let target_matches = work.execution_containers.iter().any(|container| {
-                        container
-                            .worktree_path
-                            .as_deref()
-                            .is_some_and(|path| path_matches(path, &pending.worktree_path))
-                            && container.branch.as_deref().is_some_and(|branch| {
-                                crate::launch_runtime::normalize_branch_name(branch)
-                                    == crate::launch_runtime::normalize_branch_name(
-                                        &pending.session_identity.branch,
-                                    )
+    let work_id =
+        gwt_core::workspace_projection::load_shared_workspace_work_items(&pending.project_root)
+            .ok()
+            .flatten()
+            .and_then(|works| {
+                let work_id = gwt_core::workspace_projection::current_work_id(
+                    &works,
+                    &pending.project_root,
+                    Some(&pending.session_identity.branch),
+                    Some(&pending.worktree_path),
+                )?;
+                works
+                    .work_items
+                    .iter()
+                    .find(|work| {
+                        if work.id != work_id || work.is_terminal() {
+                            return false;
+                        }
+                        let owner_matches =
+                            projection_only_continue_owner(work).is_ok_and(|owner| {
+                                owner.number == pending.owner.number
+                                    && owner
+                                        .declared_kind
+                                        .is_none_or(|kind| kind == pending.owner.kind)
+                            });
+                        // Fresh activation already proved this local target. Other
+                        // hosts' historical containers need not exist on this host.
+                        let target_matches = work.execution_containers.iter().any(|container| {
+                            container
+                                .worktree_path
+                                .as_deref()
+                                .is_some_and(|path| path_matches(path, &pending.worktree_path))
+                                && container.branch.as_deref().is_some_and(|branch| {
+                                    crate::launch_runtime::normalize_branch_name(branch)
+                                        == crate::launch_runtime::normalize_branch_name(
+                                            &pending.session_identity.branch,
+                                        )
+                                })
+                        });
+                        let mut sessions = work.agents.iter().filter(|agent| {
+                            agent.session_id == pending.session_identity.session_id
+                        });
+                        owner_matches
+                            && target_matches
+                            && sessions.next().is_some_and(|agent| {
+                                work_agent_ref_authenticates_agent(
+                                    agent,
+                                    &pending.session_identity.agent_id,
+                                )
                             })
-                    });
-                    let mut sessions = work
-                        .agents
-                        .iter()
-                        .filter(|agent| agent.session_id == pending.session_identity.session_id);
-                    owner_matches
-                        && target_matches
-                        && sessions.next().is_some_and(|agent| {
-                            work_agent_ref_authenticates_agent(
-                                agent,
-                                &pending.session_identity.agent_id,
-                            )
-                        })
-                        && sessions.next().is_none()
-                })
-                .map(|work| work.id.clone())
-        })
-        .ok_or_else(fresh_execution_readiness_conflict)?;
+                            && sessions.next().is_none()
+                    })
+                    .map(|work| work.id.clone())
+            })
+            .ok_or_else(fresh_execution_readiness_conflict)?;
     Ok(gwt::AgentExecutionContinuationReceipt {
         schema_version: gwt::AGENT_EXECUTION_CONTINUATION_SCHEMA_VERSION,
         operation_id,

@@ -3940,9 +3940,9 @@ impl OwnerState {
                 .map(|issue| format!("issue:{issue}")),
         );
         if let Ok(Some(works)) =
-            gwt_core::workspace_projection::load_workspace_work_items(&self.root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&self.root)
         {
-            for work in works.work_items {
+            for work in &works.work_items {
                 if work
                     .agents
                     .iter()
