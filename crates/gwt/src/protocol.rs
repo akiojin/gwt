@@ -1971,7 +1971,7 @@ pub enum FrontendEvent {
     OpenServerUrl {
         url: String,
     },
-    /// Settings > Custom Agents: list every stored custom agent. Response is
+    /// Tools and accounts > Custom Agents: list every stored custom agent. Response is
     /// [`BackendEvent::CustomAgentList`].
     ListCustomAgents,
     /// SPEC #1921 L3: list supported built-ins and their cached detection state.
@@ -1983,28 +1983,28 @@ pub enum FrontendEvent {
     SetAgentAutoUpdate {
         enabled: bool,
     },
-    /// Settings > Custom Agents > Add from preset: enumerate built-in preset
+    /// Tools and accounts > Custom Agents > Add from preset: enumerate built-in preset
     /// definitions for the picker. Response is
     /// [`BackendEvent::CustomAgentPresetList`].
     ListCustomAgentPresets,
-    /// Settings > Custom Agents > Add > Claude Code (OpenAI-compat backend):
+    /// Tools and accounts > Custom Agents > Add > Claude Code (OpenAI-compat backend):
     /// persist a new custom agent seeded from the preset payload. Response
     /// is [`BackendEvent::CustomAgentSaved`] on success or
     /// [`BackendEvent::CustomAgentError`] on failure.
     AddCustomAgentFromPreset {
         input: ClaudeCodeOpenaiCompatInput,
     },
-    /// Settings > Custom Agents > Edit: replace an existing custom agent in
+    /// Tools and accounts > Custom Agents > Edit: replace an existing custom agent in
     /// place. The agent id must match an existing entry.
     UpdateCustomAgent {
         agent: Box<CustomCodingAgent>,
     },
-    /// Settings > Custom Agents > Delete: remove the custom agent with the
+    /// Tools and accounts > Custom Agents > Delete: remove the custom agent with the
     /// given id.
     DeleteCustomAgent {
         agent_id: String,
     },
-    /// Settings > Custom Agents > Test connection: probe
+    /// Tools and accounts > Custom Agents > Test connection: probe
     /// `GET {base_url}/v1/models` with the provided api key. Response is
     /// [`BackendEvent::BackendConnectionResult`] on success or
     /// [`BackendEvent::CustomAgentError`] on failure.
@@ -2012,13 +2012,13 @@ pub enum FrontendEvent {
         base_url: String,
         api_key: String,
     },
-    /// Settings > Agent Backends (SPEC-1921 2026-05-18 amendment / FR-099):
+    /// Tools and accounts > Agent Backends (SPEC-1921 2026-05-18 amendment / FR-099):
     /// list every saved Backend Override profile for the given built-in
     /// agent. Response is [`BackendEvent::AgentBackendList`].
     ListAgentBackends {
         agent: gwt_agent::BuiltinAgentId,
     },
-    /// Settings > Agent Backends > Add: persist a new Backend Override
+    /// Tools and accounts > Agent Backends > Add: persist a new Backend Override
     /// profile under `[builtinAgents.<agent>.backends.<id>]`. Response is
     /// [`BackendEvent::AgentBackendSaved`] on success or
     /// [`BackendEvent::AgentBackendError`] on failure.
@@ -2026,20 +2026,20 @@ pub enum FrontendEvent {
         agent: gwt_agent::BuiltinAgentId,
         profile: Box<gwt_agent::AgentBackendProfile>,
     },
-    /// Settings > Agent Backends > Edit: replace an existing profile in
+    /// Tools and accounts > Agent Backends > Edit: replace an existing profile in
     /// place. The patch id must match an existing entry.
     UpdateAgentBackend {
         agent: gwt_agent::BuiltinAgentId,
         id: String,
         profile: Box<gwt_agent::AgentBackendProfile>,
     },
-    /// Settings > Agent Backends > Delete: remove the profile with the
+    /// Tools and accounts > Agent Backends > Delete: remove the profile with the
     /// given id.
     DeleteAgentBackend {
         agent: gwt_agent::BuiltinAgentId,
         id: String,
     },
-    /// Settings > Agent Backends > Test connection: same `/v1/models` probe
+    /// Tools and accounts > Agent Backends > Test connection: same `/v1/models` probe
     /// as [`FrontendEvent::TestBackendConnection`], scoped to the chosen
     /// built-in agent for future per-agent probe variation.
     TestAgentBackendConnection {

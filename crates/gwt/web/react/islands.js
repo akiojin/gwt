@@ -4499,6 +4499,89 @@ function AgentKanban({ boardId, count, lanes, onLaunchAgent, createTerminalRunti
 }
 });
 
+define("src/surfaces/AgentTools.jsx", (module, require) => {
+var AgentTools_exports = {};
+__export(AgentTools_exports, {
+  AGENT_TOOLS: () => AGENT_TOOLS,
+  AgentTool: () => AgentTool,
+  MoreTools: () => MoreTools
+});
+module.exports = __toCommonJS(AgentTools_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_CustomAgentEnvEditor = require("src/surfaces/CustomAgentEnvEditor.jsx");
+const selectState = (state) => state;
+const FRAME = { frame: true };
+const Card = ({ title, children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", ...rest, children: [
+  title ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: title }) : null,
+  children
+] });
+function CustomAgent({ agent, editing, actions }) {
+  const [draft, setDraft] = (0, import_react.useState)(null);
+  if (editing && !draft) setDraft(agent);
+  else if (!editing && draft) setDraft(null);
+  const env = agent.env || {};
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Card, { title: agent.display_name || agent.id, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "agent-tools__row", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `${agent.id} · ${agent.command} · ${Object.keys(env).length} env entries${env.ANTHROPIC_BASE_URL ? ` · ${env.ANTHROPIC_BASE_URL}` : ""}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "icon-button", "aria-label": "Edit agent environment", title: "Edit environment", onClick: () => actions.editCustomAgent(editing ? null : agent.id), children: "✎" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "icon-button", "aria-label": "Delete agent", onClick: () => actions.deleteCustomAgent(agent.id), children: "×" })
+    ] }),
+    editing && draft ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_CustomAgentEnvEditor.CustomAgentEnvEditor, { agent: draft, onSave: actions.saveCustomAgent, onCancel: () => actions.editCustomAgent(null) }) : null
+  ] });
+}
+function CustomAgents({ stores, actions, onNavigate }) {
+  const { catalog, statusMessage, statusKind } = (0, import_useStoreSelector.useStoreSelector)(stores.customAgents, selectState, FRAME);
+  const { id: editing } = (0, import_useStoreSelector.useStoreSelector)(stores.customAgentEditor, selectState);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => onNavigate("agent-backends"), children: "Add another provider for Claude Code in Agent Backends" }) }),
+    statusMessage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: statusKind === "error" ? "exec-env__error" : "exec-env__hint", role: "status", "data-role": "custom-agent-status", "data-kind": statusKind || void 0, children: statusMessage }) : null,
+    catalog.agents.length ? catalog.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CustomAgent, { agent, editing: agent.id === editing, actions }, agent.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Card, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: catalog.loading ? "Loading custom agents…" : "No custom agents configured yet." }) })
+  ] });
+}
+const BACKEND_AGENTS = [
+  ["claudeCode", "Claude Code", "None is added, so Claude Code uses Anthropic itself."],
+  ["codex", "Codex", "None is added, so Codex uses OpenAI itself."]
+];
+function AgentBackends({ stores }) {
+  const { backends } = (0, import_useStoreSelector.useStoreSelector)(stores.agentBackends, selectState, FRAME);
+  return BACKEND_AGENTS.map(([agent, name, none]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Card, { title: name, "data-agent": agent, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "agent-backends-list", "data-role": "agent-backends-list", "data-agent": agent, children: [
+    (backends[agent] || []).map((profile) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "agent-backend-row", "data-backend-id": profile.id, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: profile.display_name || profile.displayName || profile.id }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: ` · ${profile.base_url || profile.baseUrl || ""} · ${profile.model || ""}` })
+    ] }, profile.id)),
+    backends[agent]?.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: none })
+  ] }) }, agent));
+}
+const AGENT_TOOLS = [
+  ["custom-agents", "Custom Agents", "Commands you added yourself, and their environment variables", CustomAgents],
+  ["agent-backends", "Agent Backends", "Other providers saved for Claude Code and Codex", AgentBackends]
+];
+function MoreTools({ onNavigate }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Card, { title: "More tool settings", "aria-label": "More tool settings", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-env__choices gwt-account__tools", children: AGENT_TOOLS.map(([id, title, about]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-agent-tool": id, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: about })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "aria-label": `Open ${title}`, onClick: () => onNavigate(id), children: "Open" })
+  ] }, id)) }) });
+}
+function AgentTool({ tool: [id, title, about, Body], parts, headingRef, onNavigate }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("tools"), children: "← Tools" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { ref: headingRef, tabIndex: -1, children: title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__lead", children: [
+        about,
+        "."
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "agent-tools", "data-agent-tool-panel": id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Body, { ...parts, onNavigate }) })
+  ] });
+}
+});
+
 define("src/surfaces/AppChrome.jsx", (module, require) => {
 var AppChrome_exports = {};
 __export(AppChrome_exports, {
@@ -5965,6 +6048,7 @@ var import_AddAccount = require("src/surfaces/AddAccount.jsx");
 var import_AccountColumn = require("src/surfaces/AccountColumn.jsx");
 var import_Tools = require("src/surfaces/Tools.jsx");
 var import_LocalModel = require("src/surfaces/LocalModel.jsx");
+var import_AgentTools = require("src/surfaces/AgentTools.jsx");
 var import_ExecutionEnvironmentForms = require("src/surfaces/ExecutionEnvironmentForms.jsx");
 var import_AccountPool = require("src/surfaces/AccountPool.jsx");
 const selectModel = (state) => state;
@@ -6207,6 +6291,7 @@ const nothing = () => {
 function ExecutionEnvironments({
   store,
   toolActions,
+  agentTools = null,
   getAccountUsage = nothing,
   onNavigate = nothing,
   onSetUsageCollection = nothing,
@@ -6239,7 +6324,8 @@ function ExecutionEnvironments({
   const [dialog, setDialog] = (0, import_react.useState)(null);
   const headingRef = (0, import_react.useRef)(null);
   const shownRef = (0, import_react.useRef)(null);
-  const inTools = view.name === "tools" || view.name === "tool";
+  const agentTool = agentTools && import_AgentTools.AGENT_TOOLS.find(([id]) => id === view.name);
+  const inTools = view.name === "tools" || view.name === "tool" || Boolean(agentTool);
   const viewKey = `${view.name}:${view.key || ""}`;
   (0, import_react.useEffect)(() => {
     if (shownRef.current !== null && shownRef.current !== viewKey) (0, import_focus.focusElement)(headingRef.current);
@@ -6266,7 +6352,7 @@ function ExecutionEnvironments({
         actions: { ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }
       }
     ),
-    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate } }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
+    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate }, children: agentTools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.MoreTools, { onNavigate }) : null }) : agentTool ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.AgentTool, { tool: agentTool, parts: agentTools, headingRef, onNavigate }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
       onNavigate,
       onCheckAgain,
       onRename,
@@ -17498,67 +17584,6 @@ function SettingsProject({ windowId, active, project, reportsNote, stores, actio
 }
 });
 
-define("src/surfaces/SettingsTools.jsx", (module, require) => {
-var SettingsTools_exports = {};
-__export(SettingsTools_exports, {
-  AgentBackends: () => AgentBackends,
-  CustomAgents: () => CustomAgents
-});
-module.exports = __toCommonJS(SettingsTools_exports);
-var import_jsx_runtime = require("react/jsx-runtime");
-var import_react = require("react");
-var import_SettingsRow = require("src/components/SettingsRow.jsx");
-var import_useStoreSelector = require("src/store/useStoreSelector.js");
-var import_CustomAgentEnvEditor = require("src/surfaces/CustomAgentEnvEditor.jsx");
-const selectState = (state) => state;
-const FRAME = { frame: true };
-const STATUS_COLOR = { error: "var(--color-state-blocked)", success: "var(--color-state-success)" };
-const Section = ({ label, labelStyle, children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "mock-section", ...rest, children: [
-  label ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mock-label", style: labelStyle, children: label }) : null,
-  children
-] });
-function CustomAgent({ agent, editing, actions }) {
-  const [draft, setDraft] = (0, import_react.useState)(null);
-  if (editing && !draft) setDraft(agent);
-  else if (!editing && draft) setDraft(null);
-  const env = agent.env || {};
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { label: agent.display_name || agent.id, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "mock-row", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `${agent.id} · ${agent.command} · ${Object.keys(env).length} env entries${env.ANTHROPIC_BASE_URL ? ` · ${env.ANTHROPIC_BASE_URL}` : ""}` }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "icon-button", "aria-label": "Edit agent environment", title: "Edit environment", onClick: () => actions.editCustomAgent(editing ? null : agent.id), children: "✎" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "icon-button", "aria-label": "Delete agent", onClick: () => actions.deleteCustomAgent(agent.id), children: "×" })
-    ] }),
-    editing && draft ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_CustomAgentEnvEditor.CustomAgentEnvEditor, { agent: draft, onSave: actions.saveCustomAgent, onCancel: () => actions.editCustomAgent(null) }) : null
-  ] });
-}
-function CustomAgents({ stores, actions }) {
-  const { catalog, statusMessage, statusKind } = (0, import_useStoreSelector.useStoreSelector)(stores.customAgents, selectState, FRAME);
-  const { id: editing } = (0, import_useStoreSelector.useStoreSelector)(stores.customAgentEditor, selectState);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", style: { margin: "8px 0" }, onClick: actions.openAgentBackends, children: "Add another provider for Claude Code in Agent Backends" }),
-    statusMessage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { label: "Status", labelStyle: { color: STATUS_COLOR[statusKind] || "var(--color-text-muted)" }, "data-role": "custom-agent-status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mock-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: statusMessage }) }) }) : null,
-    catalog.agents.length ? catalog.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CustomAgent, { agent, editing: agent.id === editing, actions }, agent.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mock-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: catalog.loading ? "Loading custom agents…" : "No custom agents configured yet." }) }) })
-  ] });
-}
-const BACKEND_AGENTS = [
-  ["claudeCode", "Claude Code", "None is added, so Claude Code uses Anthropic itself."],
-  ["codex", "Codex", "None is added, so Codex uses OpenAI itself."]
-];
-function AgentBackends({ stores }) {
-  const { backends } = (0, import_useStoreSelector.useStoreSelector)(stores.agentBackends, selectState, FRAME);
-  return BACKEND_AGENTS.map(([agent, name, none]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-section", "data-agent": agent, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-section-heading", children: name }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "agent-backends-list", "data-role": "agent-backends-list", "data-agent": agent, children: [
-      (backends[agent] || []).map((profile) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "agent-backend-row", "data-backend-id": profile.id, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: profile.display_name || profile.displayName || profile.id }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-help", children: ` · ${profile.base_url || profile.baseUrl || ""} · ${profile.model || ""}` })
-      ] }, profile.id)),
-      backends[agent]?.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: none })
-    ] })
-  ] }, agent));
-}
-});
-
 define("src/surfaces/SettingsWindow.jsx", (module, require) => {
 var SettingsWindow_exports = {};
 __export(SettingsWindow_exports, {
@@ -17576,7 +17601,6 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_SettingsGeneral = require("src/surfaces/SettingsGeneral.jsx");
 var import_SettingsMachine = require("src/surfaces/SettingsMachine.jsx");
 var import_SettingsProject = require("src/surfaces/SettingsProject.jsx");
-var import_SettingsTools = require("src/surfaces/SettingsTools.jsx");
 const selectState = (state) => state;
 const GROUPS = [
   { scope: "machine", screen: "machine", sections: [
@@ -17599,11 +17623,6 @@ const GROUPS = [
     ["board", "Notifications & messages", import_SettingsMachine.SettingsBoard],
     ["metrics", "Measurement", import_SettingsMachine.SettingsMeasurement],
     ["system", "Phone & system", import_SettingsMachine.SettingsSystem]
-  ] },
-  { scope: "tools", screen: "machine", label: "Agents and tools", sections: [
-    // Built-in backend profiles stay apart from External CLI agents (FR-099).
-    ["custom-agents", "Custom Agents", import_SettingsTools.CustomAgents],
-    ["agent-backends", "Agent Backends", import_SettingsTools.AgentBackends]
   ] },
   { scope: "project", screen: "project", sections: [
     ["issues", "This project", import_SettingsProject.SettingsProject],
@@ -17643,28 +17662,25 @@ function SettingsWindow({ windowId, project, machineOnly, surfaceOwner, section:
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { ref: root, className: "settings-root", "data-settings-section": target, "data-settings-screen": screen, onMouseDown: actions.pressed, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Heading, { screen, project, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-layout", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", { className: "settings-tabs", role: "tablist", "aria-label": "Settings sections", children: groups.map(({ scope, screen: place, label, sections: entries }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-tab-group", role: "presentation", "data-settings-scope": scope, hidden: place !== screen, children: [
-        label ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-label", children: label }) : null,
-        entries.map(([id, text]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-          "button",
-          {
-            ref: id === target ? tab : void 0,
-            type: "button",
-            role: "tab",
-            id: tabId(id),
-            className: `settings-tab${id === target ? " active" : ""}`,
-            "aria-selected": id === target,
-            "aria-controls": panelId(id),
-            "data-settings-tab": id,
-            onClick: () => actions.openSection(id),
-            children: [
-              text,
-              id === "pm" && pm === "blocked" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-tab-mark", "data-kind": "error", children: "Can't start" }) : null
-            ]
-          },
-          id
-        ))
-      ] }, scope)) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", { className: "settings-tabs", role: "tablist", "aria-label": "Settings sections", children: groups.map(({ scope, screen: place, sections: entries }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-tab-group", role: "presentation", "data-settings-scope": scope, hidden: place !== screen, children: entries.map(([id, text]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+        "button",
+        {
+          ref: id === target ? tab : void 0,
+          type: "button",
+          role: "tab",
+          id: tabId(id),
+          className: `settings-tab${id === target ? " active" : ""}`,
+          "aria-selected": id === target,
+          "aria-controls": panelId(id),
+          "data-settings-tab": id,
+          onClick: () => actions.openSection(id),
+          children: [
+            text,
+            id === "pm" && pm === "blocked" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-tab-mark", "data-kind": "error", children: "Can't start" }) : null
+          ]
+        },
+        id
+      )) }, scope)) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { ref: scroller, className: "settings-body", "data-system-settings-content": "", children: [
         groups.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           "section",
@@ -19939,7 +19955,7 @@ function AutoUpdate({ model, onAutoUpdate }) {
     model.toolsError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: model.toolsError }) : null
   ] });
 }
-function Tools({ model, headingRef, actions }) {
+function Tools({ model, headingRef, actions, children = null }) {
   const { onTool, onCopy, onAutoUpdate } = actions;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
@@ -19947,7 +19963,8 @@ function Tools({ model, headingRef, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__lead", children: "The Project Manager and the tasks run in these. One with an account is enough." })
     ] }),
     model.toolsLoaded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list gwt-tools", "aria-label": "Tools", children: model.tools.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_InitialSetup.CheckRow, { row, copyLabel: "Copy", actions: { row: onTool, copy: onCopy } }, row.id)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", role: "status", children: "Loading tools…" }),
-    model.toolsLoaded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoUpdate, { model, onAutoUpdate }) : null
+    model.toolsLoaded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoUpdate, { model, onAutoUpdate }) : null,
+    children
   ] });
 }
 const needsAttention = (tool) => Boolean(tool.installed && (tool.error || tool.items.length && tool.items.every((item) => item.state.kind === "signed_out")));

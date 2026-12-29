@@ -48,7 +48,7 @@ impl LaunchWizardState {
                 && custom_agent.env.contains_key("ANTHROPIC_BASE_URL")
             {
                 return Err(
-                    "Legacy backend settings are not migrated automatically. Register the provider again in Settings."
+                    "Legacy backend settings are not migrated automatically. Register the provider again in Tools and accounts, under Agent Backends."
                         .to_string(),
                 );
             }
@@ -2138,7 +2138,7 @@ mod tests {
             state
                 .build_launch_config()
                 .expect_err("manual registration required"),
-            "Legacy backend settings are not migrated automatically. Register the provider again in Settings."
+            "Legacy backend settings are not migrated automatically. Register the provider again in Tools and accounts, under Agent Backends."
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), fixture);
     }

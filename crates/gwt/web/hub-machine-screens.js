@@ -58,7 +58,7 @@ export function createHubMachineScreens({
   const settings = createSettingsSurface({
     document, machineOnly: true, send, focusWindowLocally: () => {}, activeProjectTab: () => null,
     focusOrSpawnPreset: () => showSettings(),
-    onOpenTools: () => openEnvironments("tools"),
+    onOpenTools: openEnvironments,
     onOpenAccounts: () => openEnvironments("environments"),
     onOpenLogs: () => openLogs(),
     commands: { "open-guide": guide.open, "report-bug": () => bug.open() },
@@ -119,10 +119,6 @@ export function createHubMachineScreens({
     autostart_error: settings.applyAutostartError,
     setup_checks: settings.applySetupChecks,
     first_run_setup_error: settings.applySetupChecks,
-    ...Object.fromEntries(["custom_agent_list", "custom_agent_saved", "custom_agent_deleted", "custom_agent_error", "backend_connection_result"]
-      .map(kind => [kind, settings.applyCustomAgentsReceiveEvent])),
-    ...Object.fromEntries(["agent_backend_list", "agent_backend_saved", "agent_backend_deleted", "agent_backend_error"]
-      .map(kind => [kind, settings.applyAgentBackendsReceiveEvent])),
     supported_agent_list: settings.applySupportedAgentList,
     supported_agent_maintenance: settings.applySupportedAgentMaintenance,
     notification_settings: notifications.applySettings,

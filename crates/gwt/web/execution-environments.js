@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { planText } from "./initial-setup.js";
+import { AGENT_TOOL_VIEWS } from "./agent-tools.js";
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
 // one place provider usage, reset times and limit state are shown. This
@@ -530,7 +531,8 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
   });
 }
 
-const VIEWS = new Set(["environments", "detail", "add", "tools", "tool"]);
+const TOOL_VIEWS = ["tools", "tool", ...AGENT_TOOL_VIEWS];
+const VIEWS = new Set(["environments", "detail", "add", ...TOOL_VIEWS]);
 // Links from before sign-ins and environments became one list.
 const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detail" };
 
@@ -540,7 +542,7 @@ const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detai
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
   document, projectUrl = null, taskUrl = null, usageModel, supportedAgents, getAccountUsage,
-  toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, projectHooks = null, send = () => {}, scheduleFrame,
+  toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, projectHooks = null, agentTools = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
   let login = null;
@@ -596,8 +598,9 @@ export function createExecutionEnvironments({
     if (!VIEWS.has(name)) return;
     closeLogin(false);
     afterSave = null;
-    if (name === "tools" || name === "tool") {
-      if (!["tools", "tool"].includes(model.read().view.name)) {
+    if (AGENT_TOOL_VIEWS.includes(name)) agentTools?.request();
+    if (TOOL_VIEWS.includes(name)) {
+      if (!TOOL_VIEWS.includes(model.read().view.name)) {
         shown = {};
         send({ kind: "list_supported_agents" });
         projectHooks?.check();
@@ -605,7 +608,7 @@ export function createExecutionEnvironments({
     }
     model.update(state => ({
       ...state, ...derive(), error: null, saved: false, look: null,
-      view: { name, key: name === "environments" || name === "tools" ? null : key },
+      view: { name, key: ["detail", "add", "tool"].includes(name) ? key : null },
     }));
   }
   function request(message, next = null) {
@@ -698,7 +701,7 @@ export function createExecutionEnvironments({
   const container = createDetachedIslandContainer(document);
   if (loginEventModel) releases.push(loginEventModel.subscribe(state => state, event => { if (event) applyLoginEvent(event); }));
   const island = mountIsland("execution-environments", container, {
-    store: model, getAccountUsage, onNavigate: open, toolActions, onSetUsageCollection,
+    store: model, getAccountUsage, onNavigate: open, toolActions, onSetUsageCollection, agentTools: agentTools?.view,
     onTool: (kind, id) => {
       if (kind === "accounts") shown = { accounts: shown.accounts === id ? null : id };
       else if (kind === "plan") shown = { plan: id };
@@ -770,6 +773,10 @@ export function createExecutionEnvironments({
   function refreshVisibleAccounts() {
     if (!container.hidden && !pending && model.read().view.name === "environments") reload();
   }
+  // An answer that was on its way when the connection dropped never comes.
+  function reconnected() {
+    if (AGENT_TOOL_VIEWS.includes(model.read().view.name)) agentTools?.request();
+  }
   function connectionLost() {
     loginEventModel?.update(() => null);
     if (login || pending) {
@@ -784,5 +791,5 @@ export function createExecutionEnvironments({
       model.update(state => ({ ...state, login: null, saving: false, error: message, look: null }));
     }
   }
-  return { element: container, open, reload, refreshVisibleAccounts, closeLogin, connectionLost, dispose };
+  return { element: container, open, reload, refreshVisibleAccounts, closeLogin, reconnected, connectionLost, dispose };
 }

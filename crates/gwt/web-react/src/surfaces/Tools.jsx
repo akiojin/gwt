@@ -17,7 +17,7 @@ function AutoUpdate({ model, onAutoUpdate }) {
   );
 }
 
-export function Tools({ model, headingRef, actions }) {
+export function Tools({ model, headingRef, actions, children = null }) {
   const { onTool, onCopy, onAutoUpdate } = actions;
   return (
     <>
@@ -31,6 +31,7 @@ export function Tools({ model, headingRef, actions }) {
         </ul>
       ) : <p className="exec-env__hint" role="status">Loading tools…</p>}
       {model.toolsLoaded ? <AutoUpdate model={model} onAutoUpdate={onAutoUpdate} /> : null}
+      {children}
     </>
   );
 }

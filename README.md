@@ -111,7 +111,7 @@ Back up your gwt configuration and project state before upgrading.
 Legacy Claude Code backend rows are an exception: no released startup path ran
 their automatic migration. **旧 backend 設定は自動移行されません。Settings で provider を再登録してください**
 (Old backend settings are not migrated automatically; re-register the provider in
-Settings → Agent Backends.) Copy the endpoint, API key and model from the old
+Tools and accounts → Tools → Agent Backends.) Copy the endpoint, API key and model from the old
 entry, then select the built-in Claude Code agent with the registered backend.
 The old configuration remains readable and is not rewritten or deleted on launch.
 

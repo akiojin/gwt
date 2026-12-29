@@ -2250,20 +2250,6 @@ body {
   display: none;
 }
 
-:root[data-theme] .settings-tabs .settings-label {
-  align-self: center;
-  color: var(--color-text-muted);
-  font-size: var(--type-xs);
-  font-weight: 400;
-  flex: 0 0 auto;
-  max-width: 260px;
-  margin: 0;
-  padding-right: var(--space-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 :root[data-theme] .settings-tabs .settings-tab {
   flex: 0 0 auto;
   height: auto;
@@ -3259,10 +3245,6 @@ summary.profile-group-title:focus-visible {
     flex-wrap: nowrap;
     padding: var(--space-1) var(--space-3) 0;
     border-bottom: 0;
-  }
-
-  :root[data-theme] .settings-tabs .settings-label {
-    flex: 0 0 auto;
   }
 
   :root[data-theme] .settings-tabs .settings-tab-group .settings-tab {
@@ -6904,7 +6886,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account__tools li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; padding: var(--space-2) 14px; }
 .gwt-account__tools li + li { border-top: 1px solid var(--color-border); }
 .gwt-account__tools li > span { display: flex; flex-direction: column; min-width: 0; }
-.gwt-account__tools li > .wizard-button { flex: none; }
+.gwt-account__tools li > :is(button, .wizard-button) { flex: none; }
 .gwt-account__tools li span span { color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-env__place { color: var(--color-text-faint); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: center; font-family: var(--font-mono); }
 .exec-env button.gwt-env__open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-0-5); min-width: 0; padding: var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; overflow-wrap: anywhere; font: 400 var(--type-base) / 1.5 var(--font-body); }

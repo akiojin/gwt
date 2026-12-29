@@ -44,6 +44,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         updateTerminalGridMessage,
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
+      import { createAgentTools } from "/agent-tools.js";
       import { createExecutionEnvironments } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
@@ -1297,6 +1298,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         resyncProfile(ids);
         resyncProjectIndexSearch(ids);
         resyncSettings();
+        executionEnvironments.reconnected();
       }
 
       function requestSocketSnapshots() {
@@ -1387,6 +1389,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (recoverSnapshots === true) resyncSocketSurfaces();
         else if (socketProjectKey) {
           resyncSettings();
+          executionEnvironments.reconnected();
           // frontend_ready omits these snapshots; release reads lost with the old client.
           const ids = (activeWorkspace()?.windows || []).map(entry => entry.id);
           resyncLogs(ids);
@@ -4432,6 +4435,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         tools: () => openExecutionEnvironments("tools"),
         envs: () => openExecutionEnvironments(),
       };
+      const { applyAgentBackendsReceiveEvent, applyCustomAgentsReceiveEvent, ...agentTools } = createAgentTools({ send, confirm: confirmSheet.ask });
       const projectHooks = createProjectHooks({ send, projectRoot: () => activeProjectTab()?.project_root,
         confirm: confirmSheet.ask });
       const projectMemory = createProjectMemory({ send, projectRoot: () => activeProjectTab()?.project_root,
@@ -4470,11 +4474,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
         applyExecutionEnvironmentError,
-        applyAgentBackendsReceiveEvent,
         applySystemSettingsEvent,
         applyAutostartStatus,
         applyAutostartError,
-        applyCustomAgentsReceiveEvent,
         applySupportedAgentList,
         applySupportedAgentMaintenance,
         requestSupportedAgentRefresh,
@@ -4484,10 +4486,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         disposeSettingsBody,
         supportedAgentsModel,
         supportedAgents,
-        customAgentsModel,
       } = createSettingsSurface({
-        confirm: confirmSheet.ask,
-        onOpenTools: toolActions.tools,
+        onOpenTools: view => openExecutionEnvironments(view),
         onOpenLogs: () => openMachineLog(),
         send,
         focusWindowLocally,
@@ -5693,7 +5693,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         pmSettingsPanel.applyExecutionStatus(execution);
       });
 
-      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
+      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel: agentTools.customAgentsModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onSwitch: requestAgentSwitch,
         onOpenSavedWork: () => openTasks(),
@@ -5727,7 +5727,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Issue #7648: Execution environments is the one screen that shows
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
-        toolActions, projectHooks,
+        toolActions, projectHooks, agentTools,
         document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,

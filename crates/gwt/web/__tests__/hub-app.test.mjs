@@ -222,7 +222,7 @@ test("gwt's settings, its updates and a report about it open with no project", a
   const settings = document.querySelector(".settings-root");
   assert.match(settings.querySelector("h2").textContent, /gwt settings/);
   assert.deepEqual([...settings.querySelectorAll("[data-settings-tab]")].map(tab => tab.dataset.settingsTab),
-    ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"], "nothing of a project");
+    ["general", "pm", "work", "environment", "board", "metrics", "system"], "nothing of a project");
   sockets[0].deliver({ kind: "machine_settings", open_screen: "home", settings_directory: "/home/me/.gwt", worktree_cleanup: "off" });
   await settle();
   assert.match(settings.textContent, /\/home\/me\/\.gwt/);
@@ -253,6 +253,30 @@ test("gwt's settings, its updates and a report about it open with no project", a
   assert.equal(sent("bug_report")[0].action, "open");
   assert.ok(document.body.querySelector("[data-bug-send]"), "the sheet is on the page");
   assert.deepEqual(assigned, []);
+});
+
+// tools-and-accounts FR-038.
+test("Home has Custom Agents under its tools, and asks before one is deleted", async () => {
+  const { document, sockets, timers } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([], []));
+  document.querySelector('[data-destination="environments"]').click();
+  await settle();
+  const screen = () => document.querySelector(".exec-env");
+  // The screen draws on the next frame; here that is one of the timers.
+  const draw = async () => { for (let turn = 0; turn < 3; turn += 1) { for (const run of timers.splice(0)) run(); await settle(); } };
+  const press = async name => { await draw(); document.querySelector(name).click(); await draw(); };
+  await press('[data-tool-section="tools"]');
+  await press('[aria-label="Open Custom Agents"]');
+  assert.ok(sockets[0].sent.some(({ kind }) => kind === "list_custom_agents"));
+  sockets[0].deliver({ kind: "custom_agent_list", agents: [{ id: "fixture-cli", display_name: "Fixture CLI", command: "fixture", env: {} }] });
+  sockets[0].deliver({ kind: "agent_backend_error", message: "Backend unavailable" });
+  await press('[aria-label="Delete agent"]');
+  assert.match(screen().textContent, /Backend unavailable.*Fixture CLI/);
+  const deletes = () => sockets[0].sent.filter(({ kind }) => kind === "delete_custom_agent");
+  assert.deepEqual(deletes(), []);
+  await press('[role="alertdialog"] [data-confirm="yes"]');
+  assert.deepEqual(deletes(), [{ kind: "delete_custom_agent", agent_id: "fixture-cli" }]);
 });
 
 test("empty catalog states are explicit", () => {

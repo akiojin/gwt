@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/akiojin/gwt/main/installers/macos/u
 
 旧 Claude Code backend 行は例外で、公開版の起動経路から自動移行が呼ばれていませんでした。
 **旧 backend 設定は自動移行されません。Settings で provider を再登録してください**
-Settings → Agent Backends で旧設定の endpoint・API key・model を再登録し、
+Tools and accounts → Tools → Agent Backends で旧設定の endpoint・API key・model を再登録し、
 組み込みの Claude Code と登録した backend を選択してください。
 旧設定は引き続き読み取り可能で、起動時に書き換えたり削除したりしません。
 

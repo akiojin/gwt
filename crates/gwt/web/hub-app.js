@@ -39,6 +39,8 @@ import { createRegistrationNotice } from "./registration-notice.js";
 import { createProjectsFolder } from "./projects-folder.js";
 import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
 import { createProjectListNow } from "./project-list-now.js";
+import { createAgentTools } from "./agent-tools.js";
+import { createConfirmSheet } from "./confirm-sheet.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
@@ -268,7 +270,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
   const environmentDefinitions = createUiStateStore({ view: null, refusal: null, look: null });
   const poolLoginEvents = createUiStateStore(null);
+  const { applyAgentBackendsReceiveEvent, applyCustomAgentsReceiveEvent, ...agentTools } = createAgentTools({ send, confirm: createConfirmSheet({ document: doc }).ask });
   const environments = createExecutionEnvironments({
+    agentTools,
     document: doc, projectUrl: projectUrlPath, taskUrl: (key, issue) => projectSessionUrlPath(key, { issue }), usageModel, supportedAgents, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
@@ -321,6 +325,19 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         return true;
       case "supported_agent_maintenance":
         supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
+        return true;
+      case "custom_agent_list":
+      case "custom_agent_saved":
+      case "custom_agent_deleted":
+      case "custom_agent_error":
+      case "backend_connection_result":
+        applyCustomAgentsReceiveEvent(event);
+        return true;
+      case "agent_backend_list":
+      case "agent_backend_saved":
+      case "agent_backend_deleted":
+      case "agent_backend_error":
+        applyAgentBackendsReceiveEvent(event);
         return true;
       default:
         return false;
@@ -632,6 +649,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       openProject.connected();
       now.connected();
       machine.connected();
+      environments.reconnected();
       for (const message of queued.splice(0)) connection.send(JSON.stringify(message));
     });
     connection.addEventListener("message", (message) => {
