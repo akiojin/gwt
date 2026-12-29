@@ -8922,6 +8922,13 @@ impl OwnerState {
             } else {
                 self.go_on_with_opened_conversation(&restore.source.id, &id, incarnation);
             }
+            // gwt can end before the new pane has heard what it goes on with.
+            if self.stands_at_a_limit(&id) {
+                let status = Self::runtime_status(&self.runtimes[&id]);
+                if let Err(error) = self.persist_registry_status(&id, Some(&session_id), status) {
+                    tracing::warn!(%error, window_id = %id, "the wait of a moved agent was not saved");
+                }
+            }
             if let Err(error) = super::installation::retire_same_session_restore_placeholders(
                 &self.root,
                 restore,
