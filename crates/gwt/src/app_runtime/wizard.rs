@@ -16,7 +16,6 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    thread,
 };
 
 use gwt::{
@@ -3446,7 +3445,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let candidates_root = project_root.to_path_buf();
         let active_session_branches = self.active_session_branches_for_tab(tab_id);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-start-work", move || {
             if let Ok(git_root) = gwt_git::worktree::main_worktree_root(&candidates_root) {
                 let _ = gwt_git::WorktreeManager::new(&git_root).fetch_origin();
             }
@@ -3532,7 +3531,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client_id = client_id.to_string();
         let id = id.to_string();
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-issue-launch", move || {
             let result = gwt::list_branch_inventory(&project_root)
                 .map_err(|error| error.to_string())
                 .and_then(|entries| {
@@ -7830,7 +7829,7 @@ impl AppRuntime {
                 let wizard_id = session.wizard_id.clone();
                 let config_path = self.profile_config_path.clone();
                 let proxy = self.proxy.for_project(context.clone());
-                thread::spawn(move || {
+                gwt_core::named_thread::spawn("gwt-launch", move || {
                     let result = run_wizard_agent_update(
                         &agent_id,
                         &config,
@@ -7945,7 +7944,7 @@ impl AppRuntime {
                 session
                     .wizard
                     .mark_runtime_resolution_pending("Preparing runtime context...");
-                thread::spawn(move || {
+                gwt_core::named_thread::spawn("gwt-launch", move || {
                     let result = resolve_launch_wizard_runtime_context_hydration(
                         &project_root,
                         branch_name,

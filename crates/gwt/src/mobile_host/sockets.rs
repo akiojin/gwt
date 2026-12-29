@@ -36,6 +36,15 @@ const MAX_DESTINATIONS: usize = 64;
 
 pub struct HostSockets(Vec<Lane>);
 
+#[cfg(test)]
+impl HostSockets {
+    /// The same addresses, but they never take a datagram and never get one.
+    pub(crate) fn stuck(&self) -> Self {
+        let addresses = self.0.iter().map(|lane| lane.local_addr().unwrap());
+        Self(addresses.map(Lane::Stuck).collect())
+    }
+}
+
 impl From<UdpSocket> for HostSockets {
     fn from(socket: UdpSocket) -> Self {
         Self(vec![Lane::Own(socket)])
@@ -164,6 +173,8 @@ enum Lane {
         inbox: Arc<Inbox>,
         fixed: Arc<FixedUdp>,
     },
+    #[cfg(test)]
+    Stuck(SocketAddr),
 }
 
 impl Lane {
@@ -171,6 +182,8 @@ impl Lane {
         match self {
             Self::Own(socket) => socket.local_addr(),
             Self::Shared { port, .. } => port.socket.local_addr(),
+            #[cfg(test)]
+            Self::Stuck(local) => Ok(*local),
         }
     }
 
@@ -186,6 +199,8 @@ impl Lane {
                     () = inbox.arrived.notified() => Ok(()),
                 }
             }
+            #[cfg(test)]
+            Self::Stuck(_) => std::future::pending().await,
         }
     }
 
@@ -207,6 +222,8 @@ impl Lane {
                 }
                 Err(io::ErrorKind::WouldBlock.into())
             }
+            #[cfg(test)]
+            Self::Stuck(_) => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
 
@@ -222,6 +239,8 @@ impl Lane {
                 }
                 port.socket.send_to(contents, destination).await
             }
+            #[cfg(test)]
+            Self::Stuck(_) => std::future::pending().await,
         }
     }
 

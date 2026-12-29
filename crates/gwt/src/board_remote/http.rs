@@ -75,7 +75,7 @@ fn build_client_with_operation_deadline(
         return Err("operation deadline expired before remote Board client build".to_string());
     }
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-http-client", move || {
         let _ = sender.send(build());
     });
     match receiver.recv_timeout(remaining) {

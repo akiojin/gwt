@@ -636,7 +636,7 @@ fn start_update_download(
         } => gwt_core::update::asset_name_from_url(url),
         _ => None,
     };
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-update-load", move || {
         // SPEC-2041 Phase 19 FR-065: log stage transitions so the
         // failure modal's [Open log] action has something to show
         // even when the silent path of the apply succeeds.
@@ -1279,7 +1279,7 @@ fn spawn_update_apply_resolution(
     log_stage: &'static str,
 ) {
     let pending_dir = gwt_core::update::pending_update_dir();
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-update-apply", move || {
         let log_path = gwt_core::update::update_log_path()
             .to_string_lossy()
             .to_string();
@@ -6639,6 +6639,7 @@ mod tests {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            deferred_work_events_ingests: Default::default(),
             work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
@@ -13639,6 +13640,7 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
                 app.retry_project_observation_invalidations();
                 app.ensure_runtime_daemons_for_open_projects();
+                app.start_deferred_work_events_ingests();
                 app.share_boards_of_open_projects();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
