@@ -247,6 +247,17 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         await page.goForward();
         await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}`));
         await expect(name).not.toHaveText(nameA!);
+        // Home and back, on the same page.
+        await page.evaluate(() => { (window as any).__samePage = true; });
+        await page.locator('#app-side-main [data-destination="home"]').click();
+        await expect(page.locator("[data-hub]")).toBeVisible();
+        await expect(page.locator("#app")).toHaveCount(0);
+        await expect(row(projectB.project_key)).toBeVisible();
+        await page.goBack();
+        await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}`));
+        await expect(name).not.toHaveText(nameA!);
+        await expect(page.locator("[data-hub]")).toHaveCount(0);
+        expect(await page.evaluate(() => (window as any).__samePage)).toBe(true);
         await page.reload();
         await expect(name).not.toHaveText(nameA!);
         await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}`));

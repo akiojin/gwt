@@ -24,3 +24,26 @@ export function keepProjectParts(document) {
     }
   };
 }
+
+// Keeps the whole page as index.html ships it. Home puts parts of its own in
+// the body, so a project that comes after it starts from the shipped ones
+// again, and so does Home after a project.
+export function keepPage(document) {
+  const { body } = document;
+  const className = body.className;
+  const shipped = [...body.children].filter(part => part.localName !== "script").map(part => part.cloneNode(true));
+  const icon = document.querySelector('link[rel="icon"]')?.cloneNode(true);
+  return () => {
+    body.className = className;
+    body.replaceChildren(...shipped.map(part => part.cloneNode(true)));
+    if (icon) document.querySelector('link[rel="icon"]')?.replaceWith(icon.cloneNode(true));
+  };
+}
+
+// The navigation is drawn anew with another kind of page, and stays where a
+// person scrolled it to.
+export function keepNavigationScroll(document) {
+  const list = () => document.querySelector(".app-side__main");
+  const top = list()?.scrollTop;
+  return () => { if (top && list()) list().scrollTop = top; };
+}

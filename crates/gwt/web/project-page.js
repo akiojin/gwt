@@ -1,79 +1,147 @@
-// The page of a project, across the projects it shows one after another
-// (project-per-browser-tab FR-047 to FR-049). The address names the project, as
-// ever. Going to another one ends the first whole, with all it held, and starts
-// the next in its place: nothing but the frame around it stays.
+// The one page of a browser tab, across what it shows one after another: Home
+// and projects (project-per-browser-tab FR-047 to FR-049). The address names
+// it, as ever. Going to another one ends the first whole, with all it held, and
+// starts the next in its place: only the navigation's own state stays.
+import { createAppChrome } from "./app-chrome.js";
 import { parseFrontendRoute } from "./frontend-route.js";
-import { keepProjectParts, markIslands, unmountIslandsAfter } from "./react/islands.js";
+import { keepNavigationScroll, keepPage, keepProjectParts, markIslands, markPageRoute, unmountIslandsAfter } from "./react/islands.js";
 import { holdStores } from "./ui-state-store.js";
 
 const opensInPlace = event => !event.defaultPrevented && !event.button
   && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
-export function startProjectPage({ window, document, chrome, mount }) {
-  const islands = markIslands(document);
-  const resetParts = keepProjectParts(document);
-  let shown = null, left = false;
+// `loadProject` brings in the module of a project's page, which Home does
+// without until somebody is about to open one.
+export function createPages({ window, document, loadProject }) {
+  const chrome = createAppChrome({ document });
+  const resetPage = keepPage(document);
+  const kinds = new Map();
+  let shown = null, frame = null, waiting = null, left = false;
 
-  function show(projectKey, { first = false, startedAt = window.performance.now(), place = null } = {}) {
-    const project = new window.AbortController();
-    const { signal } = project;
+  // Home narrowed to what waits for the person has an address of its own.
+  function pageAt(href) {
+    const url = new URL(href, window.location.href);
+    const { kind, projectKey } = parseFrontendRoute(url.pathname);
+    if (url.origin !== window.location.origin || kind === "not_found") return null;
+    return { kind, projectKey, id: projectKey ?? (url.searchParams.get("view") === "decisions" ? "decisions" : "home"),
+      address: `${url.pathname}${url.search}${url.hash}` };
+  }
+
+  // What a kind of page draws around all it shows, and what each may draw on.
+  function openFrame(page) {
+    const kept = new window.AbortController();
+    const endStores = holdStores();
+    const value = kinds.get(page.kind).frame({ signal: kept.signal, chrome });
+    frame = { kind: page.kind, value, islands: markIslands(document), resetParts: keepProjectParts(document),
+      end() { kept.abort(); endStores(); } };
+  }
+
+  function show(page, { first = false, startedAt = window.performance.now(), place = null } = {}) {
+    markPageRoute(document, page.kind);
+    if (!frame && kinds.get(page.kind).frame) openFrame(page);
+    const life = new window.AbortController();
+    const { signal } = life;
     let used = false;
-    // The press that chose this project belongs to the one before it.
+    // The press that chose this page belongs to the one before it.
     if (!first) for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, () => { used = true; }, { capture: true, signal });
-    shown = { projectKey, project, endStores: holdStores(), leave: () => {} };
-    // An answer that a project still waited for when it was left moves nobody.
-    const openFromHere = url => { if (!signal.aborted) open(url); };
-    shown.leave = mount({ signal, open: openFromHere, first, startedAt, place, ...(!first && { touched: () => used }) });
+    shown = { ...page, life, endStores: holdStores(), leave: () => {} };
+    // An answer that a page still waited for when it was left moves nobody.
+    const openFromHere = (url, how) => { if (!signal.aborted) open(url, how); };
+    shown.leave = kinds.get(page.kind).mount({ window, document, chrome, frame: frame?.value, signal, open: openFromHere,
+      first, startedAt, place, ...(!first && { touched: () => used }) });
+  }
+
+  // Another page of the same kind keeps the frame as it is drawn.
+  function end(next) {
+    shown.life.abort();
+    shown.leave();
+    const keeps = frame && next.kind === frame.kind;
+    unmountIslandsAfter(document, keeps ? frame.islands : 0);
+    shown.endStores();
+    if (keeps) { frame.resetParts(); return; }
+    frame?.end();
+    frame = null;
+    resetPage();
   }
 
   // Whatever goes wrong on the way, the browser loads the address as it always
-  // did, so nobody stays on half a project.
-  function change(projectKey, settings, url = null) {
+  // did, so nobody stays on half a page.
+  function change(page, settings, { url = null, replace = false } = {}) {
     if (left) return;
     let moved = !url;
-    try {
-      shown.project.abort();
-      shown.leave();
-      unmountIslandsAfter(document, islands);
-      shown.endStores();
-      resetParts();
-      if (url) window.history.pushState(null, "", url);
-      moved = true;
-      show(projectKey, settings);
-    } catch (error) {
-      window.console?.error?.("gwt: this project did not open in place", error);
+    const giveUp = error => {
+      window.console?.error?.("gwt: this page did not open in place", error);
       left = true;
       if (moved) window.location.reload(); else window.location.assign(url);
-    }
-  }
-
-  // Goes to an address of gwt: in place when it is another project's.
-  function open(url) {
-    const target = new URL(url, window.location.href);
-    const { kind, projectKey } = parseFrontendRoute(target.pathname);
-    if (target.origin !== window.location.origin || kind !== "project" || projectKey === shown.projectKey) {
-      window.location.assign(url);
+    };
+    if (!kinds.has(page.kind)) {
+      // The page in view stays until the other one can take its place.
+      const run = () => change(page, settings, { url, replace });
+      waiting = { kind: page.kind, run };
+      loadProject().catch(error => { if (waiting?.run === run) giveUp(error); });
       return;
     }
-    change(projectKey, { startedAt: window.performance.now() }, `${target.pathname}${target.search}${target.hash}`);
+    waiting = null;
+    try {
+      const scrollBack = keepNavigationScroll(document);
+      end(page);
+      if (url) window.history[replace ? "replaceState" : "pushState"](null, "", url);
+      moved = true;
+      show(page, settings);
+      scrollBack();
+    } catch (error) { giveUp(error); }
   }
 
+  // Goes to an address of gwt: in place when it is another page's.
+  function open(url, { replace = false } = {}) {
+    const page = pageAt(url);
+    if (!page || page.id === shown.id) {
+      if (replace) window.location.replace(url); else window.location.assign(url);
+      return;
+    }
+    change(page, { startedAt: window.performance.now() }, { url: page.address, replace });
+  }
+
+  const linkOf = event => event.target?.closest?.("a[href]");
   // A link stays a link: the browser still opens it in a tab of its own.
   document.addEventListener("click", event => {
-    const link = opensInPlace(event) ? event.target?.closest?.("a[href]") : null;
-    if (!link || link.hasAttribute("download") || (link.target && link.target !== "_self")) return;
-    const target = new URL(link.href, window.location.href);
-    const { kind, projectKey } = parseFrontendRoute(target.pathname);
-    if (target.origin !== window.location.origin || kind !== "project" || projectKey === shown.projectKey) return;
+    const link = opensInPlace(event) ? linkOf(event) : null;
+    if (!link || !shown || link.hasAttribute("download") || (link.target && link.target !== "_self")) return;
+    const page = pageAt(link.href);
+    if (!page || page.id === shown.id) return;
     event.preventDefault();
-    open(target.href);
+    open(link.href);
+  });
+  // Somebody on the way to a project's link will need its module.
+  for (const type of ["pointerover", "focusin"]) document.addEventListener(type, event => {
+    if (kinds.has("project") || !shown) return;
+    const link = linkOf(event);
+    if (link && pageAt(link.href)?.kind === "project") loadProject().catch(() => {});
   });
 
-  // Back and Forward name the project in the address, and its screen in the entry.
+  // Back and Forward name the page in the address, and its screen in the entry.
   window.addEventListener("popstate", event => {
-    const { kind, projectKey } = parseFrontendRoute(window.location.pathname);
-    if (kind === "project" && projectKey !== shown.projectKey) change(projectKey, { place: event.state?.gwtPlace ?? null });
+    const page = pageAt(window.location.href);
+    waiting = null;
+    if (page && shown && page.id !== shown.id) change(page, { place: event.state?.gwtPlace ?? null });
   });
 
-  show(parseFrontendRoute(window.location.pathname).projectKey, { first: true, startedAt: 0 });
+  return {
+    // The page that the browser loaded this address for.
+    start(route) {
+      const page = pageAt(window.location.href);
+      const run = () => show(page, { first: true, startedAt: 0 });
+      if (kinds.has(route.kind)) run(); else waiting = { kind: route.kind, run };
+    },
+    provide(kind, page) {
+      if (kinds.has(kind)) return;
+      kinds.set(kind, page);
+      if (waiting?.kind === kind) { const { run } = waiting; waiting = null; run(); }
+    },
+  };
 }
+
+let pages = null;
+export const bootPages = options => (pages = createPages(options));
+// A module that draws one kind of page says so when it has loaded.
+export const providePage = (kind, page) => pages.provide(kind, page);

@@ -2651,7 +2651,7 @@ test("Issue #8704 PM return controls precede the title and keep Home", () => {
   const bar = document.querySelector(".titlebar");
   assert.deepEqual([...bar.children].map(child => child.dataset.action || child.className),
     ["pm-home", "title", "window-actions"]);
-  assert.match(source, /onHome: \(\) => window\.location\.assign\(HUB_URL_PATH\)/);
+  assert.match(source, /onHome: \(\) => openPage\(HUB_URL_PATH\)/);
   // SPEC-2008 retired maximize and minimize, SPEC #3885 FR-015 moved the agent's
   // stop to the Issue row's menu, and a fixed surface has nothing to close.
   assert.deepEqual([...bar.querySelectorAll(".window-actions button")].map(button => button.dataset.action), ["restart", "open-issue"]);

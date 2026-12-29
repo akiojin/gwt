@@ -306,9 +306,15 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
   // Of several browser tabs, the one looked at last counts.
   const keepPlace = surface => { if (surface) keepLastPlace(document.defaultView, currentKey, surface); };
   document.defaultView.addEventListener?.("focus", () => keepPlace(state.surface));
-  const closeOnEscape = () => document.addEventListener("keydown", event => {
-    if (event.key === "Escape") setNavigationOpen(false);
-  });
+  // The frame is drawn anew for a page of another kind; the key stays one.
+  let closesOnEscape = false;
+  const closeOnEscape = () => {
+    if (closesOnEscape) return;
+    closesOnEscape = true;
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") setNavigationOpen(false);
+    });
+  };
   const mount = (name, container, props = {}) => {
     mountIsland(name, container, { ...props, store: model, side: sideList.store, onChoose: choose, onFollow: follow, onToggleNavigation: toggleNavigation });
     return container;

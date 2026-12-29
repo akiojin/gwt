@@ -203,35 +203,35 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/window-worktree-form.js";
       import { createWorkspaceWindow } from "/workspace-window.js";
       import { createFooterInfo } from "/footer-info.js";
-      import { startProjectPage } from "/project-page.js";
+      import { providePage } from "/project-page.js";
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
       // and status strip clock are wired before the
       // rest of app.js continues bootstrapping the legacy surfaces.
-      let __op;
-      try {
-        __op = initOperatorShell();
-      } catch (error) {
-        console.error("operator shell failed during startup", error);
-        __op = {
-          themeManager: null,
-          hotkey: null,
-          toggleHotkeys() {},
-        };
+      function startOperatorShell(signal) {
+        try {
+          return initOperatorShell({ signal });
+        } catch (error) {
+          console.error("operator shell failed during startup", error);
+          return { themeManager: null, hotkey: null, toggleHotkeys() {} };
+        }
       }
       // The frame around the project outlives it: another project takes the page
       // over and the navigation on the left stays (project-per-browser-tab FR-047).
-      const pageChrome = createAppChrome({ document });
-      pageChrome.mountContext(document.getElementById("app-head-context"));
-      pageChrome.mountNav(document.getElementById("app-head-nav"));
-      pageChrome.mountProjectScreens(document.getElementById("project-screens"));
+      function mountProjectFrame({ signal, chrome }) {
+        const shell = startOperatorShell(signal);
+        chrome.mountContext(document.getElementById("app-head-context"));
+        chrome.mountNav(document.getElementById("app-head-nav"));
+        chrome.mountProjectScreens(document.getElementById("project-screens"));
+        return shell;
+      }
 
       // One project on the page, from its first connection to its last. All it
       // holds is made here and belongs to this call alone, so nothing of it can
       // reach the project that comes after it. `signal` ends its listeners and
       // timers; what else it opened, `leaveProject` closes.
-    function mountProject({ signal, open: openProjectUrl, first, startedAt, place: placeToShow, touched }) {
+    function mountProject({ signal, chrome: pageChrome, frame: __op, open: openPage, first, startedAt, place: placeToShow, touched }) {
       const every = (run, ms) => {
         const timer = window.setInterval(run, ms);
         signal.addEventListener("abort", () => window.clearInterval(timer));
@@ -274,10 +274,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         signal,
         currentKey: routeProjectKey,
         handlers: {
-          pm: () => window.location.assign(HUB_URL_PATH),
+          pm: () => openPage(HUB_URL_PATH),
           // Issue #7639: the project list is the Projects view of the page at `/`.
-          projects: () => window.location.assign(HUB_PROJECTS_URL_PATH),
-          open: () => window.location.assign(HUB_OPEN_URL_PATH),
+          projects: () => openPage(HUB_PROJECTS_URL_PATH),
+          open: () => openPage(HUB_OPEN_URL_PATH),
           openTask: task => openTask(task),
           notifications: () => notificationCenter.toggle(),
           environments: () => openExecutionEnvironments(),
@@ -2169,7 +2169,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           pendingHubMessages.length = 0;
           oldSocket?.close();
           oldHubSocket?.close();
-          window.location.assign("/");
+          openPage(HUB_URL_PATH);
         },
         onError: message => alertsToasts.push({ id: "close-project", level: "error", title: "Project not closed", message, dismissible: true, timeoutMs: 0 }),
       });
@@ -3835,12 +3835,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: ISSUES_SCREEN, ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openLastingNotice: state => notificationCenter.open({ state }),
-        openHome: () => window.location.assign(HUB_URL_PATH),
+        openHome: () => openPage(HUB_URL_PATH),
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
         githubStop: () => githubStopOf(chatNotices.store.read()),
         openAccounts: () => openExecutionEnvironments(),
-        openGithubSignIn: () => window.location.assign(firstRunSetupUrlPath("tools")),
+        openGithubSignIn: () => openPage(firstRunSetupUrlPath("tools")),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.
@@ -3886,7 +3886,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         focusOrSpawnPreset,
         projectWindowContextById,
         openIssue: (number, projectKey) => projectKey
-          ? openProjectUrl(projectSessionUrlPath(projectKey, { issue: number }))
+          ? openPage(projectSessionUrlPath(projectKey, { issue: number }))
           : runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         reportBug: () => bugReport.open(),
         projects: appChrome.side,
@@ -4129,7 +4129,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenSettings: () => openToolSettings("pm"),
         onOpenAccounts: () => openExecutionEnvironments(),
         onOpenTerminal: windowId => requestWindowFrame(windowId),
-        onNavigateProject: projectKey => openProjectUrl(projectUrlPath(projectKey)),
+        onNavigateProject: projectKey => openPage(projectUrlPath(projectKey)),
         confirm: confirmSheet.ask,
       });
       pmSettingsPanel.bindEntryPoints({ document, signal });
@@ -4312,8 +4312,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         activeProjectTab,
         migrationModal,
         migrationDialog,
-        onAddProject: () => window.location.assign(HUB_OPEN_URL_PATH),
-        onLeaveProject: () => window.location.assign(HUB_PROJECTS_URL_PATH),
+        onAddProject: () => openPage(HUB_OPEN_URL_PATH),
+        onLeaveProject: () => openPage(HUB_PROJECTS_URL_PATH),
         isModalOpen: () =>
           wizardModal.matches(".open") ||
           branchCleanupModal?.matches(".open") ||
@@ -4473,9 +4473,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, starts: overallPmStartModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),
         open: {
-          home: () => window.location.assign(HUB_URL_PATH),
-          chat: key => (key === routeProjectKey ? openSurface("chat") : openProjectUrl(`${projectUrlPath(key)}?view=chat`)),
-          fix: key => openProjectUrl(`${projectUrlPath(key)}?view=pm-settings`),
+          home: () => openPage(HUB_URL_PATH),
+          chat: key => (key === routeProjectKey ? openSurface("chat") : openPage(`${projectUrlPath(key)}?view=chat`)),
+          fix: key => openPage(`${projectUrlPath(key)}?view=pm-settings`),
         } });
       const standingReplyModel = createUiStateStore(null);
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
@@ -4562,7 +4562,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           view = createWorkspaceWindow({ document, id,
             onTerminalSelect: () => focusTerminal(terminalMap.get(id)?.terminal),
             onIssueAction: action => runIssueWindowHeaderAction(action, workspaceWindowById(id) || windowData),
-            onHome: () => window.location.assign(HUB_URL_PATH),
+            onHome: () => openPage(HUB_URL_PATH),
             // SPEC-2356 Anshin Addendum (FR-044): RESTART relaunches the same
             // preset in place. Stopping an agent is offered only from the Issue
             // row's ⋯ menu (SPEC #3885 FR-015, user ruling 2026-09-03), so one
@@ -5913,7 +5913,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onStartOnHost: issue => startByHand.open({ issue, now: true }),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
         onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
-          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
+          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => openPage(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
@@ -6218,9 +6218,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // A task an update waits for: here in this page, or on its project's own.
       function openWaitingTask({ windowId, issue, projectKey, url }) {
         if (windowId && workspaceWindowById(windowId)) requestWindowFrame(windowId);
-        else if (url && projectKey !== routeProjectKey) openProjectUrl(url);
+        else if (url && projectKey !== routeProjectKey) openPage(url);
         else if (issue) openTask({ issue });
-        else if (url) openProjectUrl(url);
+        else if (url) openPage(url);
       }
 
       function openTasksView(view) {
@@ -6281,10 +6281,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             // other command-bus observers.
             return;
           case "open-home":
-            window.location.assign(HUB_URL_PATH);
+            openPage(HUB_URL_PATH);
             return;
           case "talk-to-pm":
-            window.location.assign(HUB_TALK_URL_PATH);
+            openPage(HUB_TALK_URL_PATH);
             return;
           case "open-needs":
             openSurface("needs");
@@ -6467,4 +6467,4 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       return leaveProject;
     }
 
-      startProjectPage({ window, document, chrome: pageChrome, mount: mountProject });
+      providePage("project", { frame: mountProjectFrame, mount: mountProject });

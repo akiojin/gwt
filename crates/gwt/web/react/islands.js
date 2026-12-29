@@ -2416,6 +2416,8 @@ function loadPageModule(document, src) {
 define("src/hosts/project-parts.js", (module, require) => {
 var project_parts_exports = {};
 __export(project_parts_exports, {
+  keepNavigationScroll: () => keepNavigationScroll,
+  keepPage: () => keepPage,
   keepProjectParts: () => keepProjectParts
 });
 module.exports = __toCommonJS(project_parts_exports);
@@ -2443,6 +2445,24 @@ function keepProjectParts(document) {
       for (const { shipped: known } of hosts) if (known.delete(used)) known.add(fresh);
       used.replaceWith(fresh);
     }
+  };
+}
+function keepPage(document) {
+  const { body } = document;
+  const className = body.className;
+  const shipped = [...body.children].filter((part) => part.localName !== "script").map((part) => part.cloneNode(true));
+  const icon = document.querySelector('link[rel="icon"]')?.cloneNode(true);
+  return () => {
+    body.className = className;
+    body.replaceChildren(...shipped.map((part) => part.cloneNode(true)));
+    if (icon) document.querySelector('link[rel="icon"]')?.replaceWith(icon.cloneNode(true));
+  };
+}
+function keepNavigationScroll(document) {
+  const list = () => document.querySelector(".app-side__main");
+  const top = list()?.scrollTop;
+  return () => {
+    if (top && list()) list().scrollTop = top;
   };
 }
 });
@@ -3180,6 +3200,8 @@ __export(islands_exports, {
   focusWhenShown: () => import_focus.focusWhenShown,
   focusWithoutScroll: () => import_focus.focusWithoutScroll,
   keepKeyboardOnScreen: () => import_page.keepKeyboardOnScreen,
+  keepNavigationScroll: () => import_project_parts.keepNavigationScroll,
+  keepPage: () => import_project_parts.keepPage,
   keepProjectParts: () => import_project_parts.keepProjectParts,
   loadPageModule: () => import_page.loadPageModule,
   markIslands: () => import_PageRoot2.markIslands,
@@ -20724,6 +20746,8 @@ export const {
   focusWhenShown,
   focusWithoutScroll,
   keepKeyboardOnScreen,
+  keepNavigationScroll,
+  keepPage,
   keepProjectParts,
   loadPageModule,
   markIslands,
