@@ -1981,12 +1981,12 @@ mod tests {
         let repo = repository(temp.path());
         let [one, two] = linked_worktrees(temp.path(), &repo);
         let paths = [one, two.clone()];
-        let mut inputs = WorkScanInputs::default();
-        inputs.observe_roots(&repo, &paths).expect("watch");
-
         let new = temp.path().join("new");
         fs::create_dir(&new).unwrap();
         fs::copy(two.join(".git"), new.join(".git")).unwrap();
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, &paths).expect("watch");
+
         fs::rename(&two, temp.path().join("away")).unwrap();
         fs::rename(&new, &two).unwrap();
         inputs.observe_roots(&repo, &paths).expect("watch");
