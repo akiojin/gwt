@@ -23,6 +23,13 @@ use crate::{
 const TURN_RECORD_BUDGET: DeadlineBudget =
     DeadlineBudget::new("PM_TURN_RECORD", std::time::Duration::from_secs(5));
 
+/// Time of its own for a step that must not be left out at the start of a turn.
+pub(super) fn own_time(event: IntentBoundaryEvent) -> Option<ScopedOperationDeadline> {
+    (event == IntentBoundaryEvent::UserPromptSubmit).then(|| {
+        ScopedOperationDeadline::enter_own(operation_deadline::now() + TURN_RECORD_BUDGET.resolve())
+    })
+}
+
 /// The caller's session and which PM it is.
 fn pm_of(worktree: &Path, session: Option<&str>) -> io::Result<Option<(String, Role)>> {
     let Some(role) = overall_pm::role(worktree)? else {
@@ -39,9 +46,7 @@ pub(super) fn context(
     worktree: &Path,
     session: Option<&str>,
 ) -> Option<String> {
-    let _own_time = (event == IntentBoundaryEvent::UserPromptSubmit).then(|| {
-        ScopedOperationDeadline::enter_own(operation_deadline::now() + TURN_RECORD_BUDGET.resolve())
-    });
+    let _own_time = own_time(event);
     let read = || -> io::Result<Option<String>> {
         let Some((session, role)) = pm_of(worktree, session)? else {
             return Ok(None);

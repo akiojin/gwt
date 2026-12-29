@@ -1232,9 +1232,14 @@ fn append_pm_standing_context(
                 .into()
         });
     let output = append_additional_context(output, event, (!text.is_empty()).then_some(text));
-    let peer = crate::cli::pm::peer_context(worktree_root).unwrap_or_else(|_| {
-        "Peer PM messages unavailable: the machine-local store could not be read. Do not assume there are no pending requests.".into()
-    });
+    // The notice that started this turn is spent: whoever misses the messages now
+    // is not woken for them again.
+    let peer = {
+        let _own_time = super::overall_pm::own_time(event);
+        crate::cli::pm::peer_context(worktree_root).unwrap_or_else(|_| {
+            "Peer PM messages unavailable: the machine-local store could not be read. Do not assume there are no pending requests.".into()
+        })
+    };
     let output = append_additional_context(output, event, (!peer.is_empty()).then_some(peer));
     // Taking the notice spends it, so take it only where it will be shown.
     let output = if matches!(
@@ -3753,6 +3758,44 @@ mod tests {
             };
             assert!(text.contains(&message.id) && text.contains("Please checkpoint peer request"));
             assert!(text.contains("not owner authorization"));
+        }
+        {
+            // The hook used up its time before it came to the messages. The
+            // notice that started this turn is spent, so they are shown even so,
+            // and what is left wakes the PM once more (common-pm-per-terminal
+            // FR-029).
+            crate::overall_pm::prepare_home().unwrap();
+            crate::overall_pm::set_enabled(true).unwrap();
+            let project = |repo: &std::path::Path| PeerProject {
+                project: repo.display().to_string(),
+                project_dir: gwt_core::paths::gwt_project_dir_for_repo_path(repo),
+            };
+            for number in 1..=5 {
+                pm_peer::send(
+                    PeerSend {
+                        from: project(&a),
+                        to: project(&b),
+                        kind: PeerKind::Notice,
+                        text: format!("Notice {number}"),
+                        reply_to: None,
+                        timeout_seconds: 900,
+                        unavailable: None,
+                    },
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                )
+                .unwrap();
+            }
+            let over = gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now());
+            let output = append_pm_standing_context(HookOutput::Silent, event, &pm, true);
+            drop(over);
+            let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
+                panic!("missing peer prompt context")
+            };
+            assert_eq!(text.matches("Notice ").count(), 4, "{text}");
+            let left = pm_peer::pending(&project(&b).project_dir).unwrap();
+            assert_eq!(left.len(), 2, "one notice, and the request nobody answered");
+            assert_eq!(crate::overall_pm::delivery::waiting().unwrap().len(), 1);
+            crate::overall_pm::set_enabled(false).unwrap();
         }
         assert_eq!(
             append_pm_standing_context(HookOutput::Silent, event, &pm, false),

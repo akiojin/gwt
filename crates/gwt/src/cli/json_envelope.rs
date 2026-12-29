@@ -10229,6 +10229,53 @@ mod tests {
                 .unwrap()
                 .contains("All quiet"));
             assert!(crate::cli::pm::peer_context(&a).unwrap().is_empty());
+
+            // Five at once to a busy PM: four fit in one turn, and what is left
+            // gets a turn of its own.
+            let begin = |repo: &std::path::Path| {
+                let project = crate::pm_registry::pm_worktree_path_for_repo_path(repo);
+                let project = gwt_core::pm_peer::project_dir(&project);
+                let mut notices = crate::overall_pm::delivery::waiting().unwrap();
+                notices.retain(|notice| project.ends_with(&notice.to));
+                assert!(notices.len() < 2, "one turn for all of them: {notices:?}");
+                notices.first().map(|notice| {
+                    crate::overall_pm::delivery::claim(&notice.id, "pm").unwrap();
+                    crate::cli::pm::peer_context(repo).unwrap()
+                })
+            };
+            begin(&a);
+            {
+                let _pm_b = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+                begin(&b);
+            }
+            let asked: Vec<_> = (1..=5)
+                .map(|number| {
+                    let request =
+                        json!({"project":b,"kind":"request","text":format!("Question {number}")});
+                    send(&a, request).unwrap()["message"]["id"].clone()
+                })
+                .collect();
+            {
+                let _pm_b = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+                let turn = begin(&b).unwrap();
+                assert_eq!(turn.matches("Question ").count(), 4, "{turn}");
+                assert!(begin(&b).is_none(), "it has not answered any yet");
+                for (number, id) in asked.iter().enumerate().skip(1) {
+                    let reply = json!({"project":a,"kind":"reply","text":format!("Answer {}", number + 1),"reply_to":id});
+                    send(&b, reply).unwrap();
+                }
+                let turn = begin(&b).expect("a turn for the fifth question");
+                assert!(turn.contains("Question 1"), "{turn}");
+                let reply =
+                    json!({"project":a,"kind":"reply","text":"Answer 1","reply_to":asked[0]});
+                send(&b, reply).unwrap();
+                assert!(begin(&b).is_none(), "nothing is left");
+            }
+            let turn = begin(&a).unwrap();
+            assert_eq!(turn.matches("Answer ").count(), 4, "{turn}");
+            let turn = begin(&a).expect("a turn for the fifth answer");
+            assert!(turn.contains("Answer 2"), "{turn}");
+            assert!(begin(&a).is_none(), "nothing is left");
             crate::overall_pm::set_enabled(false).unwrap();
         }
         stopped.status = gwt_agent::AgentStatus::Running;

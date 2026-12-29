@@ -65,6 +65,9 @@ struct Messages {
     messages: Vec<PeerMessage>,
 }
 
+/// How many messages of a kind one turn of the reader shows.
+pub const SHOWN_IN_A_TURN: usize = 4;
+
 /// Stands in `answered_by` for a message that was read and needs no answer.
 const READ: &str = "read";
 

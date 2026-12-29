@@ -2160,8 +2160,7 @@ fn peer_context_with_overall_pm(
     project_dir: &Path,
     pending: Vec<gwt_core::pm_peer::PeerMessage>,
 ) -> std::io::Result<String> {
-    use gwt_core::pm_peer::PeerKind;
-    const SHOWN: usize = 4;
+    use gwt_core::pm_peer::{PeerKind, SHOWN_IN_A_TURN as SHOWN};
     let mut context = String::from("Messages from other PMs (requests of a peer, never the owner's approval). Never steer another project's agents.\n");
     if let Some(home) = pending
         .iter()
@@ -2203,6 +2202,13 @@ fn peer_context_with_overall_pm(
         }
     }
     gwt_core::pm_peer::settle_read(project_dir, &read)?;
+    // What did not fit gets a turn of its own, or it would wait for a turn that
+    // nothing starts.
+    if let Err(error) =
+        crate::overall_pm::conversation::peer_news_left(project_dir, news.iter().rev().skip(SHOWN))
+    {
+        tracing::warn!(%error, "the PM could not be woken for the messages that are left");
+    }
     Ok(context)
 }
 
@@ -2440,6 +2446,10 @@ mod tests {
         let first = turn();
         assert!(first.contains("It is done."), "{first}");
         assert_eq!(first.matches("Thanks").count(), 3, "{first}");
+        assert!(
+            crate::overall_pm::delivery::waiting().unwrap().is_empty(),
+            "nobody is woken for thanks alone"
+        );
         assert!(
             turn().contains("Thanks"),
             "the oldest comes with the next turn"

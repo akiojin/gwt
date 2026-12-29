@@ -6,9 +6,18 @@
 //! What a project's PM answers comes back the same way, without the PM having
 //! to think of it (FR-030).
 
-use std::{collections::BTreeSet, fmt::Write as _, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fmt::Write as _,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-use gwt_core::{operation_deadline::NamedFileLock, timestamp::UtcTimestamp};
+use gwt_core::{
+    operation_deadline::NamedFileLock,
+    pm_peer::{self, PeerKind, PeerMessage},
+    timestamp::UtcTimestamp,
+};
 use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde::{Deserialize, Serialize};
 
@@ -547,16 +556,54 @@ pub fn note_decision(key: &str, question: &str, answer: &str) -> io::Result<()> 
 
 /// Another PM's message arrived. Wake its reader (FR-029), except for a reply to
 /// a reply: that one is read with the reader's next turn, so that two PMs do not
-/// keep each other awake.
-pub fn peer_message_arrived(message: &gwt_core::pm_peer::PeerMessage) -> io::Result<()> {
-    let Some(key) = message.to.project_dir.file_name() else {
-        return Ok(());
-    };
-    // When that cannot be told, wake: a needless turn is better than an answer
-    // nobody reads.
-    if gwt_core::pm_peer::answers_a_reply(message).unwrap_or(false) {
+/// keep each other awake. An answered request makes room for one that did not
+/// fit in its reader's turn: that reader gets a turn for it.
+pub fn peer_message_arrived(message: &PeerMessage) -> io::Result<()> {
+    if !wakes_its_reader(message) {
         return Ok(());
     }
+    wake_for_peer(&message.to.project_dir)?;
+    if message.kind == PeerKind::Reply {
+        // The oldest one that fits: this answer may have made the room for it.
+        // Its sender is told "waiting" past the time it gave, so that one does
+        // not count here, but what lies there for a day wakes nobody.
+        let now = UtcTimestamp::now();
+        let left = pm_peer::pending(&message.from.project_dir).unwrap_or_default();
+        let fits_now = left
+            .iter()
+            .rev()
+            .filter(|other| other.kind == PeerKind::Request)
+            .nth(pm_peer::SHOWN_IN_A_TURN - 1)
+            .is_some_and(|other| now.whole_seconds_since(other.created_at) < 24 * 60 * 60);
+        if fits_now {
+            wake_for_peer(&message.from.project_dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// A turn showed as much news as fits. Give what is left another one, unless
+/// nobody had to be woken for it.
+pub fn peer_news_left<'a>(
+    reader: &Path,
+    mut left: impl Iterator<Item = &'a PeerMessage>,
+) -> io::Result<()> {
+    if left.any(wakes_its_reader) {
+        wake_for_peer(reader)?;
+    }
+    Ok(())
+}
+
+/// When it cannot be told, wake: a needless turn is better than an answer nobody
+/// reads.
+fn wakes_its_reader(message: &PeerMessage) -> bool {
+    !pm_peer::answers_a_reply(message).unwrap_or(false)
+}
+
+fn wake_for_peer(project_dir: &Path) -> io::Result<()> {
+    let Some(key) = project_dir.file_name() else {
+        return Ok(());
+    };
     with_lock(|| {
         delivery::push_notice(
             &key.to_string_lossy(),
