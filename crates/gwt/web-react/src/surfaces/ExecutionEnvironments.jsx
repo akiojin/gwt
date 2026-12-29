@@ -156,8 +156,8 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
             <span>Read how much of the Claude plan is left</span>
           </label>
           <p className="exec-env__hint">
-            Applies to every Claude sign-in. gwt reads the saved sign-in and asks Anthropic, at most once every 3 minutes.
-            While this is off, gwt neither reads the sign-in nor connects, and learns of a limit only when a session reaches it.
+            Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan.
+            While this is off, gwt does not ask, and learns of a limit only when a session reaches it.
           </p>
         </>
       ) : usage?.provider === "codex" ? (
