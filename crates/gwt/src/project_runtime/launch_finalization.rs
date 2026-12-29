@@ -2042,7 +2042,7 @@ pub fn compensate_genesis_workspace_projection(
 
     let projection = gwt_core::workspace_projection::load_workspace_projection(project_root)
         .map_err(|error| error.to_string())?;
-    let work_items = gwt_core::workspace_projection::load_workspace_work_items(project_root)
+    let work_items = gwt_core::workspace_projection::load_shared_workspace_work_items(project_root)
         .map_err(|error| error.to_string())?;
     if work_items.is_none() {
         if let Some(agent) = projection
