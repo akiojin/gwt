@@ -29,7 +29,7 @@ if (argv[0] === "auth") {
   if (argv[1] === "login") {
     // Every folder is another person's sign-in.
     fs.writeFileSync(path.join(config, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
-    fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: randomUUID(), emailAddress: "second@example.invalid", organizationUuid: randomUUID() } }));
+    fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: randomUUID(), emailAddress: "second@example.invalid", organizationUuid: randomUUID() } }));
     console.log("Login successful."); process.exit(0);
   }
   if (argv[1] === "status") { console.log(JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? "claude.ai" : "none", email: "person@example.invalid", subscriptionType: "max" })); process.exit(signedIn ? 0 : 1); }
@@ -44,6 +44,20 @@ const written = codex && /^Read the complete initial task from the UTF-8 file `(
 if (written) words[0] = fs.readFileSync(written[1], "utf8");
 if (!codex) log("claude-starts.jsonl", { at: new Date().toISOString(), pid: process.pid, cwd: process.cwd(), argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GWT_|CLAUDE)/.test(k))) });
 if (argv.includes("-p") || argv.includes("--print")) { console.log(""); process.exit(0); }
+// In a folder it has not run in, it first waits for a key at its welcome, with
+// or without a sign-in. The real one also asks there, for each project, whether
+// it may work in it: that answer is the person's, and is not played here.
+if (!codex) {
+  const own = path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json");
+  const seen = () => { try { return JSON.parse(fs.readFileSync(own, "utf8")); } catch { return {}; } };
+  if (!seen().hasCompletedOnboarding) {
+    log("welcomes.jsonl", { cwd: process.cwd(), account });
+    if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    process.stdout.write("\n  Let's get started.\n\n  Choose the text style that looks best with your terminal\n  To change this later, run /theme\n\n  \u276f 1. Auto (match terminal)\n    2. Dark mode\n\n  Enter to continue\n");
+    for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
+    fs.writeFileSync(own, JSON.stringify({ ...seen(), hasCompletedOnboarding: true, theme: "auto" }));
+  }
+}
 
 // ------------------------------------------------------------- conversation file
 const cwd = process.cwd();
