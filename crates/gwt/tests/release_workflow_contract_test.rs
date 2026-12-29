@@ -386,7 +386,9 @@ fn the_formal_release_keeps_the_full_link_step() {
 #[test]
 fn every_build_job_builds_the_candidate_version_or_skips() {
     let workflow = release_workflow();
-    for job in ["build-gwt", "build-msi", "build-dmg"] {
+    // Skipped with build-gwt, which it asks for by name.
+    assert!(release_job(&workflow, "build-dmg").contains("needs.build-gwt.result == 'success' &&"));
+    for job in ["build-gwt", "build-msi"] {
         let body = release_job(&workflow, job);
         assert!(
             body.contains("if: needs.create-tag.outputs.tag_name != ''"),
@@ -430,7 +432,7 @@ fn the_dmg_job_packages_the_binaries_build_gwt_built() {
     let gwt = release_job(&workflow, "build-gwt");
 
     assert!(
-        dmg.contains("needs: [create-tag, build-gwt]"),
+        dmg.contains("needs: [create-tag, build-gwt, "),
         "build-dmg must wait for the binaries build-gwt uploads"
     );
     assert!(
@@ -454,6 +456,22 @@ fn the_dmg_job_packages_the_binaries_build_gwt_built() {
             "build-gwt must upload {archive} for the DMG job"
         );
     }
+}
+
+/// v9.187.0-rc.470 had failed its Windows tests, and still waited five hours
+/// for Apple while every later candidate stood behind it.
+#[test]
+fn a_failed_candidate_is_not_sent_to_apple() {
+    let workflow = release_workflow();
+    let dmg = release_job(&workflow, "build-dmg");
+    assert!(dmg.contains("needs: [create-tag, build-gwt, verify-build, verify-test]"));
+    let upload = workflow.split("\n  upload-release:\n").nth(1).unwrap();
+    // The very checks without which upload-release publishes nothing. A formal
+    // release has none of them here, and goes on.
+    let checks = "(needs.create-tag.outputs.prerelease != 'true' ||
+      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success')) }}";
+    assert!(dmg.contains(checks) && upload.contains(checks));
+    assert!(dmg.contains("${{ !cancelled() &&"));
 }
 
 /// The MSI carries the same files as the portable Windows archive.
