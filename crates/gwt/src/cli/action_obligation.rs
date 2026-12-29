@@ -465,9 +465,10 @@ const REFUSED_CHANGES: &str = r"(?x-u:\b)(?x:
         ,?\s+(?:or|nor)\s+(?:VERB)(?-u:\b)
     )?)";
 
+const VERB: &str = "add|change|close|comment|commit|create|delete|edit|file|fix|implement|\
+     make|merge|modify|move|open|post|publish|push|remove|rename|touch|update|write";
+
 fn refused_changes(tail: &str) -> regex::Regex {
-    const VERB: &str = "add|change|close|comment|commit|create|delete|edit|file|fix|implement|\
-         make|merge|modify|move|open|post|publish|push|remove|rename|touch|update|write";
     let list = REFUSED_CHANGES.replace("VERB", VERB);
     regex::Regex::new(&format!(
         r"{list}{tail}|(?-u:\b)do\s+not\s*:\s*\n(?:\s*[-*•][^\n]*(?:\n|$))+"
@@ -475,17 +476,40 @@ fn refused_changes(tail: &str) -> regex::Regex {
     .expect("valid refused change pattern")
 }
 
+/// Take the refusals out of `text`. One that reaches "or" ends where the
+/// sentence turns to something else: "do not commit but fix the bug or update
+/// the config" refuses the commit alone.
+fn drop_refusals<'a>(text: &'a str, refused: &regex::Regex) -> std::borrow::Cow<'a, str> {
+    static TURN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r"(?-u:\b)(?:but|instead|until|till|unless|while|when|before|after|then|and\s+(?:please\s+)?(?:{VERB}))(?-u:\b)"
+        ))
+        .expect("valid turn pattern")
+    });
+    static LISTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^do\s+not\s*:").expect("valid listed refusal pattern")
+    });
+    refused.replace_all(text, |found: &regex::Captures<'_>| {
+        let refusal = &found[0];
+        let turn = TURN.find(refusal).filter(|_| !LISTED.is_match(refusal));
+        turn.map_or_else(
+            || " ".to_owned(),
+            |turn| format!(" {}", &refusal[turn.start()..]),
+        )
+    })
+}
+
 /// Drop the orders to leave things as they are, so that "do not modify any
 /// files" never reads as an order to modify them.
 fn without_negated_changes(text: &str) -> std::borrow::Cow<'_, str> {
     static NEGATED: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| refused_changes(""));
-    NEGATED.replace_all(text, " ")
+    drop_refusals(text, &NEGATED)
 }
 
 /// Drop what the prompt says not to do with an Issue or a specification, so
 /// that naming one there never reads as a request to update it.
-fn without_refused_issue_updates(lower: &str) -> std::borrow::Cow<'_, str> {
+fn without_refused_issue_updates(lower: &str) -> String {
     // Only as the object: "do not commit until you update the issue" asks for it.
     const THE_ISSUE: &str = r"(?:(?:\s+(?:to|on|in|the|this|that|an?|any|its|new|linked|related|github|comments?|labels?|of))*\s+(?:issues?|specs?)(?-u:\b))?";
     static NEGATED: std::sync::LazyLock<regex::Regex> =
@@ -502,12 +526,23 @@ fn without_refused_issue_updates(lower: &str) -> std::borrow::Cow<'_, str> {
         )
         .expect("valid refused Issue update pattern")
     });
-    match NEGATED.replace_all(lower, " ") {
-        std::borrow::Cow::Borrowed(text) => JAPANESE.replace_all(text, " "),
-        std::borrow::Cow::Owned(text) => {
-            std::borrow::Cow::Owned(JAPANESE.replace_all(&text, " ").into_owned())
+    // "It has to be updated" and "do not end without it" ask for it.
+    static NEEDED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:(?:と|ては|ちゃ)(?:いけ|なら|だめ|ダメ|駄目)|まま(?:終わら|止まら|進ま|閉じ)ない)",
+        )
+        .expect("valid needed Issue update pattern")
+    });
+    let refused = drop_refusals(lower, &NEGATED);
+    let left = JAPANESE.replace_all(&refused, |found: &regex::Captures<'_>| {
+        let found = found.get(0).expect("the whole match");
+        if NEEDED.is_match(&refused[found.end()..]) {
+            found.as_str().to_owned()
+        } else {
+            " ".to_owned()
         }
-    }
+    });
+    left.into_owned()
 }
 
 /// In a task the user calls read-only, drop what only tells of it: the name to
@@ -1524,6 +1559,41 @@ mod tests {
             (
                 "Do not create or edit docs; create a PR",
                 ObligationKind::Pr,
+            ),
+            // The refusal ends where the sentence turns, though an "or" comes
+            // after that.
+            (
+                "Do not change the public API but fix the bug and add or update tests",
+                ObligationKind::Verification,
+            ),
+            (
+                "Do not commit to main but fix the login bug and open a PR or update the existing one",
+                ObligationKind::Pr,
+            ),
+            (
+                "Don't commit until you fix the login bug or update the config",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Do not touch the config and fix the login bug or update its page",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Do not close issue #42 but update issue #42 or add a comment",
+                ObligationKind::IssueUpdate,
+            ),
+            // It has to be updated.
+            (
+                "Issue を更新しないといけないので、更新して",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "Issue #42 を更新しないまま終わらないで、結果を記録して",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "Issue は更新しなくてよいので、バグを修正して",
+                ObligationKind::Implementation,
             ),
         ] {
             assert_eq!(classify_prompt(prompt), Some(kind), "{prompt}");

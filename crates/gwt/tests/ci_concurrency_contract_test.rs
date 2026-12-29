@@ -1272,8 +1272,8 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
 /// Files allowed to mention `specs/`. The spec checks (`validate-specs` and
 /// `spec-bindings`, both in the always-running
 /// `Clippy & Rustfmt` job) are the only readers of the repository's spec
-/// files; the rest name another project's directory or a retired path in a
-/// comment. A new entry means a new reader: keep its job running on
+/// files; the rest name another project's directory, a retired path in a comment
+/// or a request that a test sorts. A new entry means a new reader: keep its job running on
 /// specs-only changes before listing it.
 const SPECS_PATH_MENTIONS: &[&str] = &[
     ".github/workflows/lint.yml",
@@ -1297,6 +1297,8 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "crates/gwt/playwright/tests/index-status.spec.ts",
     "crates/gwt/playwright/tests/project-specs.spec.ts",
     "crates/gwt/src/app_runtime/tests/project_specs_tests.rs",
+    "crates/gwt/src/cli/action_obligation.rs",
+    "crates/gwt/src/cli/hook/action_obligation_stop_check.rs",
     "crates/gwt/src/cli/hook/design_source_guard.rs",
     "crates/gwt/src/cli/hook/spec_decision_guard.rs",
     "crates/gwt/src/cli/issue.rs",
