@@ -797,6 +797,34 @@ class IssueTtlTests(unittest.TestCase):
                 health = runner._issue_status_v2(args["repo_hash"], db_root=args["db_root"])
                 self.assertTrue(health["healthy"], health)
 
+    def test_label_that_goes_back_and_changes_again_stays_copyable(self):
+        with self._issue_index() as (cache, args, embedded):
+            for labels in (["bug"], ["done"], ["bug"], ["later"]):
+                self._write_cached_issue(cache, 1, "Title", "body", labels)
+                result = runner.action_index_issues_v2(**args, mode="incremental")
+                self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, ["passage: Title\nbody"], "only the first build embeds the text")
+            self.assertEqual(self._issue_records(args)["1"][1]["labels"], "later")
+
+    def test_build_completes_when_the_vector_list_cannot_be_written(self):
+        write = runner._write_json_atomic
+
+        def refuse_list(path, payload):
+            if path.name == runner.ISSUE_VECTORS_FILENAME:
+                raise PermissionError("in use")
+            write(path, payload)
+
+        with self._issue_index() as (cache, args, embedded):
+            self._write_cached_issue(cache, 1, "Title", "body", ["bug"])
+            with mock.patch.object(runner, "_write_json_atomic", side_effect=refuse_list):
+                result = runner.action_index_issues_v2(**args)
+            self.assertTrue(result["ok"], result)
+            embedded.clear()
+            self._write_cached_issue(cache, 1, "Title", "body", ["done"])
+            result = runner.action_index_issues_v2(**args, mode="incremental")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(embedded, ["passage: Title\nbody"])
+
     def test_closing_a_spec_copies_every_chunk_vector(self):
         with self._issue_index() as (cache, args, embedded):
             self._write_cached_issue(cache, 2, "Spec", "<!-- gwt-spec id=2 version=1 -->\nwrapper", [])

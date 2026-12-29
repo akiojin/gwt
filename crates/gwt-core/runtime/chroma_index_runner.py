@@ -5326,6 +5326,16 @@ class _IssueVectors:
             and all(type(value) in (int, float) for value in entry["mark"])
         })
 
+    def follow(self, records: Sequence[Dict[str, Any]], members: Dict[str, str]) -> None:
+        """Point listed texts at the records published now. A label that goes
+        back reuses its older record without passing `upsert`; the mark still
+        decides whether that record's vector may be copied."""
+        published = set(members.values())
+        for record in records:
+            entry = self.texts.get(_text_digest(record["document"]))
+            if entry is not None and entry["record"] not in published:
+                entry["record"] = members[record["id"]]
+
     def save(self, directory: Path, retained: Optional[set[str]] = None) -> None:
         _write_json_atomic(directory / ISSUE_VECTORS_FILENAME, {
             "schema_version": 1, "embedding_contract": self.contract,
@@ -9736,7 +9746,11 @@ def _index_issues_v2_locked(
                     return _issue_build_failure(db_path, fingerprint, mode, "COUNT_MISMATCH", staged_count, total)
             finally:
                 _close_chroma_client(client)
-            vectors.save(staging, None if yielded else desired_ids)
+            if not yielded:
+                vectors.follow(records, members)
+            # The list only saves work: a build without it is still complete.
+            with contextlib.suppress(OSError):
+                vectors.save(staging, None if yielded else desired_ids)
             if not yielded:
                 _fsync_file_index_v2_directory(pool)
                 for parent in (pool.parent, pool.parent.parent, generations_root(db_path), db_path.parent):
