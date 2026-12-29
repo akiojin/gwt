@@ -5119,6 +5119,7 @@ impl OwnerState {
                     bytes: b"\r".to_vec(),
                     typed: false,
                     started,
+                    began: false,
                 }),
             });
         });
