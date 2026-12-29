@@ -10,7 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use notify::{event::ModifyKind, EventKind};
@@ -37,6 +37,9 @@ struct State {
     /// The watched worktrees, canonical, each with its newest change. To come
     /// under the watch counts as one.
     moved: HashMap<PathBuf, u64>,
+    /// The folder that is watched at each of them. Windows does not tell when
+    /// it is moved away, and another one may take its place.
+    folders: HashMap<PathBuf, FolderId>,
     /// Every folder a watched worktree is somewhere below.
     above: HashSet<PathBuf>,
     looked_at: HashMap<String, LookedAt>,
@@ -90,8 +93,18 @@ impl StoreWatch {
         state.latest += 1;
         let (latest, stay) = (state.latest, watched.iter().collect::<HashSet<_>>());
         state.moved.retain(|worktree, _| stay.contains(worktree));
-        let added = added.iter().map(|worktree| (worktree.clone(), latest));
-        state.moved.extend(added);
+        state.folders.retain(|worktree, _| stay.contains(worktree));
+        for worktree in added {
+            match FolderId::of(worktree) {
+                Some(folder) => {
+                    state.folders.insert(worktree.clone(), folder);
+                    state.moved.insert(worktree.clone(), latest);
+                }
+                None => {
+                    state.moved.remove(worktree);
+                }
+            }
+        }
         let above = state.moved.keys().flat_map(|path| path.ancestors().skip(1));
         state.above = above.map(Path::to_path_buf).collect();
     }
@@ -150,8 +163,8 @@ impl StoreWatch {
         let worktree = dunce::canonicalize(worktree).ok()?;
         let state = self.state();
         let looked_at = state.looked_at.get(name)?;
-        let moved = state.moved.get(&worktree)?;
-        (*moved <= looked_at.position).then(|| looked_at.revision.clone())
+        let stood_still = state.stood_still_since(&worktree, looked_at.position);
+        stood_still.then(|| looked_at.revision.clone())
     }
 
     /// A pass that began at `position` found `revision` in a store, and the
@@ -168,7 +181,7 @@ impl StoreWatch {
         };
         let mut state = self.state();
         // Watched before it was read, and still as it was read.
-        if state.moved.get(&worktree).is_some_and(|at| *at <= position) {
+        if state.stood_still_since(&worktree, position) {
             let looked_at = LookedAt {
                 position,
                 revision,
@@ -200,6 +213,11 @@ impl StoreWatch {
 }
 
 impl State {
+    fn stood_still_since(&self, worktree: &Path, position: u64) -> bool {
+        self.moved.get(worktree).is_some_and(|at| *at <= position)
+            && self.folders.get(worktree) == FolderId::of(worktree).as_ref()
+    }
+
     /// The worktrees whose event store a change at `path` may concern.
     fn stores_at(&self, path: &Path) -> Vec<PathBuf> {
         if self.above.contains(path) {
@@ -229,6 +247,27 @@ fn takes_away(event: &notify::Event) -> bool {
         event.kind,
         EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
     )
+}
+
+/// Which folder it is that stands at a path.
+#[derive(PartialEq, Eq)]
+struct FolderId {
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    file: (u64, u64),
+}
+
+impl FolderId {
+    fn of(folder: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(folder).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            file: (metadata.dev(), metadata.ino()),
+        })
+    }
 }
 
 /// Whether `place` in a worktree is in its event store, or a folder that holds it.
@@ -421,6 +460,16 @@ mod tests {
             watched.look("home/a");
             assert_eq!(watched.unchanged(&["home/a", "other/b"]), [true, true]);
         }
+        // Another folder took its place, and nobody told.
+        let watched = Watched::new(&["a"]);
+        std::fs::rename(watched.path("a"), watched.path("away")).unwrap();
+        assert_eq!(watched.unchanged(&["a"]), [false]);
+        std::fs::create_dir(watched.path("new")).unwrap();
+        std::fs::rename(watched.path("new"), watched.path("a")).unwrap();
+        assert_eq!(watched.unchanged(&["a"]), [false]);
+        watched.look("a");
+        assert_eq!(watched.unchanged(&["a"]), [false]);
+
         let watched = Watched::new(&["a"]);
         watched.note(EventKind::Remove(RemoveKind::Any), "a/.gwt/work/events/0a");
         assert_eq!(watched.unchanged(&["a"]), [false]);
