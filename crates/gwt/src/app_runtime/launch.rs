@@ -191,8 +191,8 @@ pub(super) use gwt::project_runtime::installation::inflight_launch_key;
 pub(super) use gwt::project_runtime::launch::{
     codex_hook_discovery_mode_for_launch_config,
     codex_hook_discovery_mode_from_codex_version_output,
-    codex_hook_discovery_mode_from_detected_codex_version, effective_host_codex_config_path,
-    maybe_register_codex_managed_hook_trust_for_launch,
+    codex_hook_discovery_mode_from_detected_codex_version, codex_knows_start_context_limit,
+    effective_host_codex_config_path, maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
     validate_scheduler_managed_codex_worktree, HostEnvKeySemantics,
 };

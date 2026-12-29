@@ -11892,6 +11892,45 @@ mod tests {
     }
 
     #[test]
+    fn restored_storage_lets_only_a_project_manager_that_was_running_go_on() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let dir = gwt_core::paths::gwt_sessions_dir();
+        let register = |key: &str, running: bool| {
+            let mut session =
+                gwt_agent::Session::new(home.path(), "main", gwt_agent::AgentId::ClaudeCode);
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.restore_window_on_startup = running;
+            session.save(&dir).unwrap();
+            let pm = record_path(key).with_file_name("pm.json");
+            fs::create_dir_all(pm.parent().unwrap()).unwrap();
+            let registration = serde_json::json!({"registration": {
+                "session_id": session.id, "agent_id": "claude", "worktree_path": "pm/worktree"
+            }});
+            fs::write(&pm, registration.to_string()).unwrap();
+            session.id
+        };
+        let running = register("0123456789abcdef", true);
+        let closed = register("1234567890abcdef", false);
+        let pruned = register("abcdef0123456789", true);
+        assert!(migrate_to_final_storage().unwrap());
+        // The newer gwt starts another conversation and retires this one.
+        gwt_agent::persist_session_restore_window_on_startup(&dir, &running, false).unwrap();
+        fs::remove_file(dir.join(format!("{pruned}.toml"))).unwrap();
+
+        restore_schema5().unwrap();
+
+        let goes_on = |id: &str| {
+            gwt_agent::Session::load(&dir.join(format!("{id}.toml")))
+                .unwrap()
+                .restore_window_on_startup
+        };
+        assert!(goes_on(&running));
+        assert!(!goes_on(&closed), "a person had closed this one");
+        assert!(!dir.join(format!("{pruned}.toml")).exists());
+    }
+
+    #[test]
     fn final_storage_retries_standalone_conversion_with_legacy_history() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());

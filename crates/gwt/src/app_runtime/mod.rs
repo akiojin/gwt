@@ -1379,6 +1379,18 @@ fn fill_scheduler_launch_profiles(project_root: &Path) -> std::io::Result<bool> 
     )
     .map(|(_, ready)| ready)
 }
+
+/// `fill`, once more when only its time ran out (first-run-setup FR-041). A
+/// busy disk holds one write up for a moment, and the list itself is often
+/// saved by then, so the second look has nothing left to write.
+fn fill_again_when_out_of_time(
+    mut fill: impl FnMut() -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    match fill() {
+        Err(error) if gwt_core::operation_deadline::is_deadline_expired(&error) => fill(),
+        result => result,
+    }
+}
 mod pm_overview;
 mod project_containers;
 mod project_memory;
@@ -1443,8 +1455,8 @@ pub(crate) use launch::AgentLaunchRuntimeContext;
 use launch::{
     codex_hook_discovery_mode_for_launch_config,
     codex_hook_discovery_mode_from_codex_version_output,
-    codex_hook_discovery_mode_from_detected_codex_version, dispatch_agent_launch_success,
-    effective_host_codex_config_path, hand_started_codex_worktree,
+    codex_hook_discovery_mode_from_detected_codex_version, codex_knows_start_context_limit,
+    dispatch_agent_launch_success, effective_host_codex_config_path, hand_started_codex_worktree,
     maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
     scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt,
@@ -15629,9 +15641,16 @@ impl AppRuntime {
                 "{name} did not start. Its folder must be laid out for gwt first. Open the project, choose Change the layout, and then press Start again."
             ));
         }
-        match fill_scheduler_launch_profiles(root) {
+        match fill_again_when_out_of_time(|| fill_scheduler_launch_profiles(root)) {
             Ok(true) => None,
             Ok(false) => Some(NO_ACCOUNT_FOR_TASKS.to_string()),
+            Err(error) if gwt_core::operation_deadline::is_deadline_expired(&error) => {
+                tracing::warn!(project_root = %root.display(), %error, "the launch list was not saved in time");
+                let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+                Some(format!(
+                    "{name} did not start. This computer was too busy to save its settings in time. Press Start again."
+                ))
+            }
             Err(error) => Some(format!("The project could not start: {error}")),
         }
     }

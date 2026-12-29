@@ -4177,6 +4177,84 @@ fn app_runtime_project_start_without_a_launch_list_uses_the_accounts() {
         .is_none());
 }
 
+/// first-run-setup FR-041: a computer too busy to save the launch list in time
+/// says so in plain words, starts nothing, and starts at the next press.
+#[test]
+fn a_project_start_that_runs_out_of_time_says_what_to_do_and_starts_when_pressed_again() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    gwt::execution_environments::ensure_accounts(&["claude".into()]).unwrap();
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    // test-hygiene: allow-wall-clock-deadline Epoch for the injected ScopedOperationClock only; no wait depends on it.
+    let start = std::time::Instant::now();
+    let press = |runtime: &mut AppRuntime| -> Option<(String, bool)> {
+        runtime
+            .handle_frontend_event(
+                "client-1".to_string(),
+                FrontendEvent::SetProjectAutonomy {
+                    automatic: true,
+                    force_stop: None,
+                    now: false,
+                    project_key: None,
+                    running: true,
+                },
+            )
+            .into_iter()
+            .find_map(|event| match event.event {
+                BackendEvent::ProjectStartRefused {
+                    message,
+                    needs_account,
+                } => Some((message, needs_account)),
+                _ => None,
+            })
+    };
+
+    // Every save is out of time while the clock stands an hour ahead.
+    let late = start + std::time::Duration::from_secs(3600);
+    let clock = gwt_core::operation_deadline::ScopedOperationClock::set(late);
+    let refused = press(&mut runtime).expect("the start is refused");
+    assert_eq!(
+        refused,
+        (
+            "Repo did not start. This computer was too busy to save its settings in time. Press Start again."
+                .to_string(),
+            false
+        )
+    );
+    assert!(!gwt::load_scheduler_prefs(&path).unwrap().enabled);
+    drop(clock);
+
+    let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(start);
+    assert_eq!(press(&mut runtime), None);
+    assert!(gwt::load_scheduler_prefs(&path).unwrap().enabled);
+}
+
+/// Only a save that ran out of time is tried once more.
+#[test]
+fn the_launch_list_is_saved_once_more_only_when_its_time_ran_out() {
+    let late = || std::io::Error::new(std::io::ErrorKind::TimedOut, "operation deadline expired");
+    let tries = |answers: Vec<std::io::Result<bool>>| {
+        let mut answers = answers.into_iter();
+        let result = crate::app_runtime::fill_again_when_out_of_time(|| {
+            answers.next().expect("no third try")
+        });
+        (result.ok(), answers.count())
+    };
+    assert_eq!(tries(vec![Err(late()), Ok(true)]), (Some(true), 0));
+    assert_eq!(tries(vec![Err(late()), Err(late())]), (None, 0));
+    assert_eq!(tries(vec![Ok(false), Ok(true)]), (Some(false), 1));
+    let broken = std::io::Error::other("the disk is full");
+    assert_eq!(tries(vec![Err(broken), Ok(true)]), (None, 1));
+}
+
 /// Issue #3200 (issue-monitor-autonomous-mode FR-172): a project from before
 /// automatic work was the default is told once at Start, then runs with it. A
 /// mode the user set afterwards stays as it is.

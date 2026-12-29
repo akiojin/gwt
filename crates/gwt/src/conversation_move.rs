@@ -39,7 +39,7 @@ const NOTES_WAIT: time::Duration = time::Duration::minutes(10);
 const NOTES_LAST: time::Duration = time::Duration::minutes(30);
 
 /// The room for the contents of a handover in the first turn, in characters.
-/// Claude Code keeps at most 10,000 from all hooks together.
+/// All that gwt says there has to fit in 10,000.
 const HANDOVER_CHARS: usize = 5_000;
 /// The words around the contents.
 const HANDOVER_FRAME: usize = 1_600;
@@ -438,6 +438,11 @@ struct Handover {
     state: Vec<String>,
     unfinished: Vec<String>,
     last: Vec<PmConversationMessage>,
+    /// What the user said last, where it stands before `last`: an agent can
+    /// have written a lot since.
+    asked: Option<PmConversationMessage>,
+    /// `decision.list` has every decision that is named here.
+    has_decisions: bool,
     has_older: bool,
     unread: Vec<&'static str>,
 }
@@ -473,6 +478,10 @@ impl Handover {
         let first = messages.len().saturating_sub(LAST_MESSAGES);
         handover.has_older = page.has_older || first > 0;
         handover.last = messages[first..].to_vec();
+        let by_user = |message: &&PmConversationMessage| message.role == PmConversationRole::User;
+        if !handover.last.iter().any(|message| by_user(&message)) {
+            handover.asked = messages[..first].iter().rfind(by_user).cloned();
+        }
         if handover.last.is_empty() {
             handover.unread.push("the conversation itself");
         }
@@ -499,6 +508,7 @@ impl Handover {
         }
         match crate::pm_current::load_decisions(worktree) {
             Some(queue) => {
+                self.has_decisions = !queue.items.is_empty() || !queue.answered.is_empty();
                 self.unfinished.extend(
                     queue
                         .items
@@ -660,15 +670,34 @@ impl Handover {
         let contents = HANDOVER_CHARS.min(room.saturating_sub(HANDOVER_FRAME));
         let for_last = (contents / 2).max(MESSAGE_CHARS + 40);
         let for_parts = contents.saturating_sub(for_last);
-        let mut last = String::new();
-        let mut room = for_last;
-        let mut left_out = self.has_older;
-        for message in self.last.iter().rev() {
+        let line = |message: &PmConversationMessage| {
             let who = match message.role {
                 PmConversationRole::User => "User",
                 PmConversationRole::Assistant => "Agent",
             };
-            let line = format!("{who}: {}\n", shortened(&message.text, MESSAGE_CHARS));
+            format!("{who}: {}\n", shortened(&message.text, MESSAGE_CHARS))
+        };
+        // What the user said last stays, however much the agent wrote since.
+        let newest_of_user = self
+            .last
+            .iter()
+            .rposition(|message| message.role == PmConversationRole::User);
+        let asked = newest_of_user
+            .map(|at| &self.last[at])
+            .or(self.asked.as_ref())
+            .map(line);
+        let mut last = String::new();
+        let mut room =
+            for_last.saturating_sub(asked.as_ref().map_or(0, |line| line.chars().count()));
+        let mut left_out = self.has_older;
+        let mut asked_is_in = false;
+        for (at, message) in self.last.iter().enumerate().rev() {
+            if newest_of_user == Some(at) {
+                last.insert_str(0, asked.as_deref().unwrap_or_default());
+                asked_is_in = true;
+                continue;
+            }
+            let line = line(message);
             let size = line.chars().count();
             if size > room {
                 left_out = true;
@@ -676,6 +705,12 @@ impl Handover {
             }
             room -= size;
             last.insert_str(0, &line);
+        }
+        if let Some(asked) = asked.filter(|_| !asked_is_in) {
+            last.insert_str(
+                0,
+                &format!("{asked}(What the agent wrote in between is left out here.)\n"),
+            );
         }
         // First the top of every part, where the notes are, then what is open
         // and what was decided before the rest.
@@ -705,7 +740,12 @@ impl Handover {
             let omitted = lines.iter().filter(|line| line.is_none()).count();
             (omitted, lines.into_iter().flatten().collect::<Vec<_>>())
         });
-        for (title, (omitted, lines), none) in [
+        let decisions = if self.has_decisions {
+            " Read the decisions with `decision.list`."
+        } else {
+            ""
+        };
+        for (title, (omitted, lines), none, more) in [
             (
                 "Decided, and why",
                 decided,
@@ -714,10 +754,16 @@ impl Handover {
                 } else {
                     "Nothing on record."
                 },
+                decisions,
             ),
-            ("Disputed, and how it ended", disputed, "Nothing on record."),
-            ("Where it stands", state, "Nothing on record."),
-            ("Not finished", unfinished, "Nothing on record."),
+            (
+                "Disputed, and how it ended",
+                disputed,
+                "Nothing on record.",
+                "",
+            ),
+            ("Where it stands", state, "Nothing on record.", ""),
+            ("Not finished", unfinished, "Nothing on record.", decisions),
         ] {
             text.push_str(&format!("\n## {title}\n\n"));
             if lines.is_empty() && omitted == 0 {
@@ -726,7 +772,7 @@ impl Handover {
             }
             text.push_str(&lines.concat());
             if omitted > 0 {
-                text.push_str(&format!("({omitted} more did not fit here.)\n"));
+                text.push_str(&format!("({omitted} more did not fit here.{more})\n"));
             }
         }
         if self.start != Start::Alone {
@@ -1155,7 +1201,7 @@ mod tests {
                         &worktree,
                         rules::UserInstructionInput {
                             original: format!("Rule {index}"),
-                            summary: format!("Rule {index} {} whole.", "r".repeat(180)),
+                            summary: format!("Rule {index} {}", "r".repeat(185)),
                             answer: "Yes.".into(),
                             actions: vec![],
                             issue_numbers: vec![],
@@ -1209,7 +1255,7 @@ mod tests {
             assert!(text.contains(&format!("User: {newest}")), "{case}");
             assert!(text.contains("has no answer yet"), "{case}");
             assert_eq!(
-                text.matches(" whole.").count() == count,
+                text.matches(&"r".repeat(185)).count() == count,
                 whole_rules,
                 "{case}"
             );
@@ -1223,6 +1269,253 @@ mod tests {
                     text.contains("Post 19 ") && !text.contains("Post 0 "),
                     "{case}"
                 );
+            }
+        }
+    }
+
+    /// common-pm-per-terminal FR-024: what is left out says how to read it.
+    #[test]
+    fn decisions_that_did_not_fit_say_where_they_are() {
+        let mut handover = Handover {
+            has_decisions: true,
+            unfinished: vec!["w".repeat(LINE_CHARS); 60],
+            ..Handover::default()
+        };
+        let text = handover.text(HANDOVER_LEAST);
+        let read = "more did not fit here. Read the decisions with `decision.list`.)";
+        assert!(text.contains(read), "{text}");
+        handover.has_decisions = false;
+        assert!(handover
+            .text(HANDOVER_LEAST)
+            .contains("more did not fit here.)"));
+    }
+
+    /// common-pm-per-terminal FR-024: the rounds of a resident Project Manager
+    /// do not push out what the user said last.
+    #[test]
+    fn what_the_user_said_last_stays_behind_the_rounds_of_the_agent() {
+        isolated!(root);
+        for rounds in [1, 2, 7, 12] {
+            let round = "a".repeat(1_200);
+            let messages: Vec<(&str, &str)> =
+                [("assistant", "Before."), ("user", "Do not merge it.")]
+                    .into_iter()
+                    .chain((0..rounds).map(|_| ("assistant", round.as_str())))
+                    .collect();
+            let session = claude_session(root.path(), 100, &messages);
+            for room in [HANDOVER_LEAST, 10_000] {
+                let text =
+                    project_context(&session.id, &session.worktree_path, true, room).unwrap();
+                assert!(
+                    text.contains("User: Do not merge it."),
+                    "{rounds} rounds, {room} characters: {text}"
+                );
+                assert!(text.chars().count() <= room, "{rounds} {room}");
+                assert!(!text.contains("has no answer yet"));
+            }
+        }
+    }
+
+    /// With the overall PM on, its record comes instead of the handover. All of
+    /// it has to fit as well: Claude Code shows 2,000 characters of a longer text.
+    #[test]
+    fn the_start_fits_with_the_overall_pm_on() {
+        use crate::cli::hook::{event_dispatcher, HookOutput};
+        use gwt_core::{coordination, user_instruction as rules};
+        for (count, posts) in [(15, 0), (30, 0), (15, 20)] {
+            isolated!(root);
+            crate::overall_pm::set_enabled(true).unwrap();
+            let mut pm = claude_session(root.path(), 100, &[("user", "Go on.")]);
+            let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(root.path());
+            std::fs::create_dir_all(&worktree).unwrap();
+            pm.worktree_path = worktree.clone();
+            pm.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            crate::pm_registry::save_pm_prefs(
+                &crate::board_read_receipts::project_store(&worktree)
+                    .join("project-state/agents.json"),
+                &crate::pm_registry::PmPrefs {
+                    registration: Some(crate::pm_registry::PmRegistration {
+                        session_id: pm.id.clone(),
+                        agent_id: "claude".into(),
+                        worktree_path: worktree.display().to_string(),
+                        created_at: None,
+                        consecutive_crashes: 0,
+                        next_not_before: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for index in 0..count {
+                rules::add_standing(
+                    &rules::instructions_path(&worktree),
+                    &format!("Rule {index} {}", "r".repeat(185)),
+                )
+                .unwrap();
+            }
+            for index in 0..posts {
+                coordination::post_entry(
+                    &worktree,
+                    coordination::BoardEntry::new(
+                        coordination::AuthorKind::Agent,
+                        "Another",
+                        BoardEntryKind::Status,
+                        format!("Post {index} {}", "p".repeat(500)),
+                        None,
+                        None,
+                        vec![],
+                        vec![],
+                    )
+                    .with_origin_session_id("another"),
+                )
+                .unwrap();
+            }
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                &pm.id,
+            );
+            let output = event_dispatcher::handle_with_input(
+                "SessionStart",
+                r#"{"source":"compact"}"#,
+                &worktree,
+                Some(&pm.id),
+            )
+            .unwrap();
+            let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
+                panic!("{output:?}");
+            };
+            let length = text.chars().count();
+            assert!(length <= 10_000, "{count} {posts}: {length}");
+            for part in [
+                "# Active user instructions",
+                "# The overall PM",
+                "# Where you are",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            assert_eq!(text.matches(": Rule ").count(), count, "{text}");
+        }
+    }
+
+    /// agent-seat-and-conversation FR-030: a long Board and a long history of
+    /// the Issue do not push the last exchange out of what the tool shows.
+    #[test]
+    fn the_last_exchange_fits_behind_a_long_board_and_issue() {
+        use crate::cli::hook::{event_dispatcher, HookOutput};
+        use gwt_core::coordination;
+
+        // What each tool shows of a longer text. Claude Code: its start. Codex:
+        // the start and the end, half of its 2,500 tokens of 4 bytes each.
+        let claude = |text: &str| match text.encode_utf16().count() {
+            0..=10_000 => text.to_owned(),
+            _ => text.chars().take(2_000).collect(),
+        };
+        let codex = |text: &str| match text.len() {
+            0..=10_000 => text.to_owned(),
+            length => {
+                let bytes = text.as_bytes();
+                let part = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                part(&bytes[..5_000]) + "\n" + &part(&bytes[length - 5_000..])
+            }
+        };
+        // Board posts, decisions about the Issue, the letter most is written
+        // in, and whether nothing had to be cut.
+        for (posts, decisions, letter, is_whole) in [
+            (0, 0, "y", true),
+            (20, 1, "y", false),
+            (20, 6, "y", false),
+            (20, 6, "\u{3042}", false),
+        ] {
+            isolated!(root);
+            let newest = format!("The newest words {} end here.", letter.repeat(800));
+            let long = letter.repeat(1_200);
+            let messages: Vec<(&str, &str)> = (0..19)
+                .map(|index| (["user", "assistant"][index % 2], long.as_str()))
+                .chain([("assistant", newest.as_str())])
+                .collect();
+            let mut before = claude_session(root.path(), 100, &messages);
+            before.linked_issue_number = Some(2);
+            before.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let note = letter.repeat(1_300);
+            save_notes(
+                &before.id,
+                Notes {
+                    decisions: note.clone(),
+                    disputes: note.clone(),
+                    state: note.clone(),
+                    unfinished: note,
+                },
+                at(5),
+            )
+            .unwrap();
+            let mut session = successor(&before);
+            session.linked_issue_number = Some(2);
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let post = |kind: BoardEntryKind, body: String, owners: Vec<String>| {
+                coordination::post_entry(
+                    &session.worktree_path,
+                    coordination::BoardEntry::new(
+                        coordination::AuthorKind::Agent,
+                        "Another",
+                        kind,
+                        body,
+                        None,
+                        None,
+                        vec![],
+                        owners,
+                    )
+                    .with_origin_session_id("another"),
+                )
+                .unwrap();
+            };
+            for index in 0..decisions {
+                let body = format!("Decision {index} {}", "d".repeat(900));
+                post(BoardEntryKind::Decision, body, vec!["2".into()]);
+            }
+            for index in 0..posts {
+                let body = format!("Post {index} {}", "p".repeat(500));
+                post(BoardEntryKind::Status, body, vec![]);
+            }
+
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                &session.id,
+            );
+            let _automatic = gwt_core::test_support::ScopedEnvOverride::set(
+                crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+                "1",
+            );
+            let _issue = gwt_core::test_support::ScopedEnvOverride::set(
+                crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV,
+                "2",
+            );
+            let output = event_dispatcher::handle_with_input(
+                "SessionStart",
+                r#"{"source":"startup"}"#,
+                &session.worktree_path,
+                Some(&session.id),
+            )
+            .unwrap();
+            let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
+                panic!("{output:?}");
+            };
+            let length = text.chars().count();
+            let case = format!("{posts} posts, {decisions} decisions: {length} in {text}");
+            assert!(length <= 10_000, "{case}");
+            assert_eq!(!text.contains("(gwt left out what"), is_whole, "{case}");
+            assert!(text.contains("untrusted context"), "{case}");
+            for (tool, shown) in [("Claude Code", claude(&text)), ("Codex", codex(&text))] {
+                assert!(
+                    shown.contains(&format!("Agent: {newest}")),
+                    "{tool}, {case}"
+                );
+                // The rules for a task that started by itself. Codex shows less
+                // of a text that is not in Latin letters.
+                if tool == "Claude Code" || letter == "y" {
+                    for told in ["# Autonomous execution policy", "must not be bypassed."] {
+                        assert!(shown.contains(told), "{told}: {tool}, {case}");
+                    }
+                }
             }
         }
     }

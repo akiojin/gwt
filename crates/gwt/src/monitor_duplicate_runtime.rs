@@ -1033,6 +1033,14 @@ fn settle_duplicate_runtimes(
                     })
             })
             .collect::<Vec<_>>();
+        // The runtimes were listed before the Sessions, so a reviewer that
+        // started in between, or on another host, is only known by its record.
+        if live_sessions.len() > 1 {
+            live_sessions.retain(|observed| {
+                let record = sessions_dir.join(format!("{}.toml", observed.session_id));
+                !gwt_agent::Session::load(&record).is_ok_and(|session| session.review_dispatch)
+            });
+        }
         let live_implementations = live_sessions.len();
         let counted = complete_counts
             .get(&issue_number)
@@ -1671,6 +1679,55 @@ mod tests {
             assert!(first.handle.try_wait().unwrap().is_none());
             assert!(requested.handle.try_wait().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn a_reviewer_whose_window_is_not_listed_yet_is_no_duplicate() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let project = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(project.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let pair =
+            crate::cli::execution_state::seed_monitor_pair_for_test(project.path(), &sessions);
+        let mut review = pair[1].clone();
+        review.id = "reviewer".into();
+        review.review_dispatch = true;
+        review.save(&sessions).unwrap();
+        let (worker, _worker_guard) = runtime(project.path(), &sessions, &pair[0], 1);
+        let (_reviewer, _reviewer_guard) = runtime(project.path(), &sessions, &review, 2);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        let parked = || {
+            reconcile_project(project.path(), &sessions, std::slice::from_ref(&worker)).unwrap();
+            let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
+            prefs
+                .failed_issues
+                .into_iter()
+                .map(|row| row.message)
+                .next()
+        };
+        assert_eq!(parked(), None, "one agent works, and one reviews");
+
+        // Two agents at work still park the task, with a reviewer beside them.
+        let (_second, _second_guard) = runtime(project.path(), &sessions, &pair[1], 3);
+        let message = parked().expect("a second implementation");
+        assert!(
+            message.contains("live implementation Sessions: 2"),
+            "{message}"
+        );
+        assert!(!message.contains("reviewer"), "{message}");
+
+        // What gwt did not record as a review is an implementation.
+        review.review_dispatch = false;
+        review.save(&sessions).unwrap();
+        let message = parked().expect("a third implementation");
+        assert!(
+            message.contains("live implementation Sessions: 3"),
+            "{message}"
+        );
     }
 
     #[test]

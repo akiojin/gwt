@@ -2813,16 +2813,7 @@ impl OwnerState {
                 } => {
                     self.input_jobs -= 1;
                     if let Some(input) = input {
-                        if result.is_ok() {
-                            self.remember_account_input(
-                                &input.id,
-                                input.incarnation,
-                                &input.bytes,
-                                input.typed,
-                                input.started,
-                            );
-                        }
-                        self.account_input_finished(&input.id);
+                        self.account_input_written(input, result.is_ok());
                     }
                     let _ = reply.send(
                         result.map(|observation| json!({"ok":true,
@@ -2854,7 +2845,7 @@ impl OwnerState {
                                 &identity.id,
                                 identity.incarnation,
                                 &data,
-                                false,
+                                accounts::InputBy::Keys,
                                 started,
                             );
                         }
@@ -2876,7 +2867,7 @@ impl OwnerState {
                             &id,
                             incarnation,
                             text.as_bytes(),
-                            true,
+                            accounts::InputBy::Wake,
                             started,
                         );
                     }
@@ -4699,16 +4690,18 @@ impl OwnerState {
                                 tracing::warn!(%error, "PM wake input retention was not released");
                             }
                         }
+                        let began = std::cell::Cell::new(false);
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
                             ),
-                            None => super::agent_dispatch::write_current_pane_input(
+                            None => super::agent_dispatch::write_current_pane_input_noting(
                                 &writers,
                                 &id,
                                 &entry,
                                 text.as_deref().expect("typed input"),
                                 None,
+                                &began,
                             ),
                         };
                         let result = result
@@ -4722,6 +4715,7 @@ impl OwnerState {
                             bytes,
                             typed,
                             started,
+                            began: began.get(),
                         });
                         let _ = sender.send(OwnerMessage::InputWritten {
                             reply,
@@ -11811,6 +11805,10 @@ impl OwnerState {
                 agent.monitor_startup_at = None;
             }
         }
+        if progress || event.source_event.as_deref() == Some("Stop") {
+            self.account_turn_was_heard(&id);
+        }
+        let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         let publish_heartbeat = runtime
             .policy
             .last_heartbeat
@@ -13147,9 +13145,6 @@ impl OwnerState {
         if outcome.clear_hook {
             runtime.hook_status = None;
         }
-        if exit_confirmed {
-            runtime._initial_prompt_file = None;
-        }
         runtime.detail = outcome.detail.clone();
         runtime.ordinary_error_detail = outcome.ordinary_error_detail;
         if exit_confirmed
@@ -13164,6 +13159,14 @@ impl OwnerState {
             return;
         }
         let runtime = self.runtimes.get_mut(&id).expect("exact owner status");
+        // Nobody reads the task any more. A pane that goes on with another
+        // account keeps it: a limit can come before the agent has read it.
+        if exit_confirmed {
+            runtime._initial_prompt_file = None;
+            if let Some(switch) = self.account_switches.get_mut(&id) {
+                switch.drop_task_files();
+            }
+        }
         let pm_generic_crash = pm_generic_crash && outcome.quota_hold.is_none();
         let retire = pm_generic_crash
             || outcome.auto_close
