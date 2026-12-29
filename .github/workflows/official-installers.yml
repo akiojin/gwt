@@ -36,7 +36,8 @@ jobs:
         timeout-minutes: 5
       - name: Install tray + GTK dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        # Not under `~/.cache`: root would own it, and the installers write there.
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$RUNNER_TEMP/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
         timeout-minutes: 18
       - uses: dtolnay/rust-toolchain@1.99.1
       - name: Build

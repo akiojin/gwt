@@ -14,7 +14,7 @@ use gwt_core::process_console::SpawnOutput;
 use serde::{Deserialize, Serialize};
 
 use crate::agent_maintenance::{
-    execute, home_directory, install_command, process_failure, redact_output,
+    execute, home_directory, process_failure, redact_output,
     register_install_directory_on_shell_path, MaintenanceAction, MaintenanceResult,
     INSTALL_TIMEOUT,
 };
@@ -497,12 +497,14 @@ fn host_of(address: &str) -> Option<&str> {
     (!host.is_empty() && !host.contains(['@', ':'])).then_some(host)
 }
 
-/// Whether `reached` is still the maker's own server.
+/// Whether `reached` is still the maker's own server. OpenAI sends the address
+/// it gives for Codex on to `releases.openai.com`.
 fn same_maker(asked: &str, reached: &str) -> bool {
     let (Some(asked), Some(reached)) = (host_of(asked), host_of(reached)) else {
         return false;
     };
-    reached == asked || reached.ends_with(&format!(".{asked}"))
+    let is_of = |host: &str| reached == host || reached.ends_with(&format!(".{host}"));
+    is_of(asked) || (asked == "chatgpt.com" && is_of("openai.com"))
 }
 
 /// Runs the command of [`BuiltinAgentDescriptor::official_install_command`]
@@ -769,11 +771,15 @@ pub(crate) fn run_install(
     environment: &Environment,
     cwd: &Path,
 ) -> Result<SpawnOutput, String> {
-    let (program, args) = install_command(descriptor)
+    let command = descriptor
+        .official_install_command()
         .ok_or_else(|| "No installer is available; install this CLI manually".to_string())?;
-    match args.last().filter(|_| program != "npm") {
-        Some(command) => run_script(command, environment, cwd),
-        None => execute(&program, &args, environment, cwd, INSTALL_TIMEOUT),
+    match command.strip_prefix("npm ") {
+        Some(args) => {
+            let args: Vec<_> = args.split_whitespace().map(str::to_owned).collect();
+            execute("npm", &args, environment, cwd, INSTALL_TIMEOUT)
+        }
+        None => run_script(&command, environment, cwd),
     }
 }
 
@@ -1182,6 +1188,49 @@ printf '%s' \"{from}\""
             "/System/Library"
         };
         assert!(copy(Path::new(theirs)).needs_administrator());
+    }
+
+    #[test]
+    fn only_the_makers_own_servers_may_answer() {
+        for (asked, reached, same) in [
+            (
+                "https://claude.ai/install.sh",
+                "https://downloads.claude.ai/x.sh",
+                true,
+            ),
+            (
+                "https://chatgpt.com/codex/install.sh",
+                "https://releases.openai.com/x.sh",
+                true,
+            ),
+            (
+                "https://chatgpt.com/codex/install.sh",
+                "https://releases.openai.com.example/x.sh",
+                false,
+            ),
+            (
+                "https://claude.ai/install.sh",
+                "https://releases.openai.com/x.sh",
+                false,
+            ),
+            (
+                "https://claude.ai/install.sh",
+                "https://notclaude.ai/x.sh",
+                false,
+            ),
+            (
+                "https://claude.ai/install.sh",
+                "https://claude.ai@example.com/x.sh",
+                false,
+            ),
+            (
+                "https://claude.ai/install.sh",
+                "http://claude.ai/install.sh",
+                false,
+            ),
+        ] {
+            assert_eq!(same_maker(asked, reached), same, "{asked} {reached}");
+        }
     }
 
     #[test]

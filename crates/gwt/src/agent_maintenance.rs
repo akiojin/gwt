@@ -935,20 +935,6 @@ fn shell_path_guidance(
     )
 }
 
-pub(crate) fn install_command(
-    descriptor: &BuiltinAgentDescriptor,
-) -> Option<(String, Vec<String>)> {
-    let command = descriptor.official_install_command()?;
-    // A plain npm command needs no shell around it.
-    Some(match command.strip_prefix("npm ") {
-        Some(args) => (
-            "npm".into(),
-            args.split_whitespace().map(str::to_owned).collect(),
-        ),
-        None => shell_command(command),
-    })
-}
-
 /// What installing a tool from gwt does, for the person to read first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InstallPlan {
@@ -965,16 +951,12 @@ pub struct InstallPlan {
 }
 
 /// The plan of [`MaintenanceAction::Install`]. `None` when gwt has no way to
-/// install `tool`. Both read [`install_command`], so what is shown is what runs.
+/// install `tool`. [`run_install`] reads the same command, so what is shown is
+/// what runs.
 pub fn install_plan(tool: &str) -> Option<InstallPlan> {
     let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool)?;
-    let (program, args) = install_command(descriptor)?;
-    let npm = program == "npm";
-    let command = if npm {
-        format!("npm {}", args.join(" "))
-    } else {
-        args.last()?.clone()
-    };
+    let command = descriptor.official_install_command()?;
+    let npm = command.starts_with("npm ");
     let source = if npm {
         "npm".to_owned()
     } else {
@@ -1002,7 +984,17 @@ pub(crate) fn installs_with_npm(tool: &str) -> bool {
     tool == "openclaw" || install_plan(tool).is_some_and(|plan| plan.source == "npm")
 }
 
+/// `command` as a program and its arguments.
 pub(crate) fn shell_command(command: String) -> (String, Vec<String>) {
+    // `cmd` would hand the quotes on to PowerShell, which then prints the
+    // script as a text and does nothing.
+    if let Some((options, script)) = command
+        .strip_prefix("powershell ")
+        .and_then(|rest| rest.strip_suffix('"')?.split_once('"'))
+    {
+        let args = options.split_whitespace().chain([script]);
+        return ("powershell".into(), args.map(str::to_owned).collect());
+    }
     let (program, flag) = if cfg!(windows) {
         ("cmd", "/C")
     } else {
@@ -1281,56 +1273,46 @@ mod tests {
     #[test]
     fn install_commands_come_from_the_supported_catalog() {
         // Only what its maker puts first (tools-and-accounts FR-041).
-        for (command, package) in [("gh", "@github/copilot"), ("opencode", "opencode-ai")] {
-            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command).unwrap();
-            assert_eq!(
-                install_command(descriptor),
-                Some((
-                    "npm".into(),
-                    vec!["install".into(), "-g".into(), format!("{package}@latest")],
-                ))
-            );
-        }
-        for (command, host) in [
+        for (tool, source) in [
             ("claude", "claude.ai"),
             ("codex", "chatgpt.com"),
             ("grok", "x.ai"),
             ("agy", "antigravity.google"),
+            ("opencode", "npm"),
             ("openclaw", "openclaw.ai"),
             ("hermes", "hermesagent.com"),
+            ("gh", "npm"),
             ("muse", "dev.meta.ai"),
             ("qwen", "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com"),
         ] {
-            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command).unwrap();
-            let (_, args) = install_command(descriptor).unwrap();
-            assert_eq!(args.last(), descriptor.official_install_command().as_ref());
-            assert_eq!(install_plan(command).unwrap().source, host);
-        }
-        // Issue #9072: gwt runs nothing for a CLI the vendor ships as source.
-        let zcode = gwt_agent::builtin_agent_descriptor_for_command("zcode").unwrap();
-        assert_eq!(install_command(zcode), None);
-    }
-
-    #[test]
-    fn the_plan_shown_is_the_command_that_runs() {
-        for descriptor in gwt_agent::builtin_agent_descriptors() {
-            let Some(plan) = install_plan(descriptor.command) else {
-                assert_eq!(descriptor.id, AgentId::ZCode);
-                continue;
-            };
-            let (program, args) = install_command(descriptor).unwrap();
-            if program == "npm" {
-                assert_eq!(plan.command, format!("npm {}", args.join(" ")));
-                assert_eq!(plan.source, "npm");
-            } else {
-                assert_eq!(Some(&plan.command), args.last());
-                assert!(plan.command.contains(&format!("https://{}/", plan.source)));
-            }
+            let plan = install_plan(tool).unwrap();
+            assert_eq!(plan.source, source);
+            assert_eq!(plan.command.contains("npm install"), source == "npm");
             assert!(!plan.command.contains("sudo"), "{}", plan.command);
         }
-        assert_eq!(install_plan("agy").unwrap().source, "antigravity.google");
         assert!(install_plan("hermes").unwrap().also_installs.is_some());
+        // Issue #9072: gwt runs nothing for a CLI the vendor ships as source.
+        assert_eq!(install_plan("zcode"), None);
         assert_eq!(install_plan("someone-elses"), None);
+    }
+
+    /// `cmd` between the two leaves the script quoted, and PowerShell prints it.
+    #[test]
+    fn powershell_gets_its_script_as_one_argument() {
+        for tool in gwt_agent::builtin_agent_descriptors() {
+            let command = tool.official_install_command_on(true);
+            let Some(command) = command.filter(|command| !command.starts_with("npm ")) else {
+                continue;
+            };
+            let (program, args) = shell_command(command);
+            assert_eq!(program, "powershell");
+            assert_eq!(args[args.len() - 2], "-Command");
+            let script = args.last().unwrap();
+            assert!(
+                script.contains("https://") && !script.contains('"'),
+                "{script}"
+            );
+        }
     }
 
     #[test]

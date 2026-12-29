@@ -1922,12 +1922,7 @@ impl LaunchWizardState {
                     ));
                     return;
                 };
-                let (shell, flag) = if cfg!(windows) {
-                    ("cmd", "/C")
-                } else {
-                    ("sh", "-c")
-                };
-                (shell.to_string(), vec![flag.to_string(), install_command])
+                crate::agent_maintenance::shell_command(install_command)
             }
             AgentSetupKind::Configure => (
                 agent_id.command().to_string(),
