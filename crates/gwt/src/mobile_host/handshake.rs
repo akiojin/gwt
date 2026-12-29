@@ -19,7 +19,7 @@ use crate::{
         AuthenticationChallenge, AuthorizationError, HostBinding, MobileAuthorization,
         MobileConnection, PeerBinding,
     },
-    mobile_transport::{MobileSession, DATAGRAM_BYTES},
+    mobile_transport::{say_goodbye, MobileSession, DATAGRAM_BYTES},
 };
 use gwt_core::repo_hash::ProjectKey;
 use sha2::{Digest as _, Sha256};
@@ -39,7 +39,6 @@ use uuid::Uuid;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wait for each reply the phone gives without a person.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
-const HANG_UP_TIME: Duration = Duration::from_millis(500);
 /// Addresses of one phone this PC tries by itself. str0m sends about ten small
 /// checks to each within 20 seconds, and no more than 20 a second in all.
 const MAX_PHONE_ADDRESSES: usize = 32;
@@ -364,12 +363,9 @@ impl Handshake {
         let result = self.establish(now).await;
         if result.is_err() {
             // So that a refused phone says so at once, not after a timeout.
-            if let Some(peer) = self.peer.as_mut() {
-                peer.hang_up();
+            if let (Some(peer), Some(sockets)) = (self.peer.as_mut(), self.sockets.as_ref()) {
+                say_goodbye(peer, sockets).await;
             }
-            let _ = self
-                .wait(Instant::now() + HANG_UP_TIME, |_| None::<Result<(), _>>)
-                .await;
         }
         result
     }

@@ -1110,6 +1110,9 @@ const ASK_LIFETIME: Duration = Duration::from_secs(60);
 /// Larger than any datagram str0m sends or accepts.
 pub(crate) const DATAGRAM_BYTES: usize = 2048;
 
+/// Longest wait for the PC's goodbye to leave.
+const GOODBYE_TIME: Duration = Duration::from_millis(500);
+
 /// One authenticated connection, ready for `drive_peer`. `socket` holds the
 /// UDP sockets whose addresses the Host offered as its candidates.
 pub struct MobileSession {
@@ -1201,8 +1204,58 @@ pub async fn drive_peer(
         None => MobileSessionEnd::ClientClosed,
     };
     hub.unregister(&client_id);
+    // The phone would learn it only from the silence, some 20 seconds later.
+    if !matches!(
+        end,
+        MobileSessionEnd::PeerClosed | MobileSessionEnd::Transport
+    ) {
+        say_goodbye(&mut peer, &socket).await;
+    }
     peer.close();
     end
+}
+
+/// Tell the phone that the PC ended the connection. Nothing the phone sends
+/// meanwhile is read.
+pub(crate) async fn say_goodbye(peer: &mut HostWebRtcPeer, sockets: &HostSockets) {
+    peer.hang_up();
+    let until = Instant::now() + GOODBYE_TIME;
+    let mut datagram = vec![0; DATAGRAM_BYTES];
+    loop {
+        let next = loop {
+            match peer.poll_output() {
+                Ok(Output::Transmit(packet)) => {
+                    sockets
+                        .send(packet.source, packet.destination, &packet.contents)
+                        .await;
+                }
+                Ok(Output::Timeout(next)) => break next,
+                Ok(Output::Event(_)) => {}
+                Err(_) => return,
+            }
+        };
+        if !peer.is_alive() || Instant::now() >= until {
+            return;
+        }
+        let input = tokio::select! {
+            received = sockets.recv_from(&mut datagram) => {
+                let Ok((len, source, destination)) = received else {
+                    return;
+                };
+                let Ok(contents) = datagram[..len].try_into() else {
+                    continue;
+                };
+                let received = Receive { proto: Protocol::Udp, source, destination, contents };
+                Input::Receive(Instant::now(), received)
+            }
+            () = tokio::time::sleep_until(next.min(until).into()) => {
+                Input::Timeout(Instant::now())
+            }
+        };
+        if peer.handle_input(input).is_err() {
+            return;
+        }
+    }
 }
 
 /// Completes when the registration stops or the coordinator fails.
