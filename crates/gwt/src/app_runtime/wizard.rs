@@ -8626,15 +8626,20 @@ pub(super) fn issue_plan_tools(
             })
     };
     let own = profile(None);
+    let offered = prefs.tools_for_issue(issue_number);
     let mut tools = vec![gwt::LaunchWizardToolCandidate {
         tool: None,
         unavailable_reason: full.clone().or_else(|| {
-            own.is_none()
-                .then(|| "No tool can start this work now. The reasons are below.".to_string())
+            let why = if offered.is_empty() {
+                "This project has no tool to start with. Look in Tools and accounts."
+            } else {
+                "No tool can start this work now."
+            };
+            own.is_none().then(|| why.to_string())
         }),
         profile: own,
     }];
-    for (tool, reason) in prefs.tools_for_issue(issue_number) {
+    for (tool, reason) in offered {
         let name = gwt_agent::resolve_agent_id(&tool)
             .map_or_else(|| tool.clone(), |agent| agent.display_name().to_string());
         let profile = profile(Some(&tool));

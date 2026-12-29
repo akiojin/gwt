@@ -51,6 +51,29 @@ test("one press starts the chosen task, and the sheet closes once the work began
   assert.ok(!page.find("h2"));
 });
 
+test("when no tool can start the work, the reasons stand under Tool", async () => {
+  const none = "No tool can start this work now.", limit = "Codex is at its usage limit";
+  const choices = { ...CHOICES, tools: [{ tool: null, name: "gwt picks", unavailable: none },
+    { tool: "claude", name: "Claude Code", unavailable: `Claude Code is at its usage limit until ${new Date(Date.now() + 3 * 864e5).toISOString()}` },
+    { tool: "codex", name: "Codex", unavailable: `${limit} until 9999-12-31T23:59:59Z` }] };
+  const page = await sheet({ choices });
+  const reasons = () => [...document.querySelectorAll(".start-reasons li")].map(line => line.textContent);
+  assert.equal(reasons().length, 2);
+  assert.match(reasons()[0], /^Claude Code is at its usage limit until \w{3} \d+(?:, \d{4})? at \d\d:\d\d$/);
+  assert.equal(reasons()[1], limit, "a time that gwt does not know is left out");
+  assert.match(page.text(), /No tool can start this work now\. The reasons are under Tool\./);
+  assert.ok(page.find('[data-start-action="start"]').disabled);
+  assert.doesNotMatch(page.text(), /Codex · Codex/);
+  await page.target("terminal");
+  assert.equal(reasons().length, 0, "a terminal needs no tool");
+  await page.target("one_off");
+  assert.equal(reasons().length, 0, "what to do comes first");
+  // Every tool waits for the same thing: it is said once.
+  const full = await sheet({ choices: { ...choices, tools: choices.tools.map(tool => ({ ...tool, unavailable: "Too many tasks run." })) } });
+  assert.equal(reasons().length, 0);
+  assert.doesNotMatch(full.text(), /under Tool/);
+});
+
 // docker-devcontainer-ui FR-034.
 test("a task whose container failed starts once on this computer, with one press", async () => {
   const page = await sheet({ open: { issue: 30, now: true } });
