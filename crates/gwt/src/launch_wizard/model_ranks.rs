@@ -25,6 +25,8 @@ const LEVELS: [Proficiency; 3] = [
 const CLAUDE: [&str; 3] = ["sonnet", "opus", "fable"];
 const OPENAI: [&str; 3] = ["terra", "sol", "astra"];
 
+/// The order counts: of two models of one maker in the same level, a tool that
+/// offers both starts the upper one. Keep the newer version above the older.
 const OTHER_MODELS: [(&str, Proficiency); 10] = [
     ("gemini-4-neon", Proficiency::Level3),
     ("gemini-4-carbon", Proficiency::Level3),
