@@ -1,5 +1,5 @@
 # A trial for one branch, never merged: the watch of the worktrees with what
-# macOS and Windows themselves tell of a change (PR #9694).
+# macOS and Windows themselves tell of a change (PR #9694 and PR #9701).
 name: Watch trial
 on:
   push:
