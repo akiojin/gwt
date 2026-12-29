@@ -333,7 +333,7 @@ fn start_at(store_path: &Path, worktree_root: &Path, event: &str) -> Vec<Child> 
 pub fn run_for_event(worktree_root: &Path, event: &str) {
     for mut child in start_at(&path(worktree_root), worktree_root, event) {
         // Reap without making the hook event wait for the script.
-        std::thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-user-hook", move || {
             let _ = child.wait();
         });
     }

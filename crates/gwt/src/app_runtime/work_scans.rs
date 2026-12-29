@@ -1,10 +1,10 @@
 //! Filesystem inputs for the Workspace background scans.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, PoisonError, RwLock,
@@ -195,7 +195,8 @@ impl WorkScanInputs {
             let mut above = path.ancestors();
             let worktree = above.find(|folder| worktrees.contains(folder))?;
             let place = path.strip_prefix(worktree).ok()?;
-            (!path.starts_with(&roots.common)).then(|| place.to_path_buf())
+            let inside = !path.starts_with(&roots.common) && !leads_up(place);
+            inside.then(|| place.to_path_buf())
         };
         // A relative name in the settings is a file of its own in each worktree.
         // One that is named in a single worktree counts for all of them.
@@ -204,20 +205,23 @@ impl WorkScanInputs {
             *places.entry(place).or_default() += 1;
         }
         let of_each = |place| worktrees.len() > 1 && places[&place] >= worktrees.len();
-        let mut shared: Vec<_> = external.files.iter().collect();
-        shared.retain(|(path, _)| {
+        // By one name for each file, so that a new worktree beside the others
+        // adds nothing when `../ignore` is the same file from all of them.
+        let mut shared = BTreeMap::new();
+        for (path, content) in &external.files {
             let name = path.file_name();
             let told = name.is_some_and(|name| name == "HEAD" || name == "packed-refs");
-            !told && !path.starts_with(&own) && !place_of(path).is_some_and(of_each)
-        });
-        shared.sort();
+            if !told && !path.starts_with(&own) && !place_of(path).is_some_and(of_each) {
+                shared.insert(seen_from_outside(path, &worktrees), content.as_ref());
+            }
+        }
         let mut digest = Sha256::new();
         for (path, content) in shared {
             digest.update(path.as_os_str().as_encoded_bytes());
             digest.update([0]);
             digest.update(content.map_or([0; 33], |content| {
                 let mut known = [1; 33];
-                known[1..].copy_from_slice(&content);
+                known[1..].copy_from_slice(content);
                 known
             }));
         }
@@ -580,6 +584,26 @@ impl ExternalGitInputs {
                 .iter()
                 .all(|(path, previous)| file_fingerprint(path) == *previous)
     }
+}
+
+/// Whether `place`, seen from a worktree, may be a file outside it.
+fn leads_up(place: &Path) -> bool {
+    place.components().any(|part| part == Component::ParentDir)
+}
+
+/// `path` without a worktree that it only names to leave it, as `one/../ignore`
+/// does. The worktrees are canonical, so the folder above is what Git reads.
+fn seen_from_outside(path: &Path, worktrees: &HashSet<&Path>) -> PathBuf {
+    let named = path.ancestors().find(|folder| worktrees.contains(folder));
+    let Some((mut folder, mut place)) =
+        named.and_then(|folder| Some((folder, path.strip_prefix(folder).ok()?)))
+    else {
+        return path.to_path_buf();
+    };
+    while let (Ok(below), Some(above)) = (place.strip_prefix(".."), folder.parent()) {
+        (folder, place) = (above, below);
+    }
+    folder.join(place)
 }
 
 fn user_home() -> Option<PathBuf> {
@@ -1825,6 +1849,44 @@ mod tests {
         fs::write(git_dir.join("deeper"), "[a]\n\tb = d\n").unwrap();
         assert!(inputs.observe(&repo, &worktrees).is_some());
         assert!(answers(&inputs) > before);
+    }
+
+    /// `../ignore` is no file of each worktree: it is one file beside them, and
+    /// a change of it asked Git about none.
+    #[test]
+    fn a_relative_setting_that_leaves_the_worktrees_counts_for_all() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let linked = linked_worktrees(temp.path(), &repo);
+        let repo = dunce::canonicalize(repo).unwrap();
+        let mut inputs = WorkScanInputs::default();
+        let mut digest = |worktrees: &[&PathBuf], place: &str, content| {
+            let paths: Vec<_> = worktrees.iter().map(|path| (*path).clone()).collect();
+            inputs.observe_roots(&repo, &paths).expect("watch");
+            inputs.external = Some(ExternalGitInputs {
+                contexts: Vec::new(),
+                environment: Vec::new(),
+                files: worktrees
+                    .iter()
+                    .map(|worktree| (worktree.join(place), Some([content; 32])))
+                    .collect(),
+            });
+            inputs.settings_digest().expect("the settings are known")
+        };
+        let [one, two] = &linked;
+        // The main worktree is scanned as well.
+        let (all, fewer) = ([&repo, one, two], [&repo, one]);
+        for outside in ["../ignore", "../beside/ignore", "a/../../ignore"] {
+            let before = digest(&all, outside, 1);
+            assert_eq!(digest(&all, outside, 1), before, "{outside}");
+            assert_ne!(digest(&all, outside, 2), before, "{outside}");
+        }
+        // A worktree that comes or goes is no other setting.
+        let before = digest(&all, "../ignore", 1);
+        assert_eq!(digest(&fewer, "../ignore", 1), before);
+        // One of each worktree is still looked at with that worktree.
+        assert_eq!(digest(&all, "ignore", 1), digest(&all, "ignore", 2));
     }
 
     /// A finished worktree that is cleaned up asked for the status of all the

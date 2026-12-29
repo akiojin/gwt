@@ -15,6 +15,24 @@ const REST_MS = 30_000;
 const PAUSE_MS = 60_000;
 const LONGEST = 16;
 
+/// The computer in front is connected to again by itself, mostly at once. One
+/// that is lost again and again, each time before it stayed for a minute, waits
+/// longer each time: every try asks GitHub, which counts it.
+const AGAIN_MS = [0, 0, 2_000, 5_000, 15_000, 30_000, 60_000];
+const STEADY_MS = 60_000;
+
+/// How often each computer was lost in a row.
+export class Losses {
+  times = new Map();
+
+  /// The pause before the next try, for a connection that `lasted` this long.
+  pauseAfter(place, lasted) {
+    const before = lasted < STEADY_MS ? (this.times.get(place) ?? 0) : 0;
+    this.times.set(place, before + 1);
+    return AGAIN_MS[Math.min(before, AGAIN_MS.length - 1)];
+  }
+}
+
 /// One project of one computer that this page shows or is about to. The page
 /// adds the screens. A connection stays with the link it was made for, and so
 /// does all that is typed and pressed on its screens.

@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex,
     },
-    thread::{self, JoinHandle},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -267,7 +267,7 @@ pub fn spawn_output_thread(
         .map_err(|error| error.to_string())
         .and_then(|pane| pane.reader().map_err(|error| error.to_string()));
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-pane-output", move || {
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
         let failed = |id: String, error: String| PaneRuntimeEvent::Status {
             id,
@@ -288,7 +288,7 @@ pub fn spawn_output_thread(
         let parser = {
             let (id, pane, handoff) = (id.clone(), pane.clone(), handoff.clone());
             let dispatch = dispatch.clone();
-            thread::spawn(move || {
+            gwt_core::named_thread::spawn("gwt-pane-reader", move || {
                 let _dispatch = tracing::dispatcher::set_default(&dispatch);
                 let _end = EndOfOutput(handoff.clone());
                 parse_output(&id, incarnation, reader, &pane, &current, &handoff)
@@ -467,7 +467,7 @@ pub fn spawn_status_thread(
     pane: Arc<Mutex<Pane>>,
     sink: impl Fn(PaneRuntimeEvent) + Send + 'static,
 ) -> JoinHandle<()> {
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-pane-status", move || {
         let pty = pane
             .lock()
             .map_err(|error| error.to_string())

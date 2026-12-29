@@ -2108,7 +2108,7 @@ fn hook_live_http_client_with_deadline(
         return Err("hook live deadline expired before client initialization".to_string());
     }
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-http-client", move || {
         let client = reqwest::blocking::Client::builder()
             .build()
             .map_err(|error| format!("build hook live client failed: {error}"));
@@ -2250,7 +2250,7 @@ fn resolve_hook_live_addresses(
     }
     let host = host.to_string();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-dns", move || {
         let resolved = (host.as_str(), port)
             .to_socket_addrs()
             .map(|addresses| addresses.collect::<Vec<_>>());

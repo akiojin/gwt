@@ -356,7 +356,7 @@ impl IssueStartGate {
     }
 
     /// The yes starts nothing any more, and neither does the PM: only Start.
-    pub(super) fn leave_the_start_to_a_person(&mut self) {
+    pub fn leave_the_start_to_a_person(&mut self) {
         let order = self.first_order.as_mut();
         if let Some(waits) = order.and_then(|order| order.to_start.as_mut()) {
             *waits = FIRST_ORDER_BY_HAND.into();
