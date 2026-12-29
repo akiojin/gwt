@@ -1581,7 +1581,10 @@ pub fn install_agent_launch(
                 review: input
                     .launch_feedback_context
                     .as_ref()
-                    .is_some_and(|feedback| feedback.scheduler_review_dispatch),
+                    .filter(|feedback| feedback.scheduler_review_dispatch)
+                    .map(|feedback| {
+                        (feedback.scheduler_project_root.as_deref()).unwrap_or(&input.project_root)
+                    }),
             },
             spawn_pane,
         )

@@ -863,19 +863,19 @@ impl CapacityCensus {
     }
 }
 
-fn project_capacity_at(
-    snapshot: &MachineCapacitySnapshot,
-    project_root: &Path,
-    monitored: &BTreeSet<String>,
-    reviews: usize,
-    now: u64,
-) -> AgentCapacity {
-    let root = normalized(project_root);
-    let repo_hash = gwt_core::repo_hash::detect_repo_identity(&root)
+/// The sessions of the project at `root`, and all the others.
+fn split_by_project<'a>(
+    sessions: &'a [crate::session_inventory::MachineSessionObservation],
+    root: &Path,
+) -> (
+    Vec<&'a crate::session_inventory::MachineSessionObservation>,
+    Vec<&'a crate::session_inventory::MachineSessionObservation>,
+) {
+    let repo_hash = gwt_core::repo_hash::detect_repo_identity(root)
         .map(|identity| identity.hash.as_str().to_string());
     // The sessions of one project name the same root: resolve it once.
     let mut same_root = BTreeMap::new();
-    let (own, other): (Vec<_>, Vec<_>) = snapshot.inventory.sessions.iter().partition(|row| {
+    sessions.iter().partition(|row| {
         repo_hash
             .as_ref()
             .is_some_and(|hash| row.repo_hash.as_ref() == Some(hash))
@@ -884,7 +884,31 @@ fn project_capacity_at(
                 .or_insert_with(|| {
                     row.project_root == root || normalized(&row.project_root) == root
                 })
-    });
+    })
+}
+
+/// [`AgentCapacity::workers_outside`] of the project at `project_root`, by what
+/// runs now.
+pub(crate) fn workers_outside(
+    sessions: &[crate::session_inventory::MachineSessionObservation],
+    project_root: &Path,
+) -> usize {
+    let (own, other) = split_by_project(sessions, &normalized(project_root));
+    (other.into_iter())
+        .chain(own.into_iter().filter(|row| !row.monitor_owned))
+        .filter(|row| row.role != MachineSessionRole::Pm)
+        .count()
+}
+
+fn project_capacity_at(
+    snapshot: &MachineCapacitySnapshot,
+    project_root: &Path,
+    monitored: &BTreeSet<String>,
+    reviews: usize,
+    now: u64,
+) -> AgentCapacity {
+    let root = normalized(project_root);
+    let (own, other) = split_by_project(&snapshot.inventory.sessions, &root);
     let tracked = |row: &crate::session_inventory::MachineSessionObservation| {
         row.monitor_owned || monitored.contains(&row.session.session_id)
     };
