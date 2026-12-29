@@ -903,6 +903,94 @@ mod tests {
         assert!(context(&after, true).unwrap().contains("could not be read"));
     }
 
+    /// agent-seat-and-conversation FR-030: a long Board and a long history of
+    /// the Issue do not push the last exchange out of what the tool shows.
+    #[test]
+    fn the_last_exchange_fits_behind_a_long_board_and_issue() {
+        use crate::cli::hook::{event_dispatcher, HookOutput};
+        use gwt_core::coordination;
+
+        // Board posts, decisions about the Issue, and what is still whole.
+        for (posts, decisions, history) in [(0, 0, true), (20, 1, true), (20, 6, false)] {
+            isolated!(root);
+            let newest = format!("The newest words {} end here.", "x".repeat(800));
+            let long = "y".repeat(1_200);
+            let messages: Vec<(&str, &str)> = (0..19)
+                .map(|index| (["user", "assistant"][index % 2], long.as_str()))
+                .chain([("assistant", newest.as_str())])
+                .collect();
+            let mut before = claude_session(root.path(), 100, &messages);
+            before.linked_issue_number = Some(2);
+            before.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let note = "z".repeat(1_300);
+            save_notes(
+                &before.id,
+                Notes {
+                    decisions: note.clone(),
+                    disputes: note.clone(),
+                    state: note.clone(),
+                    unfinished: note,
+                },
+                at(5),
+            )
+            .unwrap();
+            let mut session = successor(&before);
+            session.linked_issue_number = Some(2);
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let post = |kind: BoardEntryKind, body: String, owners: Vec<String>| {
+                coordination::post_entry(
+                    &session.worktree_path,
+                    coordination::BoardEntry::new(
+                        coordination::AuthorKind::Agent,
+                        "Another",
+                        kind,
+                        body,
+                        None,
+                        None,
+                        vec![],
+                        owners,
+                    )
+                    .with_origin_session_id("another"),
+                )
+                .unwrap();
+            };
+            for index in 0..decisions {
+                let body = format!("Decision {index} {}", "d".repeat(900));
+                post(BoardEntryKind::Decision, body, vec!["2".into()]);
+            }
+            for index in 0..posts {
+                let body = format!("Post {index} {}", "p".repeat(500));
+                post(BoardEntryKind::Status, body, vec![]);
+            }
+
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                &session.id,
+            );
+            let output = event_dispatcher::handle_with_input(
+                "SessionStart",
+                r#"{"source":"startup"}"#,
+                &session.worktree_path,
+                Some(&session.id),
+            )
+            .unwrap();
+            let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
+                panic!("{output:?}");
+            };
+            let length = text.chars().count();
+            let case = format!("{posts} posts, {decisions} decisions: {length} in {text}");
+            assert!(length <= 10_000, "{case}");
+            assert!(text.contains(&format!("Agent: {newest}")), "{case}");
+            assert!(
+                text.contains("# You go on from another conversation"),
+                "{case}"
+            );
+            assert!(text.contains("## Agent name"), "{case}");
+            assert_eq!(text.contains("Cached Issue comments"), history, "{case}");
+            assert_ne!(text.contains("left out the rest here"), history, "{case}");
+        }
+    }
+
     /// agent-seat-and-conversation FR-032 and AC-015: only what was taken over is open.
     #[test]
     fn only_conversations_that_were_taken_over_can_be_read() {

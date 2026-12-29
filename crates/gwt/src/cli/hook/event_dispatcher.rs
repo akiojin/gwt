@@ -144,7 +144,7 @@ fn handle_with_observation(
             let handover = run_value(event, "conversation-handover", || {
                 conversation_handover(intent_event, input, worktree_root, current_session, is_pm)
             });
-            let output = append_additional_context(output, intent_event, handover);
+            let output = append_handover(output, intent_event, handover);
             // Taking what the PM left spends it, so only where it is shown.
             if matches!(
                 (&output, intent_event),
@@ -1231,6 +1231,47 @@ fn conversation_handover(
     }
 }
 
+/// Of a longer text from a hook, Claude Code shows the first 2,000 characters
+/// only, and the rest is in a file that nobody tells the agent to read.
+const SHOWN_CHARS: usize = 10_000;
+
+/// A handover ends with what was said last, so it has to fit. The oldest posts
+/// of the Board make room first, then the rules for posts get shorter. What
+/// still does not fit is cut here, behind the handover and not in it.
+fn append_handover(
+    output: HookOutput,
+    event: IntentBoundaryEvent,
+    handover: Option<String>,
+) -> HookOutput {
+    // Room for the notices that come behind a handover.
+    const BEHIND: usize = 700;
+    const CUT: &str = "\n\n(gwt left out the rest here: it did not fit.)";
+    let (handover, before) = match (handover, output) {
+        (Some(handover), HookOutput::HookSpecificAdditionalContext { text, .. })
+            if event == IntentBoundaryEvent::SessionStart =>
+        {
+            (handover, text)
+        }
+        (handover, output) => return append_additional_context(output, event, handover),
+    };
+    let room = (SHOWN_CHARS - BEHIND).saturating_sub(handover.chars().count() + 2);
+    let missing = |text: &str| text.chars().count().saturating_sub(room);
+    let mut text = before;
+    if missing(&text) > 0 {
+        text = board_reminder::without_oldest_posts(&text, missing(&text));
+    }
+    if missing(&text) > 0 {
+        text = board_reminder::with_short_post_rules(&text);
+    }
+    let text = if missing(&text) == 0 {
+        format!("{text}\n\n{handover}")
+    } else {
+        let shown: String = text.chars().take(room.saturating_sub(CUT.len())).collect();
+        format!("{handover}\n\n{shown}{CUT}")
+    };
+    HookOutput::hook_specific_additional_context(event, text)
+}
+
 fn append_pm_standing_context(
     output: HookOutput,
     event: IntentBoundaryEvent,
@@ -1282,11 +1323,9 @@ fn append_pm_standing_context(
 }
 
 /// Whether the messages the PM left still fit behind what the start of a
-/// session says. An agent cuts off what is longer than 10,000 characters from
-/// all hooks together, and a message that was cut counts as delivered. The
-/// first prompt follows and brings little of its own.
+/// session says. A message that does not show counts as delivered. The first
+/// prompt follows and brings little of its own.
 fn has_room_for_kept_messages(output: &HookOutput, event: IntentBoundaryEvent) -> bool {
-    const SHOWN: usize = 10_000;
     // The words around the messages.
     const FRAME: usize = 600;
     let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
@@ -1294,7 +1333,7 @@ fn has_room_for_kept_messages(output: &HookOutput, event: IntentBoundaryEvent) -
     };
     !matches!(event, IntentBoundaryEvent::SessionStart)
         || text.chars().count() + FRAME + crate::pm_registry::messages::PM_HELD_MESSAGE_CHARS
-            <= SHOWN
+            <= SHOWN_CHARS
 }
 
 /// Claude Code names the sub-agent in the input of a hook that runs for one.

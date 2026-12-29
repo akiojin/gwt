@@ -66,6 +66,7 @@ use crate::board_audience::current_session_board_scope_from_projection;
 // limiting decoded rows is what makes the successful read independent of size.
 const USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE: Duration = Duration::from_millis(100);
 
+pub(super) use format::{with_short_post_rules, without_oldest_posts};
 pub use plan::{plan_reminder, ReminderInputs, ReminderPlan};
 
 use plan::plan_event;
