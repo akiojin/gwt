@@ -40,10 +40,16 @@ jobs:
       - name: The watch, told by the system
         shell: bash
         run: |
-          cargo test --locked -p gwt --bin gwt -- work_scans
+          cargo test --locked -p gwt --bin gwt --no-run
           for round in 1 2 3 4 5; do
             cargo test --locked -p gwt --bin gwt -- the_watch_tells_the_intake --nocapture
           done
+      - name: All tests of the watch
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RUST_BACKTRACE: "1"
+        run: cargo test --locked -p gwt --bin gwt -- work_scans
       - name: The intake
         if: ${{ !cancelled() }}
         shell: bash
