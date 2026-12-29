@@ -45,6 +45,23 @@ jobs:
           sed -i '' -e '$ d' $file
           cat >> $file <<'RS'
 
+              #[test]
+              fn volumes() {
+                  for volume in std::env::var("VOLUMES").unwrap().split(':') {
+                      let folder = std::path::Path::new(volume).join("store");
+                      std::fs::create_dir(&folder).unwrap();
+                      for bucket in 0..256 {
+                          std::fs::create_dir(folder.join(format!("{bucket:02x}"))).unwrap();
+                      }
+                      std::fs::write(folder.join("a.jsonl"), "x").unwrap();
+                      let (go, each) = (asked_in_one_go(&folder), asked_one_by_one(&folder));
+                      eprintln!("{volume}: answered {:?}, the same {}", go.as_ref().map(Vec::len), go.as_ref() == Some(&each));
+                      if let Some(go) = go.filter(|go| *go != each) {
+                          eprintln!("  {:?}\n  {:?}", go[1], each[1]);
+                      }
+                  }
+              }
+
               fn cpu() -> f64 {
                   let mut used: libc::rusage = unsafe { std::mem::zeroed() };
                   unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut used) };
@@ -81,14 +98,14 @@ jobs:
               }
           }
           RS
+          for kind in APFS "Case-sensitive APFS" HFS+ ExFAT "MS-DOS FAT32"; do
+            name=$(echo "$kind" | tr -cd 'A-Za-z0-9' | cut -c1-11 | tr a-z A-Z)
+            hdiutil create -quiet -size 200m -fs "$kind" -volname "$name" "$RUNNER_TEMP/$name.dmg" && hdiutil attach -quiet "$RUNNER_TEMP/$name.dmg" && list="$list:/Volumes/$name"
+          done
           cargo test --locked -p gwt --lib -- folder_listing::tests::measured --nocapture
+          VOLUMES="${list#:}" cargo test --locked -p gwt --lib -- folder_listing::tests::volumes --nocapture
+          for i in 1 2 3; do cargo test --locked -p gwt --lib -- project_work_events --skip measured --skip volumes; done
           git checkout -q $file
-      - name: The intake on macOS
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          git checkout -q crates
-          cargo test --locked -p gwt --lib -- project_work_events
       - name: Clippy on macOS
         if: ${{ !cancelled() }}
         shell: bash
