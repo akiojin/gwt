@@ -1254,6 +1254,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return typeof key === "string" && /^[0-9a-f]{16}$/.test(key) ? key : null;
       }
 
+      // The page asked for its project and has no answer yet: gwt opens it, or
+      // says that it cannot. Until then it is neither open nor closed.
+      let projectAwaited = Boolean(routeProjectKey);
+
       function websocketUrl(projectKey = activeProjectKey()) {
         return routeWebSocketUrl(window.location.href, projectKey);
       }
@@ -1637,6 +1641,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (socketProjectKey !== projectKey || isProjectConnectionStable()) projectRetryDelay = 0;
         projectReadyAt = null;
         socketProjectKey = projectKey;
+        projectAwaited = Boolean(projectKey);
         const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
         if (early) socket = early.socket;
         else socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;
@@ -1982,6 +1987,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }
             setVersionState(appState.app_version, versionState.latest);
             const tab = activeProjectTab();
+            if (tab) projectAwaited = false;
             renderProjectPicker(tab);
             renderProjectOnboarding(tab);
             renderWorkspace(tab?.workspace || emptyWorkspace());
@@ -4283,6 +4289,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // reads them through accessors.
         getAppState: () => appState,
         getProjectError: () => projectError,
+        isProjectAwaited: () => projectAwaited,
         activeProjectTab,
         migrationModal,
         migrationDialog,

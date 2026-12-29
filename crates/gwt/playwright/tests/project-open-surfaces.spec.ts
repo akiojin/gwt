@@ -61,9 +61,15 @@ test.describe("Project open entry surfaces", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const error = page.locator("#project-picker-error"), message = "<b>Folder does not exist</b>";
     await expect(error).toBeHidden();
+    // project-per-browser-tab AC-078: no answer yet, so it is not called closed.
+    const title = page.locator(".project-picker-title");
+    await expect(title).toHaveText("Opening this project…");
+    await expect(page.locator("#picker-open-project")).toHaveCount(0);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`project-opening-${theme}.png`) });
     await page.evaluate(message => (window as any).__gwtProjectOpenFixture.reply({ kind: "project_open_error", message }), message);
     await expect(error).toHaveText(message);
     await expect(error.locator("*")).toHaveCount(0);
+    await expect(title).toHaveText("This project is not open");
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`project-picker-error-${theme}.png`) });
     expect(await centerHitBelongsTo(page, "#picker-open-project", "#picker-open-project")).toBe(true);
     await page.locator("#picker-open-project").click();
