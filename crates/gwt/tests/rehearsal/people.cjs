@@ -21,6 +21,7 @@ const TASK = {
   title: "Say goodbye as well as hello",
   body: ["The program only greets. Asked for in the conversation: it should also say goodbye.", "", "## Acceptance Criteria", "- [ ] AC-1: `sh greet.sh --bye` prints `goodbye`", "- [ ] AC-2: `sh greet.sh` still prints `hello`", "", "## Constraints", "- Keep it one shell script, with no new dependency.", "", "## Verification", "- `npm test`"].join("\n"),
 };
+const numberOf = made => made.number ?? Number(/#(\d+)/.exec(JSON.stringify(made))?.[1]);
 async function pm(api, text) {
   // What gwt tells it beside the words. The rules of the overall PM come once.
   const told = api.context.splice(0).join("\n");
@@ -37,6 +38,14 @@ async function part(api, text) {
     await acknowledge(api, "waiting", "Your next request", "A message from you");
     return;
   }
+  // On another tool: what the person asked last is in the conversation before.
+  if (/^\$gwt-pm\s+You take over from a Project Manager/.test(text)) {
+    const before = [await api.gwtd("pm.request_tasks.read"), await api.gwtd("handover.read")];
+    const open = /How is this project doing\?/.exec(JSON.stringify(before));
+    if (open) return part(api, open[0]);
+    await acknowledge(api, "waiting", "Your next request", "A message from you");
+    return;
+  }
   if (/^How is /.test(text)) {
     api.asked = text;
     const now = await api.gwtd("scheduler.status");
@@ -48,11 +57,20 @@ async function part(api, text) {
     return;
   }
   api.asked = text; api.question = false;
+  if (/^Please make it say goodbye in three ways/.test(text)) {
+    const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "Three ways to say goodbye", summary: "The program says goodbye in three ways.", done_when: ["Each way is there"] });
+    await api.gwtd("issue.spec.list");
+    const numbers = [];
+    for (const way of ["first", "second", "third"]) numbers.push(numberOf(await api.gwtd("issue.create", { title: `Say goodbye the ${way} way`, body: TASK.body.replace("say goodbye.", `say goodbye the ${way} way.`), labels: [], owner_check: { owner_spec: null, search_queries: [`${way} goodbye`] }, theme_check: { theme: theme.theme.number } })));
+    await api.gwtd("scheduler.queue.push", { numbers, kind: "implementation", level: "level_1" });
+    api.say("I put down three tasks.");
+    return;
+  }
   if (/^Please make it say goodbye/.test(text)) {
     const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "A program that greets and says goodbye", summary: "The greeting program also says goodbye.", done_when: ["`--bye` prints goodbye"] });
     await api.gwtd("issue.spec.list");
     const made = await api.gwtd("issue.create", { title: TASK.title, body: TASK.body, labels: [], owner_check: { owner_spec: null, search_queries: ["goodbye greeting"] }, theme_check: { theme: theme.theme.number } });
-    const number = made.number ?? Number(/#(\d+)/.exec(JSON.stringify(made))?.[1]);
+    const number = numberOf(made);
     await api.gwtd("scheduler.queue.push", { numbers: [number], kind: "implementation", level: "level_1" });
     api.say(`I put it down as task #${number}, “${TASK.title}”. It starts as soon as a place is free.`);
     return;
