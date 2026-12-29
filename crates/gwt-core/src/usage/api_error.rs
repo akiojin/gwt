@@ -305,6 +305,7 @@ fn parse_http_status(summary: &str) -> Option<u16> {
 fn describes_a_quota_block(summary: &str) -> bool {
     summary.contains("usage limit")
         || summary.contains("weekly limit")
+        || summary.contains("spend limit")
         || summary.contains("limit reached")
         || summary.contains("resets at")
         || summary.contains("purchase more credits")
@@ -359,19 +360,26 @@ mod tests {
             assert!(!failure.passes && failure.error.transient, "{cause}");
         }
         // The limit of a plan comes as the same cause as a crowd.
-        let words = "You've hit your weekly limit";
-        let limit = TurnFailure::new("rate_limit", Some(words));
-        assert!(!limit.passes);
-        let refusal = limit.plan_limit.expect("the words of the limit");
-        let now = crate::timestamp::UtcTimestamp::now();
-        let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
-        assert_eq!(
-            notice.provider,
-            Some(crate::usage::UsageProvider::ClaudeCode)
-        );
-        assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+        for (words, name) in [
+            ("You've hit your weekly limit", "weekly"),
+            (
+                "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
+                "monthly",
+            ),
+        ] {
+            let limit = TurnFailure::new("rate_limit", Some(words));
+            assert!(!limit.passes);
+            let refusal = limit.plan_limit.expect("the words of the limit");
+            let now = crate::timestamp::UtcTimestamp::now();
+            let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
+            assert_eq!(
+                notice.provider,
+                Some(crate::usage::UsageProvider::ClaudeCode)
+            );
+            assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+            assert!(!limit.error.summary.contains(name));
+        }
         assert_eq!(overloaded.plan_limit, None);
-        assert!(!limit.error.summary.contains("weekly"));
     }
 
     /// pm-agent FR-3431-R7.
