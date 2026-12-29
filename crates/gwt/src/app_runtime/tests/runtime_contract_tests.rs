@@ -2023,6 +2023,13 @@ fn a_switch_off_that_was_not_saved_wins_over_the_yes_to_the_first_order() {
     for press in [
         FrontendEvent::SetSchedulerAutonomousMode { enabled: false },
         FrontendEvent::SetSchedulerEnabled { enabled: false },
+        FrontendEvent::SetProjectAutonomy {
+            project_key: None,
+            running: false,
+            automatic: false,
+            force_stop: None,
+            now: false,
+        },
     ] {
         agree(&ask());
         assert!(gwt::agreed_first_order_waits_for_the_start(&repo));
@@ -2031,6 +2038,11 @@ fn a_switch_off_that_was_not_saved_wins_over_the_yes_to_the_first_order() {
         // The start was already on its way.
         runtime.start_with_the_first_order(&repo, None);
         assert!(!enabled());
+        // Stop on Home pauses the PM first. The PM working again is no Start.
+        let pm = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+        let mut pm_prefs = gwt::pm_registry::load_pm_prefs(&pm).unwrap();
+        pm_prefs.settings.paused = false;
+        gwt::pm_registry::save_pm_prefs(&pm, &pm_prefs).unwrap();
         scan(&mut runtime);
         assert!(!enabled());
         // Also after gwt was opened again. Only Start starts it then.

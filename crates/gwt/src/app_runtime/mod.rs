@@ -15517,6 +15517,8 @@ impl AppRuntime {
         if !running {
             // At once, before anything that still waits its turn to start.
             events.extend(self.stop_from_home(context));
+            // Before the PM is paused: the yes is only looked at while it works.
+            self.give_up_the_start_with_the_first_order(context);
         }
         if let Some(force) = force_stop {
             if running {
