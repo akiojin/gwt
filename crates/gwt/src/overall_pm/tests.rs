@@ -675,6 +675,50 @@ fn a_reply_to_a_reply_wakes_nobody() {
     assert_eq!(deliver()[0].0, home());
 }
 
+/// The fifth of five requests wakes its reader once an answer made room for it,
+/// also when the answers took longer than its sender wanted to wait. What lies
+/// there for days wakes nobody.
+#[test]
+fn an_answer_makes_room_for_the_request_that_did_not_fit() {
+    use gwt_core::pm_peer::{self, PeerKind, PeerMessage, PeerProject, PeerSend};
+    let fixture = Fixture::on(&["a", "b"]);
+    let project = |name: &str| PeerProject {
+        project: fixture.root(name).display().to_string(),
+        project_dir: gwt_core::paths::gwt_projects_dir().join(fixture.key(name)),
+    };
+    let tell = |from: &str, to: &str, answers: Option<&PeerMessage>, minutes_ago: i64| {
+        let message = pm_peer::send(
+            PeerSend {
+                from: project(from),
+                to: project(to),
+                kind: answers.map_or(PeerKind::Request, |_| PeerKind::Reply),
+                text: "About the shared part.".into(),
+                reply_to: answers.map(|message| message.id.clone()),
+                timeout_seconds: 600,
+                unavailable: None,
+            },
+            UtcTimestamp::now() - time::Duration::minutes(minutes_ago),
+        )
+        .unwrap();
+        conversation::peer_message_arrived(&message).unwrap();
+        message
+    };
+    let woken = |name: &str| {
+        let key = fixture.key(name);
+        deliver().iter().filter(|(who, _)| *who == key).count()
+    };
+    for (minutes_ago, turns) in [(0, 1), (20, 1), (3 * 24 * 60, 0)] {
+        let asked: Vec<_> = (0..5).map(|_| tell("a", "b", None, minutes_ago)).collect();
+        assert_eq!(woken("b"), 1, "one turn for all five");
+        for request in &asked[1..] {
+            tell("b", "a", Some(request), 0);
+        }
+        assert_eq!(woken("b"), turns, "asked {minutes_ago} minutes ago");
+        tell("b", "a", Some(&asked[0]), 0);
+        assert_eq!(woken("b"), 0, "nothing is left");
+    }
+}
+
 /// An answer whose request can't be looked up at that moment is still heard.
 #[test]
 fn an_answer_wakes_its_reader_when_the_messages_cannot_be_read() {

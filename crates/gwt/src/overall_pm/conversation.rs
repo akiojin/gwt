@@ -557,21 +557,25 @@ pub fn note_decision(key: &str, question: &str, answer: &str) -> io::Result<()> 
 /// Another PM's message arrived. Wake its reader (FR-029), except for a reply to
 /// a reply: that one is read with the reader's next turn, so that two PMs do not
 /// keep each other awake. An answered request makes room for one that did not
-/// fit in its reader's turn: that reader gets a turn for it, unless nobody waits
-/// for those answers any more.
+/// fit in its reader's turn: that reader gets a turn for it.
 pub fn peer_message_arrived(message: &PeerMessage) -> io::Result<()> {
     if !wakes_its_reader(message) {
         return Ok(());
     }
     wake_for_peer(&message.to.project_dir)?;
     if message.kind == PeerKind::Reply {
+        // The oldest one that fits: this answer may have made the room for it.
+        // Its sender is told "waiting" past the time it gave, so that one does
+        // not count here, but what lies there for a day wakes nobody.
         let now = UtcTimestamp::now();
-        let open = pm_peer::pending(&message.from.project_dir)
-            .unwrap_or_default()
+        let left = pm_peer::pending(&message.from.project_dir).unwrap_or_default();
+        let fits_now = left
             .iter()
-            .filter(|other| other.kind == PeerKind::Request && other.expires_at > now)
-            .count();
-        if open >= pm_peer::SHOWN_IN_A_TURN {
+            .rev()
+            .filter(|other| other.kind == PeerKind::Request)
+            .nth(pm_peer::SHOWN_IN_A_TURN - 1)
+            .is_some_and(|other| now.whole_seconds_since(other.created_at) < 24 * 60 * 60);
+        if fits_now {
             wake_for_peer(&message.from.project_dir)?;
         }
     }
