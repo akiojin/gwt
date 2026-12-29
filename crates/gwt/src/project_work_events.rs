@@ -2759,21 +2759,24 @@ fn verified_group_record(
     if !stamp.settled || Some(stamp.identity) != record.events_dir {
         return None;
     }
-    let buckets = settled_buckets(events_dir)?;
-    (shard_buckets_digest(&buckets) == record.buckets_digest).then_some(record)
+    buckets_stand_as(&record.buckets_digest, events_dir).then_some(record)
+}
+
+/// Whether the digest buckets of an event store still make up this digest.
+fn buckets_stand_as(digest: &str, events_dir: &Path) -> bool {
+    let stand = |buckets| shard_buckets_digest(&buckets) == digest;
+    // What cannot be said in one go, or is said otherwise, as on exFAT, is asked
+    // of each bucket.
+    #[cfg(target_os = "macos")]
+    if settled_buckets_in_one_go(events_dir).is_some_and(stand) {
+        return true;
+    }
+    settled_buckets(events_dir).is_some_and(stand)
 }
 
 /// The digest buckets of an event store, each as it stands. `None` when one of
 /// them moved just now, or something is there that a full scan would reject.
 fn settled_buckets(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentity>> {
-    #[cfg(target_os = "macos")]
-    if let Some(entries) = folder_listing::list(events_dir) {
-        return settled_buckets_of(entries);
-    }
-    settled_buckets_one_by_one(events_dir)
-}
-
-fn settled_buckets_one_by_one(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentity>> {
     let mut buckets = BTreeMap::new();
     for entry in std::fs::read_dir(events_dir).ok()? {
         let entry = entry.ok()?;
@@ -2798,14 +2801,12 @@ fn settled_buckets_one_by_one(events_dir: &Path) -> Option<BTreeMap<String, Shar
     Some(buckets)
 }
 
-/// [`settled_buckets_one_by_one`] from what macOS says of all entries in one go.
+/// [`settled_buckets`] from what macOS says of all entries in one go.
 #[cfg(target_os = "macos")]
-fn settled_buckets_of(
-    entries: Vec<folder_listing::ListedEntry>,
-) -> Option<BTreeMap<String, ShardDirIdentity>> {
+fn settled_buckets_in_one_go(events_dir: &Path) -> Option<BTreeMap<String, ShardDirIdentity>> {
     use folder_listing::ListedKind;
     let mut buckets = BTreeMap::new();
-    for entry in entries {
+    for entry in folder_listing::list(events_dir)? {
         match entry.kind {
             ListedKind::Folder if is_work_event_bucket_name(&entry.name) => {
                 let identity = ShardDirIdentity {
