@@ -794,8 +794,20 @@ fn a_shard_is_known_by_its_name_and_size() {
     let name: [u8; 32] = Sha256::digest("a1").into();
     let bytes = line.len() as u64;
     assert_eq!(history.shard(&name, bytes).unwrap(), Some(ids[0]));
-    assert_eq!(history.shard(&name, bytes + 1).unwrap(), None);
+    // Checked out with a Windows line end.
+    assert_eq!(history.shard(&name, bytes + 1).unwrap(), Some(ids[0]));
+    assert_eq!(history.shard(&name, bytes - 1).unwrap(), None);
+    assert_eq!(history.shard(&name, bytes + 2).unwrap(), None);
     let twin = line.replace("Title", "Tilte");
     history.add_content("two", Some(&twin)).unwrap();
     assert_eq!(history.shard(&name, bytes).unwrap(), None);
+    // One byte longer, it could also be the other one's Windows form.
+    let store = Store::new();
+    let mut history = WorkHistory::open(&store.works).unwrap().unwrap();
+    history.add_content("one", Some(&line)).unwrap();
+    let longer = line.replace("Title", "Titles");
+    let longer = history.add_content("two", Some(&longer)).unwrap();
+    assert_eq!(history.shard(&name, bytes).unwrap(), Some(ids[0]));
+    assert_eq!(history.shard(&name, bytes + 1).unwrap(), None);
+    assert_eq!(history.shard(&name, bytes + 2).unwrap(), Some(longer[0]));
 }
