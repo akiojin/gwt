@@ -631,7 +631,55 @@ test.describe("Project Hub and routes", () => {
     await open.locator("[data-open-start]").click();
     const request_id = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "reopen_recent_project").at(-1).request_id);
     await page.evaluate(({ request_id, project }) => (window as any).__gwtHubReply({ ...project, kind: "project_opened", request_id }), { request_id, project: projectA });
-    await expect(page).toHaveURL(/\/p\/0123456789abcdef\?view=chat$/);
+    // The project's page takes the screen off the address once it has read it.
+    await expect(page).toHaveURL(/\/p\/0123456789abcdef(\?view=chat)?$/);
+    await expect(page.locator(".app-head__project .app-head__project-name")).toHaveText("Alpha");
+    expect(errors).toEqual([]);
+  });
+
+  test("Home and a project take turns on the same page, and the navigation is never empty", async ({ page }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    await page.goto(HUB_URL);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.evaluate(event => (window as any).__gwtHubReply(event), { kind: "side_list", full: true, tasks: [], removed: [], pm: "running",
+      projects: [projectA, projectB].map(project => ({ project_key: project.project_key, title: project.title,
+        running: 0, error: false, pm_error: false, disconnected: false, next: [] })) });
+    const row = (project: typeof projectA) => page.locator(`a[data-side-project="${project.project_key}"]`);
+    await expect(row(projectB)).toBeVisible();
+    await page.evaluate(() => {
+      const seen = (window as any).__rows = { fewest: Infinity };
+      const look = () => {
+        seen.fewest = Math.min(seen.fewest, document.querySelectorAll("a[data-side-project]").length);
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const name = page.locator(".app-head__project .app-head__project-name");
+    const home = page.locator('.app-side__main [data-destination="home"]');
+    await row(projectA).click();
+    await expect(name).toHaveText("Alpha");
+    await expect(page.locator("[data-hub]")).toHaveCount(0);
+    await home.click();
+    await expect(page.locator("[data-hub]")).toBeVisible();
+    await expect(page).toHaveURL(HUB_URL);
+    await expect(page).toHaveTitle("gwt — Home");
+    await expect(page.locator("#app")).toHaveCount(0);
+    await row(projectB).click();
+    await expect(name).toHaveText("Beta");
+    await page.goBack();
+    await expect(page.locator("[data-hub]")).toBeVisible();
+    await page.goBack();
+    await expect(name).toHaveText("Alpha");
+    await page.goForward();
+    await expect(page.locator("[data-hub]")).toBeVisible();
+    // The watch above is gone once a page is loaded anew.
+    expect(await page.evaluate(() => (window as any).__rows?.fewest)).toBe(2);
+    const open = await page.evaluate(() => (window as any).__gwtRouteSockets.filter((socket: any) => socket.readyState < 2).map((socket: any) => socket.projectKey));
+    expect(open, "Home holds its own connection and no project's").toEqual([null]);
     expect(errors).toEqual([]);
   });
 
