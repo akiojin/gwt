@@ -15511,12 +15511,40 @@ impl SchedulerState {
         first
     }
 
+    /// tools-and-accounts FR-043: a company that refused a key for its money,
+    /// its plan or the key itself says no time. The person mends that in gwt,
+    /// which ends the wait, or at the company, which nobody tells gwt.
+    fn try_companies_again(&mut self, now: &str) {
+        const AT_THE_COMPANY: time::Duration = time::Duration::hours(6);
+        use crate::execution_environments::companies;
+        let Some(at) = parse_rfc3339_utc(now) else {
+            return;
+        };
+        let held = self
+            .provider_quota_holds
+            .iter()
+            .filter(|(_, reset)| *reset == PROVIDER_QUOTA_UNKNOWN_RESET_AT);
+        let over: Vec<String> = held
+            .filter_map(|(tool, _)| {
+                gwt_agent::model_connection::OtherCompany::from_tool(tool)?;
+                let evidence = self.provider_quota_hold_evidence.get(tool)?;
+                let refused = parse_rfc3339_utc(&evidence.recorded_at)?;
+                let mended = companies::changed_at(tool).is_some_and(|changed| changed > refused);
+                (mended || at >= refused + AT_THE_COMPANY).then(|| tool.clone())
+            })
+            .collect();
+        for tool in over {
+            self.clear_provider_quota_hold(&tool, "its key may work again", now);
+        }
+    }
+
     /// Scheduler FR-044: with no candidate left and no reset to wait for, let
     /// one provider be tried again, less and less often.
     fn retry_unknown_quota_hold(&mut self, now: &str) {
         if !self.config.enabled {
             return;
         }
+        self.try_companies_again(now);
         let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
             self.unknown_quota_retry(now)
                 .filter(|(_, due, _)| *due <= now)
@@ -63733,6 +63761,54 @@ mod tests {
             attempts: Vec::new(),
             next_reverify_at: None,
         }
+    }
+
+    /// tools-and-accounts FR-043.
+    #[test]
+    fn a_company_that_refused_its_key_is_tried_again_once_it_was_mended() {
+        use crate::execution_environments::{companies::tests::computer_with, model_servers};
+        let home = tempfile::tempdir().unwrap();
+        let key = "model-server-billed";
+        let _home = computer_with(&home, &["claude"], &[(key, "zai", Some("per_use"))]);
+        let at = |minutes: i64| {
+            (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes))
+                .to_rfc3339()
+        };
+        let held = |refused: String| {
+            let evidence = SchedulerProviderQuotaHoldEvidence {
+                recorded_at: refused,
+                ..quota_hold_evidence_fixture()
+            };
+            test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                SchedulerPrefs {
+                    enabled: true,
+                    provider_quota_holds: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        PROVIDER_QUOTA_UNKNOWN_RESET_AT.to_string(),
+                    )]),
+                    provider_quota_hold_evidence: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        evidence,
+                    )]),
+                    ..SchedulerPrefs::default()
+                },
+            )
+        };
+        let waits =
+            |monitor: &SchedulerState| monitor.provider_quota_holds.contains_key("company-zai");
+        let mut monitor = held(at(-10));
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(waits(&monitor), "nothing was done for the key");
+        model_servers::allow_paid_use(key).unwrap();
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(!waits(&monitor));
+
+        let mut monitor = held(at(10));
+        monitor.retry_unknown_quota_hold(&at(11));
+        assert!(waits(&monitor));
+        monitor.retry_unknown_quota_hold(&at(10 + 6 * 60));
+        assert!(!waits(&monitor), "the person may have mended it there");
     }
 
     /// Issue #3923 AC-1 / AC-2 / AC-4: a hold is listed with the evidence it

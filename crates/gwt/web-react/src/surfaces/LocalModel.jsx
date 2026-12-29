@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { CHOSEN_ONLY, CompanyUse, ModelPicker, ServerTools, unlistedBy } from "./AddAccount.jsx";
+import { BY_HAND, CHOSEN_ONLY, CompanyUse, ModelPicker, ServerTools, unlistedBy } from "./AddAccount.jsx";
 import { EnvironmentName } from "./ExecutionEnvironmentForms.jsx";
 
 // The details of one local model (tools-and-accounts FR-015 to FR-018), or of
@@ -47,7 +47,7 @@ export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange
           </form>
         ) : null}
         <form className="gwt-env__name" aria-label="Model" onSubmit={event => { event.preventDefault(); if (name.trim()) change("choose_model", { model: name.trim() }); }}>
-          <ModelPicker id={`${id}-model`} models={server.models} value={name} onChange={setName} {...(company && { unlisted: unlistedBy(company.name) })} />
+          <ModelPicker id={`${id}-model`} models={server.models} value={name} onChange={setName} {...(company && { label: BY_HAND, unlisted: unlistedBy(company.name) })} />
           <button type="submit" disabled={saving || !name.trim() || name.trim() === server.model}>Use this model</button>
           <button type="button" disabled={saving} onClick={() => change("refresh")}>Read the list again</button>
         </form>

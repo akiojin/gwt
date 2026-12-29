@@ -400,7 +400,8 @@ function serverRow(server, on, usage) {
   if (company) {
     const key = `API key ••••${server.key_end || ""}`;
     const maker = company.product.startsWith(company.name) ? "" : company.name;
-    const paid = server.billing === "plan" ? "" : paidText(!on);
+    const paid = server.billing === "plan" ? ""
+      : server.billing || on ? paidText(!on) : "gwt does not know yet how this key is paid, so it waits for you to turn it on";
     return {
       ...serverState(server), ...companyState(server, usage), kind: "company", maker, product: company.product,
       name: server.given_name || key, title: `${company.product} ${server.given_name || key}`,

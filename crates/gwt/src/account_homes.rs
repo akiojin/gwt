@@ -376,11 +376,20 @@ pub(crate) fn grok_is_signed_out() -> bool {
     let Some(home) = gwt_core::usage::grok::grok_home().filter(|home| home.is_dir()) else {
         return false;
     };
-    let has_key = ["GROK_API_KEY", "XAI_API_KEY"]
-        .iter()
-        .any(|key| gwt_core::env::var(key).is_ok_and(|key| !key.trim().is_empty()))
-        || fs::read_to_string(home.join("config.toml"))
-            .is_ok_and(|config| config.contains("api_key") || config.contains("env_key"));
+    // A command of the person's can sign Grok in too.
+    let has_key = [
+        "GROK_API_KEY",
+        "XAI_API_KEY",
+        "GROK_AUTH_PROVIDER_COMMAND",
+        "GROK_AUTH_PATH",
+    ]
+    .iter()
+    .any(|key| gwt_core::env::var(key).is_ok_and(|key| !key.trim().is_empty()))
+        || fs::read_to_string(home.join("config.toml")).is_ok_and(|config| {
+            ["api_key", "env_key", "auth_provider"]
+                .iter()
+                .any(|setting| config.contains(setting))
+        });
     !has_key
         && (!has_file_sign_in("grok", &home) || crate::sign_in_losses::is_lost("grok", Some(&home)))
 }
@@ -1532,6 +1541,9 @@ mod tests {
             let _grok = gwt_core::test_support::ScopedEnvOverride::set("GROK_HOME", home.path());
             let _key = gwt_core::test_support::ScopedEnvOverride::unset("XAI_API_KEY");
             let _other = gwt_core::test_support::ScopedEnvOverride::unset("GROK_API_KEY");
+            let _path = gwt_core::test_support::ScopedEnvOverride::unset("GROK_AUTH_PATH");
+            let command = "GROK_AUTH_PROVIDER_COMMAND";
+            let _command = gwt_core::test_support::ScopedEnvOverride::unset(command);
             // Work goes to no tool whose sign-in is over.
             assert_eq!(
                 crate::scheduler::provider_auth_state_from_env("grok"),

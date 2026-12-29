@@ -80,6 +80,10 @@ pub struct ModelServer {
     /// The person saw that each use costs money, and lets gwt use it by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paid_use_allowed: bool,
+    /// When the person last did something for the key: entered it, allowed its
+    /// cost, or read its models. What its company refused before is over then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<String>,
 }
 
 impl ModelServer {
@@ -403,6 +407,7 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         formats: Vec::new(),
         billing: None,
         paid_use_allowed: agreed_to_pay_by_use(billing, new.billing),
+        changed_at: Some(now()),
     };
     server.name = given(Some(new.name)).map_or_else(|| server.own_name(), str::to_owned);
     take(&mut server, look);
@@ -490,7 +495,10 @@ pub fn refresh(keys: &dyn SecretStore, id: &str) -> Result<ModelServer> {
     let server = one(id)?;
     let key = key_of(keys, &server)?;
     let look = look(place_of(&server)?, key.as_deref())?;
-    edit(id, |server| take(server, look))
+    edit(id, |server| {
+        server.changed_at = Some(now());
+        take(server, look);
+    })
 }
 
 /// Adds or replaces the key, or removes it with `None`. The server has to
@@ -517,6 +525,7 @@ pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<Mo
         // for paying by use goes on.
         server.paid_use_allowed &= server.billing == Some(Billing::PerUse);
         server.billing = None;
+        server.changed_at = Some(now());
         take(server, look);
     });
     if saved.is_err() {
@@ -539,18 +548,33 @@ pub fn choose_model(id: &str, model: &str) -> Result<ModelServer> {
 pub fn allow_paid_use(id: &str) -> Result<ModelServer> {
     edit(id, |server| {
         server.paid_use_allowed = server.is_billed_by_use();
+        server.changed_at = Some(now());
     })
 }
 
-/// Keeps how a key is paid once the company said so.
-pub(crate) fn note_billing(id: &str, plan: &KeyPlan) -> Result<()> {
+fn now() -> String {
+    gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis()
+}
+
+/// Keeps how a key is paid once the company said so. `asked` is the server as
+/// it was then: the answer says nothing about a key that replaced its own.
+pub(crate) fn note_billing(asked: &ModelServer, plan: &KeyPlan) -> Result<()> {
     let Some(billing) = billing_in(plan) else {
         return Ok(());
     };
-    if one(id)?.billing == Some(billing) {
+    let same_key = |server: &ModelServer| {
+        (&server.key_end, &server.changed_at) == (&asked.key_end, &asked.changed_at)
+    };
+    let saved = one(&asked.id)?;
+    if saved.billing == Some(billing) || !same_key(&saved) {
         return Ok(());
     }
-    edit(id, |server| server.billing = Some(billing)).map(|_| ())
+    edit(&asked.id, |server| {
+        if same_key(server) {
+            server.billing = Some(billing);
+        }
+    })
+    .map(|_| ())
 }
 
 /// Names the server; an empty name is the one gwt gave it.

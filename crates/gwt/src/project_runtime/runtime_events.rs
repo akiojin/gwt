@@ -1024,7 +1024,7 @@ fn company_notice(
     let used_up = || {
         let windows = accounts.iter().flat_map(|account| &account.windows);
         windows
-            .filter(|window| window.used_percent >= NEARLY_FULL_PERCENT)
+            .filter(|window| window.used_percent.round() >= 100.0)
             .filter_map(|window| window.resets_at)
             .filter(|reset| *reset > now)
             .max()
@@ -1298,6 +1298,13 @@ pub fn observe_screen_policy(
                     Some(refused(&failure.error.summary, refusal))
                 })
                 .or_else(on_screen)
+                // A server that is only busy says it in the same words, so
+                // they count only where gwt read that the plan is used up.
+                .filter(|(text, _, refusal)| {
+                    refusal.certain
+                        || limit_usage(input.accounts, text, input.now, input.now)
+                            == LimitUsage::Full
+                })
         });
         let certain = (of_company.as_ref()).is_some_and(|(.., refusal)| refusal.certain);
         let (refusal, notice, detail) = match &of_company {
@@ -2179,6 +2186,16 @@ mod tests {
             zai(Some("2026-12-29T08:00:00Z")),
             "gwt read it itself"
         );
+        let mut nearly = full.clone();
+        let next_week = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2027-01-03T00:00:00Z");
+        let week = UsageWindow::new(WindowKind::Weekly, 96.0, next_week);
+        nearly.windows.push(week);
+        let (held, _) = after("rate_limit", &limit, &[nearly]);
+        assert_eq!(
+            held,
+            zai(Some("2026-12-29T08:00:00Z")),
+            "the week still has room"
+        );
 
         let (held, detail) = after("rate_limit", &refused(1113, "Insufficient balance"), &[]);
         assert_eq!(held, zai(None));
@@ -2194,6 +2211,37 @@ mod tests {
         let (held, detail) = after("rate_limit", &refused(1305, "Service overloaded"), &[]);
         assert_eq!(held, None);
         assert!(detail.contains("429"), "{detail}");
+
+        // Codex says no more than the status, also when a server is busy.
+        let gave_up = |accounts: &[ProviderUsage]| {
+            let mut state = RuntimePolicyState::default();
+            let mut look = |seconds| {
+                let outcome = observe_screen_policy(
+                    &mut state,
+                    ScreenPolicyInput {
+                        queued: false,
+                        window_id: "owner::agent",
+                        preset: crate::WindowPreset::Agent,
+                        agent_id: Some("codex"),
+                        company: Some(OtherCompany::ZAi),
+                        hook_state: Some(crate::WindowState::Idle),
+                        cli: Default::default(),
+                        screen: Some(
+                            "■ exceeded retry limit, last status: 429 Too Many Requests\n\n› ",
+                        ),
+                        accounts,
+                        now: now + time::Duration::seconds(seconds),
+                        monotonic_now: std::time::Instant::now(),
+                    },
+                );
+                drop(outcome);
+            };
+            look(0);
+            look(600);
+            state.quota_hold.is_some()
+        };
+        assert!(gave_up(std::slice::from_ref(&full)));
+        assert!(!gave_up(&[]));
     }
 
     #[test]

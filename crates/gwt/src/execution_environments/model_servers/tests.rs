@@ -540,15 +540,19 @@ fn a_key_from_an_earlier_gwt_is_judged_by_what_the_company_says() {
             .collect()
     };
     assert_eq!(by_itself(), [false, false]);
-    note_billing("model-server-a", &KeyPlan::Unclear("rate limited")).expect("unclear");
+    let asked = list().expect("list");
+    note_billing(&asked[0], &KeyPlan::Unclear("rate limited")).expect("unclear");
     assert_eq!(by_itself(), [false, false]);
     let plan = KeyPlan::Plan {
         name: None,
         windows: Vec::new(),
     };
-    note_billing("model-server-a", &plan).expect("a plan");
-    note_billing("model-server-b", &KeyPlan::NoPlan).expect("no plan");
+    note_billing(&asked[0], &plan).expect("a plan");
+    note_billing(&asked[1], &KeyPlan::NoPlan).expect("no plan");
     assert_eq!(by_itself(), [true, false]);
     allow_paid_use("model-server-b").expect("turned on");
     assert_eq!(by_itself(), [true, true]);
+    // An answer about a key that was replaced meanwhile says nothing.
+    note_billing(&asked[1], &plan).expect("too late");
+    assert_eq!(list().unwrap()[1].billing, Some(Billing::PerUse));
 }

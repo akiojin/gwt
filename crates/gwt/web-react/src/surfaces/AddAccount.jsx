@@ -38,10 +38,10 @@ function Key({ label, required = true, hint, onChange }) {
 }
 
 // What the server answered: its models, and the tools that can use it.
-export function ModelPicker({ id, models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
+export function ModelPicker({ id, label = "Model", models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
   return (
     <label className="exec-env__field">
-      <span>Model</span>
+      <span>{label}</span>
       {models?.length ? (
         <select name="model" value={value} required onChange={event => onChange(event.target.value)}>
           <option value="">Choose a model</option>
@@ -62,7 +62,8 @@ export function ServerTools({ tools }) {
 
 // How gwt uses the key of another company (tools-and-accounts FR-040 to
 // FR-044): what it costs, with which model, and where the work goes. `on` is
-// left out while the key is not saved.
+// left out while the key is not saved. Only GLM stands in for Claude and Codex
+// (launch-resolver FR-029).
 export function CompanyUse({ service, billing, startsWith = [], on = null }) {
   const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
   return (
@@ -73,7 +74,7 @@ export function CompanyUse({ service, billing, startsWith = [], on = null }) {
           {on === false ? " gwt uses it by itself only after you turn it on." : " gwt uses it by itself, but only when no plan has room."}
         </p>
       )}
-      <p>{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}. ${sent}`
+      <p>{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}`
         : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent."}</p>
     </div>
   );
@@ -90,6 +91,9 @@ function Billing({ service, value, onChange }) {
     </fieldset>
   );
 }
+
+// gwt picks the model of its own work by how strong it is.
+export const BY_HAND = "Model when you start an agent yourself";
 
 export const unlistedBy = service => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
 
@@ -112,7 +116,7 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
       {look?.error ? <p className="exec-env__error" role="alert">{look.error}</p> : null}
       {found ? (
         <>
-          <ModelPicker id={`${id}-model`} models={found.models} value={model} onChange={setModel} unlisted={unlistedBy(service)} />
+          <ModelPicker id={`${id}-model`} label={BY_HAND} models={found.models} value={model} onChange={setModel} unlisted={unlistedBy(service)} />
           <ServerTools tools={found.tools} />
           {found.billing ? null : <Billing service={service} value={told} onChange={tell} />}
           {billing ? <CompanyUse service={service} billing={billing} startsWith={found.starts_with} /> : null}

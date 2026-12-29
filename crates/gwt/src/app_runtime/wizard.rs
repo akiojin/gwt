@@ -1035,7 +1035,7 @@ fn scheduler_preparation_choice(
         request,
         None,
         auth_probe,
-        None,
+        &[],
     )?;
     let preferred_profile = choice.profiles.preferred_profile();
     let config_error = codex_preflight.check(preferred_profile, || {
@@ -1050,7 +1050,7 @@ fn scheduler_preparation_choice(
         request,
         Some(&config_error),
         auth_probe,
-        None,
+        &[],
     )
 }
 
@@ -4188,14 +4188,22 @@ impl AppRuntime {
         is_review: bool,
     ) -> Result<SchedulerLaunchProfileChoice, String> {
         gwt::agent_names::read_project_roster(&request.project_root, &self.sessions_dir)?;
+        // Work that a weaker model did in the place of a main tool is judged by
+        // a main tool (launch-resolver FR-029).
+        let stand_ins = match is_review {
+            true => stand_ins(&request.project_root, request.issue_number),
+            false => Vec::new(),
+        };
         let choose = |avoid: Option<&str>| {
+            let mut avoided = stand_ins.clone();
+            avoided.extend(avoid.map(str::to_owned));
             scheduler_owner_launch_profile_choice(
                 &self.launch_wizard_cache,
                 &self.provider_usage_accounts,
                 request,
                 None,
                 self.scheduler_provider_auth_probe,
-                avoid,
+                &avoided,
             )
         };
         // A review looks with other eyes where it can: on another tool than the
@@ -9667,7 +9675,7 @@ mod execution_environment_choice_tests {
                 },
                 None,
                 auth_probe,
-                None,
+                &[],
             )
         }
     }
@@ -9762,7 +9770,7 @@ mod execution_environment_choice_tests {
                 },
                 None,
                 signed_in,
-                None,
+                &[],
             );
             match expected {
                 Some(member) => assert_eq!(
@@ -9898,13 +9906,21 @@ fn record_waiting_alongside_failure(
     }
 }
 
+/// The tools that could take the Issue's work now only because the main tools
+/// are at their limits.
+fn stand_ins(project_root: &Path, issue_number: u64) -> Vec<String> {
+    gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+        .map(|prefs| prefs.stand_ins(issue_number))
+        .unwrap_or_default()
+}
+
 fn scheduler_owner_launch_profile_choice(
     cache: &LaunchWizardMemoryCache,
     provider_usage_accounts: &[gwt_core::usage::ProviderUsage],
     request: &super::DeferredSchedulerLaunch,
     codex_config_error: Option<&str>,
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
-    avoid: Option<&str>,
+    avoid: &[String],
 ) -> Result<SchedulerLaunchProfileChoice, String> {
     use gwt::scheduler::ProviderAuthState;
 
@@ -9963,7 +9979,7 @@ fn scheduler_owner_launch_profile_choice(
     let options = cache.agent_options();
     let usable = |tool: &str| {
         let started = started(tool);
-        avoid != Some(tool)
+        !avoid.iter().any(|avoided| avoided == tool)
             && gwt_agent::resolve_agent_id(&started)
                 .is_some_and(|agent| agent.supports_monitor_initial_prompt())
             && options

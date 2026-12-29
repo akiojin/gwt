@@ -3699,6 +3699,7 @@ define("src/surfaces/AddAccount.jsx", (module, require) => {
 var AddAccount_exports = {};
 __export(AddAccount_exports, {
   AddAccount: () => AddAccount,
+  BY_HAND: () => BY_HAND,
   CHOSEN_ONLY: () => CHOSEN_ONLY,
   CompanyUse: () => CompanyUse,
   ModelPicker: () => ModelPicker,
@@ -3731,9 +3732,9 @@ function Key({ label, required = true, hint, onChange }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: hint })
   ] });
 }
-function ModelPicker({ id, models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
+function ModelPicker({ id, label = "Model", models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "exec-env__field", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Model" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: label }),
     models?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { name: "model", value, required: true, onChange: (event) => onChange(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "Choose a model" }),
       (value && !models.includes(value) ? [value, ...models] : models).map((model) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: model, children: model }, model))
@@ -3752,7 +3753,7 @@ function CompanyUse({ service, billing, startsWith = [], on = null }) {
       billing === "per_use" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: `Each use costs money: ${service} bills you for what gwt uses with it.` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt does not know yet whether each use of this key costs money." }),
       on === false ? " gwt uses it by itself only after you turn it on." : " gwt uses it by itself, but only when no plan has room."
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}. ${sent}` : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent." })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}` : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent." })
   ] });
 }
 function Billing({ service, value, onChange }) {
@@ -3771,6 +3772,7 @@ function Billing({ service, value, onChange }) {
     ] })
   ] });
 }
+const BY_HAND = "Model when you start an agent yourself";
 const unlistedBy = (service) => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
 function CompanyFields({ company, service, look, onLook, onForgetLook }) {
   const id = (0, import_react.useId)();
@@ -3793,7 +3795,7 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
     ] }),
     look?.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: look.error }) : null,
     found ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ModelPicker, { id: `${id}-model`, models: found.models, value: model, onChange: setModel, unlisted: unlistedBy(service) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ModelPicker, { id: `${id}-model`, label: BY_HAND, models: found.models, value: model, onChange: setModel, unlisted: unlistedBy(service) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ServerTools, { tools: found.tools }),
       found.billing ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Billing, { service, value: told, onChange: tell }),
       billing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompanyUse, { service, billing, startsWith: found.starts_with }) : null
@@ -6226,7 +6228,7 @@ function Detail({ model, row, headingRef, actions }) {
   ] });
 }
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. An account that is billed for each use comes last, wherever it stands here. The task stays where it went; new tasks use the first account again once its limit is over.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. They and Grok do small tasks; GLM and Grok also do ordinary ones while every Claude and Codex account is at its limit. Design tasks wait. Of two keys of the same one, the second does not take over. An account that is billed for each use comes last, wherever it stands here. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
 const onlyIn = (projects = [], id) => projects.filter((project) => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;
@@ -10077,7 +10079,7 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, child
         event.preventDefault();
         if (name.trim()) change("choose_model", { model: name.trim() });
       }, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.ModelPicker, { id: `${id}-model`, models: server.models, value: name, onChange: setName, ...company && { unlisted: (0, import_AddAccount.unlistedBy)(company.name) } }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.ModelPicker, { id: `${id}-model`, models: server.models, value: name, onChange: setName, ...company && { label: import_AddAccount.BY_HAND, unlisted: (0, import_AddAccount.unlistedBy)(company.name) } }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", disabled: saving || !name.trim() || name.trim() === server.model, children: "Use this model" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => change("refresh"), children: "Read the list again" })
       ] }),

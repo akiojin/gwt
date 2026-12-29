@@ -888,7 +888,9 @@ impl Store {
 
     /// What starts something: nothing here is turned off.
     pub(crate) fn without_accounts_off(self) -> Self {
-        self.with_what_waits().take_accounts_off()
+        self.with_what_waits()
+            .take_accounts_off()
+            .without_billed_keys_beside_a_plan()
     }
 
     fn take_accounts_off(mut self) -> Self {
@@ -1840,7 +1842,7 @@ pub fn candidate_as_started(
     let is_agent = profile.agent_member_id.is_some();
     let model_is_chosen = is_agent || work.level_decided;
     if model_is_chosen {
-        profile.model = match model_for(&profile.agent_id, work.level) {
+        profile.model = match model_for(&profile.agent_id, work.level_on(&profile.agent_id)) {
             RankedModel::Model(model) => Some(model),
             // Selection skips an environment without the level's model, so only
             // a list that changed since then ends here, and the launch check

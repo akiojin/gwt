@@ -73,14 +73,39 @@ fn a_key_counts_as_a_tool_of_its_own_once_it_may_take_work() {
     assert_eq!(tools(), ["claude", "company-deepseek"]);
 }
 
+/// tools-and-accounts FR-041: such a key would be used before other plans.
+#[test]
+fn a_key_that_is_billed_for_each_use_waits_behind_a_plan_of_its_company() {
+    let home = tempfile::tempdir().unwrap();
+    let billed = ("model-server-billed", "zai", Some("per_use"));
+    let _home = computer_with(&home, &["claude"], &[billed, PLAN]);
+    set_account_used("model-server-billed", true).unwrap();
+    let used = || load_for_work().unwrap().without_accounts_off();
+    let of_zai = |store: &Store| -> Vec<String> {
+        let own = store.accounts.iter();
+        own.filter(|account| account.tool == "company-zai")
+            .map(|account| account.id.clone())
+            .collect()
+    };
+    assert_eq!(of_zai(&used()), ["model-server-plan"]);
+    assert!(!used().is_billed_for_each_use("company-zai"));
+    let key = || key_for_launch("claude", Some("glm-5.3"), None);
+    assert_eq!(key().as_deref(), Some("model-server-plan"));
+
+    set_account_used("model-server-plan", false).unwrap();
+    assert_eq!(of_zai(&used()), ["model-server-billed"]);
+    assert!(used().is_billed_for_each_use("company-zai"));
+    assert_eq!(key().as_deref(), Some("model-server-billed"));
+}
+
 /// tools-and-accounts FR-044.
 #[test]
 fn the_model_decides_that_work_goes_to_another_company() {
     let home = tempfile::tempdir().unwrap();
     let _home = computer_with(&home, &["claude"], &[PLAN]);
-    // The person chose a model that the table does not hold.
+    // The person chose the first of the two that are of this level.
     let level_1 = model_for(OtherCompany::ZAi, Proficiency::Level1);
-    assert_eq!(level_1.as_deref(), Some("glm-5.3"));
+    assert_eq!(level_1.as_deref(), Some("glm-5.4"));
     assert_eq!(model_for(OtherCompany::ZAi, Proficiency::Level2), None);
     assert_eq!(model_for(OtherCompany::DeepSeek, Proficiency::Level1), None);
 

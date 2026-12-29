@@ -226,7 +226,10 @@ pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
         .rev()
         .filter(|line| line.issue_number == issue_number)
         .find_map(|line| match line.event {
-            Event::Started { tool, .. } => Some(tool),
+            // Work on the key of another company is that company's.
+            Event::Started { tool, model, .. } => Some(
+                crate::execution_environments::companies::tool_of(&tool, model.as_deref()),
+            ),
             _ => None,
         })
 }

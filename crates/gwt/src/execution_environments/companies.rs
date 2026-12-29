@@ -212,7 +212,34 @@ pub(crate) fn started_now(tool: &str) -> String {
     }
 }
 
+/// When the person last did something for a key of the company `tool` stands
+/// for, `None` for a tool of its own and where nobody knows.
+pub(crate) fn changed_at(tool: &str) -> Option<UtcTimestamp> {
+    let company = OtherCompany::from_tool(tool)?;
+    let servers = model_servers::list().ok()?;
+    let own = servers
+        .iter()
+        .filter(|server| server.other_company() == Some(company));
+    own.filter_map(|server| UtcTimestamp::parse_rfc3339(server.changed_at.as_deref()?))
+        .max()
+}
+
 impl Store {
+    /// Leaves out the keys that are billed for each use where the same company
+    /// has a plan here: they would be used before the plans of other tools.
+    pub(super) fn without_billed_keys_beside_a_plan(mut self) -> Self {
+        let billed = |account: &Account| account.api_key_end.is_some();
+        let with_a_plan: Vec<String> = self
+            .accounts
+            .iter()
+            .filter(|account| OtherCompany::from_tool(&account.tool).is_some() && !billed(account))
+            .map(|account| account.tool.clone())
+            .collect();
+        self.accounts
+            .retain(|account| !billed(account) || !with_a_plan.contains(&account.tool));
+        self
+    }
+
     /// The same accounts and the keys of other companies that take work.
     pub(super) fn with_companies(mut self) -> Self {
         for server in in_use() {

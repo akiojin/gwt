@@ -57,7 +57,7 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       accounts_off: ["claude-3", ...(withCompanies ? ["key:deepseek"] : [])], accounts_paid_by_use: withCompanies ? ["key:deepseek"] : [],
       model_servers: [{ id: "local:1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", key_end: "9c1d", model: "qwen3-coder",
         models: ["qwen3-coder", "gpt-oss"], tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] },
-        ...(withCompanies ? [companyKey("zai", "Z.ai", "GLM", { key_end: "77aa", model: "glm-5.4", models: ["glm-5.4", "glm-5.3"], starts_with: ["glm-5.3"], billing: "plan" }),
+        ...(withCompanies ? [companyKey("zai", "Z.ai", "GLM", { key_end: "77aa", model: "glm-5.4", models: ["glm-5.4", "glm-5.3"], starts_with: ["glm-5.4"], billing: "plan" }),
           companyKey("deepseek", "DeepSeek", "DeepSeek", { key_end: "0b2e", model: "deepseek-v4.1-flash", models: ["deepseek-v4.1-flash"], starts_with: ["deepseek-v4.1-flash"], billing: "per_use" })] : [])],
       environments: [environment("claude", "claude", "claude", "Claude Code", "Claude Code"), environment("codex", "codex", "codex", "Codex", "Codex"),
         environment("codex:hermes", "codex", "hermes", "Hermes Agent", "ChatGPT (Hermes Agent)", "via")],
@@ -132,7 +132,7 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         if (message.kind === "model_server" && message.action.kind === "look") {
           const { address = "", company } = message.action;
           this.reply({ kind: "model_server_look", address, company, look: { sends_in_clear: false,
-            ...(company ? { models: ["glm-5.4", "glm-5.3"], starts_with: ["glm-5.3"], ...(company === "zai" && { billing: "plan" }), tools: environments.other_companies[0].tools }
+            ...(company ? { models: ["glm-5.4", "glm-5.3"], starts_with: ["glm-5.4"], ...(!location.search.includes("unclear=1") && { billing: company === "zai" ? "plan" : "per_use" }), tools: environments.other_companies[0].tools }
               : { models: ["qwen3-coder", "gpt-oss"], tools: environments.model_servers[0].tools }) } });
         }
         if (message.kind === "get_setup_checks") this.reply({ kind: "setup_checks", checks: found, can_continue: !bare });
@@ -378,11 +378,11 @@ test.describe("Agents and accounts of this computer", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Add a Z.ai GLM account" })).toBeVisible();
     await page.getByLabel("Z.ai API key").fill("fixture-key");
     await page.getByRole("button", { name: "Check the key" }).click();
-    await page.getByLabel("Model").selectOption("glm-5.4");
+    await page.getByLabel("Model when you start an agent yourself").selectOption("glm-5.4");
     await expect(page.getByText("Z.ai accepts this key")).toBeVisible();
     // FR-041 and FR-044: what it costs, with which model, and where the work goes.
     await expect(page.getByText(/belongs to a plan with a fixed price/)).toBeVisible();
-    await expect(page.getByText(/by itself uses glm-5\.3\. .*goes to Z\.ai\./)).toBeVisible();
+    await expect(page.getByText(/by itself uses glm-5\.4, .*goes to Z\.ai\./)).toBeVisible();
     await picture(page, info, "accounts-add-other-company");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "model_server").action))
@@ -390,16 +390,16 @@ test.describe("Agents and accounts of this computer", () => {
   });
 
   test("tools-and-accounts AC-048: a company that does not say how a key is paid leaves it to the person", async ({ page }, info) => {
-    await openHub(page, info, "?view=environments", false);
+    await openHub(page, info, "?view=environments&unclear=1", false);
     await page.getByRole("button", { name: "Add account", exact: true }).click();
-    await page.locator('[data-maker="company:deepseek"]').click();
-    await page.getByLabel("DeepSeek API key").fill("fixture-key");
+    await page.locator('[data-maker="company:zai"]').click();
+    await page.getByLabel("Z.ai API key").fill("fixture-key");
     await page.getByRole("button", { name: "Check the key" }).click();
-    await page.getByLabel("Model").selectOption("glm-5.3");
+    await page.getByLabel("Model when you start an agent yourself").selectOption("glm-5.3");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     expect(await page.evaluate(() => (window as any).__sent.some((message: any) => message.action?.kind === "add"))).toBe(false);
     await page.getByLabel("Each use costs money").check();
-    await expect(page.getByText(/Each use costs money: DeepSeek bills you/)).toBeVisible();
+    await expect(page.getByText(/Each use costs money: Z.ai bills you/)).toBeVisible();
     await picture(page, info, "accounts-add-billed-company");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "model_server").action.billing)).toBe("per_use");

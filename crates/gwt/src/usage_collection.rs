@@ -678,7 +678,7 @@ impl Poller {
                 Ok(Some(key)) => zai::ask(&model_servers::quota_url(), &key).await,
                 _ => zai::KeyPlan::Unclear("no credentials"),
             };
-            if let Err(error) = model_servers::note_billing(&server.id, &plan) {
+            if let Err(error) = model_servers::note_billing(server, &plan) {
                 tracing::warn!(%error, "how a key is paid could not be saved");
             }
             let unclear = matches!(plan, zai::KeyPlan::Unclear(_));
