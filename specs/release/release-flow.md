@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 18
+version: 19
 revision: 1
 status: current
 depends_on: []
@@ -173,6 +173,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RA10**: Release PR は Draft で作成する。オーナーが内容を確認して Ready にすることを、正式リリースの承認とする。Ready になった後は、他の PR と同じく必須 CI の成功で自動マージする。gwt、workflow、agent は、オーナーの承認なしに Ready にしない。中断したリリースの復旧で作る Release PR（FR-RA9 の対象）も同じとする。FR-RA9 のうち「auto-merge 対象にしない」はこの要件で置き換え、Draft の間だけ対象外とする。FR-RC6 の「main へマージする」操作は、Ready にする操作を指す。
 - **FR-RA8**: 直接の push に使う credential、token の事前の確認、develop と `release/vX.Y.Z` の同時の push、Release PR の作り方は、`release_workflow_contract_test` で検証する。
 - **FR-RA11**: Release PR の本文は、版の番号の commit を push する前に作る。前の正式リリースからの PR と Issue は、GitHub の一覧から100件ずつまとめて読み、一覧に無い物だけを1件ずつ読む。読めない時は数回やり直す。それでも読めない物は、本文に番号を挙げて先へ進む。公開後の通知は、1件でも読めなければ送らない。
+- **FR-RA12**: 公開する正式リリースの説明は、CHANGELOG のその版の節から作り、ファイルで渡す。節が GitHub の受け取れる長さ（125,000字）に近い時は、使う人に関わる変更（Features、Bug Fixes、Performance、Security）だけをこの順に載せ、それでも長ければ途中で切る。載せていない件数と、そのタグの CHANGELOG へのリンクを必ず書く。長さや節の有無を理由に、組み立てが終わった後の公開を止めない。
 
 ### worktree の必須 Git hook materialization（Issue #4339）
 
@@ -237,6 +238,7 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - **AC-021**: `HOME` を分けた 2 つの gwt（インストール済みに見立てた実行ファイルと、checkout の実行ファイル）を同時に起動すると、待受ポートが重ならず、一方の起動・更新の適用・終了の後も、他方のプロセス、ブラウザとの接続、`~/.gwt` 配下の保存ファイル、実行ファイルが変わらない。`HOME` を共有した 2 つ目の起動は、起動済みである旨を表示して終了する。（検証方法：2 つの実行ファイルを別々の `HOME` で起動し、待受の一覧、保存ファイルのハッシュ、実行ファイルの inode、更新ログを前後で比べる。2026-12-10 の実施結果は Issue #8213 に記録）（Issue #8213 AC-7、FR-RC9）
 - **AC-022**: Prepare Release と、中断したリリースの復旧が作る Release PR は Draft であり、オーナーが Ready にするまで、必須 CI がすべて成功してもマージされず、正式リリースは公開されない。（検証方法：`release_workflow_contract_test` と `release_status` のテスト）（FR-RA10）
 - **AC-024**: PR が950件ある範囲でも、GitHub への問い合わせは40回より少ない。1件が続けて読めない時も本文ができ、その番号が「Not read」に出る。本文を作る段は、push の段より前にある。（検証方法：自動テスト）（FR-RA11）
+- **AC-025**: 1万件の変更がある節でも、説明は GitHub の受け取れる長さに収まり、載せていない件数と全部の一覧へのリンクがある。短い節はそのまま載る。公開の段は、説明を命令の引数で渡さない。（検証方法：`scripts/test_release_notes.py` と `release_workflow_contract_test` の `a_long_changelog_does_not_stop_the_release_at_its_last_step`）（FR-RA12）
 - **AC-023**: Build か Test の検査が失敗した develop の push では、RC が公開されない。（検証方法：`ci_concurrency_contract_test` の `a_release_candidate_waits_for_the_checks_pull_requests_skip`）（FR-RC11）
 - **AC-I04-1**: リリースの成果物にシンボルが含まれず、そのリリースのシンボルが保管場所から取り出せる。（検証方法：配布物の中身と保管場所の確認）（FR-I04-1）
 
@@ -279,3 +281,4 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v16 r1（2026-12-26、#8149）：意味追加。Release PR の本文を push の前に作り、GitHub への問い合わせをまとめる定め（FR-RA11、AC-024）を加えた。前の正式リリースからの PR が約千件に増え、1件ずつ読むと1時間の上限に届くためである。
 - v17 r1（2026-12-29）：意味追加。タグを作る段に 15 分の上限を付けた（FR-020）。取得の返事を 58 分待った回があり、その間、後のマージの RC が作られなかったためである。
 - v18 r1（2026-12-29）：意味追加。RC の公証の段に 30 分の上限を付けた（FR-020）。返事を 1 時間以上待った回があり、その間、後のマージの RC が作られなかったためである。
+- v19 r1（2026-12-29）：意味追加。正式リリースの説明を GitHub の受け取れる長さに収める定め（FR-RA12、AC-025）を加えた。前の正式リリースからの変更が約3千件に増え、丸ごと渡すと、組み立てと公証が終わった後の公開の段で断られるためである。
