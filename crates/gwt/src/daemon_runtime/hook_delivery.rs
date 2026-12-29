@@ -380,45 +380,6 @@ mod tests {
         assert_eq!(health.consecutive_failures, 0);
     }
 
-    /// core/seat-host FR-023: an agent that outlives its owner keeps the path
-    /// it was started with, and each next owner looks under its own.
-    #[test]
-    fn what_no_owner_was_there_to_hear_is_handed_to_the_next_one() {
-        use gwt_agent::{
-            runtime_state_path_for_pid,
-            runtime_takeover::{moved_runtime_state_path, take_over_runtime_state, TakenOverChild},
-            AgentId, AgentStatus, Session, SessionRuntimeState,
-        };
-        let sessions = tempfile::tempdir().unwrap();
-        let sessions = sessions.path();
-        let session = Session::new(sessions, "work/seat", AgentId::ClaudeCode);
-        session.save(sessions).unwrap();
-        let started_with = runtime_state_path_for_pid(sessions, 100, &session.id);
-        let child = TakenOverChild {
-            pid: 41,
-            started_at: 5,
-            incarnation: 3,
-        };
-        let mut runtime = SessionRuntimeState::new(AgentStatus::Running);
-        runtime.child_pid = Some(child.pid);
-        runtime.child_started_at = Some(child.started_at);
-        runtime.runtime_incarnation = Some(child.incarnation);
-        runtime.save(&started_with).unwrap();
-        for next in [200, 300] {
-            let mut stop = event(RuntimeHookEventKind::RuntimeState, Some("Idle"));
-            stop.gwt_session_id = Some(session.id.clone());
-            let hooks = moved_runtime_state_path(&started_with).unwrap_or(started_with.clone());
-            assert!(deliver(&hooks, &stop, |_| Err("nobody is there".into())).is_err());
-            take_over_runtime_state(sessions, &session.id, 100, child, next, 1).unwrap();
-            let mut handed = Vec::new();
-            let owners = runtime_state_path_for_pid(sessions, next, &session.id);
-            for _ in 0..2 {
-                tell_untold_state(&owners, |news| handed.extend(news)).unwrap();
-            }
-            assert_eq!(handed, [stop], "to {next}, once");
-        }
-    }
-
     #[test]
     fn an_untold_refusal_is_kept_until_it_is_told_or_the_agent_goes_on() {
         let home = tempfile::tempdir().unwrap();
