@@ -187,13 +187,24 @@ const notes = api => path.join(api.home, `agent-${path.basename(api.cwd)}.json`)
 const read = api => { try { return JSON.parse(fs.readFileSync(notes(api), "utf8")); } catch { return {}; } };
 const keep = (api, more) => fs.writeFileSync(notes(api), JSON.stringify({ ...read(api), ...more }));
 
+// gwt refuses an update while others write the same list of work, and says what
+// to do first.
+async function update(api, params) {
+  try { await api.gwtd("workspace.update", params); }
+  catch (error) {
+    if (!/run workspace\.ensure before retrying/.test(error.message)) throw error;
+    await api.gwtd("workspace.ensure", { purpose: "Say goodbye as well as hello" });
+    await api.gwtd("workspace.update", params);
+  }
+}
+
 async function agent(api, text) {
   const number = Number(/issue-(\d+)$/.exec(api.cwd)?.[1]);
   const at = read(api);
   // A new session on the same work names itself again before it goes on.
   if (at.named !== api.session()) {
     await api.gwtd("pane.name");
-    await api.gwtd("workspace.update", { purpose: "Say goodbye as well as hello", current_focus: "Read the task" });
+    await update(api, { purpose: "Say goodbye as well as hello", current_focus: "Read the task" });
     keep(api, { named: api.session() });
   }
   await api.gwtd("execution.status");
@@ -226,7 +237,7 @@ async function agent(api, text) {
     await api.bash("npm test");
     for (let i = 0; i < api.rehearsal.pace; i++) { await api.bash("git diff --stat"); await api.sleep(1000); }
     await api.bash("git add -A && git commit -qm 'feat: say goodbye as well as hello'");
-    await api.gwtd("workspace.update", { current_focus: "Check the change", progress_summary: "greet.sh prints the goodbye with --bye, and its test covers both.", summary: "Written, being checked" });
+    await update(api, { current_focus: "Check the change", progress_summary: "greet.sh prints the goodbye with --bye, and its test covers both.", summary: "Written, being checked" });
     keep(api, { built: true });
   }
   if (!read(api).verified) {
