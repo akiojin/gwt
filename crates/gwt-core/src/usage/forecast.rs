@@ -208,18 +208,38 @@ impl Track {
         if used >= 100.0 || now.whole_seconds_since(at) > enough {
             return None;
         }
-        let from = self
+        let used = f64::from(used);
+        let older = self
             .points
             .iter()
-            .rev()
-            .find(|point| at.whole_seconds_since(point.at) >= span)
-            .or(self.points.first())?;
-        let measured = at.whole_seconds_since(from.at);
+            .rposition(|point| at.whole_seconds_since(point.at) >= span);
+        let (measured, before) = match older {
+            // Nothing is read while no page of gwt is open. What was used
+            // before such a gap, and the gap itself, are not the present pace.
+            Some(index) => {
+                let from = &self.points[index];
+                let (then, reached) = self
+                    .points
+                    .get(index + 1)
+                    .map_or((at, used), |next| (next.at, f64::from(next.used)));
+                let gap = then.whole_seconds_since(from.at).max(1) as f64;
+                let part = (at.whole_seconds_since(from.at) - span) as f64 / gap;
+                let from = f64::from(from.used);
+                (span, from + (reached - from) * part.min(1.0))
+            }
+            None => {
+                let first = self.points.first()?;
+                (at.whole_seconds_since(first.at), f64::from(first.used))
+            }
+        };
         if measured < enough {
             return Some(UsageForecast::Early);
         }
-        let used = f64::from(used);
-        let rise = (used - f64::from(from.used)).max(0.0);
+        let rise = (used - before).max(0.0);
+        // A rest says nothing of the pace after it.
+        if measured >= span && rise < ROUNDING {
+            return Some(UsageForecast::Idle);
+        }
         let times = self.resets_at.whole_seconds_since(at) as f64 / measured as f64;
         let least = used + (rise - ROUNDING).max(0.0) * (1.0 - DRIFT) * times;
         let most = used + (rise + ROUNDING) * (1.0 + DRIFT) * times;
@@ -306,11 +326,12 @@ mod tests {
             week(&[40.0, 52.0, 56.0, 60.0]).1,
             Some(UsageForecast::Lasts)
         );
-        // Nobody used it for a day.
-        assert_eq!(
-            week(&[60.0, 80.0, 80.0, 80.0]).1,
-            Some(UsageForecast::Lasts)
-        );
+    }
+
+    /// AC-052: after a quiet day, nothing tells whether the rest will last.
+    #[test]
+    fn a_limit_nobody_used_for_a_day_has_no_estimate() {
+        assert_eq!(week(&[60.0, 80.0, 80.0, 80.0]).1, Some(UsageForecast::Idle));
     }
 
     /// AC-052: four quiet days do not hide that the fifth is fast. By the
@@ -319,6 +340,23 @@ mod tests {
     fn the_pace_is_the_present_one_not_the_average_of_the_week() {
         let hours = hours_of(week(&[1.0, 2.0, 3.0, 4.0, 52.0]).1, 5 * DAY);
         assert!((22..=26).contains(&hours), "{hours}");
+    }
+
+    /// AC-052: nothing was read for two and a half days. That rest does not
+    /// slow down what is used since: 20 percent today, 40 left for three days.
+    #[test]
+    fn a_time_without_readings_is_not_part_of_the_pace() {
+        let (mut pace, _) = week(&[40.0]);
+        let mut last = None;
+        for step in 1..=20 {
+            let at = DAY + 60 * HOUR + step * HOUR / 2;
+            last = after(
+                &mut pace,
+                read(WindowKind::Weekly, 40.0 + step as f32, 7 * DAY, at),
+            );
+        }
+        let hours = hours_of(last, DAY + 70 * HOUR);
+        assert!((45..=50).contains(&hours), "{hours}");
     }
 
     #[test]

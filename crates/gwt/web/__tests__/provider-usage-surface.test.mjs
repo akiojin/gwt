@@ -664,6 +664,7 @@ test("a limit says where it is going at the present pace, in rough words", async
   assert.equal(forecastText({ kind: "lasts" }, now), "Lasts until the reset at this pace");
   assert.equal(forecastText({ kind: "close" }, now), "Close to the limit by the reset at this pace");
   assert.equal(forecastText({ kind: "early" }, now), "Too early to tell how long it lasts");
+  assert.equal(forecastText({ kind: "idle" }, now), "Not used lately, so no estimate");
   assert.equal(forecastText(undefined, now), "");
   assert.equal(forecastText({ kind: "limit", at: "soon" }, now), "");
 });

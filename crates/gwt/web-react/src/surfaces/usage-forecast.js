@@ -26,6 +26,7 @@ export function forecastText(forecast, now = Date.now()) {
     case "lasts": return "Lasts until the reset at this pace";
     case "close": return "Close to the limit by the reset at this pace";
     case "early": return "Too early to tell how long it lasts";
+    case "idle": return "Not used lately, so no estimate";
     case "limit": {
       const at = Date.parse(forecast.at), left = at - now;
       if (!(left > 0)) return "";

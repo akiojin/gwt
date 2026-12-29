@@ -165,6 +165,8 @@ pub enum UsageForecast {
     Close,
     /// Not measured for long enough.
     Early,
+    /// Not used lately, so there is no pace.
+    Idle,
 }
 
 /// One rate-limit window with current utilization and optional reset instant.
