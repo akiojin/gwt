@@ -22266,6 +22266,9 @@ impl SchedulerState {
                     .any(|dispatch| dispatch.issue_number == issue)
         };
         self.takes_work_at_all()
+            // The check at the start refuses a second review on this computer,
+            // but only after its folder was made. Do not ask while one runs.
+            && !(self.agent_capacity.is_fresh() && self.agent_capacity.other_review_agents > 0)
             && self.active_issue_numbers().contains(&issue_number)
             && self
                 .review_windows
@@ -68088,6 +68091,12 @@ mod tests {
         };
         for auto in [true, false] {
             assert!(asks(auto, 3, elsewhere.clone()));
+            // One review runs above the number already, in another project.
+            let reviewed = AgentCapacity {
+                other_review_agents: 1,
+                ..elsewhere.clone()
+            };
+            assert!(!asks(auto, 3, reviewed));
             for capacity in [full.clone(), elsewhere.clone()] {
                 let critical = AgentCapacity {
                     memory_critical: true,
