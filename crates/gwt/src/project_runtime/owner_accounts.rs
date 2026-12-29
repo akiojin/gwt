@@ -1385,8 +1385,9 @@ fn accounts_to_go_on_with(
     // Never where each use is billed before the person said so
     // (tools-and-accounts FR-008), also when the account it ran on is deleted.
     let waiting = store.accounts_that_wait_for_a_yes();
+    let accounts: Vec<Account> = store.accounts_in_order(tool).into_iter().cloned().collect();
     switch_candidates(
-        &store.accounts,
+        &accounts,
         tool,
         current,
         reason,

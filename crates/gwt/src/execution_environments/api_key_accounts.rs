@@ -125,7 +125,6 @@ mod tests {
     use std::{cell::RefCell, collections::HashMap};
 
     use super::*;
-    use crate::execution_environments::Store;
 
     const KEY: &str = "sk-ant-fixture-000000001234";
 
@@ -154,15 +153,6 @@ mod tests {
 
     fn taken(_: KeyService, _: &str) -> Result<(), EndpointProblem> {
         Ok(())
-    }
-
-    fn order(store: &Store, tool: &str) -> Vec<String> {
-        store
-            .accounts
-            .iter()
-            .filter(|account| account.tool == tool)
-            .map(|account| account.id.clone())
-            .collect()
     }
 
     #[test]
@@ -198,8 +188,27 @@ mod tests {
         assert!(again.to_string().contains("Anthropic …1234"));
     }
 
-    /// The list, the Project Manager and new work start with the same account
+    /// The list, the Project Manager, new work and a limit have one order
     /// (tools-and-accounts AC-023).
+    fn all_agree(expected: &[String]) {
+        let store = load().unwrap();
+        assert_eq!(store.account_order(&[]), expected, "the list");
+        let places = crate::pm_registry::project_manager_places(
+            &store,
+            "codex",
+            &std::collections::BTreeMap::new(),
+        );
+        let places: Vec<_> = places.into_iter().filter_map(|it| it.account).collect();
+        assert_eq!(places, expected, "the Project Manager");
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let (first, _) =
+            crate::usage_reading::account_with_room(&[], &store, "codex", "any", 20.0, now);
+        assert_eq!(first, expected[0], "new work");
+        let pool = store.accounts_in_order("codex").into_iter();
+        let pool: Vec<_> = pool.map(|account| account.id.clone()).collect();
+        assert_eq!(pool, expected, "what a limit goes on to");
+    }
+
     #[test]
     fn a_plan_added_later_comes_before_the_keys_until_the_person_orders_them() {
         let home = tempfile::tempdir().unwrap();
@@ -216,22 +225,6 @@ mod tests {
         let plan = add_plan();
         let other = add_checked(&keys, "codex", "sk-fixture-0000000005678", taken);
         let all = [plan.clone(), key.clone(), other.unwrap().id];
-        let all_agree = |expected: &[String]| {
-            let store = load().unwrap();
-            assert_eq!(store.account_order(&[]), expected, "the list");
-            let places = crate::pm_registry::project_manager_places(
-                &store,
-                "codex",
-                &std::collections::BTreeMap::new(),
-            );
-            let places: Vec<_> = places.into_iter().filter_map(|it| it.account).collect();
-            assert_eq!(places, expected, "the Project Manager");
-            let now = gwt_core::timestamp::UtcTimestamp::now();
-            let (first, _) =
-                crate::usage_reading::account_with_room(&[], &store, "codex", "any", 20.0, now);
-            assert_eq!(first, expected[0], "new work");
-            assert_eq!(order(&store, "codex"), expected, "what a limit goes on to");
-        };
         all_agree(&all);
 
         // Once the person ordered them, a new one comes last whatever it is.
@@ -240,6 +233,30 @@ mod tests {
         crate::execution_environments::set_account_order(&moved).unwrap();
         moved.push(add_plan());
         all_agree(&moved);
+    }
+
+    /// The sign-in of the tool itself can be a key too, and the person can turn
+    /// it on after a plan is there.
+    #[test]
+    fn a_key_the_tool_is_signed_in_with_comes_after_the_plan_once_it_is_on() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sign_in = |folder: &std::path::Path, auth: &str| {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
+        };
+        let key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        sign_in(&home.path().join(".codex"), key);
+        let (_, plan) = mutate(|store| {
+            store.register_account("codex");
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        let plan_home = plan.credential_home.unwrap();
+        let tokens = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+        sign_in(std::path::Path::new(&plan_home), tokens);
+        crate::execution_environments::set_account_used("codex", true).unwrap();
+        all_agree(&[plan.id, "codex".to_owned()]);
     }
 
     #[test]

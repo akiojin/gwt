@@ -592,15 +592,7 @@ impl Store {
                         .map(|account| &account.id),
                 );
             }
-            // Before the person ordered them, what is billed comes last.
-            let chosen = !self.pm_environment_ids.is_empty();
-            order.sort_by_key(|id| {
-                let account = self.account(id);
-                (
-                    account.is_some_and(|account| !chosen && paid_by_use(account)),
-                    account.is_some_and(Account::uses_api_key),
-                )
-            });
+            order.sort_by_key(|id| self.account(id).map(|account| self.billed_last(account)));
         }
         order.extend(&known);
         let mut seen = BTreeSet::new();
@@ -609,6 +601,22 @@ impl Store {
             .filter(|id| known.contains(id) && seen.insert(*id))
             .cloned()
             .collect()
+    }
+
+    /// Before the person ordered the accounts, what is billed comes last.
+    fn billed_last(&self, account: &Account) -> (bool, bool) {
+        let chosen = !self.pm_environment_ids.is_empty();
+        (!chosen && paid_by_use(account), account.uses_api_key())
+    }
+
+    /// The accounts of `tool` in the order the list shows them in.
+    pub(crate) fn accounts_in_order(&self, tool: &str) -> Vec<&Account> {
+        let of_tool = self.accounts.iter().filter(|account| account.tool == tool);
+        let mut accounts: Vec<&Account> = of_tool.collect();
+        if self.account_order.is_empty() {
+            accounts.sort_by_cached_key(|account| self.billed_last(account));
+        }
+        accounts
     }
 
     /// Save the order of use. It names every account, so one that was added or
@@ -1055,11 +1063,7 @@ impl Store {
         preferred: Option<&str>,
         mut usable: impl FnMut(&Account) -> Option<T>,
     ) -> Option<(&Account, T)> {
-        let pool: Vec<_> = self
-            .accounts
-            .iter()
-            .filter(|account| account.tool == tool)
-            .collect();
+        let pool = self.accounts_in_order(tool);
         let start = preferred
             .and_then(|id| pool.iter().position(|account| account.id == id))
             .unwrap_or(0);
@@ -1076,9 +1080,9 @@ impl Store {
     /// is no permission to pay more.
     pub(crate) fn accounts_without_extra_charge(&self, tool: &str) -> Vec<&str> {
         let waiting = self.accounts_that_wait_for_a_yes();
-        self.accounts
-            .iter()
-            .filter(|account| account.tool == tool && !waiting.contains(&account.id))
+        self.accounts_in_order(tool)
+            .into_iter()
+            .filter(|account| !waiting.contains(&account.id))
             .map(|account| account.id.as_str())
             .collect()
     }
@@ -1636,9 +1640,9 @@ impl Store {
         signed_in: impl Fn(&Account) -> bool,
     ) -> Option<&str> {
         let tool = &self.accounts.iter().find(|item| item.id == current)?.tool;
-        self.accounts
-            .iter()
-            .find(|item| item.id != current && item.tool == *tool && signed_in(item))
+        self.accounts_in_order(tool)
+            .into_iter()
+            .find(|item| item.id != current && signed_in(item))
             .map(|item| item.id.as_str())
     }
 }
