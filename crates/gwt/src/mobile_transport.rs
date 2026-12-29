@@ -1222,6 +1222,7 @@ pub(crate) async fn say_goodbye(peer: &mut HostWebRtcPeer, sockets: &HostSockets
 }
 
 async fn send_what_is_left(peer: &mut HostWebRtcPeer, sockets: &HostSockets) {
+    let until = Instant::now() + GOODBYE_TIME;
     let mut datagram = vec![0; DATAGRAM_BYTES];
     loop {
         let next = loop {
@@ -1236,7 +1237,9 @@ async fn send_what_is_left(peer: &mut HostWebRtcPeer, sockets: &HostSockets) {
                 Err(_) => return,
             }
         };
-        if !peer.is_alive() {
+        // The timeout is only looked at when this waits, and it never waits
+        // while one datagram follows the other.
+        if !peer.is_alive() || Instant::now() >= until {
             return;
         }
         let input = tokio::select! {
