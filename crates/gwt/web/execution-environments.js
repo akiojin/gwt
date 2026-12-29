@@ -356,9 +356,9 @@ const PLAN_PAGES = {
   codex: { sign_in: "https://chatgpt.com/codex/settings/usage" },
 };
 
-// A sign-in that costs money each time (tools-and-accounts FR-008).
-// One that somebody signed in to outside gwt (FR-051).
+// One that somebody signed in to outside gwt (tools-and-accounts FR-051).
 const FOUND_TEXT = "Signed in outside gwt, so gwt uses it only after you turn it on";
+// A sign-in that costs money each time (tools-and-accounts FR-008).
 const paidText = off => off ? "Billed for each use, so gwt uses it only after you turn it on" : "Billed for each use";
 
 // Every account of this computer in the order of use, one row each, whatever

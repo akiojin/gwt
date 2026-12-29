@@ -271,9 +271,20 @@ fn text(value: &Value, key: &str) -> Option<String> {
 }
 
 fn turn_path(session: Option<&str>) -> Option<PathBuf> {
-    let session = session?;
+    turn_path_in(&gwt_core::paths::gwt_sessions_dir(), session?)
+}
+
+fn turn_path_in(sessions_dir: &Path, session: &str) -> Option<PathBuf> {
     gwt_agent::validate_session_id_path_component(session).ok()?;
-    Some(gwt_core::paths::gwt_sessions_dir().join(format!("{session}.antigravity.json")))
+    Some(sessions_dir.join(format!("{session}.antigravity.json")))
+}
+
+/// Drop what is kept of the turn together with the Session record.
+pub fn forget(sessions_dir: &Path, session: &str) -> std::io::Result<()> {
+    match turn_path_in(sessions_dir, session).map(std::fs::remove_file) {
+        Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 fn load(path: &Path) -> Turn {
