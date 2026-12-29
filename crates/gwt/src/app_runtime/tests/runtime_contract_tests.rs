@@ -1963,6 +1963,99 @@ fn a_stop_during_a_save_of_the_agents_wins_over_the_yes_to_the_first_order() {
     }
 }
 
+/// first-run-setup FR-051: turning the work off after the yes wins over it,
+/// also when gwt could not save the switch in time and said so.
+#[test]
+fn a_switch_off_that_was_not_saved_wins_over_the_yes_to_the_first_order() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let codex = gwt_config::home::user_home().unwrap().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+    std::fs::write(codex.join("auth.json"), plan).unwrap();
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        Ok(())
+    })
+    .unwrap();
+    let enabled = || gwt::load_scheduler_prefs(&path).unwrap().enabled;
+    let open = || {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+        runtime
+    };
+    let scan = |runtime: &mut AppRuntime| {
+        runtime.scan_decision_answers();
+        drain_decision_queue(runtime);
+    };
+    let ask = || {
+        let _ = std::fs::remove_file(gwt_core::decision_queue::queue_path(&repo));
+        let mut prefs = gwt::SchedulerPrefs::default();
+        prefs.set_launch_profile_pool(vec![claude_scheduler_launch_profile()]);
+        gwt::save_scheduler_prefs(&path, &prefs).unwrap();
+        gwt::hold_until_first_order(&repo, false).unwrap();
+        gwt::scheduler::propose_first_order(&repo, "#41").unwrap()
+    };
+    let agree = |card: &gwt_core::decision_queue::DecisionItem| {
+        let user = gwt_core::decision_queue::AnsweredBy::User;
+        gwt_core::decision_queue::answer(&repo, &card.id, &card.options[0], user).unwrap();
+        gwt::take_start_answers(&repo).unwrap();
+    };
+    // The switch gets no time to be saved, as when gwtd does not answer.
+    let press_in_vain = |runtime: &mut AppRuntime, press: FrontendEvent| {
+        let time = std::mem::take(&mut runtime.scheduler_fallback_commit_timeout);
+        let events = runtime.handle_frontend_event("client-1".into(), press);
+        runtime.scheduler_fallback_commit_timeout = time;
+        assert!(
+            events.iter().any(|event| matches!(&event.event,
+                BackendEvent::SchedulerToast { level, .. } if level == "error")),
+            "the person hears that it failed: {events:?}"
+        );
+        let saved = gwt::load_scheduler_prefs(&path).unwrap();
+        assert!(saved.autonomous_mode && saved.person_stops.is_empty());
+    };
+    for press in [
+        FrontendEvent::SetSchedulerAutonomousMode { enabled: false },
+        FrontendEvent::SetSchedulerEnabled { enabled: false },
+    ] {
+        agree(&ask());
+        assert!(gwt::agreed_first_order_waits_for_the_start(&repo));
+        let mut runtime = open();
+        press_in_vain(&mut runtime, press);
+        // The start was already on its way.
+        runtime.start_with_the_first_order(&repo, None);
+        assert!(!enabled());
+        scan(&mut runtime);
+        assert!(!enabled());
+        // Also after gwt was opened again. Only Start starts it then.
+        let mut runtime = open();
+        scan(&mut runtime);
+        assert!(!enabled());
+        runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::SetSchedulerEnabled { enabled: true },
+        );
+        assert!(enabled());
+    }
+
+    // A yes from after the switch is newer than it.
+    let card = ask();
+    let mut runtime = open();
+    press_in_vain(
+        &mut runtime,
+        FrontendEvent::SetSchedulerAutonomousMode { enabled: false },
+    );
+    agree(&card);
+    scan(&mut runtime);
+    assert!(enabled());
+}
+
 /// The session that waits was restarted since: its conversation runs in another
 /// session, and the answer goes there.
 #[test]
