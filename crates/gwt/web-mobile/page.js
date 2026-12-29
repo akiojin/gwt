@@ -9,11 +9,11 @@ import {
 import { readPicture, scan } from "./camera.js";
 import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
-import { Together } from "./together.js";
+import { Losses, Together } from "./together.js";
 
 const root = document.getElementById("page");
-/// Tries in a row before the person is asked, and the pause before each.
-const RETRY_MS = [0, 2_000, 5_000];
+/// The pauses before the second and the third try. Then the person is asked.
+const RETRY_MS = [2_000, 5_000];
 
 /// How long the last screens of a lost connection stay while it comes back.
 const HOLD_MS = 8_000;
@@ -33,6 +33,7 @@ let computers = null;
 let remembered = null;
 // Why one could not be reached, for as long as the page is open.
 const troubles = new Map();
+const losses = new Losses();
 // Whether this is the newest page, asked each time gwt is looked at.
 let newest = Promise.resolve();
 
@@ -770,14 +771,16 @@ async function renew() {
 /// leave a page waiting for that after it changed networks.
 ///
 /// The screens of the connection that was lost stay for a moment, as most come
-/// back at once. They go when it takes longer or cannot be.
-async function resume(tries = RETRY_MS) {
+/// back at once. They go when it takes longer or cannot be. `pause` is for one
+/// that is lost again and again.
+async function resume(pause = 0) {
   stop();
   const computer = remembered;
   if (isOver(computer)) return explain(new LinkFailure("ended"));
   // The list may have connected to it already, or be on the way.
   const early = together.take(placeOf(computer));
-  const control = (attempt = new AbortController());
+  // `pausing`: nothing is asked yet, so that looking again need not wait.
+  const control = (attempt = Object.assign(new AbortController(), { pausing: pause > 0 }));
   if (early?.connection) return enter(computer, early.connection, control, early);
   let step = early?.ready ? early.stage : "finding";
   away(true);
@@ -795,10 +798,20 @@ async function resume(tries = RETRY_MS) {
   const progress = now => {
     step = now;
     if (held || control.signal.aborted) return;
+    const title = `Connecting to ${computer.label || computer.hostName || THERE}`;
+    if (pause) {
+      return screen({
+        tone: "run",
+        mark: "…",
+        title,
+        text: "The connection keeps breaking. gwt waits a little, then tries again.",
+        actions: [["Try now", () => resume()], ["Cancel", showComputers, true]],
+      });
+    }
     screen({
       tone: "run",
       mark: "…",
-      title: `Connecting to ${computer.label || computer.hostName || THERE}`,
+      title,
       text: "No code needed. This takes a few seconds.",
       checks: [
         [step === "finding" ? "now" : "done", There, step === "finding" ? "Waiting for it to answer" : "Answered"],
@@ -816,10 +829,15 @@ async function resume(tries = RETRY_MS) {
   if (control.signal.aborted) return;
   let failure;
   let ready = early?.ready;
-  for (const wait of tries) {
+  for (const wait of [pause, ...RETRY_MS]) {
     try {
       if (wait) await new Promise(resolve => setTimeout(resolve, wait));
       control.signal.throwIfAborted();
+      if (pause) {
+        control.pausing = false;
+        pause = 0;
+        progress(step);
+      }
       const coming = ready ?? connect(computer, { signal: control.signal, onStage: progress });
       ready = null;
       const { connection } = await coming;
@@ -847,7 +865,7 @@ async function enter(computer, connection, control, link = shown ?? linkTo(compu
     const { TerminalScreen } = await import("./terminal.js");
     // The person may have chosen another computer meanwhile.
     if (control.signal.aborted) return close();
-    if (connection.ended) return resume();
+    if (connection.ended) return resume(losses.pauseAfter(link.place, 0));
     // One computer is in front now.
     together.close();
     present(link, connection, TerminalScreen);
@@ -939,6 +957,7 @@ function remember(link, news) {
 function follow(link, connection, quiet = false) {
   const { project } = link;
   link.connection = connection;
+  link.connectedAt = Date.now();
   link.asks = new Asks(frame => connection.send(frame));
   link.view?.follows(connection);
   // What is seen is old until all of it came again.
@@ -1002,7 +1021,7 @@ function follow(link, connection, quiet = false) {
     if (link !== shown) return together.lost(link);
     session = null;
     // A phone in a pocket reconnects when it is looked at again.
-    if (document.visibilityState === "visible") resume();
+    if (document.visibilityState === "visible") resume(losses.pauseAfter(link.place, Date.now() - link.connectedAt));
   };
   connection.start();
   if (quiet) {
@@ -1139,6 +1158,7 @@ if (window.top === window.self) {
     newest = renew();
     // Its last screens stay as long as after any other loss, from now on.
     if (shown) shown.since = Date.now();
+    if (attempt?.pausing) return resume();
     if (attempt) return;
     // What the person writes in the list stays, and it goes on from there.
     if (together.links.size) return lookAround();

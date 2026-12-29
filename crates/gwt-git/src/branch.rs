@@ -8,6 +8,8 @@ use std::{
 use gwt_core::{GwtError, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::merge_verdict_cache::BaseTip;
+
 /// Branches that must never be deleted by Branch Cleanup (FR-018b).
 ///
 /// Mirrors the protected list from the current Branch Cleanup contract.
@@ -116,29 +118,19 @@ pub fn is_branch_merged_into(repo_path: &Path, branch: &str, base: &str) -> Resu
 /// cache decide, so `merge-base` and `git cherry` run only for a branch tip it
 /// has not seen.
 fn is_branch_merged_into_existing_refs(repo_path: &Path, branch: &str, base: &str) -> Result<bool> {
-    // Issue #8121: tips taken from a ref snapshot are already commit SHAs, so
-    // resolving them again would only cost one `rev-parse` per pair.
-    let (branch_sha, base_sha) = if is_full_commit_sha(branch) && is_full_commit_sha(base) {
-        (branch.to_string(), base.to_string())
-    } else {
-        let Some(pair) = crate::merge_verdict_cache::resolve_commit_pair(repo_path, branch, base)?
-        else {
-            return Ok(false);
-        };
-        pair
+    let Some((branch_sha, base_sha)) =
+        crate::merge_verdict_cache::resolve_commit_pair(repo_path, branch, base)?
+    else {
+        return Ok(false);
     };
-    if branch_sha == base_sha {
-        return Ok(true);
-    }
-    crate::merge_verdict_cache::is_merged_cached(repo_path, &branch_sha, &base_sha)
+    is_tip_merged_into(repo_path, &branch_sha, BaseTip::new(&base_sha, base))
 }
 
-/// A complete 40-digit object name in the lowercase form `git rev-parse` prints.
-fn is_full_commit_sha(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+fn is_tip_merged_into(repo_path: &Path, branch_sha: &str, base: BaseTip<'_>) -> Result<bool> {
+    if branch_sha == base.sha {
+        return Ok(true);
+    }
+    crate::merge_verdict_cache::is_merged_cached(repo_path, branch_sha, base)
 }
 
 /// Resolves the canonical cleanup target for `branch`.
@@ -262,7 +254,7 @@ fn cleanable_target_for_remote(
         let Some(branch_tip) = branch_tip else {
             continue;
         };
-        if is_branch_merged_into_existing_refs(repo_path, branch_tip, base_tip)? {
+        if is_tip_merged_into(repo_path, branch_tip, BaseTip::new(base_tip, &refname))? {
             return Ok((true, Some(MergeTargetRef::new(*target, refname))));
         }
     }
@@ -406,11 +398,8 @@ impl CleanupReadinessCache {
                 } else {
                     // Use the captured SHAs, so a ref moving during this scan
                     // cannot store a newer result under the older cache key.
-                    let computed = if is_branch_merged_into_existing_refs(
-                        repo_path,
-                        &branch_tip.sha,
-                        &base_tip.sha,
-                    )? {
+                    let base = BaseTip::new(&base_tip.sha, &reference);
+                    let computed = if is_tip_merged_into(repo_path, &branch_tip.sha, base)? {
                         Some(CleanupReadinessReason::Merged)
                     } else if tip_has_no_changes(repo_path, branch_tip, base_tip)? {
                         Some(CleanupReadinessReason::NoChanges)
@@ -422,7 +411,7 @@ impl CleanupReadinessCache {
                     crate::merge_verdict_cache::store_readiness(
                         repo_path,
                         &branch_tip.sha,
-                        &base_tip.sha,
+                        base,
                         computed.map(Into::into),
                     );
                     computed
@@ -1531,6 +1520,84 @@ mod tests {
         );
     }
 
+    /// Issue #8631: on a host with 124 unmerged branches the first start of an
+    /// agent took 88 s of `git cherry`. Each move of `develop` had pushed out
+    /// what was known about `main`; `main` was measured again after a restart,
+    /// and the next move of `develop` was counted from there, a whole release.
+    #[test]
+    fn a_base_that_moves_often_keeps_what_is_known_about_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_named_repo(repo);
+        run(&["update-ref", "refs/remotes/origin/main", "main"], repo);
+        run(&["checkout", "-b", "develop"], repo);
+        let mut landed = 0;
+        let mut land = |count: usize| {
+            run(&["checkout", "develop"], repo);
+            for _ in 0..count {
+                landed += 1;
+                make_commit(
+                    repo,
+                    &format!("landed-{landed}.txt"),
+                    "landed",
+                    "feat: landed",
+                );
+            }
+            run(
+                &["update-ref", "refs/remotes/origin/develop", "develop"],
+                repo,
+            );
+        };
+        // More than is looked through one by one since the last release.
+        land(14);
+        let branches: Vec<String> = (0..9).map(|index| format!("work/{index}")).collect();
+        for (index, branch) in branches.iter().enumerate() {
+            run(&["checkout", "-b", branch, "develop"], repo);
+            make_commit(repo, &format!("{index}.txt"), "work", "unmerged change");
+        }
+        let scan = |cache: &mut CleanupReadinessCache| {
+            let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+            let before = gwt_core::process::thread_git_spawn_count();
+            for branch in &branches {
+                assert_eq!(cache.base_target(repo, branch, &tips).unwrap(), None);
+            }
+            let spawned = gwt_core::process::thread_git_spawn_count() - before;
+            flush_cleanup_verdict_cache(repo);
+            spawned as usize
+        };
+        // A new process knows only what the file holds.
+        let restarted = || {
+            crate::merge_verdict_cache::forget_memoized_file(repo);
+            CleanupReadinessCache::default()
+        };
+        let mut cache = restarted();
+        scan(&mut cache);
+        for _ in 0..9 {
+            land(1);
+            let spawned = scan(&mut cache);
+            assert!(
+                spawned < branches.len(),
+                "nothing is asked per branch: {spawned}"
+            );
+        }
+        let mut cache = restarted();
+        assert_eq!(scan(&mut cache), 0, "`main` did not move");
+
+        // Whatever was measured last, a base goes on from its closest tip.
+        for branch in &branches {
+            is_branch_merged_into(repo, branch, "main").unwrap();
+        }
+        land(1);
+        let mut cache = restarted();
+        let spawned = scan(&mut cache);
+        assert!(
+            spawned < branches.len(),
+            "nothing is asked per branch: {spawned}"
+        );
+    }
+
     /// Issue #9051: Git computes a verdict under the lock of its repository, and
     /// one that does not come back holds up no other repository.
     #[test]
@@ -1541,7 +1608,12 @@ mod tests {
         init_named_repo(busy.path());
         init_named_repo(other.path());
         crate::merge_verdict_cache::while_held(busy.path(), || {
-            crate::merge_verdict_cache::store_readiness(other.path(), "tip", "base", None);
+            crate::merge_verdict_cache::store_readiness(
+                other.path(),
+                "tip",
+                BaseTip::new("base", "origin/develop"),
+                None,
+            );
             assert!(matches!(
                 crate::merge_verdict_cache::cached_readiness(other.path(), "tip", "base"),
                 Some(None)

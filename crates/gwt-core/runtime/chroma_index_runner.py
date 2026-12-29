@@ -377,6 +377,10 @@ def normalize_rel_path(path: Path) -> str:
     return path.as_posix()
 
 
+# Names what Git keeps but a search leaves out. ripgrep reads the same file.
+IGNORE_FILE = ".ignore"
+
+
 def _policy_allowlisted(rel_path: str, policy: Optional[Dict[str, Any]] = None) -> bool:
     policy = policy or INDEX_PATH_POLICY
     return rel_path.strip("/") in set(policy["allow_paths"])
@@ -403,28 +407,24 @@ def _policy_denies_path(rel_path: str, policy: Optional[Dict[str, Any]] = None) 
 
 
 def load_gitignore_patterns(project_root: Path) -> List[tuple[str, str]]:
-    """Load root/nested .gitignore and project-local info/exclude patterns."""
+    """Load the project's own info/exclude, .gitignore and .ignore patterns."""
     return load_project_ignore_patterns(project_root)
 
 
 def load_project_ignore_patterns(project_root: Path) -> List[tuple[str, str]]:
     """Load project-local ignore patterns without consulting global git ignores.
 
-    Later patterns win, so the order is Git's: info/exclude, then .gitignore
-    files from the root down.
+    Later patterns win, so the order is ripgrep's: info/exclude, then the
+    .gitignore files from the root down, then the .ignore files from the root
+    down.
     """
     policy = load_index_path_policy()
     patterns: List[tuple[str, str]] = []
-
-    def add(ignore_file: Path, base_rel: str) -> None:
-        for line in ignore_file.read_text(encoding="utf-8", errors="replace").split("\n"):
-            line = re.sub(r"(?<!\\)[ \r]+$", "", line)
-            if line and not line.startswith("#"):
-                patterns.append((base_rel, line))
+    search_only: List[tuple[str, str]] = []
 
     info_exclude = _git_info_exclude_path(project_root)
     if info_exclude and info_exclude.is_file():
-        add(info_exclude, "")
+        patterns += _ignore_patterns(info_exclude.read_bytes(), "")
 
     for root, dirs, files in os.walk(project_root):
         root_path = Path(root)
@@ -439,10 +439,20 @@ def load_project_ignore_patterns(project_root: Path) -> List[tuple[str, str]]:
             )
         ]
 
-        if ".gitignore" in files:
-            add(root_path / ".gitignore", base_rel)
+        for name, found in ((".gitignore", patterns), (IGNORE_FILE, search_only)):
+            if name in files:
+                found += _ignore_patterns((root_path / name).read_bytes(), base_rel)
 
-    return patterns
+    return patterns + search_only
+
+
+def _ignore_patterns(content: bytes, base_rel: str) -> List[tuple[str, str]]:
+    """The patterns of one ignore file, each with the folder it is read from."""
+    lines = (
+        re.sub(r"(?<!\\)[ \r]+$", "", line)
+        for line in content.decode("utf-8-sig", errors="replace").split("\n")
+    )
+    return [(base_rel, line) for line in lines if line and not line.startswith("#")]
 
 
 def _git_info_exclude_path(project_root: Path) -> Optional[Path]:
@@ -3266,6 +3276,27 @@ def _file_reusable_payload_records(
         )
 
 
+def _entries_a_search_covers(
+    root: Path, entries: List[tuple[str, str, int]]
+) -> List[tuple[str, str, int]]:
+    """Leave out what the `.ignore` files of the same tree name.
+
+    The overlay of a worktree hides or adds what its own files decide, so this
+    only spares the embeddings that no worktree of this tree would show.
+    """
+    rules = [entry for entry in entries if entry[0].rpartition("/")[2] == IGNORE_FILE]
+    if not rules:
+        return entries
+    contents = _git_cat_file_batch(root, rules)
+    compiled = tuple(
+        pattern
+        for path in sorted(contents, key=lambda path: path.count("/"))
+        for base, raw in _ignore_patterns(contents[path], path.rpartition("/")[0])
+        if (pattern := _pattern_to_regex(raw, base)) is not None
+    )
+    return [entry for entry in entries if not should_ignore(entry[0], compiled)]
+
+
 def _canonical_base_records(
     root: Path, snapshot: Dict[str, Optional[str]],
     *, reuse_inputs: Optional[Dict[str, Any]] = None,
@@ -3274,6 +3305,7 @@ def _canonical_base_records(
     if tree_oid is None:
         return []
     entries = _git_tree_blob_entries(root, tree_oid, snapshot.get("tree_prefix") or "")
+    entries = _entries_a_search_covers(root, entries)
     reused = _file_reusable_payload_records(reuse_inputs, entries) if reuse_inputs is not None else {}
     records: List[Dict[str, Any]] = list(reused.values())
     entries = [entry for entry in entries if entry[0] not in reused]

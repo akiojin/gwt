@@ -1,0 +1,9 @@
+# What Git keeps but a search leaves out. gwt's index and ripgrep read files of
+# this name; `git grep` and plain `grep` do not. A file named here still opens
+# by its path. A folder can have its own file: ripgrep before 15 misses rules
+# written here for a folder two levels below the one it is told to search.
+
+# The history of past work: one small record per event, about 25,000 files.
+# What agents learned (memory.md, discussions.md) stays.
+/.gwt/work/events/
+/.gwt/work/events.jsonl
