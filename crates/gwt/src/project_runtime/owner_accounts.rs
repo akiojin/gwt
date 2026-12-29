@@ -129,7 +129,7 @@ impl AccountSwitchState {
         }
         if submits {
             self.input.by_gwt = by == InputBy::Wake;
-            self.input.unheard = by != InputBy::Wake;
+            self.input.behind = by != InputBy::Wake && self.input.turn_runs;
         }
         if self
             .request
@@ -177,22 +177,31 @@ impl AccountSwitchState {
     }
 
     fn mark_turn_completed(&mut self, completed: Instant) {
-        // Typed while another turn went on, it is the turn that comes next.
-        if self.input.hears && std::mem::take(&mut self.input.unheard) {
+        // Typed while another turn went on and not read in it, it is the turn
+        // that comes next. That one may begin without a word.
+        self.input.turn_runs = std::mem::take(&mut self.input.behind);
+        if self.input.turn_runs {
             return;
         }
         self.turn_completed_at = Some(completed);
         self.input.submitted = None;
     }
 
-    fn turn_began(&mut self) {
-        self.input.hears = true;
-        self.input.unheard = false;
+    /// Claude Code tells of a prompt when it is typed, also behind a turn that
+    /// runs, so this says nothing on whose turn it is.
+    fn prompt_was_heard(&mut self) {
+        self.input.turn_runs = true;
+    }
+
+    /// What was typed meanwhile is read after a tool, in the same turn.
+    fn tool_ended(&mut self) {
+        self.input.behind = false;
     }
 
     /// The person cut the turn off, and what was asked in it with it.
     fn forget_what_was_cut_off(&mut self) {
-        if self.request.is_none() && self.input.hears && !self.input.unheard {
+        self.input.turn_runs = std::mem::take(&mut self.input.behind);
+        if self.request.is_none() && !self.input.turn_runs {
             self.input.submitted = None;
         }
     }
@@ -279,10 +288,11 @@ struct SubmittedInput {
     submitted: Option<String>,
     /// gwt wrote what was submitted, to wake the Project Manager.
     by_gwt: bool,
-    /// The person submitted it, and no turn has begun since.
-    unheard: bool,
-    /// The tool tells when a turn begins.
-    hears: bool,
+    /// The person submitted it while another turn went on, and no tool of that
+    /// turn has ended since.
+    behind: bool,
+    /// As far as the tool tells. One that never does is taken to rest.
+    turn_runs: bool,
     pasting: bool,
 }
 
@@ -566,7 +576,8 @@ impl OwnerState {
             return;
         };
         match source_event {
-            Some("UserPromptSubmit") => state.turn_began(),
+            Some("UserPromptSubmit") => state.prompt_was_heard(),
+            Some("PostToolUse") => state.tool_ended(),
             Some("Interrupt") => state.forget_what_was_cut_off(),
             _ => {}
         }
@@ -2807,29 +2818,50 @@ mod tests {
     }
 
     /// The Project Manager looks around when the person asks. Its turn ends,
-    /// and the limit refuses the turn of the question.
+    /// and the limit refuses the turn of the question. A tool tells of a prompt
+    /// when it is typed, when its turn begins, or not at all.
     #[test]
     fn a_question_typed_in_the_turn_of_a_wake_outlives_that_turn() {
-        for hears in [true, false] {
+        for told in ["when typed", "when its turn begins", "never"] {
             let mut state = AccountSwitchState::default();
             let tell = |state: &mut AccountSwitchState, text: &[u8], by| {
                 state.record_input(1, text, by, Instant::now());
             };
             tell(&mut state, b"wake\r", InputBy::Wake);
-            if hears {
-                state.turn_began();
+            if told != "never" {
+                state.prompt_was_heard();
             }
+            state.tool_ended();
             tell(&mut state, b"a question\r", InputBy::Text);
+            if told == "when typed" {
+                state.prompt_was_heard();
+            }
             state.mark_turn_completed(Instant::now());
             // A tool that never says when a turn begins is taken as before.
-            let waits = hears.then_some("a question");
-            assert_eq!(state.input.submitted.as_deref(), waits);
-            // Its own turn ends it.
-            if hears {
-                state.turn_began();
+            let waits = (told != "never").then_some("a question");
+            assert_eq!(state.input.submitted.as_deref(), waits, "{told}");
+            if told == "when its turn begins" {
+                state.prompt_was_heard();
             }
+            // Its own turn ends it.
             state.mark_turn_completed(Instant::now());
-            assert_eq!(state.input.submitted, None);
+            assert_eq!(state.input.submitted, None, "{told}");
+        }
+    }
+
+    /// It was answered in that turn, so it is not asked again.
+    #[test]
+    fn a_question_read_in_the_turn_of_a_wake_ends_with_that_turn() {
+        for heard in [true, false] {
+            let mut state = AccountSwitchState::default();
+            state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+            if heard {
+                state.prompt_was_heard();
+            }
+            state.record_input(1, b"a question\r", InputBy::Text, Instant::now());
+            state.tool_ended();
+            state.mark_turn_completed(Instant::now());
+            assert_eq!(state.input.submitted, None, "{heard}");
         }
     }
 
@@ -2837,12 +2869,11 @@ mod tests {
     fn a_question_that_the_person_cut_off_is_not_asked_again() {
         let mut state = AccountSwitchState::default();
         state.record_input(1, b"a question\r", InputBy::Text, Instant::now());
-        state.turn_began();
+        state.prompt_was_heard();
         // What waits behind the turn goes on.
         state.record_input(1, b"another\r", InputBy::Text, Instant::now());
         state.forget_what_was_cut_off();
         assert_eq!(state.input.submitted.as_deref(), Some("another"));
-        state.turn_began();
         state.forget_what_was_cut_off();
         state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
         assert_eq!(state.input.submitted.as_deref(), Some("wake"));

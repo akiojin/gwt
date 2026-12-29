@@ -38,7 +38,11 @@ async function walk(options, body) {
     }));
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
-    await step("nothing stopped a stand-in part", () => assert.deepEqual(rig.lines("mistakes.jsonl"), []));
+    await step("nothing stopped a stand-in part", () => {
+      assert.deepEqual(rig.lines("mistakes.jsonl"), []);
+      // Only while gwt starts again may a note of an agent not get there.
+      if (!rig.startedAgain) assert.deepEqual(rig.lines("notes-not-taken.jsonl"), []);
+    });
     console.log(passed.join("\n"));
   } catch (error) {
     const refused = rig.lines("operations.jsonl").filter(row => !row.ok).map(row => `${row.operation}: ${String(row.output).slice(0, 600)}`);
