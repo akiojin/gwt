@@ -2,7 +2,7 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -3325,7 +3325,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **FR-248**: gwt が Codex を始める時は、新規、再開、保存済みの引数のどれでも、更新の案内を出さない設定（`check_for_update_on_startup=false`）を起動の引数で渡す。利用者の設定ファイルは書き換えない。この設定を知らない古い Codex は、その引数を無視して始まる。ツールの更新は「Tools and accounts」で行う。
 - **FR-249**: 担当と PM が、始まった事を hook で知らせる前に、端末で選ぶ問い（更新、フォルダーの信頼、hook の確認など）を出したまま 20 秒たったら、状態を Starting から Waiting に変え、「〈ツール〉 asks something in its terminal. Answer it there; gwt does not answer it.」と出す。Codex のフォルダーの信頼の問いは、待たずにそう出す（課題のタスクは、FR-232 の通り人に渡す）。gwt は答えない。問いが端末から消えたら Starting に戻し、hook が届いたらその状態にする。始まった後の問いと、利用上限やサインインの問いは、これまでの決まりのままにする。hook を持たないツールは始まった事を知らせないので、いつの問いでもこう出す。
-- **FR-250**: Codex のフォルダーの信頼の問いは、Codex 0.156 からの文面（「Folder access」、フォルダー、「Trust this folder?」、「1. Trust and continue」「2. Quit」）でも見分ける。課題のタスクでの扱いは FR-232 と FR-233 のままで、文面だけが増える。
+- **FR-250**: Codex のフォルダーの信頼の問いは、Codex 0.156 からの文面（「Folder access」、フォルダー、「Trust this folder?」、「1. Trust and continue」「2. Quit」）でも見分ける。課題のタスクでの扱いは FR-232 と FR-233 のままで、文面だけが増える。（2026-12-29 追加：人が `untrusted` としたプロジェクトでの問い（「Config, hooks, and exec policies from untrusted folders stay disabled.」「1. Open restricted」）と、Codex 0.180 の2つ目の選択「2. Back to Agent Command Center」も、同じ問いとして見分ける。配布物の文字列から取った文面で、0.180 の画面では確かめていない）
 - **FR-251**: Codex は最初の hook を最初の番と一緒に出す。そのため、することを渡さずに開いた会話（止めてあるプロジェクトの PM の再開など）は、始まった後も hook が届かない。Codex が入力欄で 20 秒休んでいて、作業も問いも出ていない時は、Starting ではなく Idle と出す。hook が届かないまま作業を始めたら、Starting に戻す。hook が届いたら、その状態にする。課題のタスクと、始まった事の確かめを待っている起動には使わない。
 - **FR-252**: 手で始めた担当でも、gwt が名前を決めて作った作業フォルダーだけは、Codex を始める前にフォルダーの信頼を登録する。次の全部がそろった時だけである。gwt がその枝の名前を予約した記録がある。この開始が、その枝を新しく作る（元の枝の指定があり、手元にも、手元が知る GitHub にも、まだその枝が無い。作った後に見直しても、GitHub に同じ名前の枝が現れていない）。Git がその枝をその場所に知っている。その場所が、gwt がその枝を置く場所と同じである。Host で始める。人が選んだ枝、人が作ったフォルダー、プロジェクト自身、上のフォルダー、PM の部屋は対象にしない。前からある枝を開いた時も対象にしない。人が `untrusted` とした物は変えない。プロジェクト自身か、その上のフォルダーのどれかが `untrusted` なら、作ったフォルダーも登録しない。確かめられない時と、登録できない時は、始めるのを止めず、Codex の問いを人に見せる（FR-249）。信頼した Codex は、そのフォルダーの `.codex/` の設定と hook も読む。FR-231 の「manual は no-op」を、この範囲だけ置き換える。
 
@@ -3844,3 +3844,4 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - v3 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 30 件に、廃止または置き換えの印を付けた（SC-015、SC-017、SC-018、SC-019、SC-022、SC-024、SC-027、SC-028、SC-100、SC-034、SC-035、SC-036、SC-038、SC-039、SC-040、SC-041、SC-042、SC-043、SC-044、SC-045、SC-046、SC-047、SC-051、SC-055、SC-056、SC-057、SC-SPF-02、SC-074、SC-085、SC-087）。
 - v4 r1（2026-12-27、#1921）：意味変更。始まる前に端末で止まる問いの決まりを足した（FR-248〜FR-251、AC-1921-248〜251）。フォルダーの信頼を自動で登録する範囲（FR-231）は変えていない。
 - v5 r1（2026-12-27、#1921）：意味変更。手で始めた担当のうち、gwt が作った作業フォルダーだけを信頼の登録の対象にした（FR-252、AC-1921-252。FR-231 をその範囲で置き換え）。
+- v6 r1（2026-12-29、#1921）：意味変更。`untrusted` のプロジェクトでの Codex の問いと、Codex 0.180 の文面も、フォルダーの信頼の問いと見分けることにした（FR-250）。

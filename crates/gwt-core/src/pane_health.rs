@@ -72,6 +72,7 @@ pub fn tail_signal(tail: &str) -> TailSignal {
         || tail.contains("trust this directory")
         || tail.contains("do you trust the contents of this directory?")
         || (tail.contains("trust this folder?") && tail.contains("trust and continue"))
+        || (tail.contains("folder access") && tail.contains("open restricted"))
     {
         return TailSignal::Approval(PromptKind::DirectoryTrust);
     }
@@ -270,6 +271,10 @@ mod tests {
             tail_signal(
                 "Folder access\n/w\nTrust this folder?\n› 1. Trust and continue\n  2. Quit"
             ),
+            TailSignal::Approval(PromptKind::DirectoryTrust)
+        );
+        assert_eq!(
+            tail_signal("Folder access\n/w\nConfig, hooks, and exec policies from untrusted folders stay disabled.\n› 1. Open restricted\n  2. Quit"),
             TailSignal::Approval(PromptKind::DirectoryTrust)
         );
         assert_eq!(tail_signal("Can I trust this folder?"), TailSignal::None);
