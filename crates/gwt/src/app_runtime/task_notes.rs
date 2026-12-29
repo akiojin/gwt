@@ -41,6 +41,20 @@ fn answers_of(project_root: &Path, issue_number: u64) -> Vec<gwt::TaskAnswer> {
     answers
 }
 
+/// What the agents of the task decided without asking, with what its pull
+/// request says of it (FR-086).
+fn own_decisions(
+    project_root: &Path,
+    issue_number: u64,
+    entries: &[BoardEntry],
+) -> std::io::Result<gwt::own_decisions::OwnDecisions> {
+    let items = gwt::own_decisions::in_entries(entries)?.remove(&issue_number);
+    Ok(gwt::own_decisions::OwnDecisions {
+        items: items.unwrap_or_default(),
+        pull_request: gwt::work_results::own_decisions_said(project_root, issue_number)?,
+    })
+}
+
 impl AppRuntime {
     /// The whole history is read, off the event loop (Issue #4406): a task's
     /// first posts can be older than what the Board keeps at hand.
@@ -55,6 +69,7 @@ impl AppRuntime {
                           (question, answers),
                           (disagreements, conclusions, paused),
                           unsent,
+                          own_decisions: Option<gwt::own_decisions::OwnDecisions>,
                           error| {
             OutboundEvent::reply(
                 &client_id,
@@ -68,6 +83,7 @@ impl AppRuntime {
                     conclusions,
                     paused,
                     unsent,
+                    own_decisions: own_decisions.map(Box::new),
                     error,
                 },
             )
@@ -84,10 +100,17 @@ impl AppRuntime {
         let spawn = self.blocking_tasks.try_spawn(move || {
             // Each is shown as far as it can be read; `error` says that what is
             // missing is not known to be gone.
-            let (entries, mut error) =
+            let (entries, own_decisions, mut error) =
                 match gwt::board_provider::load_entries_since(&project_root, UtcTimestamp::MIN) {
-                    Ok(entries) => (task_entries(&entries, issue_number), None),
-                    Err(error) => (Vec::new(), Some(error.to_string())),
+                    Ok(entries) => match own_decisions(&project_root, issue_number, &entries) {
+                        Ok(own) => (task_entries(&entries, issue_number), Some(own), None),
+                        Err(error) => (
+                            task_entries(&entries, issue_number),
+                            None,
+                            Some(error.to_string()),
+                        ),
+                    },
+                    Err(error) => (Vec::new(), None, Some(error.to_string())),
                 };
             let question = match gwt::pm_current::load_decisions(&project_root) {
                 Some(queue) => queue
@@ -118,6 +141,7 @@ impl AppRuntime {
                 (question, answers),
                 settled,
                 unsent,
+                own_decisions,
                 error,
             )]));
         });
@@ -128,6 +152,7 @@ impl AppRuntime {
                 (None, Vec::new()),
                 Default::default(),
                 Vec::new(),
+                None,
                 Some(error.to_string()),
             )],
         }

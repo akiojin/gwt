@@ -616,3 +616,53 @@ test("a task that could not start is reported as gwt's own problem, with its num
   assert.equal(at.calls.at(-1).message, "Task #8 stopped part-way: The tool ended with code 1.");
   at.close();
 });
+
+test("a finished task lists what was decided without asking, and one is changed from there (FR-086)", async () => {
+  const inbox = { 7: { state: "merged", issue: { number: 7, state: "closed", title: "Tabs" } } };
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], finished: { 7: "2026-12-25T05:30:00Z" }, merged: 31, inbox });
+  const box = () => at.host.querySelector(".task-talk__decided"), texts = () => [...at.host.querySelectorAll("[data-decision] > p")].map(node => node.textContent);
+  const answer = extra => { at.screen.receive({ kind: "task_notes", request_id: at.asked("load_task_notes").at(-1).request_id, issue_number: 7, entries: [], ...extra }); };
+  const again = extra => { at.screen.receive({ kind: "task_notes_changed" }); answer(extra); };
+  const own = (texts, pull_request) => ({ own_decisions: { items: texts.map((text, index) => ({ entry_id: `e${index}`, at: "2026-12-25T01:00:00Z", text })), pull_request } });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.equal(box(), null);
+  answer(own(["Kept the old name. Reason: scripts use it.", `Long ${"word ".repeat(60)}`, "Third", "Fourth", "Fifth"], "listed"));
+  assert.match(box().querySelector("h2").textContent, /Decided without asking you/);
+  assert.equal(texts().length, 3, "a long list is folded");
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  at.click("[data-action=more-decisions]");
+  await tick();
+  assert.equal(texts().length, 5);
+  assert.equal(at.host.querySelectorAll("[data-folded]").length, 1);
+  at.click("[data-action=whole-decision]");
+  await tick();
+  assert.equal(at.host.querySelectorAll("[data-folded]").length, 0);
+  assert.equal(at.host.querySelector("[data-question]"), null, "nothing waits for an answer");
+
+  at.click("[data-action=change-decision]");
+  await tick();
+  const field = at.host.querySelector("[data-follow-up] textarea");
+  assert.equal(field[Object.keys(field).find(key => key.startsWith("__reactProps"))].value, "Change this: Kept the old name. Reason: scripts use it.\nInstead: ");
+  assert.deepEqual(at.asked("add_follow_up_task"), [], "nothing is sent by itself");
+
+  // None, not said, and what gwt cannot know are three answers.
+  const note = () => at.host.querySelector("[data-decided-note]")?.textContent;
+  again(own([], "none"));
+  assert.deepEqual([box(), note()], [null, undefined]);
+  again(own([], "unsaid"));
+  assert.match(note(), /did not say whether it decided anything/);
+  again(own([], "listed"));
+  assert.match(note(), /in its pull request/);
+  again(own([]));
+  assert.deepEqual([box(), note()], [null, undefined], "work from before gwt asked for it");
+  again(own(["Kept the old name"], "none"));
+  assert.deepEqual(texts(), ["Kept the old name"], "what is on record counts");
+  again({ error: "The Board could not be read." });
+  assert.deepEqual(texts(), ["Kept the old name"], "a read that failed takes nothing away");
+  // An agent that works on it again is not done deciding.
+  at.model.update(state => ({ ...state, windows: [agentWindow("w1")] }));
+  at.flush();
+  assert.equal(box(), null);
+  at.close();
+});

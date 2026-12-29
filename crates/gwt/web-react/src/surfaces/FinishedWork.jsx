@@ -37,7 +37,7 @@ export function FinishedTasks({ view: { days, error, loading, searching }, selec
               <TaskMark state="done" />
               <span className="task-row__text">
                 <span className="task-row__title"><span className="knowledge-row-number">{`#${row.number}`}</span><span className="knowledge-row-title">{row.title}</span></span>
-                <small><span>{row.work}</span>{row.time ? <span>{`Took ${row.time}`}</span> : null}</small>
+                <small><span>{row.work}</span>{row.time ? <span>{`Took ${row.time}`}</span> : null}{row.decided ? <span data-decided="">{row.decided}</span> : null}</small>
               </span>
               <span className="task-row__state">{row.at}</span>
             </button>

@@ -781,7 +781,17 @@ fn create<E: crate::cli::CliEnv>(
         &file,
         &serde_json::to_vec_pretty(&audit)?,
     )?;
-    let body = format!("{}\n\n<!-- gwt-ci-delivery:{audit_id} head:{} -->\nCI delivery evidence: mandatory GitHub checks passed for `{}` at `{}`. This admits Ready creation only; it does not claim local verification PASS or reopen the execution.\n", request.body, request.head_sha, request.head, request.head_sha);
+    // pr-management FR-007: what the agent whose work this is decided by itself.
+    let issue = producing_session
+        .as_ref()
+        .and_then(|session| session.linked_issue_number);
+    let (own_body, own_decisions) = super::with_own_decisions(
+        env.repo_path(),
+        producing_session.as_ref(),
+        issue,
+        request.body.clone(),
+    );
+    let body = format!("{}\n\n<!-- gwt-ci-delivery:{audit_id} head:{} -->\nCI delivery evidence: mandatory GitHub checks passed for `{}` at `{}`. This admits Ready creation only; it does not claim local verification PASS or reopen the execution.\n", own_body.trim_end(), request.head_sha, request.head, request.head_sha);
     let body = crate::session_launch::with_named_pr_author(&body, producing_session.as_ref());
     let mut dispatch = || -> io::Result<gwt_git::PrStatus> {
         actor(&worktree, &session_id, request)?;
@@ -816,6 +826,9 @@ fn create<E: crate::cli::CliEnv>(
         }
         Actor::Pm => dispatch(),
     };
+    if let (Ok(_), Some(issue), Some(said)) = (&result, issue, own_decisions) {
+        crate::work_results::record_own_decisions(env.repo_path(), issue, said);
+    }
     let observed_head = match &result {
         Ok(pr) => env.fetch_pr_head_sha(pr.number),
         Err(_) => Ok(None),

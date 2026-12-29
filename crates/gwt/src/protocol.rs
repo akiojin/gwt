@@ -5226,6 +5226,10 @@ pub enum BackendEvent {
         /// shared there.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         unsent: Vec<crate::board_discussions::WaitingPost>,
+        /// What its agents decided without asking. Unset when that could not
+        /// be read.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        own_decisions: Option<Box<crate::own_decisions::OwnDecisions>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
