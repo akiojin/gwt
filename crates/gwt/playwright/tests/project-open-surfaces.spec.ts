@@ -65,6 +65,12 @@ test.describe("Project open entry surfaces", () => {
     const title = page.locator(".project-picker-title");
     await expect(title).toHaveText("Opening this project…");
     await expect(page.locator("#picker-open-project")).toHaveCount(0);
+    // What the open screen of another page asked for says nothing about this one.
+    await page.evaluate(() => (window as any).__gwtProjectOpenFixture.reply({
+      kind: "project_open_error", request_id: "open-view-1", message: "another folder" }));
+    await page.waitForTimeout(100);
+    await expect(error).toBeHidden();
+    await expect(title).toHaveText("Opening this project…");
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`project-opening-${theme}.png`) });
     await page.evaluate(message => (window as any).__gwtProjectOpenFixture.reply({ kind: "project_open_error", message }), message);
     await expect(error).toHaveText(message);

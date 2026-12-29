@@ -4848,7 +4848,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const projectOpenErrorModel = createUiStateStore(null);
       projectOpenErrorModel.subscribe(error => error, error => {
-        if (!error) return;
+        // Every page hears it. This one asks without an id, so an answer that
+        // has one is about what the open screen of another page asked for.
+        if (!error || error.request_id) return;
         projectError = error.message;
         frontendUnits.projectWorkspaceShell.renderProjectPicker();
         frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
