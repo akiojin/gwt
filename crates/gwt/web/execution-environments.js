@@ -356,6 +356,7 @@ const PLAN_PAGES = {
 // A sign-in that costs money each time (tools-and-accounts FR-008).
 const paidText = off => off ? "Billed for each use, so gwt uses it only after you turn it on" : "Billed for each use";
 
+
 // Every account of this computer in the order of use, one row each, whatever
 // its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
 // `connectionRows`, `usage` those of `accountRows` for the keys of other
@@ -391,8 +392,12 @@ export function accountColumn(view, rows, usage = []) {
   // (tools-and-accounts FR-043).
   const twin = row => !row.server && !row.named && column.some(other => other !== row && other.title === row.title);
   const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;
+  // The order is the Project Manager's (launch-resolver FR-038): an account
+  // that it cannot use has no number.
+  const forPm = row => !view?.pm_tools || !row.server && row.tools.some(tool => view.pm_tools.includes(tool.id));
+  let number = 0;
   return column.map((row, index) => ({
-    ...row, place: index + 1, on: !off.has(row.id),
+    ...row, place: index + 1, number: forPm(row) ? (number += 1) : null, on: !off.has(row.id),
     detail: twin(row) ? [accounts.get(row.id).name, row.detail].filter(Boolean).join(" · ") : row.detail,
     onlyOne: lastOn && !row.server && !off.has(row.id),
     canMoveUp: index > 0, canMoveDown: index < column.length - 1,

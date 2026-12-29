@@ -92,6 +92,7 @@ const ACCOUNT_CHOICES = {
   after_limit: "The account before it reached its limit.",
   only: "It is the only account of this tool that gwt may use here.",
   first: "It comes first in the order of the accounts.",
+  turn: "The accounts of this tool take turns, and it was the next one.",
   room: "The accounts before it had little left.",
   most_left: "No account that gwt may pick had much left, and this one had the most.",
   next_usable: "The account gwt would have picked could not be used.",

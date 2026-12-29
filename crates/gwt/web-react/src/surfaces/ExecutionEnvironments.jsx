@@ -77,8 +77,9 @@ function Accounts({ model, headingRef, actions }) {
         <div className="exec-env__header">
           <h1 ref={headingRef} tabIndex={-1}>Accounts</h1>
           <p className="exec-env__lead">
-            The Project Manager uses them from the top. For tasks, gwt picks one that has enough left.
+            The numbers are the order in which the Project Manager uses them.
           </p>
+          <p className="exec-env__hint" data-same-chance="">{SAME_CHANCE}</p>
           <details className="gwt-env__moves">
             <summary>When the Project Manager moves to another account</summary>
             <p className="exec-env__hint">{PM_MOVES}</p>
@@ -231,7 +232,7 @@ function Detail({ model, row, headingRef, actions }) {
               <input type="checkbox" className="settings-checkbox settings-switch" checked={place.on} disabled={place.onlyOne || model.saving} onChange={() => onUse(place.id, !place.on)} />
               <span>Use this account on this computer</span>
             </label>
-            {place.paid ? <p className="exec-env__hint" data-paid>{place.paid}.</p> : null}
+            {place.paid ? <p className="exec-env__hint" data-paid>{`${place.paid}. ${place.on ? SAME_CHANCE : ""}`.trim()}</p> : null}
             {place.onlyOne ? <p className="exec-env__hint">Keep at least one account on. Nothing could start without it.</p> : null}
           </>
         ) : (
@@ -269,12 +270,15 @@ function Detail({ model, row, headingRef, actions }) {
   );
 }
 
+// What turning an account on means for tasks (monitor/launch-resolver FR-030 and FR-038).
+const SAME_CHANCE = "For each new task, gwt draws one of the tools that are on. All have the same chance, also one that is billed for each use, until their results differ.";
+
 // monitor/launch-resolver FR-026, in the words of the list.
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
 
-// monitor/launch-resolver FR-024 and FR-029, and tools-and-accounts FR-043, in the words
+// monitor/launch-resolver FR-024 and FR-030, and tools-and-accounts FR-043, in the words
 // of the list.
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. They and Grok do small tasks; GLM and Grok also do ordinary ones while every Claude and Codex account is at its limit. Design tasks wait. Of two keys of the same one, the second does not take over. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, gwt draws another tool that has a model of the task's level. That one starts a new conversation and receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. Of two keys of the same one, the second does not take over. When every tool of that level is at its limit, the task waits. The task stays where it went. Once the limit is over, the tool is drawn again.";
 
 // Projects that chose this account and no other.
 const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);

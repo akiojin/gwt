@@ -322,6 +322,13 @@ test("every account is one row in the order of use, whatever its tool or its mak
   assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
 });
 
+// launch-resolver FR-038: the order is the Project Manager's
+test("only the accounts the Project Manager uses are numbered", () => {
+  const numbers = extra => inOrder(extra).column.map(row => [row.place, row.number]);
+  assert.deepEqual(numbers({ pm_tools: ["claude"] }), [[1, 1], [2, null], [3, 2], [4, 3], [5, null]]);
+  assert.deepEqual(numbers({ pm_tools: ["claude", "codex"] }).map(([, number]) => number), [1, 2, 3, 4, null]);
+});
+
 // tools-and-accounts FR-043
 test("two sign-ins that look the same are told apart", () => {
   const { whole } = inOrder();
