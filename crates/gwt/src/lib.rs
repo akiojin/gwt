@@ -118,6 +118,7 @@ pub mod pm_policy;
 pub mod pm_quiet;
 pub mod pm_registry;
 pub mod pm_report_board;
+pub mod pm_review;
 pub mod preset;
 pub mod process;
 pub mod profile_dispatch;

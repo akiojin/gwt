@@ -13082,6 +13082,10 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::PmReview {
+                request_id,
+                request,
+            } => self.pm_review_events(client_id, request_id, request),
             FrontendEvent::StandingInstructions {
                 request_id,
                 request,
@@ -13394,6 +13398,10 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::PmReview {
+                request_id,
+                request,
+            } => self.pm_review_events(client_id, request_id, request),
             FrontendEvent::StartOverallPm {
                 request_id,
                 new_conversation,

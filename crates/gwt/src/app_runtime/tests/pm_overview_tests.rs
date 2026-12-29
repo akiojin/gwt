@@ -167,3 +167,61 @@ fn an_instruction_is_added_for_one_or_every_project_and_withdrawn() {
     assert_eq!(again["error"], "This instruction is not in use any more.");
     assert_eq!(again["lists"][0]["items"].as_array().unwrap().len(), 1);
 }
+
+/// pm-evaluation-and-audit AC-003, AC-011, AC-012.
+#[test]
+fn how_a_pm_did_is_read_for_one_project_and_the_check_is_turned_off() {
+    use gwt_core::decision_queue::{self as queue, AnsweredBy, Registration};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("one");
+    std::fs::create_dir_all(&root).unwrap();
+    let tab = sample_project_tab("tab-1", "One", root.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let word = |text: &str| Some(text.to_string());
+    let registration = Registration {
+        kind: word("product"),
+        target: word("export"),
+        question: word("Keep the old format?"),
+        materials: word("It is used by one tool."),
+        options: vec!["Yes".into(), "No".into()],
+        option_effects: vec!["Both are written.".into(), "One is written.".into()],
+        recommendation: word("Yes"),
+        reason: word("It costs little."),
+        against: word("Two formats to care for."),
+        unknowns: word("Nothing found."),
+        from_pm: true,
+        ..Default::default()
+    };
+    let asked = queue::register(&root, &registration).unwrap().item;
+    queue::answer(&root, &asked.id, "Yes", AnsweredBy::User).unwrap();
+
+    let mut review = |more: serde_json::Value| {
+        let mut event = serde_json::json!({"kind": "pm_review", "request_id": 1});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        ask(&mut runtime, &recorded, &tasks, event)
+    };
+    let list = review(serde_json::json!({"action": "status"}));
+    assert_eq!(list["enabled"], true, "it is on from the start");
+    assert_eq!(list["projects"][0]["name"], "One");
+    assert!(list.get("shown").is_none());
+    let key = list["projects"][0]["project_key"].clone();
+
+    let shown = review(serde_json::json!({"action": "status", "shown": key}));
+    assert_eq!(shown["shown"]["evaluation"]["questions"]["answered"], 1);
+    assert_eq!(shown["shown"]["questions"][0]["needless"], false);
+    let marked = review(serde_json::json!({
+        "action": "needless", "shown": key, "decision": asked.id, "needless": true}));
+    assert_eq!(marked["shown"]["questions"][0]["needless"], true);
+    assert_eq!(marked["shown"]["evaluation"]["questions"]["needless"], 1);
+
+    let off = review(serde_json::json!({"action": "switch", "enabled": false}));
+    assert_eq!(off["enabled"], false);
+    let gone = review(serde_json::json!({"action": "run", "shown": "0123456789abcdef"}));
+    assert!(gone["error"].as_str().unwrap().contains("not open"));
+}

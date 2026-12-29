@@ -3173,6 +3173,7 @@ var import_AgentKanban = require("src/surfaces/AgentKanban.jsx");
 var import_MessageStorage = require("src/surfaces/MessageStorage.jsx");
 var import_LogEntries = require("src/surfaces/LogEntries.jsx");
 var import_PmOverview = require("src/surfaces/PmOverview.jsx");
+var import_PmReview = require("src/surfaces/PmReview.jsx");
 var import_PmSettingsPanel = require("src/surfaces/PmSettingsPanel.jsx");
 var import_ProjectCleanup = require("src/surfaces/ProjectCleanup.jsx");
 var import_ProjectContainers = require("src/surfaces/ProjectContainers.jsx");
@@ -3321,6 +3322,7 @@ const islands = Object.freeze({
   "own-computers": import_OwnComputers.OwnComputers,
   "team-settings": import_TeamSettings.TeamSettings,
   "pm-overview": import_PmOverview.PmOverview,
+  "pm-review": import_PmReview.PmReview,
   "project-cleanup": import_ProjectCleanup.ProjectCleanup,
   "project-containers": import_ProjectContainers.ProjectContainers,
   "standing-instructions": import_StandingInstructions.StandingInstructions,
@@ -12379,6 +12381,210 @@ function PmRegistrationRepair({ message, error, allowUnlink, candidates, onSave,
 }
 });
 
+define("src/surfaces/PmReview.jsx", (module, require) => {
+var PmReview_exports = {};
+__export(PmReview_exports, {
+  PmReview: () => PmReview,
+  lasted: () => lasted,
+  numbers: () => numbers
+});
+module.exports = __toCommonJS(PmReview_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_SettingsRow = require("src/components/SettingsRow.jsx");
+var import_SettingsControls = require("src/components/SettingsControls.jsx");
+var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_time_format = require("../web/time-format.js");
+var import_time_labels = require("src/surfaces/time-labels.js");
+const selectState = (state) => state;
+const some = (count, one, more = `${one}s`) => `${count} ${count === 1 ? one : more}`;
+function lasted(seconds) {
+  if (seconds < 60) return "under 1 min";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h`;
+  return some(Math.floor(seconds / 86400), "day");
+}
+const usually = (times) => times?.count ? `Usually ${lasted(times.median_seconds)}` : "None";
+const sentence = (...parts) => parts.filter(Boolean).join(" ");
+function numbers({ overruled: over, questions, waits, levels, replies }) {
+  const rows = [];
+  if (over) rows.push(["You decided otherwise", String(over.undone + over.taken_up_again + over.other_than_recommended), sentence(
+    `You undid ${over.undone} of ${some(over.undone + over.kept, "change")} it had made first.`,
+    over.taken_up_again ? `You decided ${some(over.taken_up_again, "question")} it had taken back.` : "",
+    over.recommendations ? `You answered ${over.other_than_recommended} of ${some(over.recommendations, "question")} otherwise than it recommended.` : ""
+  )]);
+  if (questions) rows.push(["Questions that reached you", String(questions.asked), questions.answered ? `You answered ${questions.answered}, ${questions.as_recommended} as recommended. You marked ${questions.needless} as not needed.` : "You answered none."]);
+  if (waits) rows.push(["Others waited for its answer", usually(waits.answered), sentence(
+    waits.answered.count ? `${some(waits.answered.count, "answer")}, the longest after ${lasted(waits.answered.longest_seconds)}.` : "It closed no question of an agent.",
+    waits.waiting ? `${waits.waiting === 1 ? "1 waits" : `${waits.waiting} wait`} now, for up to ${lasted(waits.longest_waiting_seconds)}.` : "",
+    waits.not_written_down ? `${some(waits.not_written_down, "answer")} not written down yet.` : ""
+  )]);
+  if (levels) rows.push(["The level it chose was enough", levels.landed ? `${levels.at_first_level} of ${levels.landed}` : "None", sentence(
+    levels.landed ? "Out of the tasks that were finished." : "No task was finished.",
+    levels.raised ? `${levels.raised} went on at a higher level.` : "",
+    levels.sent_back ? `${levels.sent_back} came back at least once.` : "",
+    levels.gave_up ? `${levels.gave_up} more did not succeed.` : ""
+  )]);
+  if (replies) rows.push(["It replied to you", usually(replies), replies.count ? `${some(replies.count, "reply", "replies")}, the longest after ${lasted(replies.longest_seconds)}.` : "You wrote nothing in its current conversation."]);
+  return rows;
+}
+const WHERE = {
+  waits_for_pm: () => "Waits for the PM's answer",
+  fixed: () => "The PM says that it is put right",
+  waits_for_user: () => "The PM does not agree. Home asks you who is right",
+  finding_is_right: () => "You said that the finding is right",
+  pm_is_right: () => "You said that the PM is right"
+};
+function Piece({ label, at, text }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: label }),
+    at ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: at, children: (0, import_time_format.dateAndClock)(at) })
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: text })
+  ] });
+}
+function Finding({ finding, state }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "pm-review__finding", "data-finding": finding.kind, "data-important": state.important || void 0, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: state.says }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: finding.what }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "pm-review__label", children: "Better:" }),
+      " ",
+      finding.should
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "pm-review__state", "data-finding-state": state.state, children: [
+      WHERE[state.state](),
+      state.reply ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        ": ",
+        state.reply.text
+      ] }) : "."
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What it rests on" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Piece, { ...finding.about }),
+        finding.evidence.map((piece, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Piece, { ...piece }, index))
+      ] })
+    ] })
+  ] });
+}
+function why({ why: reason, version }) {
+  if (reason === "release") return `before release ${version}`;
+  return reason === "asked" ? "because you asked" : "";
+}
+function Check({ check }) {
+  const { findings, states } = check;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "pm-review__check", "data-check": check.id, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h5", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: check.at, children: (0, import_time_format.dateAndClock)(check.at) }),
+      " by ",
+      check.tool,
+      " ",
+      why(check)
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: sentence(
+      check.same_tool && "This is the tool the PM uses itself: no other one was there.",
+      `It read ${some(check.records, "record")}.`,
+      check.left > 0 && `${check.left} are left for the next check.`
+    ) }),
+    findings.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "pm-review__findings", children: findings.map((finding, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Finding, { finding, state: states[index] }, finding.id)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "It found nothing wrong." })
+  ] });
+}
+function Question({ item, busy, onMark }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: item.question, help: `You answered: ${item.answer} (${(0, import_time_format.dateAndClock)(item.answered_at)})`, "data-question": item.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsControls.SettingsButton,
+    {
+      "aria-pressed": item.needless,
+      disabled: busy,
+      onClick: () => onMark(item.id, !item.needless),
+      "aria-label": `${item.needless ? "This was not needed" : "Not needed"}: ${item.question}`,
+      children: item.needless ? "✓ Not needed" : "Not needed"
+    }
+  ) });
+}
+function Shown({ shown, row, busy, actions }) {
+  const { evaluation, questions, checks } = shown;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "pm-review__shown", "data-pm-review-shown": shown.project_key, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: "The last 7 days" }),
+    evaluation.unread.map((text) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", children: text }, text)),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { className: "pm-review__numbers", children: numbers(evaluation).map(([what, value, more]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: what }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: value }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { className: "pm-review__more", children: more })
+    ] }, what)) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What is not counted" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: evaluation.not_counted.map((text) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: text }, text)) })
+    ] }),
+    questions.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { children: [
+        "Questions you answered (",
+        questions.length,
+        ")"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Mark a question the PM could have decided without you. The answer stays." }),
+      questions.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { item, busy, onMark: actions.mark }, item.id))
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "pm-review__heading", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: "Checks by another tool" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { disabled: busy || row.running, onClick: actions.check, children: row.running ? "Checking…" : "Check now" })
+    ] }),
+    row.running ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "It can take some minutes. You can close this." }) : null,
+    checks?.changed_outside ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", children: "Something other than gwt changed the record of these checks. A part of it may be missing." }) : null,
+    checks?.audits.length ? checks.audits.map((check) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { check }, check.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: checks ? "None yet." : "They could not be read." })
+  ] });
+}
+function summary({ running, last, waits_because: waits }) {
+  if (running) return "Checking now…";
+  if (!last) return waits ?? "Not checked yet";
+  const found = last.findings ? some(last.findings, "finding") : "nothing found";
+  return sentence(
+    `Checked ${(0, import_time_labels.relativeTimeLabel)(last.at)} by ${last.tool}: ${found}.`,
+    last.unanswered > 0 && `${last.unanswered} wait${last.unanswered === 1 ? "s" : ""} for the PM.`,
+    waits
+  );
+}
+function PmReview({ store, actions, open }) {
+  const { view, error, pending } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const shownKey = (0, import_useStoreSelector.useStoreSelector)(open, selectState);
+  const busy = Boolean(pending);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-pm-review": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "How the Project Managers did" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+      error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", children: error }) : null,
+      !view && !error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Reading the records…" }) : null,
+      view ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          import_SettingsRow.SettingsRow,
+          {
+            title: "Have another tool check the Project Managers",
+            labelFor: "pm-review-switch",
+            help: "Once a day and before a release, another tool you use reads what each PM decided, did and said, and points out what went wrong. It changes nothing. One check uses up to about 55,000 tokens.",
+            children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSwitch, { id: "pm-review-switch", checked: view.enabled, disabled: busy, onSwitch: actions.turn })
+          }
+        ),
+        view.projects.map((row) => {
+          const open2 = row.project_key === shownKey;
+          return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-pm-review-row": row.project_key, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: row.name, details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", children: summary(row) }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              import_SettingsControls.SettingsButton,
+              {
+                "aria-expanded": open2,
+                "aria-label": `${open2 ? "Hide" : "Show"} how the PM of ${row.name} did`,
+                onClick: () => actions.show(open2 ? null : row.project_key),
+                children: open2 ? "Hide" : "Show"
+              }
+            ) }),
+            !open2 ? null : view.shown?.project_key === shownKey ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shown, { shown: view.shown, row, busy, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Reading the records…" })
+          ] }, row.project_key);
+        })
+      ] }) : null
+    ] })
+  ] });
+}
+});
+
 define("src/surfaces/PmSettingsPanel.jsx", (module, require) => {
 var PmSettingsPanel_exports = {};
 __export(PmSettingsPanel_exports, {
@@ -17589,6 +17795,7 @@ const GROUPS = [
     ["general", "General", import_SettingsGeneral.SettingsGeneral],
     ["pm", "PM", ({ active, mounts }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.pmOverview, active }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.pmReview, active }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.projectManager }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.standingEverywhere, active })
     ] })],
