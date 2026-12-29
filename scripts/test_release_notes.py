@@ -45,7 +45,15 @@ class NotesTests(unittest.TestCase):
         self.assertLessEqual(rn.size(text), rn.LIMIT)
         self.assertGreater(rn.size(text), rn.LIMIT - 200)
         listed = text.count(" の変更 ")
+        self.assertIn("変更 8999\n", text)
+        self.assertNotIn("変更 0\n", text)
         self.assertIn(f"{18000 - listed} of 18000 changes are not listed here.", text)
+
+    def test_a_long_group_does_not_push_a_short_one_out(self):
+        text = rn.notes(changelog(9000, 3, 0), "9.187.0", "Specs: 3\n", FULL)
+        self.assertEqual(text.count("Bug Fixes の変更"), 3)
+        self.assertLess(text.index("### Features"), text.index("### Bug Fixes"))
+        self.assertLessEqual(rn.size(text), rn.LIMIT)
 
     def test_a_version_without_a_section_still_has_a_text(self):
         text = rn.notes(changelog(1, 1, 1), "9.188.0", "Specs: 3\n", FULL)

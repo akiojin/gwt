@@ -57,22 +57,23 @@ def notes(changelog: str, version: str, tail: str, full_list: str, limit: int = 
         return (f"\n{left_out} of {total} changes are not listed here. "
                 f"The whole list: {full_list}\n\n{tail.strip()}\n")
 
-    kept = [lines[0]]
-    listed = 0
     room = limit - size(lines[0]) - 1 - size(ending(total))
-    for name in FIRST:
-        heading = f"\n### {name}\n"
-        taken: list[str] = []
-        room -= size(heading) + 1
-        for line in groups.get(name, []):
+    taken: dict[str, list[str]] = {}
+    # The shortest group first, so that a long one does not push it out, and the
+    # newest changes of the one that is cut.
+    for name in sorted(FIRST, key=lambda name: size("".join(groups.get(name, [])))):
+        room -= size(f"\n### {name}\n") + 1
+        taken[name] = []
+        for line in reversed(groups.get(name, [])):
             if room < size(line) + 1:
                 break
             room -= size(line) + 1
-            taken.append(line)
-        if taken:
-            kept += [heading, *taken]
-            listed += len(taken)
-    return "\n".join(kept) + "\n" + ending(total - listed)
+            taken[name].insert(0, line)
+    kept = [lines[0]]
+    for name in FIRST:
+        if taken[name]:
+            kept += [f"\n### {name}\n", *taken[name]]
+    return "\n".join(kept) + "\n" + ending(total - sum(map(len, taken.values())))
 
 
 def main() -> None:

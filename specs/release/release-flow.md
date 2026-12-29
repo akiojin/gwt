@@ -173,7 +173,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RA10**: Release PR は Draft で作成する。オーナーが内容を確認して Ready にすることを、正式リリースの承認とする。Ready になった後は、他の PR と同じく必須 CI の成功で自動マージする。gwt、workflow、agent は、オーナーの承認なしに Ready にしない。中断したリリースの復旧で作る Release PR（FR-RA9 の対象）も同じとする。FR-RA9 のうち「auto-merge 対象にしない」はこの要件で置き換え、Draft の間だけ対象外とする。FR-RC6 の「main へマージする」操作は、Ready にする操作を指す。
 - **FR-RA8**: 直接の push に使う credential、token の事前の確認、develop と `release/vX.Y.Z` の同時の push、Release PR の作り方は、`release_workflow_contract_test` で検証する。
 - **FR-RA11**: Release PR の本文は、版の番号の commit を push する前に作る。前の正式リリースからの PR と Issue は、GitHub の一覧から100件ずつまとめて読み、一覧に無い物だけを1件ずつ読む。読めない時は数回やり直す。それでも読めない物は、本文に番号を挙げて先へ進む。公開後の通知は、1件でも読めなければ送らない。
-- **FR-RA12**: 公開する正式リリースの説明は、CHANGELOG のその版の節から作り、ファイルで渡す。節が GitHub の受け取れる長さ（125,000字）に近い時は、使う人に関わる変更（Features、Bug Fixes、Performance、Security）だけをこの順に載せ、それでも長ければ途中で切る。載せていない件数と、そのタグの CHANGELOG へのリンクを必ず書く。長さや節の有無を理由に、組み立てが終わった後の公開を止めない。
+- **FR-RA12**: 公開する正式リリースの説明は、CHANGELOG のその版の節から作り、ファイルで渡す。節が GitHub の受け取れる長さ（125,000字）に近い時は、使う人に関わる変更（Features、Bug Fixes、Performance、Security）だけをこの順に載せ、それでも長ければ、短いまとまりは全部残し、長いまとまりは新しい物から載せる。載せていない件数と、そのタグの CHANGELOG へのリンクを必ず書く。長さや節の有無を理由に、組み立てが終わった後の公開を止めない。
 
 ### worktree の必須 Git hook materialization（Issue #4339）
 
