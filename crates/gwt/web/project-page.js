@@ -21,6 +21,9 @@ export function startProjectPage({ window, document, chrome, mount }) {
     served ||= version;
     outdated = version !== served;
   };
+  // A project that is not there leaves a view in place of the whole page.
+  let replaced = false;
+  const pageReplaced = () => { replaced = true; };
 
   function show(projectKey, { first = false, startedAt = window.performance.now(), place = null } = {}) {
     const project = new window.AbortController();
@@ -31,14 +34,14 @@ export function startProjectPage({ window, document, chrome, mount }) {
     shown = { projectKey, project, endStores: holdStores(), leave: () => {} };
     // An answer that a project still waited for when it was left moves nobody.
     const openFromHere = url => { if (!signal.aborted) open(url); };
-    shown.leave = mount({ signal, open: openFromHere, gwtAnswered, first, startedAt, place, ...(!first && { touched: () => used }) });
+    shown.leave = mount({ signal, open: openFromHere, gwtAnswered, pageReplaced, first, startedAt, place, ...(!first && { touched: () => used }) });
   }
 
   // Whatever goes wrong on the way, the browser loads the address as it always
   // did, so nobody stays on half a project.
   function change(projectKey, settings, url = null) {
     if (left) return;
-    if (outdated) {
+    if (outdated || replaced) {
       if (url) window.location.assign(url); else window.location.reload();
       return;
     }
