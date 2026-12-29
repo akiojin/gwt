@@ -111,9 +111,17 @@ export function UsageWindow({ window: w, limit }) {
     detail={w.resets_at ? `↻ ${usageFmtResetShort(w.resets_at)}` : ""} forecast={w.forecast} />;
 }
 
+// Claude Code gives amounts in the smallest unit of their currency: cents for
+// USD, whole yen for JPY. Without a currency, how much it is cannot be told.
+function usageAmount(value, currency) {
+  if (!Number.isFinite(value) || !/^[A-Za-z]{3}$/.test(currency || "")) return "—";
+  const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
+  return (value / 10 ** digits).toFixed(digits);
+}
+
 function UsageCredits({ extra }) {
   const values = [extra.used_credits, extra.monthly_limit]
-    .map(value => Number.isFinite(value) ? String(value) : "—").join(" / ");
+    .map(value => usageAmount(value, extra.currency)).join(" / ");
   return <UsageRow credits label="Usage credits" percent={Number.isFinite(extra.utilization) ? extra.utilization : null}
     detail={extra.currency ? `${values} ${extra.currency}` : values} />;
 }

@@ -1065,7 +1065,7 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
         assert_eq!(shown.provider, Some(UsageProvider::ClaudeCode));
         let reset = Some("2026-12-30T21:00:00Z".parse().unwrap());
         assert_eq!(shown.resets_at, reset);
-        // Someone who moves in the menu decides there.
+        // By itself the screen is no refusal while someone moves in the menu.
         let paying = menu.replace("❯ 1", "  1").replace("  3", "❯ 3");
         assert_eq!(notice_at(&paying, now), None);
         let closed = format!("{refusal}\n/usage-credits to finish what you're working on.\n\n❯ ");
