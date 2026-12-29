@@ -646,3 +646,48 @@ test("Account card draws any listed provider from its descriptor and fields", as
     Object.assign(globalThis, previous);
   }
 });
+
+// provider-usage-and-rate-limits FR-055: an estimate never names a moment more
+// exactly than it can be known, and says nothing where there is none.
+test("a limit says where it is going at the present pace, in rough words", async () => {
+  const { forecastText } = await import("../../web-react/src/surfaces/usage-forecast.js");
+  const now = new Date(2030, 11, 29, 9, 0).getTime();
+  const limit = (...at) => forecastText({ kind: "limit", at: new Date(...at).toISOString() }, now);
+  assert.equal(limit(2030, 11, 29, 9, 7), "Limit within minutes at this pace");
+  assert.equal(limit(2030, 11, 29, 11, 38), "Limit around Dec 29, 11:30 at this pace");
+  assert.equal(limit(2030, 11, 30, 1, 59), "Limit around Dec 30, 01:00 at this pace");
+  assert.equal(limit(2030, 11, 31, 3, 20), "Limit around early Dec 31 at this pace");
+  assert.equal(limit(2030, 11, 31, 11, 59), "Limit around Dec 31 morning at this pace");
+  assert.equal(limit(2030, 11, 31, 12, 0), "Limit around Dec 31 afternoon at this pace");
+  assert.equal(limit(2030, 11, 31, 17, 0), "Limit around Dec 31 evening at this pace");
+  assert.equal(limit(2030, 11, 29, 8, 0), "", "that time is over");
+  assert.equal(forecastText({ kind: "lasts" }, now), "Lasts until the reset at this pace");
+  assert.equal(forecastText({ kind: "close" }, now), "Close to the limit by the reset at this pace");
+  assert.equal(forecastText({ kind: "early" }, now), "Too early to tell how long it lasts");
+  assert.equal(forecastText({ kind: "idle" }, now), "Not used lately, so no estimate");
+  assert.equal(forecastText(undefined, now), "");
+  assert.equal(forecastText({ kind: "limit", at: "soon" }, now), "");
+});
+
+test("each limit of an account carries its own forecast beside its reset", () => {
+  const { document, window } = parseHTML("<html><body><div id='card'></div></body></html>");
+  const previous = { document: globalThis.document, window: globalThis.window,
+    CustomEvent: globalThis.CustomEvent, requestAnimationFrame: globalThis.requestAnimationFrame };
+  Object.assign(globalThis, { document, window, CustomEvent: window.CustomEvent,
+    requestAnimationFrame: callback => callback() });
+  try {
+    const resets_at = new Date(Date.now() + 90 * 3600_000).toISOString();
+    mountIsland("provider-usage", document.getElementById("card"), { account: {
+      provider: "claude_code", state: { kind: "ok" }, limit_reached: false, windows: [
+        { kind: "five_hour", used_percent: 20, resets_at, forecast: { kind: "lasts" } },
+        { kind: "weekly", used_percent: 60, resets_at,
+          forecast: { kind: "limit", at: new Date(Date.now() + 40 * 3600_000).toISOString() } },
+        { kind: "fable_weekly", used_percent: 0, resets_at },
+      ] } });
+    const rows = [...document.querySelectorAll(".op-usage-win")];
+    assert.deepEqual(rows.map(row => row.querySelector(".op-usage-win__forecast")?.dataset.forecast), ["lasts", "limit", undefined]);
+    assert.match(rows[1].textContent, /Limit around .+ at this pace$/);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});

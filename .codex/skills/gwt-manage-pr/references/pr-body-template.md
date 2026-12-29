@@ -3,7 +3,7 @@ PR Body Template — gwt-manage-pr skill
 
 Rules:
 - REQUIRED sections: Summary, Changes, Testing, PR Readiness, Closing Issues, Related Issues, Checklist
-- CONDITIONAL sections: Design, Context, Risk/Impact, Screenshots, Deployment
+- CONDITIONAL sections: Decided without asking, Design, Context, Risk/Impact, Screenshots, Deployment
 - OPTIONAL sections: Notes
 - Remove CONDITIONAL sections entirely if not applicable
 - Remove all <!-- GUIDE: ... --> comments before creating the PR
@@ -50,6 +50,12 @@ Spec unchanged: {the reason, in a sentence, when nothing a spec says changes}
 <!-- GUIDE: CONDITIONAL. Required when the project has a design catalog (`docs/design-catalog.md`). Name each item the change applies and the test that shows it. Remove the section otherwise. -->
 
 - {item id}: {how the change follows it, or the recorded reason for a departure} — {test}
+
+## Decided without asking
+
+<!-- GUIDE: CONDITIONAL. Required when `execution.status` reports `launch_route: autonomous`. One bullet for each choice you made without asking a person, in words for somebody who has not read the code: every `PM default ruling` you posted to the Board belongs here. Write `None` when there was none; a missing section reads as "did not say". A pull request can be public: leave out security details, names and secrets, and say only that one more is recorded in gwt. -->
+
+- {what you chose}. Reason: {why}
 
 ## Closing Issues
 

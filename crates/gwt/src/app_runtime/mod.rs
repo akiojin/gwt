@@ -687,9 +687,53 @@ pub(crate) type BlockingTestTask = Box<dyn FnOnce() + Send + 'static>;
 #[cfg(test)]
 pub(crate) type BlockingTestTaskQueue = Arc<Mutex<Vec<BlockingTestTask>>>;
 
+/// The work of the blocking pool that may still write what a person asked for,
+/// such as a task on its way to GitHub, and where it was started. The exit
+/// waits for it: nobody would see that it was lost.
+#[derive(Default)]
+pub(crate) struct OpenWork {
+    started: Mutex<(u64, BTreeMap<u64, &'static std::panic::Location<'static>>)>,
+    ended: std::sync::Condvar,
+}
+
+/// One piece of it, from the moment it is handed to a worker to its end.
+struct OpenWorkGuard(Arc<OpenWork>, u64);
+
+impl OpenWork {
+    fn begin(self: &Arc<Self>, from: &'static std::panic::Location<'static>) -> OpenWorkGuard {
+        let mut started = workspace_views::lock_recover(&self.started);
+        started.0 += 1;
+        let id = started.0;
+        started.1.insert(id, from);
+        OpenWorkGuard(Arc::clone(self), id)
+    }
+
+    /// Wait for all of it, up to `limit`. Returns where the rest was started.
+    pub(crate) fn wait(&self, limit: Duration) -> Vec<String> {
+        let (started, _) = self
+            .ended
+            .wait_timeout_while(
+                workspace_views::lock_recover(&self.started),
+                limit,
+                |started| !started.1.is_empty(),
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        started.1.values().map(ToString::to_string).collect()
+    }
+}
+
+impl Drop for OpenWorkGuard {
+    fn drop(&mut self) {
+        workspace_views::lock_recover(&self.0.started)
+            .1
+            .remove(&self.1);
+        self.0.ended.notify_all();
+    }
+}
+
 #[derive(Clone)]
 pub enum BlockingTaskSpawner {
-    Tokio(tokio::runtime::Handle),
+    Tokio(tokio::runtime::Handle, Arc<OpenWork>),
     #[cfg(test)]
     Thread,
     #[cfg(test)]
@@ -699,8 +743,8 @@ pub enum BlockingTaskSpawner {
 }
 
 impl BlockingTaskSpawner {
-    pub(crate) fn tokio(handle: tokio::runtime::Handle) -> Self {
-        Self::Tokio(handle)
+    pub(crate) fn tokio(handle: tokio::runtime::Handle, open: Arc<OpenWork>) -> Self {
+        Self::Tokio(handle, open)
     }
 
     #[cfg(test)]
@@ -719,6 +763,7 @@ impl BlockingTaskSpawner {
         (Self::Queued(tasks.clone()), tasks)
     }
 
+    #[track_caller]
     pub(crate) fn spawn<F>(&self, task: F)
     where
         F: FnOnce() + Send + 'static,
@@ -726,7 +771,34 @@ impl BlockingTaskSpawner {
         self.try_spawn(task).expect("spawn blocking task");
     }
 
+    /// The exit waits for this work ([`OpenWork`]).
+    #[track_caller]
     pub(crate) fn try_spawn<F>(&self, task: F) -> Result<(), String>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        #[allow(irrefutable_let_patterns)]
+        let Self::Tokio(_, open) = self
+        else {
+            return self.try_spawn_reading(task);
+        };
+        let open = open.begin(std::panic::Location::caller());
+        self.try_spawn_reading(move || {
+            let _open = open;
+            task();
+        })
+    }
+
+    pub(crate) fn spawn_reading<F>(&self, task: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.try_spawn_reading(task).expect("spawn blocking task");
+    }
+
+    /// For work that only reads, or keeps a copy it can make again: the exit
+    /// leaves it behind.
+    pub(crate) fn try_spawn_reading<F>(&self, task: F) -> Result<(), String>
     where
         F: FnOnce() + Send + 'static,
     {
@@ -734,7 +806,7 @@ impl BlockingTaskSpawner {
         let span = tracing::trace_span!(target: "gwt_log_scope", parent: tracing::Span::current(), "blocking_task");
         let task = move || span.in_scope(task);
         match self {
-            Self::Tokio(handle) => {
+            Self::Tokio(handle, _) => {
                 drop(handle.spawn_blocking(task));
                 Ok(())
             }
@@ -1118,6 +1190,8 @@ pub(crate) struct RemoteRestoreRefusal {
 #[derive(Clone)]
 pub(crate) enum RemoteOwnerLaunchOutcome {
     RetainedManualFailure(gwt::project_runtime::events::OwnerRetainedManualLaunchFailure),
+    /// The queue took the launch back before anything of it ran.
+    Withdrawn,
     MonitorFailureClosed {
         detail: String,
     },
@@ -2806,6 +2880,8 @@ pub struct AppRuntime {
     /// 30s throttle for tab-change / post-launch triggers.
     pub(crate) last_work_events_ingest: std::cell::RefCell<HashMap<PathBuf, std::time::Instant>>,
     pub(crate) work_events_ingest_queue: Arc<crate::work_events_ingest::WorkEventsIngestQueue>,
+    /// Projects whose ingest came too soon after the last one, and is owed.
+    pub(crate) deferred_work_events_ingests: std::cell::RefCell<HashSet<PathBuf>>,
     /// Projects that were opened and whose AI summaries were not asked for yet.
     pub(crate) work_ai_summaries_due: std::cell::RefCell<HashSet<PathBuf>>,
     /// Issue #3604: last full PR-title enumeration per project. Kept separate
@@ -5562,6 +5638,9 @@ impl AppRuntime {
         self.last_work_events_ingest
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
+        self.deferred_work_events_ingests
+            .borrow_mut()
+            .retain(|root| !same_worktree_path(root, project_root));
         self.last_work_pr_titles_scan
             .borrow_mut()
             .retain(|root, _| !same_worktree_path(root, project_root));
@@ -5947,6 +6026,7 @@ impl AppRuntime {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            deferred_work_events_ingests: Default::default(),
             work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
@@ -6081,6 +6161,15 @@ impl AppRuntime {
         self.spawn_work_events_ingest_with_inventory(project_root, force, None);
     }
 
+    /// Start what [`Self::spawn_work_events_ingest`] put off, once for all the
+    /// times it was asked. What still has to wait is put off again.
+    pub(crate) fn start_deferred_work_events_ingests(&self) {
+        let deferred = std::mem::take(&mut *self.deferred_work_events_ingests.borrow_mut());
+        for project_root in deferred {
+            self.spawn_work_events_ingest(project_root, false);
+        }
+    }
+
     /// Issue #4378 AC-1: `worktree_inventory` is a listing the caller already
     /// holds. The ingest reads its worktree sources from it and hands it back
     /// through [`UserEvent::WorkEventsIngested`] for the reconcile.
@@ -6106,9 +6195,17 @@ impl AppRuntime {
         force: bool,
         worktree_inventory: Option<Arc<Vec<gwt::worktree_inventory::WorktreeEntry>>>,
     ) {
-        if !self.note_work_events_ingest_attempt(&project_root, force) {
+        if (!force && self.work_events_ingest_queue.rests(&project_key))
+            || !self.note_work_events_ingest_attempt(&project_root, force)
+        {
+            self.deferred_work_events_ingests
+                .borrow_mut()
+                .insert(project_root);
             return;
         }
+        self.deferred_work_events_ingests
+            .borrow_mut()
+            .remove(&project_root);
         // Issue #3604: bootstrap and project-open are the moments a stale rail
         // summary would actually be noticed, so they reopen the PR-title window
         // that the frequent triggers (tab switch, every launch) must respect.
@@ -6132,21 +6229,26 @@ impl AppRuntime {
         let work_items_path = gwt_core::paths::gwt_workspace_work_items_path(&project_key);
         let state_path = gwt_core::paths::gwt_workspace_work_events_intake_state_path(&project_key);
         let projection_path = gwt_core::paths::gwt_workspace_projection_path(&project_key);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-work-intake", move || {
             let mut context = context;
             let mut project_root = project_root;
             let mut inventory = worktree_inventory;
             loop {
-                if let Some(event) = Self::prepare_work_events_ingest(
+                let (event, unfinished) = Self::prepare_work_events_ingest(
                     project_root.clone(),
                     &work_items_path,
                     &state_path,
                     &projection_path,
                     inventory.as_deref().map(Vec::as_slice),
-                ) {
+                );
+                if let Some(event) = event {
                     proxy.for_project(context.clone()).send(event);
                 }
-                let Some(next_context) = worker.finish_pass() else {
+                let next_context = if unfinished {
+                    worker.go_on(context)
+                } else if let Some(requested) = worker.finish_pass() {
+                    requested
+                } else {
                     break;
                 };
                 // Only the next pass takes a reopened project's context. Old
@@ -6161,14 +6263,15 @@ impl AppRuntime {
     }
 
     /// Prepare the ingest worker's event synchronously so the tick's Git
-    /// process budget can be verified on the executing thread.
+    /// process budget can be verified on the executing thread. The flag says
+    /// that the pass stopped at its limit and another one must go on.
     fn prepare_work_events_ingest(
         project_root: PathBuf,
         work_items_path: &Path,
         state_path: &Path,
         projection_path: &Path,
         worktree_inventory: Option<&[gwt::worktree_inventory::WorktreeEntry]>,
-    ) -> Option<UserEvent> {
+    ) -> (Option<UserEvent>, bool) {
         // Issue #5116 AC-2: intake and reconcile consume one listing per tick.
         // A failed listing must not look like an authoritative empty inventory
         // or allow either writer to mutate the existing Work projection.
@@ -6180,7 +6283,7 @@ impl AppRuntime {
                     Ok(entries) => entries,
                     Err(error) => {
                         tracing::warn!(%error, "work events ingest: worktree enumeration failed");
-                        return None;
+                        return (None, false);
                     }
                 };
                 listed.as_slice()
@@ -6198,10 +6301,11 @@ impl AppRuntime {
             engine,
         );
         if let Some(error) = summary.load_error.as_ref() {
-            return Some(UserEvent::WorkspaceStateLoadFailed {
+            let event = UserEvent::WorkspaceStateLoadFailed {
                 project_root,
                 error: error.clone(),
-            });
+            };
+            return (Some(event), false);
         }
         // #3065: detection-based repair for the resume owner bleed. Runs
         // after every ingest so re-ingested contaminated logs (from other
@@ -6223,11 +6327,12 @@ impl AppRuntime {
         let reconciled = reconcile
             .as_ref()
             .is_some_and(|outcome| outcome.backfilled > 0);
-        Some(UserEvent::WorkEventsIngested {
+        let event = UserEvent::WorkEventsIngested {
             project_root,
             changed: summary.changed() || repaired || reconciled,
             local_branches: reconcile.map(|outcome| outcome.local_branches),
-        })
+        };
+        (Some(event), summary.unfinished)
     }
 
     /// Event-loop continuation of [`Self::spawn_work_events_ingest`]: commit
@@ -6331,7 +6436,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         #[cfg(test)]
         let fixture_home = gwt_core::test_support::gwt_home_override();
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-merge-state", move || {
             #[cfg(test)]
             let _fixture_home = fixture_home
                 .as_ref()
@@ -6684,7 +6789,7 @@ impl AppRuntime {
             return;
         };
         let proxy = self.proxy.for_project(context);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-work-summary", move || {
             let inputs = build_ai_summary_inputs(&project_root, AI_SUMMARY_BRANCH_CAP);
             if inputs.is_empty() {
                 return;
@@ -11490,7 +11595,7 @@ impl AppRuntime {
         });
         let proxy = self.proxy.clone();
         self.update_drain_scan_in_flight = true;
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                 gwt_core::operation_deadline::now() + UPDATE_DRAIN_SCAN_BUDGET,
             );
@@ -12382,7 +12487,7 @@ impl AppRuntime {
     ) {
         let generation = self.register_agent_backend_connection_probe(&client_id, agent);
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event =
                 gwt::agent_backend_dispatch::test_connection_event(agent, &base_url, &api_key);
             proxy.send(UserEvent::AgentBackendConnectionProbeComplete {
@@ -14322,7 +14427,7 @@ impl AppRuntime {
                     context,
                     serde_json::json!({ "enabled": enabled }),
                 );
-                self.scheduler_authorizing_control_result_events(
+                let events = self.scheduler_authorizing_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14338,7 +14443,11 @@ impl AppRuntime {
                         );
                         Ok(())
                     },
-                )
+                );
+                if !enabled {
+                    self.give_up_the_start_with_the_first_order(context);
+                }
+                events
             }
             FrontendEvent::SetProjectAutonomy {
                 project_key,
@@ -14371,7 +14480,7 @@ impl AppRuntime {
                     context,
                     serde_json::json!({ "autonomous_mode": enabled }),
                 );
-                self.scheduler_authorizing_control_result_events(
+                let events = self.scheduler_authorizing_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14387,7 +14496,11 @@ impl AppRuntime {
                         );
                         Ok(())
                     },
-                )
+                );
+                if !enabled {
+                    self.give_up_the_start_with_the_first_order(context);
+                }
+                events
             }
             FrontendEvent::SetAutoApplyUpdates { enabled } => {
                 self.set_global_auto_apply_updates_events(&client_id, enabled)
@@ -15435,6 +15548,8 @@ impl AppRuntime {
         if !running {
             // At once, before anything that still waits its turn to start.
             events.extend(self.stop_from_home(context));
+            // Before the PM is paused: the yes is only looked at while it works.
+            self.give_up_the_start_with_the_first_order(context);
         }
         if let Some(force) = force_stop {
             if running {
@@ -17067,7 +17182,7 @@ impl AppRuntime {
         let id = id.to_string();
         let pending_id = id.clone();
         let proxy = self.proxy.clone();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -18388,6 +18503,9 @@ impl AppRuntime {
                     return Err("owner launch identity changed".into());
                 }
                 if let Some(value) = receipt.get("monitor_failure_closed") {
+                    if value.get("withdrawn").and_then(serde_json::Value::as_bool) == Some(true) {
+                        return Ok(RemoteOwnerLaunchOutcome::Withdrawn);
+                    }
                     let detail = value.get("detail").and_then(serde_json::Value::as_str)
                         .ok_or("owner Monitor failure receipt has no detail")?.to_string();
                     return Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail });
@@ -18678,6 +18796,16 @@ impl AppRuntime {
                         WindowProcessStatus::Error,
                         Some(failure.detail),
                     ),
+                Ok(RemoteOwnerLaunchOutcome::Withdrawn) => {
+                    if let Some(delivery_id) = self
+                        .pending_launch_feedback_contexts
+                        .remove(&window_id)
+                        .and_then(|feedback| feedback.scheduler_delivery_id)
+                    {
+                        self.scheduler_launch_deliveries.remove(&delivery_id);
+                    }
+                    self.apply_owner_window_removed_projection(&context, &window_id)
+                }
                 Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => {
                     let deferred_review = self
                         .pending_launch_feedback_contexts

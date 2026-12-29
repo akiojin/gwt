@@ -424,7 +424,7 @@ impl AppRuntime {
         // The deadline must run independently of the blocking pool: a queued
         // dialog still owes its client a terminal reply within the same budget.
         match &self.blocking_tasks {
-            super::BlockingTaskSpawner::Tokio(handle) => {
+            super::BlockingTaskSpawner::Tokio(handle, _) => {
                 let proxy = self.proxy.clone();
                 let client_id = client_id.to_string();
                 drop(handle.spawn(async move {
@@ -455,7 +455,7 @@ impl AppRuntime {
             purpose = purpose.as_str(),
             "project picker started"
         );
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
             let result = pick_project_folder_with_deadline(deadline);
             proxy.send(UserEvent::ProjectPickerFinished {
                 client_id: client,
@@ -561,7 +561,7 @@ impl AppRuntime {
         let client = client_id.to_string();
         let search_query = query.to_string();
         let projects = self.projects_here();
-        if let Err(message) = self.blocking_tasks.try_spawn(move || {
+        if let Err(message) = self.blocking_tasks.try_spawn_reading(move || {
             let event = match search_github_repositories(&search_query, 20) {
                 Ok(repositories) => BackendEvent::GithubRepositorySearchResults {
                     query: search_query,
@@ -592,7 +592,7 @@ impl AppRuntime {
         let projects = self.projects_here();
         let last_used = self.last_used_project();
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let place = gwt::machine_settings::projects_folder(
                 &gwt_core::paths::gwt_config_path(),
                 last_used.as_deref(),

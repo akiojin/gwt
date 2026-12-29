@@ -18,7 +18,8 @@ use super::{
     checkout, file_fingerprint, user_config_home, user_home, StatusChanges, WorkScanInputs,
 };
 
-const FILE_NAME: &str = "worktree-status.json";
+/// The name before each clone had a file of its own.
+const FORMER_FILE_NAME: &str = "worktree-status.json";
 const SCHEMA_VERSION: u32 = 1;
 
 /// Old answers that one scan asks for again without a sign of a change. After a
@@ -260,9 +261,14 @@ impl WorktreeStatusCache {
         self.renewals_left = RENEWALS_PER_SCAN;
         self.activity = None;
         self.repositories = Repositories::default();
-        let file = gwt_core::paths::gwt_project_dir_for_repo_path(project).join(FILE_NAME);
+        let file = kept_in(project);
         if self.file.as_ref() != Some(&file) {
-            self.verdicts = load(&file);
+            let missing = matches!(file.try_exists(), Ok(false));
+            self.verdicts = load(&if missing {
+                file.with_file_name(FORMER_FILE_NAME)
+            } else {
+                file.clone()
+            });
             self.unsaved = false;
             self.file = Some(file);
         }
@@ -472,6 +478,17 @@ fn last_activity() -> Option<HashMap<PathBuf, UtcTimestamp>> {
     Some(activity)
 }
 
+/// Two clones of one repository share the folder of the project, and each knows
+/// only its own worktrees. In one file they dropped the answers of each other.
+fn kept_in(project: &Path) -> PathBuf {
+    let folder = gwt_core::paths::gwt_project_dir_for_repo_path(project);
+    let Some(clone) = gwt_core::repo_hash::repository_common_dir(project) else {
+        return folder.join(FORMER_FILE_NAME);
+    };
+    let clone = Sha256::digest(clone.as_os_str().as_encoded_bytes());
+    folder.join(format!("worktree-status-{:.16}.json", format!("{clone:x}")))
+}
+
 fn load(file: &Path) -> HashMap<PathBuf, StatusVerdict> {
     let kept = fs::read(file)
         .ok()
@@ -595,9 +612,42 @@ mod tests {
         assert!(start().is_empty());
 
         // What cannot be read is no answer, and what was not there is none.
-        let kept = gwt_core::paths::gwt_project_dir_for_repo_path(&fixture.repo).join(FILE_NAME);
-        fs::write(kept, "{").unwrap();
+        fs::write(kept_in(&fixture.repo), "{").unwrap();
         assert_eq!(start().len(), 5);
+    }
+
+    /// Both have the same `origin`, so that they are one project to gwt.
+    #[test]
+    fn two_clones_of_one_repository_keep_their_own_answers() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let clones = ["a", "b"].map(|name| {
+            let folder = temp.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            let clone = fixture(&folder, 3);
+            let origin = "[remote \"origin\"]\n\turl = https://github.com/example/shared.git\n";
+            fs::write(clone.repo.join(".git/config"), origin).unwrap();
+            clone
+        });
+        let folder = |clone: &Fixture| gwt_core::paths::gwt_project_dir_for_repo_path(&clone.repo);
+        assert_eq!(folder(&clones[0]), folder(&clones[1]));
+        // While a clone is watched, it forgets what is no worktree of its own.
+        let start = |clone: &Fixture| {
+            let mut inputs = WorkScanInputs::default();
+            inputs.observe_roots(&clone.repo, &clone.worktrees).unwrap();
+            clone.scan(&mut WorktreeStatusCache::default(), &inputs)
+        };
+        for clone in &clones {
+            assert_eq!(start(clone), [0, 1, 2]);
+        }
+        for clone in &clones {
+            assert!(start(clone).is_empty());
+        }
+
+        // The file that both wrote before still counts at the first start.
+        let own = kept_in(&clones[0].repo);
+        fs::rename(&own, own.with_file_name(FORMER_FILE_NAME)).unwrap();
+        assert!(start(&clones[0]).is_empty());
     }
 
     /// A shell leaves no record of its work, and it may have gone on.

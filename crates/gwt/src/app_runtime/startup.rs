@@ -1589,6 +1589,10 @@ pub(super) fn reap_inspected_generations(
             summary.unchanged += 1;
             continue;
         }
+        if gwt::persistence::waits_at_a_limit(&candidate.worktree, &candidate.session_id) {
+            summary.protected += 1;
+            continue;
+        }
         let exact_holder = match gwt::cli::execution_state::startup_candidate_holder_identity(
             sessions_dir,
             &candidate,
@@ -1951,9 +1955,9 @@ impl AppRuntime {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         state.startup_pm_wait_until = Some(deadline);
         #[cfg(not(test))]
-        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks;
+        let super::BlockingTaskSpawner::Tokio(handle, _) = &self.blocking_tasks;
         #[cfg(test)]
-        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks
+        let super::BlockingTaskSpawner::Tokio(handle, _) = &self.blocking_tasks
         else {
             return true;
         };

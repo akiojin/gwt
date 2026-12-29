@@ -136,7 +136,7 @@ test.describe("Issues machine capacity (live backend)", () => {
             `${current.recommended_worker_limit} agents for tasks`,
             `${current.recommended_implementation_count} implementation agents`,
             `${current.recommended_total_count} total including PM`,
-            `Machine live: ${current.machine_live_agents}`,
+            `Running now: ${current.machine_live_agents}`,
             `Other projects: ${current.other_live_agents}`,
             `PM: ${current.own_pm_agents}`,
             `GUI CPU reserved: ${current.gui_cpu_millicores / 1000} cores`,
@@ -282,7 +282,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await expect(bell).toHaveAttribute("data-unread", "0");
       await apply({ ...status, max_active_agents: 6, max_active_agents_override: 6,
         agent_capacity: { ...status.agent_capacity, machine_live_agents: 9 } });
-      await expect(diagnostic).toContainText("Machine live: 9");
+      await expect(diagnostic).toContainText("Running now: 9");
       await expect(bell).toHaveAttribute("data-unread", "0");
       await apply({ ...status, state: "error", last_error: "GitHub scan failed" });
       await expect(failure).toBeVisible();

@@ -96,7 +96,7 @@ pub(super) fn spawn_owner_worker<T: Send + 'static>(
     #[cfg(any(test, feature = "test-gh-guard"))]
     let fixture_env = super::test_support::capture_owner_fixture_env();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-owner-work", move || {
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
         #[cfg(any(test, feature = "test-gh-guard"))]
         let _home = home
@@ -437,6 +437,7 @@ struct DeferredReadinessClose {
 
 pub(crate) struct AgentPrepared {
     monitor_failure_committed: bool,
+    launch_withdrawn: bool,
     launch_failure: Option<super::events::OwnerLaunchFailure>,
     restore: Option<super::installation::OwnerSavedSessionRestore>,
     retirement_reason: Option<String>,
@@ -3939,9 +3940,9 @@ impl OwnerState {
                 .map(|issue| format!("issue:{issue}")),
         );
         if let Ok(Some(works)) =
-            gwt_core::workspace_projection::load_workspace_work_items(&self.root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&self.root)
         {
-            for work in works.work_items {
+            for work in &works.work_items {
                 if work
                     .agents
                     .iter()
@@ -7324,6 +7325,7 @@ impl OwnerState {
             let output_operation_id = operation_id.clone();
             let mut purpose_title = None;
             let mut manual_successor_prepared = None;
+            let mut review_held_before_its_folder = false;
             let result = restore_stop_result
                 .and(manual_stop_result)
                 .map_err(AgentLaunchError::from)
@@ -7366,6 +7368,16 @@ impl OwnerState {
                         _ => None,
                     };
                     let _worktree_hold = preparation.map_err(AgentLaunchError::from)?;
+                    if let Some(hold) = super::installation::review_hold_before_its_folder(
+                        metadata.launch_feedback_context.as_ref(),
+                        &root,
+                        &sessions_dir,
+                        input.origin,
+                    ) {
+                        input.launch_feedback_context = metadata.launch_feedback_context.clone();
+                        review_held_before_its_folder = true;
+                        return Err(AgentLaunchError::from(hold));
+                    }
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
                     let reservation = metadata.launch_reservation_id.clone();
                     let mut admitted = super::installation::prepare_owner_agent_admission(
@@ -7999,7 +8011,18 @@ impl OwnerState {
                                     tracing::warn!(%error, "unclaimed Monitor admission row cleanup remains unconfirmed");
                                 }
                             },
-                            Ok(None) => {}
+                            Ok(None) => {
+                                if monitor_launch_was_withdrawn(
+                                    &root,
+                                    admission_feedback.as_ref(),
+                                    &error.detail,
+                                ) && cleanup_monitor_window_record()
+                                    .inspect_err(|error| tracing::warn!(%error, "withdrawn launch row cleanup remains unconfirmed"))
+                                    .is_ok()
+                                {
+                                    admission = MonitorAdmissionSettlement::Withdrawn;
+                                }
+                            }
                             Err(error) => {
                                 tracing::warn!(%error, "unclaimed Monitor admission settlement remains unconfirmed");
                             }
@@ -8017,6 +8040,9 @@ impl OwnerState {
                     && crate::machine_agent_admission::is_capacity_hold(&error.detail);
                 if deferred_review {
                     let cleanup = (|| {
+                        if review_held_before_its_folder && input.current.load(Ordering::Acquire) {
+                            return cleanup_monitor_window_record();
+                        }
                         let (active, stopped) = input
                             .failure_session
                             .as_ref()
@@ -8057,6 +8083,7 @@ impl OwnerState {
                 }
             }
             let mut monitor_failure_committed = admission.is_committed();
+            let launch_withdrawn = matches!(admission, MonitorAdmissionSettlement::Withdrawn);
             if let Some(error) = result.as_ref().err().filter(|_| {
                 admission.reports_failure()
                     && restore
@@ -8311,6 +8338,7 @@ impl OwnerState {
             }
             let completion = AgentPrepared {
                 monitor_failure_committed,
+                launch_withdrawn,
                 launch_failure,
                 restore,
                 retirement_reason,
@@ -8511,6 +8539,7 @@ impl OwnerState {
     fn agent_prepared(&mut self, prepared: AgentPrepared) {
         let AgentPrepared {
             monitor_failure_committed,
+            launch_withdrawn,
             launch_failure,
             restore,
             retirement_reason,
@@ -8563,11 +8592,13 @@ impl OwnerState {
                     // A pending review only exists in the requesting GUI.
                     // Its exact RPC receipt identifies the launch operation.
                     if !review_capacity_deferred {
-                        let _ = self.events.send(OwnerEvent::LaunchFailed {
-                            id: id.clone(),
-                            incarnation,
-                            detail: super::monitor::launch_failure_message(&error.detail),
-                        });
+                        if !launch_withdrawn {
+                            let _ = self.events.send(OwnerEvent::LaunchFailed {
+                                id: id.clone(),
+                                incarnation,
+                                detail: super::monitor::launch_failure_message(&error.detail),
+                            });
+                        }
                         let _ = self.events.send(OwnerEvent::WindowRemoved {
                             id: id.clone(),
                             incarnation,
@@ -8579,7 +8610,9 @@ impl OwnerState {
                         Ok(json!({
                             "id": id, "incarnation": incarnation, "host_pid": std::process::id(),
                             "host_instance_id": self.host_instance_id,
-                            "monitor_failure_closed": { "detail": error.detail },
+                            "monitor_failure_closed": {
+                                "detail": error.detail, "withdrawn": launch_withdrawn,
+                            },
                         })),
                     );
                     return;
@@ -8900,6 +8933,15 @@ impl OwnerState {
         if let Some(restore) = restore.as_ref().filter(|_| result.is_ok()) {
             if restore.account_switch.is_some() {
                 self.arm_account_input_replay(&id, incarnation);
+            } else {
+                self.go_on_with_opened_conversation(&restore.source.id, &id, incarnation);
+            }
+            // gwt can end before the new pane has heard what it goes on with.
+            if self.stands_at_a_limit(&id) {
+                let status = Self::runtime_status(&self.runtimes[&id]);
+                if let Err(error) = self.persist_registry_status(&id, Some(&session_id), status) {
+                    tracing::warn!(%error, window_id = %id, "the wait of a moved agent was not saved");
+                }
             }
             if let Err(error) = super::installation::retire_same_session_restore_placeholders(
                 &self.root,
@@ -13244,7 +13286,8 @@ impl OwnerState {
             .windows
             .iter()
             .filter(|row| {
-                row.preset.is_agent_terminal() && row.status == crate::WindowProcessStatus::Running
+                row.preset.is_agent_terminal()
+                    && (row.at_limit || row.status == crate::WindowProcessStatus::Running)
             })
             .map(|row| row.id.clone())
             .collect::<Vec<_>>();
@@ -13266,6 +13309,11 @@ impl OwnerState {
         expected_session: Option<&str>,
         status: crate::WindowProcessStatus,
     ) -> Result<(), String> {
+        let ended = matches!(
+            status,
+            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
+        );
+        let at_limit = !ended && self.stands_at_a_limit(id);
         let Some(raw) = id.strip_prefix(&format!("{}::", self.project_key)) else {
             return Ok(());
         };
@@ -13278,6 +13326,9 @@ impl OwnerState {
             return Err("owner registry Session changed before terminal status".into());
         }
         registry.set_status(raw, status);
+        if at_limit {
+            registry.set_at_limit(raw);
+        }
         crate::persistence::save_workspace_state_durable(
             &crate::persistence::workspace_state_path(&self.root),
             &registry.persistable_state(),
@@ -15134,6 +15185,8 @@ enum MonitorAdmissionSettlement {
     Unsettled,
     Deferred,
     Failed,
+    /// The queue took the launch back, as when a person stops the project.
+    Withdrawn,
 }
 
 impl MonitorAdmissionSettlement {
@@ -15142,7 +15195,7 @@ impl MonitorAdmissionSettlement {
     }
 
     fn reports_failure(self) -> bool {
-        !matches!(self, Self::Deferred)
+        !matches!(self, Self::Deferred | Self::Withdrawn)
     }
 }
 
@@ -15160,6 +15213,28 @@ fn retry_unclaimed_monitor_capacity(
         monitor.record_transient_launch_retry(issue, detail.to_string(), now);
         true
     })
+}
+
+/// Whether the queue no longer has the delivery that this launch came for.
+/// Somebody took it back while the launch was being prepared: nothing failed,
+/// and there is nothing left to settle.
+fn monitor_launch_was_withdrawn(
+    root: &Path,
+    feedback: Option<&super::launch_payload::LaunchFeedbackContext>,
+    detail: &str,
+) -> bool {
+    detail == crate::scheduler::MONITOR_DELIVERY_CLAIM_REFUSAL
+        && feedback
+            .and_then(|feedback| feedback.scheduler_delivery_id.as_deref())
+            .is_some_and(|delivery_id| {
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+                    .is_ok_and(|prefs| {
+                        !prefs
+                            .pending_launch_deliveries
+                            .iter()
+                            .any(|pending| pending.delivery_id == delivery_id)
+                    })
+            })
 }
 
 /// Issue #7274: a non-transient admission failure before any materializer
@@ -15596,6 +15671,9 @@ mod worker_tests {
         // Capacity requeue, stale cleanup and review capacity wait.
         assert!(Deferred.is_committed());
         assert!(!Deferred.reports_failure());
+        // A person stopped the project while the launch was being prepared.
+        assert!(Withdrawn.is_committed());
+        assert!(!Withdrawn.reports_failure());
         assert!(Failed.is_committed());
         assert!(Failed.reports_failure());
     }
@@ -16476,7 +16554,8 @@ mod tests {
             statuses.collect::<Vec<_>>(),
             [Status::Stopped, Status::Waiting]
         );
-        assert!(!registry.lock().unwrap().take_worked_at_end("works"));
+        let left = registry.lock().unwrap().take_worked_at_end("works");
+        assert_eq!(left, None);
     }
 
     #[test]
@@ -18124,6 +18203,7 @@ mod tests {
             .sender
             .send(OwnerMessage::AgentPrepared(Box::new(AgentPrepared {
                 monitor_failure_committed: false,
+                launch_withdrawn: false,
                 launch_failure: None,
                 restore: None,
                 registry_cleanup: None,
@@ -18533,6 +18613,7 @@ mod tests {
             .sender
             .send(OwnerMessage::AgentPrepared(Box::new(AgentPrepared {
                 monitor_failure_committed: false,
+                launch_withdrawn: false,
                 launch_failure: None,
                 restore: None,
                 registry_cleanup: None,

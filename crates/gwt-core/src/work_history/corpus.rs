@@ -283,8 +283,28 @@ impl Corpus {
 
     /// The one event a shard file of this name and size can hold. A shard is
     /// immutable and named after its event id, so when a single known event
-    /// fits, the file need not be read.
+    /// fits, the file need not be read. Git may have checked it out with a
+    /// Windows line end, one byte longer.
     pub(super) fn shard(&mut self, hash: &[u8; 32], file_bytes: u64) -> Option<EntryId> {
+        self.index_shards();
+        let mut fitting = self.by_shard.as_ref()?.get(hash)?.iter().filter(|id| {
+            let line = self.line(**id).len() as u64;
+            file_bytes == line + 1 || file_bytes == line + 2
+        });
+        let only = *fitting.next()?;
+        fitting.next().is_none().then_some(only)
+    }
+
+    /// The one known event of this shard name.
+    pub(super) fn only_shard(&mut self, hash: &[u8; 32]) -> Option<EntryId> {
+        self.index_shards();
+        match self.by_shard.as_ref()?.get(hash)?.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
+    fn index_shards(&mut self) {
         if self.by_shard.is_none() {
             let mut index = HashMap::<[u8; 32], Vec<EntryId>>::with_capacity(self.entries.len());
             for (id, entry) in self.entries() {
@@ -292,14 +312,6 @@ impl Corpus {
             }
             self.by_shard = Some(index);
         }
-        let mut fitting = self
-            .by_shard
-            .as_ref()?
-            .get(hash)?
-            .iter()
-            .filter(|id| self.line(**id).len() as u64 + 1 == file_bytes);
-        let only = *fitting.next()?;
-        fitting.next().is_none().then_some(only)
     }
 
     /// Make every inserted line durable and describe the result.

@@ -1,3 +1,4 @@
+use super::super::wizard::SCHEDULER_LAUNCH_PREPARATIONS;
 use super::*;
 use gwt_core::test_support::ScopedEnvOverride;
 
@@ -1411,7 +1412,9 @@ fn issue5596_durable_facts_prefetch_is_bounded_and_keeps_claims_fifo() {
         .any(|key| key.2 == 3166));
     assert_eq!(queued.lock().unwrap().len(), 1);
     let before = gwt_core::process::thread_git_spawn_count();
+    let prepared = SCHEDULER_LAUNCH_PREPARATIONS.get();
     run_worker(0);
+    assert_eq!(SCHEDULER_LAUNCH_PREPARATIONS.get(), prepared);
     assert_eq!(
         gwt_core::process::thread_git_spawn_count() - before,
         0,
@@ -1516,10 +1519,11 @@ fn issue5596_durable_facts_prefetch_is_bounded_and_keeps_claims_fifo() {
         .runtime
         .scheduler_launch_deliveries
         .insert(first_delivery, materializing);
-    let before = gwt_core::process::thread_git_spawn_count();
+    let before = SCHEDULER_LAUNCH_PREPARATIONS.get();
     run_worker(0);
-    assert!(
-        gwt_core::process::thread_git_spawn_count() - before > 0,
+    assert_eq!(
+        SCHEDULER_LAUNCH_PREPARATIONS.get() - before,
+        1,
         "unavailable speculation must run normal facts preparation"
     );
     fixture
@@ -2632,7 +2636,7 @@ fn issue5596_unrelated_prefs_and_window_change_reuses_fresh_launch_facts() {
     let before = gwt_core::process::thread_git_spawn_count();
     drain_queued_blocking_tasks(&queued);
     let repeated_git = gwt_core::process::thread_git_spawn_count() - before;
-    assert_eq!(repeated_git, 1, "revalidation must only probe the current base ref and reuse delivery/prompt facts; materializer claim belongs to the physical owner");
+    assert_eq!(repeated_git, 0, "revalidation must only read the current base ref from the files of Git and reuse delivery/prompt facts; materializer claim belongs to the physical owner");
     fixture
         .runtime
         .handle_scheduler_launch_prepared(take_issue4803_monitor_preparation(
@@ -3175,6 +3179,7 @@ fn assert_issue5596_unsubmitted_answer_packet_retries(
                 Some(Ok(Outcome::RetainedManualFailure(failure))) => {
                     ("retained_manual_failure", Some(failure.detail.as_str()))
                 }
+                Some(Ok(Outcome::Withdrawn)) => ("withdrawn", None),
                 Some(Ok(Outcome::MonitorFailureClosed { detail })) => {
                     ("monitor_failure_closed", Some(detail.as_str()))
                 }

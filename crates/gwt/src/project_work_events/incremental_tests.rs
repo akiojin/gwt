@@ -53,9 +53,15 @@ impl Project {
 
     /// Commit shards on a branch only `origin` keeps.
     fn origin_branch(&self, branch: &str, shards: &[(&str, &str)]) {
+        self.origin_branch_of(branch, || {
+            let write = |(id, work): &(&str, &str)| write_shard(&self.repo, id, work);
+            shards.iter().map(write).collect()
+        });
+    }
+
+    fn origin_branch_of(&self, branch: &str, shards: impl FnOnce() -> Vec<PathBuf>) {
         self.git(&["checkout", "-q", "-b", branch, "main"]);
-        for (id, work) in shards {
-            let shard = write_shard(&self.repo, id, work);
+        for shard in shards() {
             self.git(&["add", shard.to_str().unwrap()]);
         }
         self.git(&["commit", "-q", "-m", "events"]);
@@ -123,9 +129,10 @@ fn portable_line(id: &str, work: &str, branch: &str) -> String {
     )
 }
 
-fn write_shard_line(worktree: &Path, id: &str, line: &str) {
+fn write_shard_line(worktree: &Path, id: &str, line: &str) -> PathBuf {
     let shard = write_shard(worktree, id, "placeholder");
-    std::fs::write(shard, format!("{line}\n")).unwrap();
+    std::fs::write(&shard, format!("{line}\n")).unwrap();
+    shard
 }
 
 #[test]
@@ -362,4 +369,368 @@ fn an_unreadable_current_stops_the_pass() {
     let summary = project.pass_with(Incremental, &project.works());
     assert!(summary.load_error.is_some());
     assert!(!project.works().exists());
+}
+
+impl Project {
+    /// A pass that stops at the first check after it read something new.
+    fn short_pass(&self) -> WorkEventsIngestSummary {
+        let works = self.works();
+        let state = works.with_file_name("work-events-intake.json");
+        match ingest(&self.repo, &works, &state, None, Duration::ZERO).unwrap() {
+            Outcome::Done(summary) => summary,
+            Outcome::NeedsRecovery => panic!("the Works need no recovery"),
+        }
+    }
+}
+
+/// Check a shard out the way Git does with Windows line ends.
+fn windows_line_end(shard: &Path) {
+    let text = std::fs::read_to_string(shard).unwrap();
+    std::fs::write(shard, text.replace('\n', "\r\n")).unwrap();
+}
+
+/// FR-005b, AC-015: a pass reads until its limit, publishes, and the next one goes on
+/// where it stopped, until the outcome is that of one long pass.
+#[test]
+fn a_pass_that_reaches_its_limit_publishes_and_the_next_one_goes_on() {
+    let project = Project::new();
+    project.origin_branch("other", &[("evt-ref", "work-ref")]);
+    for name in ["one", "two"] {
+        let worktree = project.worktree(name, name);
+        for event in 0..3 {
+            write_shard(
+                &worktree,
+                &format!("evt-{name}-{event}"),
+                &format!("work-{name}-{event}"),
+            );
+        }
+    }
+
+    let first = project.short_pass();
+    assert!(first.unfinished);
+    let mut seen = project.items().len();
+    assert_eq!(seen, 1, "what the refs hold is there at once");
+
+    let mut passes = 1;
+    while project.short_pass().unfinished {
+        passes += 1;
+        let now = project.items().len();
+        assert!(now >= seen, "nothing taken in is lost on the way");
+        seen = now;
+        assert!(passes < 20, "every pass gets further");
+    }
+
+    assert!(passes > 4, "a worktree with much to read takes several");
+    assert_eq!(project.items().len(), 7);
+    assert_eq!(project.answer(), project.complete_answer());
+    let settled = project.pass();
+    assert_eq!((settled.sources_ingested, settled.unfinished), (0, false));
+    assert_eq!(settled.state_bytes_written, 0);
+}
+
+/// A worktree a short pass did not get to keeps what it held.
+#[test]
+fn a_worktree_beyond_the_limit_is_not_a_vanished_one() {
+    let project = Project::new();
+    let one = project.worktree("one", "one");
+    let two = project.worktree("two", "two");
+    write_shard_line(
+        &one,
+        "evt-one",
+        &portable_line("evt-one", "work-one", "one"),
+    );
+    write_shard_line(
+        &two,
+        "evt-two",
+        &portable_line("evt-two", "work-two", "two"),
+    );
+    project.pass();
+    let before = project.item("work-two");
+    assert!(before
+        .execution_containers
+        .iter()
+        .any(|container| { container.worktree_path.as_deref() == Some(two.as_path()) }));
+
+    write_shard(&project.repo, "evt-new-1", "work-new-1");
+    write_shard(&project.repo, "evt-new-2", "work-new-2");
+    assert!(project.short_pass().unfinished);
+
+    assert_eq!(project.item("work-two"), before);
+}
+
+/// FR-005, AC-014: Windows checks the same events out with another line end. They are
+/// known by their names, so no worktree's files are opened.
+#[test]
+fn a_checkout_with_windows_line_ends_is_not_read_again() {
+    let project = Project::new();
+    let events = [("evt-1", "work-1"), ("evt-2", "work-2")];
+    project.origin_branch("other", &events);
+    for name in ["one", "two"] {
+        let worktree = project.worktree(name, name);
+        for (event, work) in events {
+            windows_line_end(&write_shard(&worktree, event, work));
+        }
+    }
+
+    let decodes = || super::super::WORK_EVENT_SHARD_DECODES.with(std::cell::Cell::get);
+    let before = decodes();
+    project.pass();
+
+    assert_eq!(decodes() - before, events.len(), "only the ref's blobs");
+    assert_eq!(project.items().len(), 2);
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// FR-005e, AC-018: a new worktree holds every event of its commit, tens of
+/// thousands of files that only Git wrote. The disk is asked about the others.
+#[cfg(unix)]
+#[test]
+fn a_new_worktree_is_asked_only_for_the_events_its_commit_does_not_hold() {
+    let project = Project::new();
+    project.origin_branch_of("other", || {
+        let ours = portable_line("evt-2", "work-2", "one");
+        vec![
+            write_shard(&project.repo, "evt-1", "work-1"),
+            write_shard_line(&project.repo, "evt-2", &ours),
+        ]
+    });
+    // Another version of an event that is known by now.
+    project.origin_branch_of("fork", || {
+        let other = event_line("evt-1", "work-1", "Fork", "2026-09-15T01:00:00Z");
+        vec![
+            write_shard_line(&project.repo, "evt-1", &other),
+            write_shard(&project.repo, "evt-3", "work-3"),
+        ]
+    });
+    let checkout = |name: &str, branch: &str| {
+        let path = project.temp.path().join(name);
+        project.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            name,
+            path.to_str().unwrap(),
+            branch,
+        ]);
+        dunce::canonicalize(path).unwrap()
+    };
+    let stats = |pass: &dyn Fn() -> WorkEventsIngestSummary| {
+        let count = || super::super::WORK_EVENT_SHARD_STATS.with(std::cell::Cell::get);
+        let before = count();
+        pass();
+        count() - before
+    };
+    let pass = || project.pass();
+
+    let one = checkout("one", "origin/other");
+    write_shard(&one, "evt-own", "work-own");
+    // `evt-1` could be either version, and Git does not know `evt-own`.
+    // `git status` puts a new index in place, and changes no file.
+    let status = one.clone();
+    BEFORE_LISTING.set(Some(Box::new(move || {
+        run(gwt_core::process::hidden_command("git")
+            .args(["update-index", "--force-write-index"])
+            .current_dir(status));
+    })));
+    assert_eq!(stats(&pass), 2);
+    // Nothing of that was kept while the directories did not stand still, and
+    // the next passes are spared the same files too.
+    assert!(stats(&pass) <= 2);
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    assert!(stats(&pass) <= 2);
+    assert_eq!(stats(&pass), 0);
+    assert_eq!(project.items().len(), 4);
+    assert!(project
+        .item("work-2")
+        .execution_containers
+        .iter()
+        .any(|container| container.worktree_path.as_deref() == Some(one.as_path())));
+    assert_eq!(project.answer(), project.complete_answer());
+
+    // The rest of the bucket is still known when one event is added to it.
+    write_shard(&one, "evt-later", "work-later");
+    pass();
+    assert_eq!(project.answer(), project.complete_answer());
+
+    // A version that comes to be known later puts the name in doubt again.
+    project.origin_branch("late", &[("evt-2", "work-2")]);
+    write_shard(&one, "evt-last", "work-last");
+    pass();
+    assert_eq!(project.answer(), project.complete_answer());
+
+    checkout("two", "origin/fork");
+    pass();
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// FR-005e, AC-018: Git writes another version of an event under the same name
+/// when the checkout moves, after a pass or in the middle of the first one.
+#[cfg(unix)]
+#[test]
+fn a_checkout_that_moves_is_looked_at_again() {
+    const MOVES: [&[&str]; 5] = [
+        &["checkout", "-q", "--detach", "next"],
+        &["pull", "-q", "--ff-only", ".", "next"],
+        &["reset", "-q", "--hard", "next"],
+        &["rebase", "-q", "next"],
+        &["checkout", "-q", "next", "--", ".gwt/work/events"],
+    ];
+    for (moved, during) in MOVES.map(|moved| [(moved, false), (moved, true)]).concat() {
+        let project = Project::new();
+        project.origin_branch("other", &[("evt-1", "work-1"), ("evt-2", "work-2")]);
+        project.git(&["checkout", "-q", "-b", "next", "origin/other"]);
+        let line = event_line("evt-2", "work-2", "Rewritten", "2026-09-15T01:00:00Z");
+        write_shard_line(&project.repo, "evt-2", &line);
+        project.git(&["commit", "-q", "-a", "-m", "another version"]);
+        project.git(&["checkout", "-q", "main"]);
+        let worktree = project.temp.path().join("one");
+        let path = worktree.to_str().unwrap();
+        project.git(&["worktree", "add", "-q", "-b", "one", path, "origin/other"]);
+        if moved[0] == "rebase" {
+            let git = ["-C", path, "commit", "-q", "--allow-empty", "-m", "own"];
+            project.git(&git);
+        }
+
+        let move_it = move || {
+            run(gwt_core::process::hidden_command("git")
+                .args(moved)
+                .current_dir(&worktree));
+        };
+        if during {
+            BEFORE_LISTING.set(Some(Box::new(move_it)));
+            project.pass();
+            assert!(BEFORE_LISTING.take().is_none());
+        } else {
+            project.pass();
+            move_it();
+            project.pass();
+        }
+        let mut history = WorkHistory::open(&project.works()).unwrap().unwrap();
+        assert_eq!(
+            history.event_count().unwrap(),
+            3,
+            "both versions of evt-2: {moved:?}, in the middle of a pass: {during}"
+        );
+        drop(history);
+        assert_eq!(project.answer(), project.complete_answer());
+    }
+}
+
+/// FR-005b: two versions of one event cannot be told apart by name and size,
+/// so every pass opens those files again. That must not use its time up.
+#[test]
+fn files_that_are_opened_every_time_do_not_hold_the_passes_up() {
+    let project = Project::new();
+    for (name, title) in [("one", "Title A"), ("two", "Title B")] {
+        let worktree = project.worktree(name, name);
+        for event in 0..3 {
+            let id = format!("evt-{event}");
+            let line = event_line(&id, "work", title, "2026-09-15T01:00:00Z");
+            write_shard_line(&worktree, &id, &line);
+        }
+    }
+
+    let mut passes = 1;
+    while project.short_pass().unfinished {
+        passes += 1;
+        assert!(passes < 20, "every pass gets further");
+    }
+
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// AC-017: somebody works in the first checkout all the time. The round still
+/// reaches the others, and ends.
+#[test]
+fn a_busy_first_checkout_neither_hides_the_others_nor_keeps_the_round_going() {
+    let project = Project::new();
+    for name in ["one", "two", "three"] {
+        let worktree = project.worktree(name, name);
+        write_shard(&worktree, &format!("evt-{name}"), &format!("work-{name}"));
+    }
+
+    let mut passes = 0;
+    loop {
+        write_shard(
+            &project.repo,
+            &format!("evt-busy-{passes}"),
+            &format!("work-busy-{passes}"),
+        );
+        passes += 1;
+        if !project.short_pass().unfinished {
+            break;
+        }
+        assert!(passes < 12, "the round ends");
+    }
+    for name in ["one", "two", "three"] {
+        project.item(&format!("work-{name}"));
+    }
+
+    while project.short_pass().unfinished {}
+    assert_eq!(
+        project.items().len(),
+        3 + passes,
+        "the next round has it all"
+    );
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// A history that was lost in the middle of a round is made again from every
+/// worktree, also from those the round was through with.
+#[test]
+fn a_history_lost_during_a_round_is_made_again_from_all_worktrees() {
+    let project = Project::new();
+    for name in ["one", "two", "three"] {
+        let worktree = project.worktree(name, name);
+        write_shard(&worktree, &format!("evt-{name}"), &format!("work-{name}"));
+    }
+    assert!(project.short_pass().unfinished);
+    assert!(project.short_pass().unfinished);
+    std::fs::remove_dir_all(project.works().parent().unwrap()).unwrap();
+
+    while project.short_pass().unfinished {}
+
+    assert_eq!(project.items().len(), 3);
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// AC-016: the project folder can be reached through a link: Windows people keep
+/// their workspace on another drive behind a junction. Nothing beyond the
+/// event store is looked at, wherever the links in a worktree lead.
+#[test]
+fn a_project_behind_a_directory_link_is_taken_in_once() {
+    let project = Project::new();
+    let worktree = project.worktree("one", "one");
+    write_shard(&worktree, "evt-1", "work-1");
+    let link = project.temp.path().join("linked");
+    link_dir(project.temp.path(), &link);
+    // A loop inside the worktree.
+    link_dir(&worktree, &worktree.join("again"));
+
+    let works = project.works();
+    let state = works.with_file_name("work-events-intake.json");
+    let linked = ingest_project_work_events(&link.join("repo"), &works, &state, None, Incremental);
+    assert_eq!((&linked.load_error, linked.unfinished), (&None, false));
+
+    assert_eq!(project.items().len(), 1);
+    assert_eq!(
+        project.pass().sources_ingested,
+        0,
+        "the same project by its other name holds nothing new"
+    );
+}
+
+#[cfg(unix)]
+fn link_dir(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// A junction, which needs no privilege, as people make it.
+#[cfg(windows)]
+fn link_dir(target: &Path, link: &Path) {
+    run(gwt_core::process::hidden_command("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target));
 }

@@ -4328,6 +4328,34 @@ fn work_events_ingest_attempt_is_throttled_per_project() {
     );
 }
 
+/// FR-005d: a request that came too soon is not lost. It runs once, later,
+/// for all that came in between.
+#[test]
+fn a_work_events_ingest_that_came_too_soon_is_owed() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let runtime = sample_runtime(temp.path(), Vec::new(), None);
+    let root = temp.path().join("repo");
+    let owed = || runtime.deferred_work_events_ingests.borrow().len();
+
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    assert_eq!(owed(), 0, "the first one starts at once");
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    assert_eq!(owed(), 1);
+    runtime.start_deferred_work_events_ingests();
+    assert_eq!(owed(), 1, "still too soon");
+
+    runtime.last_work_events_ingest.borrow_mut().clear();
+    runtime.start_deferred_work_events_ingests();
+    assert_eq!(owed(), 0);
+    assert!(runtime.last_work_events_ingest.borrow().contains_key(&root));
+
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    runtime.spawn_work_events_ingest(root, true);
+    assert_eq!(owed(), 0, "an open settles what was owed");
+}
+
 /// Issue #3604: the rail's PR-title lookup is a single
 /// `gh pr list --state all --limit 999` — up to ten GraphQL requests. It rode
 /// the 30s ingest throttle, so a GUI in ordinary use re-enumerated every PR in

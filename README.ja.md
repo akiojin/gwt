@@ -363,7 +363,8 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 ### ツールとアカウント
 
 **Accounts** は、この端末に 1 つの一覧で、使う順に並びます。行を動かすと順番が変わります。
-アカウントは、消さずにオフにできます。行には、プランの残りと、次に戻る時刻が出ます。`—` や
+アカウントは、消さずにオフにできます。行には、プランの残りと、次に戻る時刻が出ます。その下に、
+今のペースで戻る時刻まで持ちそうか、いつ頃上限になりそうかの目安が出ます。`—` や
 **Usage unknown** は、提供元が知らせていないことを示します。
 
 - **Add account** では、先に会社か製品を選び、次に使い方（プランでサインインするか、API キーを
@@ -2095,6 +2096,10 @@ gwt は project knowledge を Agent workspace の近くに置きます。
   `partial` と `unavailable_scopes` が含まれます。
   `reports` scope では保存済みの digest と Q&A の質問・回答・Issue 参照を検索できます。
   Index には報告の種類・日時・関連 Issue が表示されます。
+- Git には入れるけれど検索しないファイルは、プロジェクトか、その中のフォルダーに置いた
+  `.ignore` に書きます。書き方は `.gitignore` と同じです。書き換えると索引は自動で追い付きます。
+  `rg`（ripgrep）も同じファイルを読むので、エージェントには、言葉を探す時に `rg` を使うよう
+  伝えます。`grep` と `git grep` は読みません。リポジトリの画面には、今までどおり出ます。
 - Work Item Knowledge Bridge は plain Issue と `gwt-spec` label 付き Issue の
   cache-backed list/detail、semantic ranking、exact match priority、match percentage
   を組み合わせます。

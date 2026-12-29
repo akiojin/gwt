@@ -52,7 +52,7 @@ test("Issue #5500: live sampler renews the machine snapshot and renders capacity
     const details = notice.locator(".notification-center__details");
     await notice.getByRole("button", { name: "Show details" }).click();
     await expect(details).toBeVisible();
-    await expect(details).toContainText("Machine live:");
+    await expect(details).toContainText("Running now:");
     await expect(details).toContainText("GUI CPU reserved:");
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.endsWith("light") ? "light" : "dark");
     await testInfo.attach(`capacity-sampler-${testInfo.project.name}`, {

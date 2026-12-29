@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { placeOf } from "../store.js";
-import { Together } from "../together.js";
+import { Losses, Together } from "../together.js";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 /// No test waits for real time.
@@ -190,4 +190,13 @@ test("many computers that do not answer are each left alone longer and longer", 
   together.look();
   await refuse();
   assert.equal(tries.length, before + 10, "looking again is a reason to ask again");
+});
+
+// mobile-remote-access FR-042
+test("one that is lost again and again waits longer each time, and one that stayed starts anew", () => {
+  const losses = new Losses();
+  const pauses = (place, ...lasted) => lasted.map(ms => losses.pauseAfter(place, ms) / 1_000);
+  assert.deepEqual(pauses("a", 0, 100, 0, 59_999, 0, 0, 0, 0), [0, 0, 2, 5, 15, 30, 60, 60]);
+  assert.deepEqual(pauses("b", 0, 0), [0, 0], "nothing of one counts for another");
+  assert.deepEqual(pauses("a", 60_000, 0, 0), [0, 0, 2]);
 });

@@ -299,6 +299,18 @@ fn finished_work_is_read_from_the_records_with_its_titles() {
         ),
     )
     .unwrap();
+    let mut ruling = gwt_core::coordination::BoardEntry::new(
+        gwt_core::coordination::AuthorKind::Agent,
+        "codex",
+        gwt_core::coordination::BoardEntryKind::Decision,
+        "PM default ruling (override available): the bar is shared. Reason: one place.",
+        None,
+        None,
+        Vec::new(),
+        vec!["#9".to_string()],
+    );
+    ruling.origin_session_id = None;
+    gwt::board_provider::post_entry(&fixture.repo, ruling).unwrap();
 
     let reply = themes_reply(
         &mut fixture,
@@ -309,6 +321,7 @@ fn finished_work_is_read_from_the_records_with_its_titles() {
     assert_eq!(reply["request_id"], 4);
     assert_eq!(reply["finished"][0]["title"], "Shared status bar");
     assert_eq!(reply["finished"][0]["minutes"], 30);
+    assert_eq!(reply["finished"][0]["own_decisions"], 1);
     assert_eq!(reply["rows"][0]["done"], 1);
     assert!(reply.get("error").is_none());
 }

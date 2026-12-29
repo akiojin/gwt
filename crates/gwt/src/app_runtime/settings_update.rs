@@ -166,7 +166,7 @@ fn open_url_with_os_default(url: &str) -> Result<(), std::io::Error> {
     let child = gwt_core::process::hidden_command(program)
         .args(&args)
         .spawn()?;
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-open-url", move || {
         let mut child = child;
         let _ = child.wait();
     });
@@ -195,7 +195,7 @@ fn open_path_with_os_default(path: &str) -> Result<(), std::io::Error> {
         cmd.arg(path);
         cmd.spawn()?
     };
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-open-path", move || {
         let mut child = child;
         let _ = child.wait();
     });
@@ -269,7 +269,7 @@ impl AppRuntime {
             let client_id_owned = client_id.clone();
             let id_owned = id.clone();
             let focus_version_owned = focus_version.clone();
-            self.blocking_tasks.spawn(move || {
+            self.blocking_tasks.spawn_reading(move || {
                 let manager = gwt_core::update::UpdateManager::new();
                 let event = match focus_version_owned.as_deref() {
                     Some(version) => match manager.fetch_release_notes_entry(version) {
@@ -323,7 +323,7 @@ impl AppRuntime {
         let request = std::sync::Arc::new(());
         self.pending_update_version_resolutions
             .insert((client_id.clone(), version.clone()), request.clone());
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let manager = gwt_core::update::UpdateManager::new();
             let current_exe = std::env::current_exe().ok();
             let result = manager.resolve_state_for_version(&version, current_exe.as_deref());
@@ -740,7 +740,7 @@ impl AppRuntime {
         api_key: String,
     ) {
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event = gwt::custom_agents_dispatch::test_connection_event(&base_url, &api_key);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client_id, event,
@@ -755,7 +755,7 @@ impl AppRuntime {
         let config_path = self.profile_config_path();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event = match config_path {
                 Ok(path) => {
                     cache.refresh_agent_options_for_profile(&path, &cwd);
@@ -775,7 +775,7 @@ impl AppRuntime {
         if !self.update_check_in_flight {
             self.update_check_in_flight = true;
             let proxy = self.proxy.clone();
-            self.blocking_tasks.spawn(move || {
+            self.blocking_tasks.spawn_reading(move || {
                 let current_exe = std::env::current_exe().ok();
                 let result = gwt_core::update::UpdateManager::new()
                     .check_manual_for_executable(current_exe.as_deref());
@@ -1379,7 +1379,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client_id = client_id.to_string();
         let request_id = request_id.to_string();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let result = (|| -> Result<BackendEvent, String> {
                 let mut blocking = Vec::new();
                 let pool =

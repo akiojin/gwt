@@ -795,7 +795,7 @@ test("Issue #3620: capacity details open in the center without generating passiv
   body.querySelector(".knowledge-monitor-capacity-badge").click();
   assert.deepEqual(opened, ["issue-monitor:capacity"]);
   assert.match(notices[0].details, /0 agents for tasks.*4 implementation agents.*5 total including PM/);
-  assert.match(notices[0].details, /Machine budget: 6.*Machine live: 5.*This project: 3.*PM: 1.*Other projects: 2/);
+  assert.match(notices[0].details, /Agents this computer can run: 6.*Running now: 5.*This project: 3.*PM: 1.*Other projects: 2/);
   assert.match(notices[0].details, /GUI CPU reserved: 0\.375 cores/);
   assert.match(notices[0].details, /CPU: 6.*limiting.*GUI CPU reserved/);
   assert.match(notices[0].details, /Disk: unlimited agent slots.*no additional target storage required/);
@@ -877,7 +877,7 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
   assert.equal(notices[0].key, "issue-monitor:capacity");
   assert.equal(notices[0].level, "info");
   assert.match(notices[0].message, /Your limit of 9 stays; no action needed/);
-  assert.match(notices[0].details, /Machine budget: unknown[\s\S]*Disk: unknown/);
+  assert.match(notices[0].details, /Agents this computer can run: unknown[\s\S]*Disk: unknown/);
   assert.ok(notices[0].details.includes("/Users/example/target"));
   assert.equal(notices[0].details.split(diskReason).length - 1, 1);
   assert.equal(notices[0].details.split("child_identity_missing").length - 1, 1);

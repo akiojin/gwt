@@ -22266,6 +22266,9 @@ impl SchedulerState {
                     .any(|dispatch| dispatch.issue_number == issue)
         };
         self.takes_work_at_all()
+            // The check at the start refuses a second review on this computer,
+            // but only after its folder was made. Do not ask while one runs.
+            && !(self.agent_capacity.is_fresh() && self.agent_capacity.other_review_agents > 0)
             && self.active_issue_numbers().contains(&issue_number)
             && self
                 .review_windows
@@ -22278,22 +22281,20 @@ impl SchedulerState {
             })
     }
 
-    /// Whether one more review can be asked of this computer. While its load
-    /// lowers the number, processes that count but do no task, such as the
-    /// Project Managers, can use up what the load leaves this project. The
-    /// computer still works then, and the start itself is decided at the
-    /// machine-wide check (work-slots FR-014).
+    /// Whether one more review can be asked of this computer. What this project
+    /// does not run can use up the number: the work of other projects, and,
+    /// while the load lowers it, the Project Managers. All of it can wait for
+    /// a review too, so the review is asked for, and the machine-wide check at
+    /// its start decides (work-slots FR-014).
     fn takes_work_at_all(&self) -> bool {
         if self.effective_max_active_agents() > 0 {
             return true;
         }
         let capacity = &self.agent_capacity;
-        self.roster_machine_policy.as_ref().is_some_and(|policy| {
-            policy.lowers_when_busy()
-                && policy
-                    .worker_count
-                    .is_some_and(|count| count > capacity.workers_outside())
-        }) && !(capacity.memory_critical && capacity.is_fresh())
+        (self.roster_machine_policy.as_ref())
+            .and_then(|policy| policy.worker_count)
+            .is_some_and(|count| count > 0)
+            && !(capacity.memory_critical && capacity.is_fresh())
             && capacity.measured_budget().is_some_and(|budget| budget > 0)
     }
 
@@ -24844,6 +24845,10 @@ impl SchedulerState {
                 self.record_permission_readiness_block(issue, &record);
                 continue;
             }
+            // A launch that a usage limit stopped keeps its claim, for the agent
+            // that goes on after it. Where another tool starts instead, that
+            // claim would refuse the new one until it expires.
+            self.release_confirmed_claim_for_issue(issue_number);
             let kind = scheduler_linked_issue_kind(&issue);
             let launched_work_id = knowledge_launch_target_branch_name(kind, issue_number);
             let proposal_id = uuid::Uuid::new_v4();
@@ -27401,15 +27406,57 @@ impl SchedulerState {
     /// tombstones and re-stamps the activity clock. Neither is true here —
     /// nothing was launched, an older window was found again — so the recovery
     /// restores the binding and the queue position and touches nothing else.
-    fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
-        // A person, or gwt after a new sign-in, put the task back while its agent
-        // was still open. No fresh claim comes to end the release, and while it
-        // stands every load forgets this launch: its PR was never reviewed.
-        if self
-            .released_failures
+    /// A person, or gwt after a new sign-in, put the task back while its agent
+    /// was still open.
+    fn put_back_with_its_agent_open(&self, issue_number: u64) -> bool {
+        self.released_failures
             .get(&issue_number)
             .is_some_and(|release| release.operator_requested || release.reason == SIGNED_IN_AGAIN)
-        {
+    }
+
+    /// The sign-in that ended at `since` stopped the agent in this window after
+    /// its task was put back, and before the next scan found that agent. An
+    /// older end is the one that the task was put back from.
+    pub(crate) fn put_back_agent_lost_its_sign_in(
+        &self,
+        issue_number: u64,
+        window_id: &str,
+        since: &str,
+    ) -> bool {
+        let time = gwt_core::timestamp::UtcTimestamp::parse_rfc3339;
+        self.put_back_with_its_agent_open(issue_number)
+            && self
+                .released_failures
+                .get(&issue_number)
+                .and_then(|release| time(&release.released_at))
+                .zip(time(since))
+                .is_some_and(|(put_back, ended)| ended > put_back)
+            && self.launch_bindings.get(window_id) == Some(&issue_number)
+            && self.queue.contains(&issue_number)
+            && !self.active_launches.contains(&issue_number)
+            && !self.launched_windows.contains_key(&issue_number)
+            && !self
+                .pending_launch_deliveries
+                .iter()
+                .any(|delivery| delivery.issue_number == issue_number)
+            && !self.pending_effects.iter().any(|effect| {
+                matches!(
+                    effect.payload,
+                    SchedulerEffectPayload::AcquireClaim { issue_number: number, .. }
+                        if number == issue_number
+                )
+            })
+    }
+
+    /// What that agent reports says that it is there.
+    pub(crate) fn find_put_back_agent(&mut self, issue_number: u64, window_id: &str) {
+        self.readopt_live_launch(issue_number, window_id);
+    }
+
+    fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
+        // No fresh claim comes to end the release, and while it stands every
+        // load forgets this launch: its PR was never reviewed.
+        if self.put_back_with_its_agent_open(issue_number) {
             self.released_failures.remove(&issue_number);
             if self.autonomous_mode
                 && self.autonomous_record(issue_number).is_some_and(|record| {
@@ -37722,6 +37769,75 @@ mod tests {
             Some("2026-08-01T00:00:00Z".to_string()),
             "but it must be visible so the PM can act on it"
         );
+    }
+
+    /// The stopped agent goes on with its claim after the limit. Another tool
+    /// that starts instead would be refused by it, so only then it is released.
+    #[test]
+    fn the_claim_of_a_limited_launch_stays_until_the_task_starts_anew() {
+        let mut monitor = acked_delivery_monitor();
+        monitor.config.enabled = true;
+        let launched = monitor.launch_identity(42);
+        let outcome = monitor.try_hold_provider_usage_limit(
+            42,
+            "tab-1::agent-42",
+            "Claude Code",
+            "claude usage limit reached",
+            Some("2026-08-22T03:46:00Z"),
+            None,
+            "2026-08-16T02:26:00Z",
+        );
+        assert_eq!(outcome, SchedulerProviderUsageLimitOutcome::Held);
+        let start = |monitor: &mut SchedulerState| {
+            monitor.set_gui_connected(true);
+            monitor
+                .try_prepare_claim_effects_with_probe(
+                    "host/session",
+                    "2026-08-16T02:27:00Z",
+                    1,
+                    |_| Ok::<_, std::convert::Infallible>(false),
+                )
+                .unwrap()
+        };
+        assert_eq!(start(&mut monitor), 0);
+        assert!(monitor.pending_effects().is_empty());
+        // While it waits, no other host may take the task either.
+        let live = BTreeMap::from([(42, "generation".to_string())]);
+        let mut waiting = monitor.clone();
+        assert_eq!(
+            waiting.prepare_claim_renewal_effects("2026-08-16T02:40:00Z", &live),
+            1
+        );
+
+        let mut same_agent = monitor.clone();
+        same_agent.readopt_live_launch(42, "tab-1::agent-42");
+        assert_eq!(same_agent.launch_identity(42).claim_id, launched.claim_id);
+
+        assert!(monitor.clear_retry_hold(42));
+        assert_eq!(start(&mut monitor), 1);
+        assert!(monitor.prefs().claim_identities.is_empty());
+        assert!(monitor.pending_effects().iter().any(|effect| matches!(
+            &effect.payload,
+            SchedulerEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner }
+                if claim_id == "claim-42" && owner == "host/session"
+        )));
+        // Both steps are saved as one, so a gwt that ends between them does
+        // the rest at its next start, and does not begin a second launch.
+        let mut restarted = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        scan_queued_candidates(&mut restarted, &[issue(42)], "2026-08-16T02:28:00Z");
+        assert_eq!(restarted.pending_effects().len(), 2);
+        assert_eq!(start(&mut restarted), 0);
+        assert_eq!(restarted.pending_effects().len(), 2);
+        // The claim is given back and the start comes to nothing: the task
+        // waits in the queue as before, and the next look starts it.
+        for effect in restarted.pending_effects().to_vec() {
+            assert!(restarted.mark_pending_effect_attempting(&effect.attempt_key()));
+            assert!(restarted
+                .complete_pending_effect(&effect.attempt_key())
+                .is_some());
+        }
+        assert_eq!(start(&mut restarted), 1);
+        assert_eq!(restarted.pending_effects().len(), 1);
     }
 
     /// Issue #3616 AC-2/AC-6: a provider quota block is held, never failed.
@@ -68017,9 +68133,9 @@ mod tests {
     }
 
     /// work-slots FR-014: the load lowers the number, and the Project Managers
-    /// of other projects use up what it leaves. The review is still asked for,
-    /// and only the check at its start decides. A number that a person set
-    /// alone, or a computer that is running out of memory, asks for none.
+    /// of other projects use up what it leaves, or their tasks hold every place
+    /// of the number itself. The review is still asked for, and only the check
+    /// at its start decides. A computer that takes nothing on asks for none.
     #[test]
     fn a_review_is_asked_for_when_the_load_leaves_this_project_nothing() {
         let now = std::time::SystemTime::now()
@@ -68083,43 +68199,45 @@ mod tests {
             ..full.clone()
         };
         assert!(asks(true, 3, unmeasured));
-        for (auto, count, capacity) in [
-            (
-                true,
-                3,
-                AgentCapacity {
+        // The tasks of other projects hold every place of the number.
+        let elsewhere = AgentCapacity {
+            other_live_agents: 7,
+            ..full.clone()
+        };
+        for auto in [true, false] {
+            assert!(asks(auto, 3, elsewhere.clone()));
+            // One review runs above the number already, in another project.
+            let reviewed = AgentCapacity {
+                other_review_agents: 1,
+                ..elsewhere.clone()
+            };
+            assert!(!asks(auto, 3, reviewed));
+            for capacity in [full.clone(), elsewhere.clone()] {
+                let critical = AgentCapacity {
                     memory_critical: true,
-                    ..full.clone()
-                },
-            ),
-            (
-                true,
-                3,
-                AgentCapacity {
-                    machine_budget: Some(0),
-                    ..full.clone()
-                },
-            ),
-            // The tasks of other projects hold every place of the number.
-            (
-                true,
-                3,
-                AgentCapacity {
-                    other_live_agents: 7,
-                    ..full.clone()
-                },
-            ),
-            (
-                false,
-                3,
-                AgentCapacity {
-                    other_live_agents: 7,
-                    ..full.clone()
-                },
-            ),
-        ] {
-            assert!(!asks(auto, count, capacity));
+                    ..capacity.clone()
+                };
+                assert!(!asks(auto, 3, critical));
+            }
+            let no_room = AgentCapacity {
+                machine_budget: Some(0),
+                ..elsewhere.clone()
+            };
+            assert!(!asks(auto, 3, no_room));
+            let not_measured = AgentCapacity {
+                expires_at: Some(now - 1),
+                ..elsewhere.clone()
+            };
+            assert!(!asks(auto, 3, not_measured));
         }
+        assert!(!asks(
+            true,
+            3,
+            AgentCapacity {
+                machine_budget: Some(0),
+                ..full
+            }
+        ));
     }
 
     /// work-slots FR-014: which makers have nothing to do before a review.

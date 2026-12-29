@@ -512,7 +512,9 @@ fn ask_claude_in_the_background(home: Option<&Path>, used: &Path) {
     }
     asked.insert(used.to_path_buf(), Instant::now());
     let home = home.map(Path::to_path_buf);
-    std::thread::spawn(move || sign_in_state("claude", home.as_deref()));
+    gwt_core::named_thread::spawn("gwt-sign-in-look", move || {
+        sign_in_state("claude", home.as_deref())
+    });
 }
 
 /// Whether nothing in the files of `account` says that it is signed in. A
@@ -1176,10 +1178,114 @@ pub(crate) fn claude_conversation_owner_matches(
     }
 }
 
-/// Called after validating the selected account's managed home. Previously
-/// enrolled accounts may still have the original shared history link.
-pub(crate) fn prepare_claude_history(home: &Path) -> io::Result<()> {
-    private_claude_projects(&user_home()?, home)
+/// Called after validating the selected account's managed home, right before
+/// the tool starts in `folder`. Previously enrolled accounts may still have the
+/// original shared history link.
+pub(crate) fn prepare_claude_home(home: &Path, folder: &Path) -> io::Result<()> {
+    let user_home = user_home()?;
+    private_claude_projects(&user_home, home)?;
+    take_over_given_answers(&user_home, home, folder)
+}
+
+/// Claude Code asks its first questions in every home it has not run in. The
+/// person answered them in their usual home, so an added account goes on where
+/// nobody watches. What tools may do, a sign-in and terms are asked for each
+/// account, and the usual home is only read.
+fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::Result<()> {
+    let path = home.join(".claude.json");
+    let mut state = match fs::read(&path) {
+        // A file that Claude Code can't read either is left to it.
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(state)) => state,
+            _ => return Ok(()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(error),
+    };
+    let Some(usual) = read_json(&user_home.join(".claude.json")) else {
+        return Ok(());
+    };
+    let welcome = skip_the_welcome_seen_before(&usual, &mut state);
+    let trust = trust_what_was_trusted_before(&usual, &mut state, folder);
+    if !welcome && !trust {
+        return Ok(());
+    }
+    let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
+    gwt_core::atomic_file::write_atomic_private(&path, &body)
+}
+
+/// The welcome and the choice of a text style wait for a key.
+fn skip_the_welcome_seen_before(usual: &Value, state: &mut serde_json::Map<String, Value>) -> bool {
+    const WELCOME: [&str; 3] = ["hasCompletedOnboarding", "lastOnboardingVersion", "theme"];
+    let seen = Value::Bool(true);
+    if state.get(WELCOME[0]) == Some(&seen) || usual[WELCOME[0]] != seen {
+        return false;
+    }
+    for name in WELCOME {
+        if let Some(answer) = usual.get(name) {
+            state.insert(name.to_string(), answer.clone());
+        }
+    }
+    true
+}
+
+/// Whether the repository the tool starts in is trusted. Only a yes the person
+/// gave in their usual home for this very place counts, and an answer the
+/// added account already has stays.
+fn trust_what_was_trusted_before(
+    usual: &Value,
+    state: &mut serde_json::Map<String, Value>,
+    folder: &Path,
+) -> bool {
+    const TRUSTED: &str = "hasTrustDialogAccepted";
+    let Some(place) = place_claude_trusts(folder) else {
+        return false;
+    };
+    let is_the_place = |path: &str| {
+        Path::new(path).is_absolute() && dunce::canonicalize(path).is_ok_and(|path| path == place)
+    };
+    let Some(path) = usual["projects"].as_object().and_then(|projects| {
+        projects
+            .iter()
+            .find(|(path, answers)| answers[TRUSTED] == true && is_the_place(path))
+            .map(|(path, _)| path)
+    }) else {
+        return false;
+    };
+    let projects = state
+        .entry("projects")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(projects) = projects.as_object_mut() else {
+        return false;
+    };
+    if projects
+        .iter()
+        .any(|(path, answers)| answers.get(TRUSTED).is_some() && is_the_place(path))
+    {
+        return false;
+    }
+    let answers = projects
+        .entry(path)
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(answers) = answers.as_object_mut() else {
+        return false;
+    };
+    answers.insert(TRUSTED.to_string(), Value::Bool(true));
+    true
+}
+
+/// Claude Code keeps one answer for a repository and all its worktrees: under
+/// its main folder, or under the bare repository. Elsewhere it is the folder.
+fn place_claude_trusts(folder: &Path) -> Option<PathBuf> {
+    let folder = dunce::canonicalize(folder).ok()?;
+    if !folder.join(".git").exists() {
+        return Some(folder);
+    }
+    let common = gwt_core::repo_hash::repository_common_dir(&folder)?;
+    match common.file_name().is_some_and(|name| name == ".git") {
+        true => common.parent().map(Path::to_path_buf),
+        false => Some(common),
+    }
 }
 
 fn private_claude_projects(user_home: &Path, home: &Path) -> io::Result<()> {
@@ -1401,6 +1507,139 @@ fn copy_shared(source: &Path, destination: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_added_account_skips_only_the_welcome_the_person_saw() {
+        let user = tempfile::tempdir().unwrap();
+        let home = user.path().join("added");
+        fs::create_dir(&home).unwrap();
+        let write = |path: PathBuf, value: Value| fs::write(path, value.to_string()).unwrap();
+        let of = |path: &Path| read_json(path).unwrap();
+        let (usual, own) = (user.path().join(".claude.json"), home.join(".claude.json"));
+
+        // Nobody saw it yet, so Claude Code still shows it.
+        write(usual.clone(), serde_json::json!({"theme": "dark"}));
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert!(!own.exists());
+
+        write(
+            usual.clone(),
+            serde_json::json!({
+                "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+                "oauthAccount": {"accountUuid": "one"}, "primaryApiKey": "fixture-key",
+                "customApiKeyResponses": {"approved": ["fixture"]},
+                "bypassPermissionsModeAccepted": true,
+                "projects": {"/work": {"hasTrustDialogAccepted": true}},
+            }),
+        );
+        let account = serde_json::json!({"accountUuid": "two"});
+        write(own.clone(), serde_json::json!({"oauthAccount": account}));
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        let expected = serde_json::json!({
+            "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+            "oauthAccount": account,
+        });
+        assert_eq!(of(&own), expected);
+
+        // Later choices in either home stay as they are.
+        write(
+            own.clone(),
+            serde_json::json!({"hasCompletedOnboarding": true, "theme": "light"}),
+        );
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert_eq!(of(&own)["theme"], "light");
+
+        fs::write(&own, "not json").unwrap();
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "not json");
+    }
+
+    #[test]
+    fn an_added_account_trusts_only_the_same_repository_the_person_trusted() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let git = |args: &[&str], cwd: &Path| {
+            let identity = ["-c", "user.name=x", "-c", "user.email=x@example.invalid"];
+            let done = gwt_core::process::hidden_command("git")
+                .args(identity)
+                .args(args)
+                .current_dir(cwd)
+                .status();
+            assert!(done.unwrap().success(), "{args:?}");
+        };
+        for name in ["user/added", "main", "seed", "plain/inside", "other"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        for name in ["main", "seed", "other"] {
+            git(&["init", "-q"], &root.join(name));
+            git(
+                &["commit", "-q", "--allow-empty", "-m", "x"],
+                &root.join(name),
+            );
+        }
+        git(
+            &["worktree", "add", "-q", "../tree", "-b", "tree"],
+            &root.join("main"),
+        );
+        git(&["clone", "-q", "--bare", "seed", "bare.git"], &root);
+        git(
+            &["worktree", "add", "-q", "../bare-tree", "-b", "t"],
+            &root.join("bare.git"),
+        );
+
+        let (user, home) = (root.join("user"), root.join("user/added"));
+        let (usual, own) = (user.join(".claude.json"), home.join(".claude.json"));
+        let key = |name: &str| root.join(name).to_str().unwrap().to_string();
+        let yes = serde_json::json!({"hasTrustDialogAccepted": true});
+        let said = serde_json::json!({"projects": {
+            key("main"): {
+                "hasTrustDialogAccepted": true, "allowedTools": ["Bash"],
+                "enabledMcpjsonServers": ["one"], "mcpServers": {"two": {}},
+                "hasClaudeMdExternalIncludesApproved": true,
+            },
+            key("bare.git"): yes, key("plain"): yes,
+            key("other"): {"hasTrustDialogAccepted": false},
+        }})
+        .to_string();
+        fs::write(&usual, &said).unwrap();
+        let added = |folder: &str| {
+            let _ = fs::remove_file(&own);
+            take_over_given_answers(&user, &home, &root.join(folder)).unwrap();
+            read_json(&own)
+        };
+
+        for (folder, place) in [
+            ("main", "main"),
+            ("tree", "main"),
+            ("bare-tree", "bare.git"),
+            ("plain", "plain"),
+        ] {
+            let only = serde_json::json!({"projects": {key(place): yes}});
+            assert_eq!(added(folder), Some(only), "{folder}");
+        }
+        for folder in ["other", "seed", "plain/inside"] {
+            assert_eq!(added(folder), None, "{folder}");
+        }
+        assert_eq!(fs::read_to_string(&usual).unwrap(), said);
+
+        // What the added account has of its own stays, a no above all.
+        for answers in [
+            serde_json::json!({"hasTrustDialogAccepted": false}),
+            serde_json::json!({"hasTrustDialogAccepted": true, "allowedTools": ["Read"]}),
+        ] {
+            let kept = serde_json::json!({"projects": {key("main"): answers}}).to_string();
+            fs::write(&own, &kept).unwrap();
+            take_over_given_answers(&user, &home, &root.join("tree")).unwrap();
+            assert_eq!(fs::read_to_string(&own).unwrap(), kept);
+        }
+        let tools = serde_json::json!({"allowedTools": ["Read"]});
+        let before = serde_json::json!({"projects": {key("main"): tools, key("other"): tools}});
+        fs::write(&own, before.to_string()).unwrap();
+        take_over_given_answers(&user, &home, &root.join("tree")).unwrap();
+        let mut after = before;
+        after["projects"][key("main")]["hasTrustDialogAccepted"] = true.into();
+        assert_eq!(read_json(&own), Some(after));
+    }
 
     #[test]
     fn login_uses_the_account_home_and_clears_inherited_credentials() {

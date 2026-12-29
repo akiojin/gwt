@@ -89,7 +89,7 @@ impl AppRuntime {
         // Keep shared HTTP connection drivers active while this blocking
         // worker waits on authorization or another native control operation.
         let executor = match &self.blocking_tasks {
-            BlockingTaskSpawner::Tokio(handle) => handle.clone(),
+            BlockingTaskSpawner::Tokio(handle, _) => handle.clone(),
             #[cfg(test)]
             _ => tokio::runtime::Handle::try_current()
                 .map_err(|_| AuthorizationError::Unavailable)?,

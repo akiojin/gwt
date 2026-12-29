@@ -16,7 +16,6 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    thread,
 };
 
 use gwt::{
@@ -1232,7 +1231,7 @@ fn append_scheduler_completed_slice_handoff(
         {
             return None;
         }
-        let works = work::load_workspace_work_items(project_root).ok()??;
+        let works = work::load_shared_workspace_work_items(project_root).ok()??;
         let work_id = work::current_work_id_for_launch(
             &works,
             project_root,
@@ -1287,6 +1286,13 @@ fn append_scheduler_completed_slice_handoff(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Launch facts prepared from scratch by this thread.
+    pub(super) static SCHEDULER_LAUNCH_PREPARATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_scheduler_launch(
     context: &super::ProjectContext,
@@ -1299,6 +1305,8 @@ fn prepare_scheduler_launch(
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
     handoff: SchedulerResumeHandoff,
 ) -> Result<SchedulerLaunchFacts, String> {
+    #[cfg(test)]
+    SCHEDULER_LAUNCH_PREPARATIONS.set(SCHEDULER_LAUNCH_PREPARATIONS.get() + 1);
     let mut phase_started = std::time::Instant::now();
     let project_root = &request.project_root;
     let base_branch = gwt::scheduler::scheduler_implementation_base_branch(project_root)?;
@@ -2810,19 +2818,19 @@ impl AppRuntime {
                 );
             }
             let work_id =
-                gwt_core::workspace_projection::load_workspace_work_items(&tab.project_root)
+                gwt_core::workspace_projection::load_shared_workspace_work_items(&tab.project_root)
                     .ok()
                     .flatten()
                     .and_then(|projection| {
                         projection
                             .work_items
-                            .into_iter()
+                            .iter()
                             .find(|work| {
                                 work.agents
                                     .iter()
                                     .any(|agent| agent.session_id == linked_session.id)
                             })
-                            .map(|work| work.id)
+                            .map(|work| work.id.clone())
                     })
                     .unwrap_or_else(|| format!("work-session-{}", linked_session.id));
             let branch =
@@ -3235,10 +3243,10 @@ impl AppRuntime {
         let sessions_dir = self.sessions_dir.clone();
 
         let workspace_work_item = workspace_id.and_then(|wid| {
-            gwt_core::workspace_projection::load_workspace_work_items(&project_root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&project_root)
                 .ok()
                 .flatten()
-                .and_then(|items| items.work_items.into_iter().find(|item| item.id == wid))
+                .and_then(|items| items.work_items.iter().find(|item| item.id == wid).cloned())
         });
         let work_item_session_ids: Option<std::collections::HashSet<String>> =
             workspace_work_item.as_ref().map(|item| {
@@ -3446,7 +3454,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let candidates_root = project_root.to_path_buf();
         let active_session_branches = self.active_session_branches_for_tab(tab_id);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-start-work", move || {
             if let Ok(git_root) = gwt_git::worktree::main_worktree_root(&candidates_root) {
                 let _ = gwt_git::WorktreeManager::new(&git_root).fetch_origin();
             }
@@ -3532,7 +3540,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client_id = client_id.to_string();
         let id = id.to_string();
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-issue-launch", move || {
             let result = gwt::list_branch_inventory(&project_root)
                 .map_err(|error| error.to_string())
                 .and_then(|entries| {
@@ -4462,7 +4470,7 @@ impl AppRuntime {
             let live_sessions = self.live_sessions_for_branch(&context.tab_id, &branch);
             let proxy = self.proxy.clone();
             self.scheduler_launch_queue[index].prefetch = SchedulerFactsPrefetch::Pending(token);
-            if self.blocking_tasks.try_spawn(move || {
+            if self.blocking_tasks.try_spawn_reading(move || {
                 let _span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_facts_prefetch", issue_number = request.issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none")).entered();
                 let mut phase_started = std::time::Instant::now();
                 // This worker performs reads only. The normal head worker owns
@@ -7830,7 +7838,7 @@ impl AppRuntime {
                 let wizard_id = session.wizard_id.clone();
                 let config_path = self.profile_config_path.clone();
                 let proxy = self.proxy.for_project(context.clone());
-                thread::spawn(move || {
+                gwt_core::named_thread::spawn("gwt-launch", move || {
                     let result = run_wizard_agent_update(
                         &agent_id,
                         &config,
@@ -7945,7 +7953,7 @@ impl AppRuntime {
                 session
                     .wizard
                     .mark_runtime_resolution_pending("Preparing runtime context...");
-                thread::spawn(move || {
+                gwt_core::named_thread::spawn("gwt-launch", move || {
                     let result = resolve_launch_wizard_runtime_context_hydration(
                         &project_root,
                         branch_name,

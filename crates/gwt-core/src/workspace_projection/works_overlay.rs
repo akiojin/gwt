@@ -378,23 +378,40 @@ static LOGICAL_WORKS: Mutex<Vec<KnownWorks>> = Mutex::new(Vec::new());
 /// The size of `works.json`, its path and what it holds; last used last.
 type KnownWorks = (u64, PathBuf, Arc<Mutex<CachedLogicalWorks>>);
 
-/// The Works looked at last, whatever their size.
-const ALWAYS_CACHED_LOGICAL_WORKS: usize = 2;
-/// Further ones while all files together stay below this: most histories are
-/// small, and a host with many projects open kept decoding them in turn.
+/// Larger files are counted, smaller ones are weighed: the history of one busy
+/// project alone is over the limit for the small ones, and reading two of them
+/// made the host decode it again (Issue #8631).
+const LARGE_WORKS_BYTES: u64 = 4 << 20;
+/// The large files looked at last, whatever their size.
+const MAX_CACHED_LARGE_WORKS: usize = 2;
+/// The small ones looked at last, while all of them stay below this.
 // Tests run in one process on many threads, each with a store of its own, and
 // must not evict one another's Works.
-const MAX_CACHED_WORKS_BYTES: u64 = if cfg!(test) { u64::MAX } else { 16 << 20 };
+const MAX_CACHED_SMALL_WORKS_BYTES: u64 = if cfg!(test) { u64::MAX } else { 16 << 20 };
 
-/// How many of the `held` files, the one used longest ago first, make room for
-/// another one of `incoming` bytes.
-fn works_to_forget(held: &[u64], incoming: u64, limit: u64) -> usize {
-    let mut total = held.iter().sum::<u64>().saturating_add(incoming);
-    let mut forgotten = 0;
-    while total > limit && held.len() - forgotten >= ALWAYS_CACHED_LOGICAL_WORKS {
-        total -= held[forgotten];
-        forgotten += 1;
-    }
+/// Which of the `held` files, the one used longest ago first, make room for
+/// another one of `incoming` bytes. A file makes room only for its like.
+fn works_to_forget(held: &[u64], incoming: u64, small_limit: u64) -> Vec<bool> {
+    let is_large = |bytes: u64| bytes > LARGE_WORKS_BYTES;
+    let (mut large, mut small) = if is_large(incoming) {
+        (1, 0)
+    } else {
+        (0, incoming)
+    };
+    let mut forgotten = held
+        .iter()
+        .rev()
+        .map(|&bytes| {
+            if is_large(bytes) {
+                large += 1;
+                is_large(incoming) && large > MAX_CACHED_LARGE_WORKS
+            } else {
+                small += bytes;
+                !is_large(incoming) && small > small_limit
+            }
+        })
+        .collect::<Vec<_>>();
+    forgotten.reverse();
     forgotten
 }
 
@@ -573,7 +590,8 @@ pub(super) fn resolve(works_path: &Path, snapshot: LogicalWorksSnapshot) -> Resu
     let mut cache = cache();
     cache.retain(|(_, path, _)| path != works_path);
     let held: Vec<u64> = cache.iter().map(|(bytes, ..)| *bytes).collect();
-    cache.drain(..works_to_forget(&held, works.len, MAX_CACHED_WORKS_BYTES));
+    let mut forgotten = works_to_forget(&held, works.len, MAX_CACHED_SMALL_WORKS_BYTES).into_iter();
+    cache.retain(|_| !forgotten.next().unwrap_or(false));
     let bytes = works.len;
     let cached = CachedLogicalWorks {
         works,

@@ -964,16 +964,14 @@ fn augment_and_publish_knowledge_bridge_related_works(
     generation: Option<u64>,
 ) {
     let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(sessions_dir);
-    let work_items = gwt_core::workspace_projection::load_workspace_work_items(project_root)
+    let works = gwt_core::workspace_projection::load_shared_workspace_work_items(project_root)
         .ok()
-        .flatten()
-        .map(|projection| projection.work_items)
-        .unwrap_or_default();
+        .flatten();
     let issue_by_branch = load_issue_branch_links(project_root, issue_link_cache_dir);
     let related_by_number = augment_knowledge_bridge_related_works(
         project_root,
         view,
-        &work_items,
+        works.as_ref().map_or(&[], |works| &works.work_items),
         &sessions,
         &issue_by_branch,
     );
@@ -1577,7 +1575,7 @@ impl AppRuntime {
         let project_root = context.project_root.clone();
         let client = client_id.to_string();
         let proxy = self.proxy.for_project(context.clone());
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
             let snapshot = gwt::issue_cache::load_repository_labels(&project_root, refresh);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client,
@@ -1680,7 +1678,7 @@ impl AppRuntime {
         let client_id = client_id.to_string();
         let id = id.to_string();
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // A fresh tick must read only the marker. The fingerprint-based
             // sync wrapper scans the corpus even when its TTL has not expired.
             if let Some(root) = gwt::issue_cache::issue_cache_root_for_repo_path(&project_root) {
@@ -1785,7 +1783,7 @@ impl AppRuntime {
             tracing::info!(target: "gwt::knowledge_load", stage = "queue", status = "started",
                 elapsed_ms = 0.0, "Issue cache load phase");
         });
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let _span = span.enter();
             let queue_ms = queued_at.elapsed().as_secs_f64() * 1000.0;
             tracing::info!(target: "gwt::knowledge_load", stage = "queue", status = "completed",
@@ -1916,7 +1914,7 @@ impl AppRuntime {
         let related_snapshot_generation =
             reserve_related_snapshot_generation(&related_snapshot, &project_root, kind);
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let refreshed = match gwt::refresh_knowledge_bridge_cache(&project_root, force) {
                 Ok(refreshed) => refreshed,
                 Err(error) => {
@@ -2198,7 +2196,7 @@ impl AppRuntime {
         let related_snapshot = self.knowledge_related_snapshot.clone();
         let monitor_snapshot = self.knowledge_monitor_snapshot.clone();
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // SPEC #3170 FR-098: semantic degradation is a normal completion
             // (cache rows + optional typed retry directive). Only
             // non-semantic failures (cache read, window lookup) still use the
@@ -2352,7 +2350,7 @@ impl AppRuntime {
             request_id,
         } = task;
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // Advisory never blocks the launch: an error yields an empty
             // advisory (SPEC-2359 FR-415), never a surfaced failure.
             let results = gwt::work_advisory(&project_root, &query).unwrap_or_default();
@@ -2380,7 +2378,7 @@ impl AppRuntime {
             match_mode,
         } = task;
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event = match gwt::search_project_index(
                 &project_root,
                 &query,

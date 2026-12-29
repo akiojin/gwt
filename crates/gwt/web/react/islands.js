@@ -6150,6 +6150,7 @@ function Detail({ model, row, headingRef, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${used ? `${row.toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.` }),
         used ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__usage-slot", "data-tokens-used": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProviderUsage.Consumption, { data: used }) }) : null
       ] }),
+      usage?.windows.some((window) => window.forecast) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one." }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LastLimit, { usage }),
       usage?.provider === "claude_code" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
@@ -6350,7 +6351,8 @@ function FinishedTasks({ view: { days, error, loading, searching }, selected, on
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("small", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: row.work }),
-          row.time ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `Took ${row.time}` }) : null
+          row.time ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `Took ${row.time}` }) : null,
+          row.decided ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-decided": "", children: row.decided }) : null
         ] })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: row.at })
@@ -14828,6 +14830,7 @@ __export(ProviderUsage_exports, {
 module.exports = __toCommonJS(ProviderUsage_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_time_format = require("../web/time-format.js");
+var import_usage_forecast = require("src/surfaces/usage-forecast.js");
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
   weekly: "Weekly",
@@ -14891,7 +14894,8 @@ function usageSessionSeverity(left) {
   if (left <= 25) return "warning";
   return "normal";
 }
-function UsageRow({ label, minutes, percent, limit, credits, detail }) {
+function UsageRow({ label, minutes, percent, limit, credits, detail, forecast }) {
+  const ahead = (0, import_usage_forecast.forecastText)(forecast);
   const width = Math.max(0, Math.min(100, percent));
   const severity = limit || width >= 95 ? "danger" : width >= 80 ? "warning" : "normal";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "op-usage-win", "data-usage-credits": credits, children: [
@@ -14906,7 +14910,8 @@ function UsageRow({ label, minutes, percent, limit, credits, detail }) {
     ),
     percent == null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__bar" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar op-usage-win__bar", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar__fill", style: { width: `${Math.round(width)}%` }, "data-severity": severity }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__pct", children: percent == null ? "—" : `${Math.round(percent)}%` }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__reset", children: detail })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__reset", children: detail }),
+    ahead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__forecast", "data-forecast": forecast.kind, children: ahead }) : null
   ] });
 }
 function UsageWindow({ window: w, limit }) {
@@ -14920,7 +14925,8 @@ function UsageWindow({ window: w, limit }) {
       minutes: usageWindowMinutes(w),
       percent,
       limit: limit && !["fable_weekly", "opus_weekly"].includes(w.kind),
-      detail: w.resets_at ? `↻ ${usageFmtResetShort(w.resets_at)}` : ""
+      detail: w.resets_at ? `↻ ${usageFmtResetShort(w.resets_at)}` : "",
+      forecast: w.forecast
     }
   );
 }
@@ -18810,6 +18816,32 @@ function FollowUp({ followUp, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: error ? "task-talk__error" : "task-talk__quiet", "aria-live": "polite", children: error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.") })
   ] });
 }
+const FIRST_DECISIONS = 3;
+const isLong = (text) => text.replace(/[^ -~]/g, "xx").length > 180;
+function Decided({ decided, actions }) {
+  const [all, setAll] = (0, import_react.useState)(false);
+  const [opened, setOpened] = (0, import_react.useState)(EMPTY_ACTIONS);
+  const shown = all ? decided.items : decided.items.slice(0, FIRST_DECISIONS), more = decided.items.length - shown.length;
+  if (!decided.items.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-decided-note": "", children: decided.note });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__decided", "aria-labelledby": "task-decided", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "task-decided", children: "Decided without asking you" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: shown.map(({ id, text }) => {
+      const long = isLong(text), open = opened[id];
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-decision": id, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-folded": long && !open ? "" : void 0, children: text }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+          long ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "whole-decision", "aria-expanded": Boolean(open), onClick: () => setOpened({ ...opened, [id]: !open }), children: open ? "Show less" : "Show all" }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "change-decision", title: "Say below what it should be instead", onClick: () => actions.changeDecision(text), children: "Change this" })
+        ] })
+      ] }, id);
+    }) }),
+    more ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "text-button", "data-action": "more-decisions", onClick: () => setAll(true), children: [
+      "Show ",
+      more,
+      " more"
+    ] }) : null
+  ] });
+}
 function Conversation({ view, actions, askToStop }) {
   const list = (0, import_react.useRef)(null);
   const following = (0, import_react.useRef)(true);
@@ -18821,7 +18853,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
@@ -18863,7 +18895,7 @@ function Conversation({ view, actions, askToStop }) {
           view.stuck.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__plain", children: view.stuck.reason }) : null
         ] }) : null,
         view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Failure, { failure: view.failure, actions }) : null,
-        view.finishedAt || view.result ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__ended", "data-finished-at": "", children: [
+        view.finishedAt || view.result || view.decided ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__ended", "data-finished-at": "", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "done" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
@@ -18877,7 +18909,8 @@ function Conversation({ view, actions, askToStop }) {
             ] }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
               "Pull request #",
               view.result.pr.number
-            ] })
+            ] }),
+            view.decided ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Decided, { decided: view.decided, actions }) : null
           ] })
         ] }) : null,
         view.checks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MergedChecks.MergedChecks, { checks: view.checks, onReport: actions.reportCheck }) : null,
@@ -19848,7 +19881,15 @@ function ThemeToggle({ store, onSelect }) {
       onKeyDown: (event) => handleKey(event, index),
       children: value === "auto" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-theme-toggle__label", children: "AUTO" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-theme-toggle__indicator", id: "op-theme-effective-indicator", "aria-hidden": "true", children: effective === "dark" ? "▮" : "▯" })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "span",
+          {
+            className: "op-theme-toggle__indicator",
+            id: "op-theme-effective-indicator",
+            "data-effective": effective,
+            "aria-hidden": "true"
+          }
+        )
       ] }) : value.toUpperCase()
     },
     value
@@ -20645,6 +20686,46 @@ function localTimeLabel(iso) {
   const then = new Date(iso);
   if (Number.isNaN(then.getTime())) return null;
   return (0, import_time_format.dateAndClock)(then);
+}
+});
+
+define("src/surfaces/usage-forecast.js", (module, require) => {
+var usage_forecast_exports = {};
+__export(usage_forecast_exports, {
+  forecastText: () => forecastText
+});
+module.exports = __toCommonJS(usage_forecast_exports);
+var import_time_format = require("../web/time-format.js");
+const MINUTE = 6e4, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const withoutYear = (at) => (0, import_time_format.dateAndClock)(at).replace(/, \d{4}(?=,)/, "");
+function partOfDay(at) {
+  const [day, clock] = withoutYear(at).split(", ");
+  const hour = Number(clock.slice(0, 2));
+  return hour < 5 ? `early ${day}` : `${day} ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}`;
+}
+function aroundWhen(at, left) {
+  if (left > DAY) return partOfDay(at);
+  const step = left > 5 * HOUR ? HOUR : 10 * MINUTE;
+  return withoutYear(new Date(Math.floor(at / step) * step));
+}
+function forecastText(forecast, now = Date.now()) {
+  switch (forecast?.kind) {
+    case "lasts":
+      return "Lasts until the reset at this pace";
+    case "close":
+      return "Close to the limit by the reset at this pace";
+    case "early":
+      return "Too early to tell how long it lasts";
+    case "idle":
+      return "Not used lately, so no estimate";
+    case "limit": {
+      const at = Date.parse(forecast.at), left = at - now;
+      if (!(left > 0)) return "";
+      return left < 10 * MINUTE ? "Limit within minutes at this pace" : `Limit around ${aroundWhen(at, left)} at this pace`;
+    }
+    default:
+      return "";
+  }
 }
 });
 

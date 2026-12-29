@@ -3124,6 +3124,37 @@ fn startup_reaper_reclaims_a_durably_idle_holder_the_prefilter_calls_unknown() {
         "the coarse prefilter still cannot classify a durably Idle holder"
     );
 
+    // A seat that waits for the end of a usage limit has no process either, and
+    // goes on with this very work after it.
+    let status_of = || {
+        gwt::cli::execution_state::load_generation_ledger(&worktree, owner)
+            .expect("load ledger")
+            .expect("ledger")
+            .current_effective_status()
+    };
+    let wait = |at_limit: bool| {
+        let saved = serde_json::from_value(serde_json::json!({
+            "windows": [{
+                "id": "agent-1", "title": "Claude Code", "preset": "agent",
+                "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
+                "z_index": 1, "status": "waiting", "session_id": session_id,
+                "at_limit": at_limit,
+            }],
+            "next_z_index": 2,
+        }))
+        .expect("saved windows");
+        let path = gwt::persistence::workspace_state_path(&worktree);
+        gwt::save_workspace_state(&path, &saved).expect("save windows");
+    };
+    wait(true);
+    let summary = runtime.reap_startup_defunct_active_generations(&worktrees);
+    assert_eq!((summary.protected, summary.reaped), (1, 0));
+    assert_eq!(
+        status_of(),
+        Some(gwt::cli::execution_state::ExecutionControlStatus::Active)
+    );
+    wait(false);
+
     let summary = runtime.reap_startup_defunct_active_generations(&worktrees);
 
     assert_eq!(
@@ -3131,10 +3162,7 @@ fn startup_reaper_reclaims_a_durably_idle_holder_the_prefilter_calls_unknown() {
         "the exact stage decides, not the prefilter"
     );
     assert_eq!(
-        gwt::cli::execution_state::load_generation_ledger(&worktree, owner)
-            .expect("load ledger")
-            .expect("ledger")
-            .current_effective_status(),
+        status_of(),
         Some(gwt::cli::execution_state::ExecutionControlStatus::Blocked)
     );
 }
@@ -3852,7 +3880,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
     let projection_path = gwt_core::paths::gwt_workspace_projection_path(&project_key);
     let before = worktree_listings_on_this_thread();
 
-    let event = AppRuntime::prepare_work_events_ingest(
+    let (event, unfinished) = AppRuntime::prepare_work_events_ingest(
         repo,
         &work_items_path,
         &state_path,
@@ -3867,6 +3895,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
             ..
         })
     ));
+    assert!(!unfinished);
     assert_eq!(
         worktree_listings_on_this_thread() - before,
         1,
@@ -3892,6 +3921,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
         &projection_path,
         None,
     )
+    .0
     .is_none());
     assert_eq!(worktree_listings_on_this_thread() - before, 1);
     assert_eq!(fs::read(&work_items_path).ok(), work_items);

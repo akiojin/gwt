@@ -116,4 +116,7 @@ test("the page and gwt agree on what one cause is", () => {
   for (const message of causes.continued) assert.equal(monitorDiagnostic({ message }), null);
   for (const message of causes.stopped) assert.ok(monitorDiagnostic({ message }));
   for (const [message, told] of Object.entries(causes.messages)) assert.equal(monitorDiagnostic({ message }).message, told);
+  const conflicts = [7, 8].map(revision => monitorDiagnostic({ message: `Agent mirror conflict: project=0123, revision=${revision}` }));
+  assert.equal(conflicts[0].key, conflicts[1].key);
+  assert.equal(conflicts[0].details, "", "inner values and steps for an agent stay out");
 });

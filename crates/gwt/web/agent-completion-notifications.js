@@ -58,12 +58,24 @@ function closedWindow(raw) {
   return raw.match(/^.*? was closed(?:, but gwt could not confirm that its program ended\. It may still be running on this computer\.| and its program ended, but the clean-up after it failed\.)/)?.[0] ?? "";
 }
 
+// The text names inner values and a command for agents. The same words, and the
+// same one cause, as in notices.rs.
+const RECORD_CONFLICT = "gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.";
+
+function isRecordConflict(raw) {
+  return ["Agent mirror conflict", "Agent recovery floor conflict"].some(conflict => raw.includes(conflict));
+}
+
 export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
   const raw = typeof message === "string" ? message.trim() : "";
   if (!raw) return null;
   const continuations = [...raw.matchAll(/\(continued_with_([\w]+)\)/g)];
   if (raw.startsWith("scan continued:") && !raw.includes("launch_suppressed") && continuations.length
     && continuations.every(([, value]) => ["stale_readback", "previous_candidates"].includes(value))) return null;
+  if (isRecordConflict(raw)) {
+    return { key: `issue-monitor:${JSON.stringify(["record_conflict", issue_number || null])}`,
+      message: RECORD_CONFLICT, details: "", stalled: false };
+  }
   const stalled = raw.startsWith("Issues scan stalled");
   const normalized = normalizeMonitorText(raw);
   const identity = stalled
