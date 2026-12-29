@@ -45,6 +45,20 @@ pub(super) enum InputBy {
     Wake,
 }
 
+/// The turn of the words that gwt starts a new conversation with.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum StartTurn {
+    #[default]
+    NoWords,
+    /// No hook told of it yet. A replay typed before it would begin the turn, and
+    /// the words after it would make that turn one of gwt.
+    ToCome,
+    /// It is under way, or over. An agent that has the conversation before it
+    /// sees there what was asked, and would answer that once in this turn and
+    /// once more after it: the replay is not kept back until its end.
+    Heard,
+}
+
 #[derive(Default)]
 pub(super) struct AccountSwitchState {
     attempts: PoolSwitchAttempt,
@@ -56,9 +70,7 @@ pub(super) struct AccountSwitchState {
     replay_sent: Option<(u64, String)>,
     /// A replay that did not get there waits until then.
     replay_due: Option<Instant>,
-    /// The new conversation starts with words of its own, and no hook told of
-    /// their turn yet. A replay before it would share a turn with them.
-    start_turn_to_come: bool,
+    start_turn: StartTurn,
     /// When the person is told that the replay still waits.
     replay_notice_at: Option<Instant>,
     input: SubmittedInput,
@@ -130,12 +142,17 @@ impl AccountSwitchState {
         *waits = format!("{before}\n\n{next}");
     }
 
-    /// The turn of the words that the new conversation starts with is under way,
-    /// or over. The replay follows it.
     fn start_turn_was_heard(&mut self) {
-        if std::mem::take(&mut self.start_turn_to_come) {
+        if self.start_turn == StartTurn::ToCome {
+            self.start_turn = StartTurn::Heard;
             self.replay_due = None;
         }
+    }
+
+    /// Whether an agent of this status is given the replay.
+    fn replays_to(&self, status: WindowProcessStatus) -> bool {
+        status == WindowProcessStatus::Idle
+            || (status == WindowProcessStatus::Running && self.start_turn == StartTurn::Heard)
     }
 
     fn mark_turn_completed(&mut self, completed: Instant) {
@@ -589,8 +606,8 @@ impl OwnerState {
                     && state.input_writes == 0
                     && !self.readiness.contains_key(id)
                     && !self.closing.contains_key(id)
-                    && Self::runtime_status(runtime) == WindowProcessStatus::Idle)
-                    .then(|| (id.clone(), incarnation))
+                    && state.replays_to(Self::runtime_status(runtime)))
+                .then(|| (id.clone(), incarnation))
             })
             .collect();
         for (id, incarnation) in replays {
@@ -1188,7 +1205,11 @@ impl OwnerState {
             state.replay_incarnation = state.replay.as_ref().map(|_| incarnation);
             state.waiting_window = None;
             state.replay_due = None;
-            state.start_turn_to_come = starts_with_words;
+            state.start_turn = if starts_with_words {
+                StartTurn::ToCome
+            } else {
+                StartTurn::NoWords
+            };
             state.replay_notice_at = Some(Instant::now() + REPLAY_NOTICE);
         }
     }
@@ -1268,14 +1289,14 @@ impl OwnerState {
         {
             return;
         }
-        if state.replay_incarnation == Some(incarnation) && state.start_turn_to_come {
+        if state.replay_incarnation == Some(incarnation) && state.start_turn == StartTurn::ToCome {
             // Where no hook tells of that turn, the replay is not kept back for
             // ever.
             let now = Instant::now();
             if *state.replay_due.get_or_insert(now + START_TURN_WAIT) > now {
                 return;
             }
-            state.start_turn_to_come = false;
+            state.start_turn = StartTurn::Heard;
         }
         let Some(mut text) = state.take_replay(incarnation) else {
             return;
@@ -1552,7 +1573,9 @@ fn ready_to_switch(runtime: &WindowRuntime, request: &SwitchRequest) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountSwitchState, InputBy, InputCapture, Instant, OwnerState, SubmittedInput};
+    use super::{AccountSwitchState, InputBy, Instant, SubmittedInput};
+    #[cfg(unix)]
+    use super::{InputCapture, OwnerState};
 
     #[test]
     fn a_quota_refusal_never_moves_from_a_plan_to_an_api_key() {
@@ -2452,9 +2475,8 @@ mod tests {
         };
         let written = |state: &mut OwnerState| loop {
             // test-hygiene: allow-wall-clock-deadline Hang guard only; the write's own message ends the loop.
-            let message = receiver
-                .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
-                .expect("the write ends");
+            let message = receiver.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
+            let message = message.expect("the write ends");
             if let super::super::OwnerMessage::InputWritten { result, input, .. } = message {
                 state.input_jobs -= 1;
                 let input = input.unwrap();
@@ -2517,12 +2539,13 @@ mod tests {
     }
 
     /// The new conversation of a Project Manager starts with words of its own. A
-    /// question typed before their turn would be answered together with them, and
-    /// gwt would not know that a person asked it.
+    /// question typed before their turn began would share it, and gwt would not
+    /// know that a person asked it.
     #[cfg(unix)]
     #[test]
-    fn a_question_follows_the_first_turn_of_a_new_conversation() {
+    fn a_question_waits_until_the_first_turn_of_a_new_conversation_began() {
         use super::super::tests::unbound_fixture;
+        use super::StartTurn;
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         let (_, pane) = unbound_fixture(root.path());
@@ -2534,7 +2557,7 @@ mod tests {
             let waiting = AccountSwitchState {
                 replay: Some("How is this project doing?".into()),
                 replay_incarnation: Some(1),
-                start_turn_to_come: true,
+                start_turn: StartTurn::ToCome,
                 ..Default::default()
             };
             state.account_switches.insert("pane".into(), waiting);
@@ -2551,7 +2574,7 @@ mod tests {
         assert!(again <= now + super::START_TURN_WAIT);
         state.account_turn_was_heard("pane");
         state.replay_account_input("pane", 1);
-        assert!(given(&state), "that turn is over");
+        assert!(given(&state), "that turn began");
 
         // No hook tells of the first turn.
         ask(&mut state);
@@ -2559,6 +2582,28 @@ mod tests {
         state.account_switches.get_mut("pane").unwrap().replay_due = Some(now);
         state.replay_account_input("pane", 1);
         assert!(given(&state), "it does not wait for ever");
+    }
+
+    #[test]
+    fn only_the_first_turn_of_a_new_conversation_takes_a_question_while_it_runs() {
+        use super::{StartTurn, WindowProcessStatus as Status};
+        let replays = |start_turn, status| {
+            let state = AccountSwitchState {
+                start_turn,
+                ..Default::default()
+            };
+            state.replays_to(status)
+        };
+        for start_turn in [StartTurn::NoWords, StartTurn::ToCome, StartTurn::Heard] {
+            assert!(replays(start_turn, Status::Idle));
+            assert!(
+                !replays(start_turn, Status::Waiting),
+                "a question to the person is open"
+            );
+        }
+        assert!(replays(StartTurn::Heard, Status::Running));
+        assert!(!replays(StartTurn::NoWords, Status::Running));
+        assert!(!replays(StartTurn::ToCome, Status::Running));
     }
 
     #[test]
