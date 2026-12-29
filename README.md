@@ -384,8 +384,9 @@ accounts, and starting a project again after you stopped it.
 
 **Accounts** is one list for this computer, in the order of use. Move a row to
 change the order, or turn an account off without deleting it. A row shows what is
-left of the plan and when it starts again; `—` or **Usage unknown** means that the
-provider does not say.
+left of the plan and when it starts again. Under each limit, gwt estimates whether
+it lasts until then at the present pace, or around when it runs out. `—` or
+**Usage unknown** means that the provider does not say.
 
 - **Add account** asks for the company or product first, then how you use it: sign
   in with a plan, or enter an API key. The provider bills an API key for what gwt
@@ -2329,6 +2330,10 @@ gwt keeps project knowledge close to the agent workspace:
   their reasons; JSON responses include `partial` and `unavailable_scopes`.
   Select `reports` to find durable digest and Q&A reports, including questions,
   answers, and Issue references. Index shows the report kind, date, and related Issues.
+- To keep files in Git but out of searches, name them in a `.ignore` file, in the project
+  or in any folder of it. It is written like `.gitignore`. The index follows a change by
+  itself, and `rg` (ripgrep) reads the same file, so agents are told to search text with
+  `rg`; `grep` and `git grep` do not read it. The Repository screen still shows the files.
 - The Work Item Knowledge Bridge combines cache-backed list/detail views for
   plain and `gwt-spec` tagged Issues with semantic ranking, exact-match
   priority, and match percentages.

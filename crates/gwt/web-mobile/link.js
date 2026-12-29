@@ -600,7 +600,8 @@ export class Connection {
       clearTimeout(silence);
       if (["failed", "closed"].includes(peer.connectionState)) return this.close();
       this.onAway(peer.connectionState === "disconnected");
-      // A PC that ended this phone's access goes silent without a word.
+      // A PC says when it ends the connection. One that lost its power or its
+      // network, or whose word got lost, only goes silent.
       if (peer.connectionState === "disconnected") {
         silence = setTimeout(() => this.close(), SILENCE_MS);
       }

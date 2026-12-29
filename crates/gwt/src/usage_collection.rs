@@ -23,6 +23,7 @@ use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::usage::{
     cache::UsageCache,
     claude, codex,
+    forecast::{usage_pace_path, UsagePace},
     state::{age_secs, apply_staleness, should_fetch_claude, DEFAULT_STALE_AFTER_SECS},
     ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
     UsageSnapshot, UsageState, WindowKind,
@@ -208,6 +209,8 @@ pub struct Poller {
     cached_consumption: Vec<ProviderConsumption>,
     last_consumption_at: Option<UtcTimestamp>,
     known_past: Option<KnownPast>,
+    /// What the forecasts are measured from, once it was read.
+    pace: Option<UsagePace>,
 }
 
 /// No official usage source exists for this provider yet (Issue #7841 AC-2).
@@ -236,7 +239,8 @@ fn default_account_id(
 }
 
 /// The rows Issues' quota handling and `issue.monitor.status` read: the
-/// default home's Codex and Claude rows, as before accounts were pooled.
+/// default home's Codex and Claude rows, as before accounts were pooled. A
+/// forecast is for people, so none of them sees it (FR-055).
 pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
     let mut seen = HashSet::new();
     accounts
@@ -248,6 +252,12 @@ pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
             ) && seen.insert(account.provider)
         })
         .cloned()
+        .map(|mut account| {
+            for window in &mut account.windows {
+                window.forecast = None;
+            }
+            account
+        })
         .collect()
 }
 
@@ -445,13 +455,26 @@ impl Poller {
         let env_overrides = gwt_core::env::overrides();
         tokio::task::spawn_blocking(move || {
             let _env_overrides = env_overrides.install();
-            let snapshot = runtime.block_on(self.poll_once(now, force));
+            let mut snapshot = runtime.block_on(self.poll_once(now, force));
             let monitored = monitor_rows(&snapshot.accounts);
             publish_accounts(&monitored, now);
             reconcile_project_accounts(&project_roots, &monitored, now);
+            self.forecast(&mut snapshot.accounts, now);
             (self, snapshot)
         })
         .await
+    }
+
+    /// Say of each limit where it is going at the present pace (FR-055). A
+    /// record that cannot be written is kept until the next reading is due.
+    fn forecast(&mut self, accounts: &mut [ProviderUsage], now: UtcTimestamp) {
+        let path = usage_pace_path();
+        let pace = self.pace.get_or_insert_with(|| UsagePace::read(&path));
+        if pace.observe(accounts, now) {
+            if let Err(error) = pace.write(&path) {
+                tracing::warn!(%error, path = %path.display(), "the usage pace could not be kept");
+            }
+        }
     }
 
     async fn poll_once(&mut self, now: UtcTimestamp, force: bool) -> UsageSnapshot {
@@ -2043,6 +2066,80 @@ mod tests {
 
     fn now() -> UtcTimestamp {
         UtcTimestamp::from_timestamp(1_780_000_000, 0).unwrap()
+    }
+
+    /// provider-usage-and-rate-limits FR-055, AC-054: a person sees where a
+    /// limit is going, and nothing that decides about limits does.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // isolated env must survive the worker's reads
+    async fn a_forecast_reaches_the_screen_and_no_reader_of_the_limits() {
+        use gwt_core::usage::{snapshot_store, UsageForecast};
+
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex_home = home.path().join("codex");
+        let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex_home);
+        let _claude = gwt_core::test_support::ScopedEnvOverride::set(
+            "CLAUDE_CONFIG_DIR",
+            home.path().join("claude"),
+        );
+        std::fs::create_dir_all(codex_home.join("sessions")).unwrap();
+        std::fs::write(
+            codex_home.join("auth.json"),
+            r#"{"tokens":{"account_id":"account-a"}}"#,
+        )
+        .unwrap();
+        // Three days into the week, 60 percent is used.
+        let resets_at = (now() + SignedDuration::days(4)).timestamp();
+        let event = serde_json::json!({"timestamp":now().to_rfc3339(), "type":"event_msg", "payload":{"type":"token_count", "rate_limits":{"primary":{"used_percent":60,"window_minutes":10080,"resets_at":resets_at}}}});
+        std::fs::write(
+            codex_home.join("sessions/rollout-fixture.jsonl"),
+            event.to_string(),
+        )
+        .unwrap();
+        let poller = || Poller {
+            primary: AccountState {
+                codex_auth_observed: true,
+                codex_account_id: codex::read_auth_account_identity(&codex_home),
+                codex_authenticated_at: Some(now() - SignedDuration::seconds(1)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let weekly = |accounts: &[ProviderUsage]| {
+            let codex = accounts
+                .iter()
+                .find(|account| account.provider == UsageProvider::Codex)
+                .unwrap();
+            codex.windows[0].clone()
+        };
+
+        let (_, snapshot) = poller()
+            .poll_in_background(now(), false, vec![])
+            .await
+            .unwrap();
+        let limit = UsageForecast::Limit {
+            at: now() + SignedDuration::days(2),
+        };
+        assert_eq!(weekly(&snapshot.accounts).forecast, Some(limit.clone()));
+        assert_eq!(weekly(&monitor_rows(&snapshot.accounts)).forecast, None);
+        let path = snapshot_store::provider_usage_snapshot_path();
+        let published = snapshot_store::read_provider_usage_accounts(&path);
+        assert_eq!(weekly(&published).forecast, None);
+        assert_eq!(weekly(&published).used_percent, 60.0);
+
+        // The next gwt goes on from what this one kept.
+        let kept = std::fs::read(usage_pace_path()).unwrap();
+        let (poller, again) = poller()
+            .poll_in_background(now() + SignedDuration::seconds(30), false, vec![])
+            .await
+            .unwrap();
+        assert_eq!(weekly(&again.accounts).forecast, Some(limit));
+        assert!(poller.pace.is_some());
+        assert_eq!(std::fs::read(usage_pace_path()).unwrap(), kept);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
-version: 16
+version: 17
 revision: 1
 status: current
 depends_on: []
@@ -137,7 +137,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-078**: Search/open hot paths must not invoke remote GitHub commands. They may read local cache fingerprints and local index metadata, then use existing local auto-build behavior when the source cache changed.
 - **FR-079**: Startup remote refresh failures are fail-open. The application keeps using the existing cache/index, records a structured warning, and surfaces stale health through existing status diagnostics without blocking startup.
 - **FR-062**: Define a shared Index path policy artifact that is consumed by both Rust and the Python runner. The policy owns built-in deny prefixes, allowlisted durable knowledge files, binary extensions, skipped file extensions, and the maximum file size used by file indexing.
-- **FR-063**: Project-local ignore aggregation includes root `.gitignore`, nested `.gitignore` files, and `$GIT_DIR/info/exclude` resolved through `git rev-parse --git-path info/exclude`. Global user ignore files such as `core.excludesFile` are not part of the semantic index policy.（2026-12-25 改定：読み方は Git と同じにする。後に書いた規則が勝ち、`info/exclude`、ルートの `.gitignore`、下のフォルダーの `.gitignore` の順に読む。`!` で戻した指定、先頭や途中の `/`、`**`、`[ ]`、`\` の書き方も Git と同じに扱う。無視されたフォルダーの中は戻せない）
+- **FR-063**: Project-local ignore aggregation includes root `.gitignore`, nested `.gitignore` files, and `$GIT_DIR/info/exclude` resolved through `git rev-parse --git-path info/exclude`. Global user ignore files such as `core.excludesFile` are not part of the semantic index policy.（2026-12-25 改定：読み方は Git と同じにする。後に書いた規則が勝ち、`info/exclude`、ルートの `.gitignore`、下のフォルダーの `.gitignore` の順に読む。`!` で戻した指定、先頭や途中の `/`、`**`、`[ ]`、`\` の書き方も Git と同じに扱う。無視されたフォルダーの中は戻せない）（2026-12-29 改定：`.ignore` も読む。FR-452）
 - **FR-064**: The filesystem watcher, read-only file tree/content path filtering, and runner file collection apply the same allowlist-before-deny-before-project-ignore ordering.
 - **FR-065**: `tasks/lessons.md` and `tasks/memory.md` are durable knowledge allowlist entries even though `tasks/` remains denied by default. Other task artifacts such as `tasks/todo.md` and `tasks/spec-*` remain excluded.（一部置き換え、2026-12-26 に明記：覚えたことの置き場は `tasks/memory.md` ではない。後継は specs/search/lessons-semantic-search.md の FR-033。`tasks/lessons.md` の扱いは変わらない。削除せず明記して残す）
 - **FR-066**: The built-in deny list includes gwt-generated surfaces and common dependency/build/cache directories so generated artifacts do not trigger watcher batches or dominate semantic file search when the target project forgot to list them in `.gitignore`.
@@ -454,6 +454,10 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-433**: 非機能制約: advisory は非ブロック（global tool lock にしない、memory 2026-05-12）。誤検出抑制のため distance 閾値で strong match のみ提示する。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 5 項、元は ID なし）
 - **FR-440**: `specs` の検索は、作業ツリーの `specs/**/*.md`（フロントマターに `id` を持つもの）を正本として結果に出す。元になった SPEC Issue（`supersedes_issues`・`issues`）が見つかったときは、その Issue の代わりに仕様ファイルを出し、近さだけを引き継ぐ。`all_terms` では、仕様ファイルの本文を直接読み、全ての語を含む節を足す。仕様ファイルのための埋め込みは作らず、索引の作り直しも要らない。ファイルが無い SPEC Issue と、`specs/` の無いリポジトリの結果は変えない。結果には、仕様の ID、ファイルの場所、元の Issue の番号を入れる。
 - **FR-441**: 元の Issue を持たない仕様ファイルは、近さを測るものが無いので、`all_terms` では全部の語、`semantic` では問いと重なる言葉で見つける。`semantic` では、全部の仕様ファイルを題・見出し・初めの部分の言葉で比べ、その上位 5 件に入り、問いの言葉の重みの半分以上を持つものだけを、3 件まで足す。近さの値は付けずに最後に並べ、結果の 3 分の 1 までの場所を残す。索引も埋め込みも作らない。重なる言葉が無い言い換えでは見つからない。（2026-12-27 一部置き換え：前は `all_terms` でだけ見つかるとしていた）課題の画面の検索は課題を出す所なので、仕様ファイルが見つかったときは元の Issue を出す。
+- **FR-452**: プロジェクトは、Git に入れておくけれど検索しないファイルを、`.ignore` に書いて選べる。書き方は `.gitignore` と同じで、ルートにも、下のフォルダーにも置ける。gwt で開くどのプロジェクトにも効き、設定は要らない。効き方は ripgrep に合わせる。同じファイルを `rg` も読むので、索引と言葉の検索で外れる物が食い違うと、どちらを信じればよいか分からなくなるため。決まりは次のとおり。(1) 強い順に、`.ignore`、`.gitignore`、`info/exclude`。`.ignore` は、置いた深さに関わらず、どの `.gitignore` よりも強い。(2) `.ignore` どうしでは、深いフォルダーの物が強く、同じファイルの中では後の行が強い。(3) `!` で、`.gitignore` が外した物も検索に戻せる。ただし、外れたフォルダーの中の物だけを戻すことはできない。(4) 許す一覧と gwt の外す一覧（FR-062、FR-064）は、`.ignore` より先に決まる。どのプロジェクトでも要る覚え書きを誤って外さず、`node_modules` などを誤って戻さないため。(5) プロジェクトの外（親のフォルダーや使う人のホーム）の `.ignore` と、`.rgignore` は読まない。同じリポジトリなら、どの端末でも同じ索引にするため（FR-063 と同じ考え）。`.ignore` の無いプロジェクトの索引は変えない。
+- **FR-453**: `.ignore` を足す、変える、消すと、ほかの変更と同じ道（FR-414〜FR-416）で索引が追い付き、外れた物は結果から消え、戻した物は結果に出る。`.ignore` で外れたファイルの変更だけでは、索引を直し始めない。正本の枝の `.ignore` で外れるファイルは、共有の土台（base）の埋め込みも作らない。`.ignore` の有無を調べるために、ファイルの一覧の取得より多くの Git の呼び出しをしない。ただし `!` で戻す行がある時は、`.gitignore` が外した物の一覧をもう1回取る。
+- **FR-454**: ルートに `.ignore` のあるプロジェクトでは、エージェントの起動の時に、言葉の検索には `rg` を使うことを伝える。Claude Code が macOS と Linux で使う `grep` は `.gitignore` しか読まず、`git grep` は Git に入っている物を全部探すため（2026-12-29、Claude Code 2.1.358 で確かめた）。`.ignore` の無いプロジェクトでは何も伝えない。コマンドを書き換えたり断ったりはしない。
+- **FR-455**: `.ignore` は検索だけに効く。リポジトリの画面のファイルの一覧と中身（specs/gui/repository-browser-window.md FR-088）、Git の操作、検査には効かない。
 
 ## 受け入れ基準
 
@@ -850,6 +854,10 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-366**: 索引を作り直さなくても、仕様ファイルにそのまま入っている言葉で、その仕様と節が見つかる。ファイルを直した後の検索には、直した後の内容が出る。（検証方法：runner unit）（FR-440）
 - **AC-380**: 元の Issue を持たない仕様が、題や目的と重なる言葉の問いで、`semantic` の結果の最後に近さの値なしで出る。重なる言葉が無い問いでは何も足さない。元の Issue を持つ仕様は、この道では足さない。近い結果が多い時も、結果の 3 分の 1 の場所が残る。（検証方法：runner unit）（FR-441）
 - **AC-367**: `!` で戻した指定、先頭の `/`、`**`、`[ ]`、下のフォルダーの `.gitignore`、`info/exclude` を組み合わせたとき、索引に入るファイルが `git ls-files` の選ぶものと一致する。（検証方法：runner unit、Rust unit）（FR-063）
+- **AC-381**: `.gitignore`、`info/exclude`、ルートと下のフォルダーの `.ignore`、`!` で戻す行を組み合わせた 1 つの表で、Rust の規則、Python の runner、ripgrep の歩き方の 3 つが同じファイルを選ぶ。許す一覧と gwt の外す一覧にある物は、`.ignore` に何が書いてあっても変わらない。（検証方法：Rust 統合、runner unit。表は 1 つのファイルを両方の試験が読む）（FR-452）
+- **AC-382**: Git に入っているファイルを `.ignore` に書くと索引の見える範囲から外れ、書き換えると変わり、`.ignore` を消すと全部戻る。コミットする前でも同じ。外れたファイルを直しても更新は始まらず、`.ignore` を直すと始まる。（検証方法：runner unit、Rust unit）（FR-453）
+- **AC-383**: `.ignore` に書いたファイルも、リポジトリの画面の一覧に出る。（検証方法：Rust unit）（FR-455）
+- **AC-384**: ルートに `.ignore` のあるプロジェクトの起動だけに、`rg` を使う案内が付く。（検証方法：Rust unit）（FR-454）
 - **AC-368**: 1 つの worktree の head、直前の head、View の記述のどれが壊れていても、ほかの worktree の使っていない View と overlay は消え、壊れた worktree の全部と base は残る。（検証方法：Rust 統合）（FR-442）
 - **AC-369**: 最初の View しか無い状態で `head.json` を壊しても、次の索引の更新が成功し、検索が戻る。（検証方法：runner unit）（FR-443）
 - **AC-370**: 何も動いていないときの `index.cancel` の後も、`index.rebuild` が動く。（検証方法：Rust unit）（FR-444）
@@ -932,3 +940,4 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v14 r1（2026-12-26、#8149）：意味変更。仕様の結果の正本、覚えたことの置き場、無くした画面の速さの要件の廃止を明記した。文面は変えていない。
 - v15 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 70 件に、置き換えの印を付けた（AC-002、AC-007、AC-031〜AC-033、AC-035、AC-078、AC-080、AC-088、AC-095、AC-109〜AC-113、AC-115〜AC-117、AC-169〜AC-174、AC-177、AC-179、AC-180、AC-182〜AC-187、AC-192、AC-194、AC-197、AC-210、AC-212、AC-224〜AC-235、AC-275〜AC-282、AC-286〜AC-294、AC-303、AC-313、AC-315）。
 - v16 r1（2026-12-27、#7007）：意味変更。元の Issue を持たない仕様（gwt では 42 本）が `semantic` の検索に 1 度も出なかったので、言葉の重なりで足すことを FR-441・AC-380 に定めた。索引の作り方と量は変えていない。
+- v17 r1（2026-12-29、#8149）：意味変更。Git に入れておくけれど検索しない物を、プロジェクトが `.ignore` で選べるようにした（FR-452〜FR-455、AC-381〜AC-384）。オーナーの決定（2026-12-29）で、gwt の開発だけの直しではなく、どのプロジェクトにも効く機能にした。`.ignore` の無いプロジェクトの索引は変わらない。

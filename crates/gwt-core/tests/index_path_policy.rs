@@ -1,4 +1,8 @@
-use std::fs;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use gwt_core::index::path_policy::{build_project_ignore_matcher, default_index_path_policy};
 use tempfile::tempdir;
@@ -265,4 +269,168 @@ fn builtin_path_batch_preserves_junction_targets_and_changes() {
     assert_eq!(expected, [paths[0].clone(), paths[2].clone()]);
     assert!(scalar_after_change);
     assert!(after_change.is_empty());
+}
+
+/// The table that `test_index_path_policy.py` reads too.
+#[derive(serde::Deserialize)]
+struct IgnoreCases {
+    rules: std::collections::BTreeMap<String, Vec<String>>,
+    indexed: BTreeSet<String>,
+    hidden: BTreeSet<String>,
+    decided_by_gwt: DecidedByGwt,
+}
+
+#[derive(serde::Deserialize)]
+struct DecidedByGwt {
+    indexed: BTreeSet<String>,
+    hidden: BTreeSet<String>,
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = gwt_core::process::hidden_command("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).expect("utf-8")
+}
+
+fn put(root: &Path, name: &str, text: &str) {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+    fs::write(path, text).expect("file");
+}
+
+/// SPEC semantic-search-infrastructure FR-452: `.ignore` is read as ripgrep
+/// reads it, so the index and a text search leave out the same files.
+#[test]
+fn ignore_files_select_the_files_ripgrep_selects() {
+    let cases: IgnoreCases =
+        serde_json::from_str(include_str!("../runtime/tests/project_ignore_cases.json"))
+            .expect("cases");
+    let dir = tempdir().expect("tempdir");
+    let root = dunce::canonicalize(dir.path()).expect("root");
+    git(&root, &["init", "-q"]);
+    for (name, lines) in &cases.rules {
+        put(&root, name, &(lines.join("\n") + "\n"));
+    }
+    let names: BTreeSet<&String> = [
+        &cases.indexed,
+        &cases.hidden,
+        &cases.decided_by_gwt.indexed,
+        &cases.decided_by_gwt.hidden,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for name in &names {
+        put(&root, name, "text\n");
+    }
+
+    let walked: BTreeSet<String> = ignore::WalkBuilder::new(&root)
+        .parents(false)
+        .git_global(false)
+        .build()
+        .filter_map(|entry| {
+            let name = entry
+                .expect("entry")
+                .path()
+                .strip_prefix(&root)
+                .unwrap()
+                .to_owned();
+            let name = name.to_string_lossy().replace('\\', "/");
+            (cases.indexed.contains(&name) || cases.hidden.contains(&name)).then_some(name)
+        })
+        .collect();
+    assert_eq!(walked, cases.indexed, "the table is what ripgrep does");
+
+    let policy = default_index_path_policy();
+    let matcher = build_project_ignore_matcher(&root);
+    let expected: BTreeSet<String> = cases
+        .indexed
+        .union(&cases.decided_by_gwt.indexed)
+        .cloned()
+        .collect();
+    let kept: BTreeSet<String> = names
+        .iter()
+        .filter(|name| policy.is_indexable_path(&matcher, &root, &root.join(name.as_str())))
+        .map(|name| name.to_string())
+        .collect();
+    assert_eq!(kept, expected);
+
+    // The inventory of the index poll: tracked or not, and what `!` brings back.
+    let listed = |selection: &[&str]| -> Vec<PathBuf> {
+        git(
+            &root,
+            &[&["ls-files", "--exclude-standard", "-z"], selection].concat(),
+        )
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(|name| root.join(name))
+        .collect()
+    };
+    let inventory = || -> BTreeSet<String> {
+        let files = policy.filter_builtin_denied_paths(&root, listed(&["--cached", "--others"]));
+        policy
+            .apply_ignore_files(&root, files, || {
+                Ok::<_, std::convert::Infallible>(listed(&["--others", "--ignored", "--directory"]))
+            })
+            .unwrap()
+            .into_iter()
+            .map(|path| {
+                let name = path.strip_prefix(&root).unwrap().to_string_lossy();
+                name.replace('\\', "/")
+            })
+            .filter(|name| cases.indexed.contains(name) || cases.hidden.contains(name))
+            .collect()
+    };
+    assert_eq!(inventory(), cases.indexed);
+    git(&root, &["add", "-A"]);
+    assert_eq!(
+        inventory(),
+        cases.indexed,
+        "tracked files follow `.ignore` too"
+    );
+}
+
+#[test]
+fn a_project_without_an_ignore_file_asks_git_nothing_more() {
+    let dir = tempdir().expect("tempdir");
+    put(dir.path(), "src/a.rs", "");
+    let paths = vec![dir.path().join("src/a.rs")];
+    let kept = default_index_path_policy()
+        .apply_ignore_files(dir.path(), paths.clone(), || Err("asked"))
+        .expect("nothing is asked");
+    assert_eq!(kept, paths);
+}
+
+/// What the watch looks at is what the index holds, also when a folder keeps
+/// itself out with a `.gitignore` of `*`, as many tools do, and when a `!` line
+/// is written in the folder it would name.
+#[test]
+fn apply_ignore_files_reads_the_rules_of_a_folder_git_lists_nothing_of() {
+    let dir = tempdir().expect("tempdir");
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let put = |name: &str, text: &str| {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        root.join(name)
+    };
+    let ignore = put(".ignore", "!notes.md\nruns/\n");
+    let mut kept_out = Vec::new();
+    kept_out.push(put("tool/.gitignore", "*\n"));
+    kept_out.push(put("tool/state.json", "{}"));
+    let notes = put("tool/notes.md", "back");
+    put("runs/.ignore", "!**/\n");
+    let run = put("runs/one.json", "{}");
+    kept_out.push(notes.clone());
+    let shown = default_index_path_policy()
+        .apply_ignore_files(&root, vec![ignore.clone(), run], || {
+            Ok::<_, ()>(kept_out.clone())
+        })
+        .unwrap();
+    assert_eq!(shown, [ignore, notes]);
 }
