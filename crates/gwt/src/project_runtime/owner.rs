@@ -11805,6 +11805,10 @@ impl OwnerState {
                 agent.monitor_startup_at = None;
             }
         }
+        if progress || event.source_event.as_deref() == Some("Stop") {
+            self.account_turn_was_heard(&id);
+        }
+        let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         let publish_heartbeat = runtime
             .policy
             .last_heartbeat

@@ -20,9 +20,19 @@ pub(crate) struct InputCapture {
 
 /// What an agent that was moved for its limit goes on with.
 const GO_ON: &str = "Please continue the work.\r";
+const REPLAY_IN_DOUBT: &str = "After the usage limit, gwt could not finish typing what the agent \
+    was to go on with, so the agent may not have it. Look at its window, and send it again if it is \
+    not there.";
+const REPLAY_WAITS: &str = "What you sent at the usage limit still waits: the agent on the next \
+    account is not free for it yet. gwt gives it to the agent as soon as it is.";
 /// How soon a replay that did not reach the terminal is tried again. Another
 /// input, such as a wake that gwt prepares, holds it for a moment.
 const REPLAY_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a replay waits for the turn of the words that a new conversation of
+/// the Project Manager starts with, where no hook tells of that turn.
+const START_TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// When the person is told that what they asked still waits.
+const REPLAY_NOTICE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Who wrote an input.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +56,11 @@ pub(super) struct AccountSwitchState {
     replay_sent: Option<(u64, String)>,
     /// A replay that did not get there waits until then.
     replay_due: Option<Instant>,
+    /// The new conversation starts with words of its own, and no hook told of
+    /// their turn yet. A replay before it would share a turn with them.
+    start_turn_to_come: bool,
+    /// When the person is told that the replay still waits.
+    replay_notice_at: Option<Instant>,
     input: SubmittedInput,
     turn_completed_at: Option<Instant>,
     input_writes: usize,
@@ -72,23 +87,54 @@ impl AccountSwitchState {
             self.replay = None;
             self.replay_incarnation = None;
         }
+        let mut submits = false;
         if by != InputBy::Keys {
             if let Ok(text) = std::str::from_utf8(bytes) {
                 let (body, submit) = super::super::agent_dispatch::split_pane_submit(text);
-                if submit.is_some() && !body.trim().is_empty() {
+                submits = submit.is_some() && !body.trim().is_empty();
+                if submits {
                     self.input.submitted = Some(body.into());
                 }
             }
         } else {
             self.input.observe(bytes);
+            submits = bytes.contains(&b'\r');
         }
-        if self.replay.is_none()
-            && self
-                .request
-                .as_ref()
-                .is_some_and(|request| request.reason == AccountSwitchReason::RateLimit)
+        if submits {
+            self.input.by_gwt = by == InputBy::Wake;
+        }
+        if self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.reason == AccountSwitchReason::RateLimit)
         {
-            self.replay = self.input.submitted.clone();
+            if self.replay.is_none() {
+                self.replay = self.input.submitted.clone();
+            } else if submits {
+                self.hold_what_was_asked_next();
+            }
+        }
+    }
+
+    /// The person asked more while what they asked before still waits. Both go
+    /// to the next account, in their order.
+    fn hold_what_was_asked_next(&mut self) {
+        let (Some(waits), Some(next)) = (self.replay.as_mut(), self.input.submitted.as_deref())
+        else {
+            return;
+        };
+        let before = waits.trim_end();
+        if self.input.by_gwt || waits == GO_ON || before.ends_with(next.trim_end()) {
+            return;
+        }
+        *waits = format!("{before}\n\n{next}");
+    }
+
+    /// The turn of the words that the new conversation starts with is under way,
+    /// or over. The replay follows it.
+    fn start_turn_was_heard(&mut self) {
+        if std::mem::take(&mut self.start_turn_to_come) {
+            self.replay_due = None;
         }
     }
 
@@ -106,19 +152,21 @@ impl AccountSwitchState {
     }
 
     /// The write of a replay ended. One the agent got nothing of is given again,
-    /// and any other is not, so that it never comes twice.
-    fn end_replay(&mut self, incarnation: u64, bytes: &[u8], began: bool, now: Instant) {
+    /// and any other is not, so that it never comes twice. Returns whether it was
+    /// the replay's.
+    fn end_replay(&mut self, incarnation: u64, bytes: &[u8], began: bool, now: Instant) -> bool {
         let Some((_, text)) = self
             .replay_sent
             .take_if(|(sent_to, text)| *sent_to == incarnation && text.as_bytes() == bytes)
         else {
-            return;
+            return false;
         };
         if !began && self.replay.is_none() {
             self.replay = Some(text);
             self.replay_incarnation = Some(incarnation);
             self.replay_due = Some(now + REPLAY_RETRY);
         }
+        true
     }
 }
 
@@ -175,6 +223,8 @@ struct SubmittedInput {
     draft: Vec<u8>,
     ambiguous: bool,
     submitted: Option<String>,
+    /// gwt wrote what was submitted, to wake the Project Manager.
+    by_gwt: bool,
     pasting: bool,
 }
 
@@ -353,6 +403,8 @@ impl OwnerState {
             } else {
                 state.input.submitted.clone()
             };
+        } else {
+            state.hold_what_was_asked_next();
         }
         true
     }
@@ -394,13 +446,19 @@ impl OwnerState {
 
     /// The write of an input ended, whoever asked for it.
     pub(super) fn account_input_written(&mut self, input: InputCapture, written: bool) {
-        if let Some(state) = self.account_switches.get_mut(&input.id) {
-            state.end_replay(
-                input.incarnation,
-                &input.bytes,
-                written || input.began,
-                Instant::now(),
-            );
+        let was_replay = self
+            .account_switches
+            .get_mut(&input.id)
+            .is_some_and(|state| {
+                state.end_replay(
+                    input.incarnation,
+                    &input.bytes,
+                    written || input.began,
+                    Instant::now(),
+                )
+            });
+        if was_replay && !written && input.began {
+            self.account_switch_notice(&input.id, REPLAY_IN_DOUBT);
         }
         if written {
             let by = if input.typed {
@@ -487,7 +545,8 @@ impl OwnerState {
                 self.account_switches
                     .values()
                     .filter(|state| state.replay_incarnation.is_some())
-                    .filter_map(|state| state.replay_due)
+                    .flat_map(|state| [state.replay_due, state.replay_notice_at])
+                    .flatten()
                     .filter(|due| *due > now),
             )
             .min()
@@ -536,6 +595,20 @@ impl OwnerState {
             .collect();
         for (id, incarnation) in replays {
             self.replay_account_input(&id, incarnation);
+        }
+        let still_wait: Vec<_> = self
+            .account_switches
+            .iter_mut()
+            .filter(|(_, state)| {
+                state.replay_incarnation.is_some() && state.replay.as_deref() != Some(GO_ON)
+            })
+            .filter_map(|(id, state)| {
+                let at = state.replay_notice_at.take_if(|at| *at <= Instant::now());
+                at.map(|_| id.clone())
+            })
+            .collect();
+        for id in still_wait {
+            self.account_switch_notice(&id, REPLAY_WAITS);
         }
     }
 
@@ -1106,9 +1179,24 @@ impl OwnerState {
     }
 
     pub(super) fn arm_account_input_replay(&mut self, id: &str, incarnation: u64) {
+        let starts_with_words = self
+            .runtimes
+            .get(id)
+            .and_then(|runtime| runtime.agent.as_ref())
+            .is_some_and(|agent| starts_with_words_of_its_own(&agent.snapshot));
         if let Some(state) = self.account_switches.get_mut(id) {
             state.replay_incarnation = state.replay.as_ref().map(|_| incarnation);
             state.waiting_window = None;
+            state.replay_due = None;
+            state.start_turn_to_come = starts_with_words;
+            state.replay_notice_at = Some(Instant::now() + REPLAY_NOTICE);
+        }
+    }
+
+    /// A hook of the agent told of a turn.
+    pub(super) fn account_turn_was_heard(&mut self, id: &str) {
+        if let Some(state) = self.account_switches.get_mut(id) {
+            state.start_turn_was_heard();
         }
     }
 
@@ -1180,6 +1268,15 @@ impl OwnerState {
         {
             return;
         }
+        if state.replay_incarnation == Some(incarnation) && state.start_turn_to_come {
+            // Where no hook tells of that turn, the replay is not kept back for
+            // ever.
+            let now = Instant::now();
+            if *state.replay_due.get_or_insert(now + START_TURN_WAIT) > now {
+                return;
+            }
+            state.start_turn_to_come = false;
+        }
         let Some(mut text) = state.take_replay(incarnation) else {
             return;
         };
@@ -1225,6 +1322,14 @@ impl OwnerState {
             }),
         });
     }
+}
+
+/// Whether gwt starts the conversation of this Session with words that an agent
+/// answers first, as the launch of a restored Session decides.
+fn starts_with_words_of_its_own(session: &gwt_agent::Session) -> bool {
+    session.session_mode != gwt_agent::SessionMode::Resume
+        && crate::pm_registry::is_canonical_pm_worktree(&session.worktree_path)
+        && crate::pm_registry::pm_autonomous_bootstrap_allowed(&session.worktree_path)
 }
 
 /// A Project Manager that was refused at its very start looks at what waits for
@@ -2391,14 +2496,116 @@ mod tests {
             started: Instant::now(),
             began: true,
         };
+        let mut told = state.events.subscribe();
         state.account_input_written(input, false);
         assert_eq!(waits(&state), None);
+        let notices = |told: &mut tokio::sync::broadcast::Receiver<super::OwnerEvent>| {
+            std::iter::from_fn(|| told.try_recv().ok())
+                .filter_map(|event| match event {
+                    super::OwnerEvent::Notice { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notices(&mut told), [super::REPLAY_IN_DOUBT]);
 
         // The pane itself is not there yet.
         again(&mut state);
         state.pty_writers.write().unwrap().remove("pane");
         state.replay_account_input("pane", 1);
         assert_eq!(waits(&state).as_deref(), Some(QUESTION));
+    }
+
+    /// The new conversation of a Project Manager starts with words of its own. A
+    /// question typed before their turn would be answered together with them, and
+    /// gwt would not know that a person asked it.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_follows_the_first_turn_of_a_new_conversation() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (_, pane) = unbound_fixture(root.path());
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state.install_pane("pane".into(), 1, pane, current).unwrap();
+        state.register_owner_writer("pane").unwrap();
+        let ask = |state: &mut OwnerState| {
+            let waiting = AccountSwitchState {
+                replay: Some("How is this project doing?".into()),
+                replay_incarnation: Some(1),
+                start_turn_to_come: true,
+                ..Default::default()
+            };
+            state.account_switches.insert("pane".into(), waiting);
+            state.replay_account_input("pane", 1);
+        };
+        let given = |state: &OwnerState| state.account_switches["pane"].replay_sent.is_some();
+
+        ask(&mut state);
+        assert!(!given(&state), "the first turn is still to come");
+        let now = Instant::now();
+        let again = state
+            .next_account_switch_deadline(now, super::UtcTimestamp::now())
+            .expect("it is looked at again");
+        assert!(again <= now + super::START_TURN_WAIT);
+        state.account_turn_was_heard("pane");
+        state.replay_account_input("pane", 1);
+        assert!(given(&state), "that turn is over");
+
+        // No hook tells of the first turn.
+        ask(&mut state);
+        assert!(!given(&state));
+        state.account_switches.get_mut("pane").unwrap().replay_due = Some(now);
+        state.replay_account_input("pane", 1);
+        assert!(given(&state), "it does not wait for ever");
+    }
+
+    #[test]
+    fn what_a_person_asks_next_waits_with_the_question_before() {
+        let limited = |replay: Option<&str>| AccountSwitchState {
+            request: Some(super::SwitchRequest {
+                incarnation: 1,
+                account_id: "one".into(),
+                reason: super::AccountSwitchReason::RateLimit,
+                account_deleted: false,
+                selected: None,
+                probing: false,
+                read_failed: false,
+                refusal: None,
+                no_other_account: false,
+            }),
+            replay: replay.map(str::to_owned),
+            ..Default::default()
+        };
+        let after = |replay: Option<&str>, inputs: &[(&[u8], InputBy)]| {
+            let mut state = limited(replay);
+            for (bytes, by) in inputs {
+                state.record_input(1, bytes, *by, Instant::now());
+            }
+            state.replay
+        };
+        let (first, next): (&[u8], &[u8]) = (b"one?\r", b"two?\r");
+        let both = Some("one?\n\ntwo?".to_string());
+        assert_eq!(
+            after(None, &[(first, InputBy::Text), (next, InputBy::Text)]),
+            both
+        );
+        assert_eq!(
+            after(
+                Some("one?\r"),
+                &[(b"two", InputBy::Keys), (b"?\r", InputBy::Keys)]
+            ),
+            both
+        );
+        // The same question, and a wake by gwt, add nothing.
+        let one = Some("one?".to_string());
+        assert_eq!(after(Some("one?"), &[(first, InputBy::Text)]), one);
+        assert_eq!(after(Some("one?"), &[(b"wake\r", InputBy::Wake)]), one);
+        assert_eq!(
+            after(Some(super::GO_ON), &[(first, InputBy::Text)]).as_deref(),
+            Some(super::GO_ON)
+        );
     }
 
     #[test]
