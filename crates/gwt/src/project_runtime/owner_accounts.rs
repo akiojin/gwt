@@ -1022,12 +1022,51 @@ impl OwnerState {
         }
     }
 
+    /// A gwt that started again has opened the conversation of a pane that
+    /// waits here for an account. The new pane is given what the old one was
+    /// to go on with, and knows which accounts refused it; refused once more, it
+    /// waits as any other does.
+    pub(super) fn go_on_with_opened_conversation(
+        &mut self,
+        session_id: &str,
+        id: &str,
+        incarnation: u64,
+    ) {
+        let waits = self.account_switches.iter().find_map(|(old, state)| {
+            let retired = state.retired.as_ref()?;
+            (retired.source.id == session_id).then(|| old.clone())
+        });
+        let Some(old) = waits.and_then(|old| self.account_switches.remove(&old)) else {
+            return;
+        };
+        let state = AccountSwitchState {
+            attempts: old.attempts,
+            replay: old.replay,
+            ..Default::default()
+        };
+        self.account_switches.insert(id.into(), state);
+        self.arm_account_input_replay(id, incarnation);
+    }
+
     pub(super) fn account_switch_observations(
         &self,
     ) -> impl Iterator<Item = crate::SchedulerWindowObservation> + '_ {
         self.account_switches
             .values()
             .filter_map(|state| state.waiting_window.clone())
+    }
+
+    /// Whether the agent of a pane stands still at its usage limit, or was moved
+    /// for it and has not heard yet what to go on with.
+    pub(super) fn stands_at_a_limit(&self, id: &str) -> bool {
+        (self.runtimes.get(id)).is_some_and(|runtime| runtime.policy.quota_hold.is_some())
+            || self.account_switches.get(id).is_some_and(|state| {
+                state.replay_incarnation.is_some()
+                    || state
+                        .request
+                        .as_ref()
+                        .is_some_and(|request| request.reason == AccountSwitchReason::RateLimit)
+            })
     }
 
     pub(super) fn is_account_switch_waiting(&self, id: &str) -> bool {
@@ -2115,6 +2154,35 @@ mod tests {
             // Said once, however often it fails.
             assert_eq!(events.try_recv().is_ok(), attempt == 0);
         }
+    }
+
+    /// gwt was killed and started again, and this process lived on.
+    #[test]
+    fn a_conversation_opened_again_goes_on_with_what_waited_for_an_account() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let source = gwt_agent::Session::new(root.path(), "work", gwt_agent::AgentId::ClaudeCode);
+        let session = source.id.clone();
+        state.account_switches.insert(
+            "waits".into(),
+            AccountSwitchState {
+                replay: Some("go on".into()),
+                retired: Some(super::RetiredAccountPane {
+                    source,
+                    cols: 80,
+                    rows: 24,
+                }),
+                ..Default::default()
+            },
+        );
+        state.go_on_with_opened_conversation("another", "opened", 7);
+        assert!(state.account_switches["waits"].retired.is_some());
+        state.go_on_with_opened_conversation(&session, "opened", 7);
+        assert!(!state.account_switches.contains_key("waits"));
+        assert!(state.stands_at_a_limit("opened"));
+        let opened = state.account_switches.get_mut("opened").unwrap();
+        assert_eq!(opened.take_replay(7).as_deref(), Some("go on"));
     }
 
     #[test]

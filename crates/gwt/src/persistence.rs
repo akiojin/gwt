@@ -162,6 +162,10 @@ pub struct PersistedWindowState {
     /// stays `Stopped` until Restart, without asking for the person's attention.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub released: bool,
+    /// The agent waits for the end of a usage limit, or for the account that
+    /// takes its work over. Kept, because gwt can end before that comes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_limit: bool,
     /// SPEC-3885 T-020: wire-only moment this window's agent runtime started,
     /// in milliseconds since the Unix epoch. The Issue row's elapsed time reads
     /// it so a frontend reload does not restart the clock from the last state
@@ -356,6 +360,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
                 released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -379,6 +384,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
                 released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -1274,6 +1280,7 @@ mod tests {
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
                     released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1297,6 +1304,7 @@ mod tests {
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
                     released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2049,6 +2057,7 @@ mod tests {
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
                 released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -2166,6 +2175,7 @@ mod tests {
             linked_issue_number: None,
             runtime_started_at_ms: None,
             released: false,
+            at_limit: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -2327,6 +2337,7 @@ mod tests {
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
                     released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2350,6 +2361,7 @@ mod tests {
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
                     released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2556,6 +2568,7 @@ mod tests {
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
                     released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2579,6 +2592,7 @@ mod tests {
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
                     released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,

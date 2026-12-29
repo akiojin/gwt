@@ -8919,6 +8919,8 @@ impl OwnerState {
         if let Some(restore) = restore.as_ref().filter(|_| result.is_ok()) {
             if restore.account_switch.is_some() {
                 self.arm_account_input_replay(&id, incarnation);
+            } else {
+                self.go_on_with_opened_conversation(&restore.source.id, &id, incarnation);
             }
             if let Err(error) = super::installation::retire_same_session_restore_placeholders(
                 &self.root,
@@ -13263,7 +13265,8 @@ impl OwnerState {
             .windows
             .iter()
             .filter(|row| {
-                row.preset.is_agent_terminal() && row.status == crate::WindowProcessStatus::Running
+                row.preset.is_agent_terminal()
+                    && (row.at_limit || row.status == crate::WindowProcessStatus::Running)
             })
             .map(|row| row.id.clone())
             .collect::<Vec<_>>();
@@ -13285,6 +13288,7 @@ impl OwnerState {
         expected_session: Option<&str>,
         status: crate::WindowProcessStatus,
     ) -> Result<(), String> {
+        let at_limit = self.stands_at_a_limit(id);
         let Some(raw) = id.strip_prefix(&format!("{}::", self.project_key)) else {
             return Ok(());
         };
@@ -13297,6 +13301,9 @@ impl OwnerState {
             return Err("owner registry Session changed before terminal status".into());
         }
         registry.set_status(raw, status);
+        if at_limit {
+            registry.set_at_limit(raw);
+        }
         crate::persistence::save_workspace_state_durable(
             &crate::persistence::workspace_state_path(&self.root),
             &registry.persistable_state(),
@@ -16522,7 +16529,8 @@ mod tests {
             statuses.collect::<Vec<_>>(),
             [Status::Stopped, Status::Waiting]
         );
-        assert!(!registry.lock().unwrap().take_worked_at_end("works"));
+        let left = registry.lock().unwrap().take_worked_at_end("works");
+        assert_eq!(left, None);
     }
 
     #[test]
