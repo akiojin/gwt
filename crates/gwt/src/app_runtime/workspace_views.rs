@@ -360,6 +360,19 @@ struct ActiveWorkProjectionFingerprint {
     files: Vec<ProjectionDependencyStamp>,
 }
 
+/// A Session record is replaced, never written in place, so its directory moves
+/// with it. A computer keeps ten thousand records, and each build asked the disk
+/// about all of them twice (Issue #8631). Windows may write the time of a
+/// directory late, so there each record is still looked at.
+const SESSIONS_STAND_WITH_THEIR_DIRECTORY: bool = cfg!(unix);
+
+/// Whether a record that is replaced from now on moves the directory's time.
+fn sessions_directory_is_settled(sessions_dir: &Path) -> bool {
+    !SESSIONS_STAND_WITH_THEIR_DIRECTORY
+        || gwt_core::file_version::FileVersion::read(sessions_dir)
+            .is_none_or(|version| version.is_settled())
+}
+
 type ProjectionDependencyStamp = (PathBuf, Option<(SystemTime, u64)>);
 
 /// One enumerated dependency tree from a fingerprint capture: the files it
@@ -382,7 +395,6 @@ type ProjectionDependencyScanUnits = HashMap<usize, HashMap<PathBuf, ProjectionD
 /// re-stamped for the fingerprint itself.
 #[derive(Debug)]
 struct ActiveWorkProjectionDependencyManifest {
-    sessions_dir: PathBuf,
     runtime_state_dir: PathBuf,
     issue_link_cache_dir: PathBuf,
     hook_revision: usize,
@@ -397,9 +409,8 @@ struct ActiveWorkProjectionDependencyManifest {
 /// Issue #8121: a build diagnosed the execution state of every Work row, and
 /// most rows belong to Works that completed long ago. A completed Work's
 /// diagnosis is carried to the next build while the files it is read from
-/// stand: the worktree's skill state and trusted store, and the row's Session
-/// record, all of which the fingerprint capture has already stamped. Inputs
-/// outside those files (another worktree's owner ledger, a stop request, Git
+/// stand: the worktree's skill state and trusted store, which the fingerprint
+/// capture has already stamped, and the row's Session record. Inputs outside those files (another worktree's owner ledger, a stop request, Git
 /// status) reach a carried row when it is diagnosed again, at the latest
 /// after this long.
 const COMPLETED_WORK_DIAGNOSIS_CARRY_MAX_AGE: Duration = Duration::from_secs(30);
@@ -420,8 +431,6 @@ struct CompletedWorkDiagnosisReuse<'a> {
     previous: &'a CompletedWorkDiagnoses,
     next: std::cell::RefCell<CompletedWorkDiagnoses>,
     worktree_digests: &'a HashMap<PathBuf, u64>,
-    /// The capture's file stamps, sorted by path.
-    files: &'a [ProjectionDependencyStamp],
     sessions_dir: &'a Path,
     now: Instant,
 }
@@ -440,11 +449,9 @@ impl CompletedWorkDiagnosisReuse<'_> {
             return diagnose();
         };
         let session_stamp = session_id.map(|id| {
-            let record = self.sessions_dir.join(format!("{id}.toml"));
-            self.files
-                .binary_search_by(|(path, _)| path.as_path().cmp(&record))
+            projection_dependency_stamp(&self.sessions_dir.join(format!("{id}.toml")))
                 .ok()
-                .and_then(|index| self.files[index].1)
+                .flatten()
         });
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (worktree_digest, session_stamp).hash(&mut hasher);
@@ -604,6 +611,16 @@ impl ActiveWorkProjectionFingerprint {
         // directories are inputs too; any other I/O error disables memoization.
         let runtime_state_dir =
             gwt_agent::session::runtime_state_dir_for_pid(&input.sessions_dir, std::process::id());
+        let mut listed = vec![
+            (runtime_state_dir.clone(), 0),
+            (input.issue_link_cache_dir.join("issue-links"), 0),
+            (gwt_core::paths::gwt_error_ledger_dir(), 0),
+        ];
+        if SESSIONS_STAND_WITH_THEIR_DIRECTORY {
+            paths.push(input.sessions_dir.clone());
+        } else {
+            listed.push((input.sessions_dir.clone(), 0));
+        }
         let hook_revision = gwt::cli::hook::health::managed_hook_health_dependency_revision();
         let root_paths = std::iter::once(input.project_root.as_path())
             .chain(input.sessions.iter().map(|s| s.worktree_path.as_path()))
@@ -649,8 +666,7 @@ impl ActiveWorkProjectionFingerprint {
         // paths bumps the revision, so those paths are re-enumerated in
         // full, exactly as before this differencing.
         let reusable = previous.is_some_and(|manifest| {
-            manifest.sessions_dir == input.sessions_dir
-                && manifest.runtime_state_dir == runtime_state_dir
+            manifest.runtime_state_dir == runtime_state_dir
                 && manifest.issue_link_cache_dir == input.issue_link_cache_dir
                 && manifest.hook_revision == hook_revision
                 && manifest.roots == roots
@@ -658,12 +674,7 @@ impl ActiveWorkProjectionFingerprint {
         let mut scan = ProjectionDependencyScan::new(previous, reusable);
         let mut directories = Vec::new();
         let mut worktree_files = Vec::with_capacity(roots.len());
-        for (directory, depth) in [
-            (input.sessions_dir.clone(), 0),
-            (runtime_state_dir.clone(), 0),
-            (input.issue_link_cache_dir.join("issue-links"), 0),
-            (gwt_core::paths::gwt_error_ledger_dir(), 0),
-        ] {
+        for (directory, depth) in listed {
             let (files, stamps) = scan.scan(&directory, depth, || input.overtaken()).ok()?;
             paths.extend(files);
             directories.extend(stamps);
@@ -740,7 +751,6 @@ impl ActiveWorkProjectionFingerprint {
             })
             .collect();
         let manifest = Arc::new(ActiveWorkProjectionDependencyManifest {
-            sessions_dir: input.sessions_dir.clone(),
             runtime_state_dir,
             issue_link_cache_dir: input.issue_link_cache_dir.clone(),
             hook_revision,
@@ -3807,6 +3817,7 @@ fn prepare_active_work_projection_with_identities(
     drop(work_items_cache);
     let hook_dependencies = gwt::cli::hook::health::managed_hook_health_dependency_revision();
     let previous_manifest = lock_recover(&input.dependency_manifest).clone();
+    let sessions_settled = sessions_directory_is_settled(&input.sessions_dir);
     let captured = ActiveWorkProjectionFingerprint::capture_with_manifest(
         &input,
         &work_items,
@@ -3896,16 +3907,16 @@ fn prepare_active_work_projection_with_identities(
         let session_index = work_session_index(agent_sessions.iter().map(Arc::as_ref));
         let resume_branches = ResumeBranchIndex::scanned(input.work_known_branch_refs.as_ref());
         let previous_diagnoses = Arc::clone(&lock_recover(&input.completed_diagnoses));
-        let completed_diagnoses = capture_manifest.as_deref().zip(dependencies.as_ref()).map(
-            |(manifest, (fingerprint, _))| CompletedWorkDiagnosisReuse {
-                previous: &previous_diagnoses,
-                next: Default::default(),
-                worktree_digests: &manifest.worktree_digests,
-                files: &fingerprint.files,
-                sessions_dir: &input.sessions_dir,
-                now: Instant::now(),
-            },
-        );
+        let completed_diagnoses =
+            capture_manifest
+                .as_deref()
+                .map(|manifest| CompletedWorkDiagnosisReuse {
+                    previous: &previous_diagnoses,
+                    next: Default::default(),
+                    worktree_digests: &manifest.worktree_digests,
+                    sessions_dir: &input.sessions_dir,
+                    now: Instant::now(),
+                });
         // The per-Work views are the longest phase of a build; an overtaken
         // run leaves it at the next Work.
         let Some(workspaces) = work_items
@@ -4060,7 +4071,8 @@ fn prepare_active_work_projection_with_identities(
         // Keep the normal refresh behavior, but never memoize that mixed read.
         memo: dependencies
             .filter(|(fingerprint, directories)| {
-                work_items_stamp.is_some()
+                sessions_settled
+                    && work_items_stamp.is_some()
                     && work_items_stamp == projection_work_items_stamp(&input.project_root)
                     && projection_dependencies_unchanged(directories, || input.overtaken())
                     && projection_dependencies_unchanged(&fingerprint.files, || input.overtaken())
@@ -9928,7 +9940,9 @@ mod projection_fingerprint_manifest_tests {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let input = prepare_input(temp.path());
-        std::fs::write(input.sessions_dir.join("one.json"), "{}").unwrap();
+        let links = input.issue_link_cache_dir.join("issue-links");
+        std::fs::create_dir_all(&links).unwrap();
+        std::fs::write(links.join("one.json"), "{}").unwrap();
         let items = gwt_core::workspace_projection::WorkItemsProjection {
             updated_at: gwt_core::timestamp::UtcTimestamp::now(),
             work_items: Vec::new(),
@@ -9962,7 +9976,7 @@ mod projection_fingerprint_manifest_tests {
             );
         }
 
-        std::fs::write(input.sessions_dir.join("two.json"), "{}").unwrap();
+        std::fs::write(links.join("two.json"), "{}").unwrap();
         let revision_stable = gwt::cli::hook::health::managed_hook_health_dependency_revision()
             == manifest.hook_revision;
         reset_enumerations();
@@ -9978,9 +9992,63 @@ mod projection_fingerprint_manifest_tests {
             "a new dependency file changes the fingerprint"
         );
         if revision_stable {
-            assert_eq!(enumerations(), 1, "only the sessions tree changed");
+            assert_eq!(enumerations(), 1, "only the issue links changed");
         }
     }
+
+    /// Issue #8631: a build asked the disk about every session record of the
+    /// computer, twice. The directory stands for all of them.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_session_record_is_seen_without_a_look_at_the_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let input = prepare_input(temp.path());
+        let save = |id: &str, name: &str| {
+            let mut session = gwt_agent::Session::new(
+                temp.path(),
+                "work/session",
+                gwt_agent::AgentId::ClaudeCode,
+            );
+            session.id = id.to_owned();
+            session.display_name = name.to_owned();
+            session.save(&input.sessions_dir).unwrap();
+        };
+        let items = gwt_core::workspace_projection::WorkItemsProjection {
+            updated_at: gwt_core::timestamp::UtcTimestamp::now(),
+            work_items: Vec::new(),
+        };
+        let capture = || {
+            ActiveWorkProjectionFingerprint::capture(&input, &items, None)
+                .expect("capture")
+                .0
+        };
+        let stand = |age: Duration| {
+            let time = SystemTime::now() + Duration::from_secs(30) - age;
+            let directory = std::fs::File::open(&input.sessions_dir).unwrap();
+            directory.set_modified(time).unwrap();
+        };
+        for id in ["one", "two", "three"] {
+            save(id, "Before");
+        }
+        stand(Duration::from_secs(60));
+        let before = capture();
+        let mut looked_at = before.files.iter().map(|(path, _)| path);
+        assert!(looked_at.clone().any(|path| *path == input.sessions_dir));
+        assert!(looked_at.all(|path| path.extension().is_none_or(|ext| ext != "toml")));
+        assert_eq!(capture(), before);
+
+        // Two of them within one tick of the directory's clock look like one.
+        // So nothing is kept until the directory stood still, and what comes
+        // after that is told apart.
+        assert!(sessions_directory_is_settled(&input.sessions_dir));
+        save("two", "Later!");
+        save("two", "Once more");
+        assert_ne!(capture(), before);
+        stand(Duration::ZERO);
+        assert!(!sessions_directory_is_settled(&input.sessions_dir));
+    }
+
     /// Issue #8121: a worktree that no longer exists is one dependency, the
     /// root itself, plus whatever it depends on outside the root. Creating
     /// the worktree brings its own paths back.
@@ -10097,10 +10165,9 @@ mod projection_fingerprint_manifest_tests {
         std::fs::write(session_record("session-other"), "a = 1\n").unwrap();
 
         let capture = || {
-            let (fingerprint, _, manifest) =
-                ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
-                    .expect("capture");
-            (fingerprint, manifest)
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                .expect("capture")
+                .2
         };
         let view = |cause: &str| {
             let mut view = workspace_execution_diagnosis_view(
@@ -10117,12 +10184,11 @@ mod projection_fingerprint_manifest_tests {
         // One build over `previous`: the diagnosis it reports for the row and
         // the diagnoses it leaves for the next build.
         let build = |previous: &CompletedWorkDiagnoses, now: Instant, fresh: &str| {
-            let (fingerprint, manifest) = capture();
+            let manifest = capture();
             let reuse = CompletedWorkDiagnosisReuse {
                 previous,
                 next: Default::default(),
                 worktree_digests: &manifest.worktree_digests,
-                files: &fingerprint.files,
                 sessions_dir: &input.sessions_dir,
                 now,
             };
@@ -10164,12 +10230,11 @@ mod projection_fingerprint_manifest_tests {
         assert_eq!(reported, "sixth", "a carried diagnosis expires");
 
         // A worktree the capture never stamped is diagnosed every time.
-        let (fingerprint, manifest) = capture();
+        let manifest = capture();
         let reuse = CompletedWorkDiagnosisReuse {
             previous: &Default::default(),
             next: Default::default(),
             worktree_digests: &manifest.worktree_digests,
-            files: &fingerprint.files,
             sessions_dir: &input.sessions_dir,
             now: start,
         };
@@ -10213,7 +10278,7 @@ mod projection_fingerprint_manifest_tests {
                 }],
             }))
             .expect("work items fixture");
-        let (fingerprint, _, manifest) =
+        let (_, _, manifest) =
             ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
                 .expect("capture");
         let computed = || COMPLETED_WORK_DIAGNOSES_COMPUTED.with(std::cell::Cell::get);
@@ -10224,7 +10289,6 @@ mod projection_fingerprint_manifest_tests {
                 previous: &previous,
                 next: Default::default(),
                 worktree_digests: &manifest.worktree_digests,
-                files: &fingerprint.files,
                 sessions_dir: &input.sessions_dir,
                 now: Instant::now(),
             };
