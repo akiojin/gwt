@@ -204,6 +204,25 @@ fn tagging_is_cut_off_before_it_blocks_later_pushes() {
     assert_eq!(pushes.last(), Some(&true), "the tag is pushed last");
 }
 
+/// A candidate gives up on Apple's answer, so that the pushes behind it go on.
+/// The keychain is put away also then, and an official release waits as before.
+#[test]
+fn notarizing_a_candidate_is_cut_off_before_it_blocks_later_pushes() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&release_workflow()).unwrap();
+    let steps = workflow["jobs"]["build-dmg"]["steps"]
+        .as_sequence()
+        .unwrap();
+    let step = |name: &str| steps.iter().find(|step| step["name"] == name).unwrap();
+    assert_eq!(
+        step("Sign and notarize DMG")["timeout-minutes"].as_str(),
+        Some("${{ needs.create-tag.outputs.prerelease == 'true' && 30 || 360 }}")
+    );
+    assert_eq!(
+        step("Cleanup macOS signing keychain")["if"].as_str(),
+        Some("always()")
+    );
+}
+
 /// Issue #8213: v9.187.0-rc.4 and rc.9 were left as drafts with no assets.
 /// Both runs created the draft in `create-tag` and then lost a build job, so
 /// `upload-release` was skipped and nothing removed the draft. A draft created
