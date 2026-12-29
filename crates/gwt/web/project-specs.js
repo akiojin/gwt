@@ -141,8 +141,8 @@ export function createProjectSpecs({
     // A spec opened from a task is read there: without the list, with the way back.
     openSpec: (id, { fromIssue = null, fromTitle = "" } = {}) => select(id, { fromIssue, fromTitle }),
     fromTask: () => model.read().fromIssue != null,
-    // The rail opens the screen itself, with no Issue to go back to.
-    forgetIssue: () => model.update(state => (state.fromIssue == null ? state : { ...state, fromIssue: null })),
+    // The rail opens the screen itself, at its list, with no Issue to go back to.
+    forgetIssue: () => model.update(state => (state.fromIssue == null ? state : { ...state, fromIssue: null, showing: false })),
     loadOnce: () => { if (!asked) loadList(); },
     specsForIssue: number => byIssue.get(Number(number)) || [],
     updateConnection(connected) {

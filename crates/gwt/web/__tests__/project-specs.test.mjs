@@ -234,6 +234,7 @@ test("a task names its specs, and a spec opened from it is read there and leads 
   page.specs.forgetIssue();
   await settle();
   assert.equal(page.find("[data-spec-back-issue]"), null, "the rail opens the screen without an Issue");
+  assert.equal(page.find("[data-specs-view]").dataset.specsView, "list", "a narrow screen shows the list, not the spec that was read in the task");
   page.specs.dispose();
 });
 
