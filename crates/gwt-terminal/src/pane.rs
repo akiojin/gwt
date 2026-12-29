@@ -1424,6 +1424,13 @@ mod tests {
         assert!(pty.reserve_input_transaction().is_err());
         assert!(pty.write_machine_input(b"1").is_err());
 
+        // The menu of a limit that Claude Code 2.1.358 opens by itself.
+        pane.process_bytes("\x1b[2J\x1b[HWhat do you want to do?\r\n❯ 1. Stop and wait for limit to reset\r\n  2. Wait here, then continue automatically at Dec 31 at 6am\r\n  3. Add funds to continue with usage credits".as_bytes());
+        assert!(pty.reserve_input_transaction().is_err());
+        for keys in [&b"\r"[..], b"3", b"How is it going?\r"] {
+            assert!(pty.write_machine_input(keys).is_err());
+        }
+
         pty.write_input(b"\x1b").expect("a person can answer");
         pane.process_bytes("\x1b[2J\x1b[HKept the current model\r\n❯ ".as_bytes());
         assert!(pty.reserve_input_transaction().is_ok());

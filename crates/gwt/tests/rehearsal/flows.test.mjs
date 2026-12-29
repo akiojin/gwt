@@ -327,8 +327,10 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await step("the PM makes a theme and one task", () => rig.asks());
       const question = await step("the agent starts and asks", () => rig.question());
       assert.deepEqual(second.starts(), [], "the first account comes first");
+      // Its menu stays open: nobody is there to close it, and gwt types nothing in it.
+      const menu = length === "short";
       const agentStays = await step("the agent reaches the limit and goes on with the second account", () => moves("the agent", isAgent, () => {
-        rig.weather({ limits: { [FIRST]: limitFor(LONG) } });
+        rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), menu } } });
         rig.answer(question);
       }));
       await step("it works on", () => rig.until("the agent works on the second account", () => second.works(isAgent) > 3));
@@ -338,6 +340,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const first = second.first().length;
       await step("checked, reviewed, merged and reported", () => rig.finishes());
       agentStays(); pmStays();
+      assert.deepEqual(rig.lines("chosen.jsonl"), []);
       assert.equal(second.first().length, first, "nothing starts on the account at its limit, the reviewer neither");
       assert.deepEqual(rig.notices().filter(row => /limit|account/i.test(row.title)), [], "nothing is left to say about the limit");
     }));
@@ -374,7 +377,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const soon = limitFor(100_000), late = limitFor(LONG);
       const shown = () => rig.messages.findLast(said => said.kind === "terminal_status" && said.status === "waiting")?.detail ?? "";
       await step("it waits for the account that has room again first", async () => {
-        rig.weather({ limits: { [FIRST]: soon, [second.home]: late } });
+        // With its menu open, on both: the person is told all the same.
+        const menu = !killed;
+        rig.weather({ limits: { [FIRST]: { ...soon, menu }, [second.home]: { ...late, menu } } });
         rig.answer(question);
         await rig.until("the agent started on both", () => second.starts(isAgent).length === 1);
         await rig.until("the window says until when", () => shown().includes(new Date(soon.until).toISOString().slice(0, 16)));
@@ -413,6 +418,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       });
       await step("checked, reviewed, merged and reported", () => rig.finishes());
       assert.equal(second.starts(isAgent).length, starts, "nothing starts on the account at its limit any more");
+      assert.deepEqual(rig.lines("chosen.jsonl"), []);
     }));
   }
 

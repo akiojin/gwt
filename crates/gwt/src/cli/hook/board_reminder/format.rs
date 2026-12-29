@@ -97,6 +97,12 @@ pub(in crate::cli::hook) fn without_oldest_posts(text: &str, chars: usize) -> St
     )
 }
 
+/// The text of a session's start with the short rules for posts. The first
+/// prompt brings them in full.
+pub(in crate::cli::hook) fn with_short_post_rules(text: &str) -> String {
+    text.replacen(user_prompt_reminder(false), user_prompt_reminder(true), 1)
+}
+
 pub(super) fn entry_targets_self(entry: &BoardEntry, match_keys: &[String]) -> bool {
     coordination::board_entry_targets_self(entry, match_keys)
 }
