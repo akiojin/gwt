@@ -13,7 +13,7 @@ use crate::agent_names::Proficiency;
 use gwt_agent::{model_connection::OtherCompany, AgentId};
 
 /// Names the table in Session records. Change it with any row.
-pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-29";
+pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-25";
 
 const LEVELS: [Proficiency; 3] = [
     Proficiency::Level1,
@@ -25,13 +25,12 @@ const LEVELS: [Proficiency; 3] = [
 const CLAUDE: [&str; 3] = ["sonnet", "opus", "fable"];
 const OPENAI: [&str; 3] = ["terra", "sol", "astra"];
 
-const OTHER_MODELS: [(&str, Proficiency); 9] = [
+const OTHER_MODELS: [(&str, Proficiency); 8] = [
     ("gemini-4-neon", Proficiency::Level3),
     ("gemini-4-carbon", Proficiency::Level3),
     ("gemini-4-hydrogen", Proficiency::Level2),
     ("gemini-4-argon", Proficiency::Level1),
     ("grok-4.7", Proficiency::Level1),
-    ("glm-5.4", Proficiency::Level1),
     ("glm-5.3", Proficiency::Level1),
     ("kimi-k3.1-pro", Proficiency::Level1),
     ("deepseek-v4.1-flash", Proficiency::Level1),
@@ -59,17 +58,6 @@ pub(crate) fn level_of_model(model: &str) -> Option<Proficiency> {
             .find(|(model, _)| *model == name)
             .map(|(_, level)| *level),
     }
-}
-
-/// The tools whose limits decide whether another maker's model stands in.
-pub(crate) const MAIN_TOOLS: [&str; 2] = ["claude", "codex"];
-
-/// Whether `tool` does Level 2 work with its Level 1 model while every one of
-/// [`MAIN_TOOLS`] is at its usage limit. The owner allowed it for GLM and Grok
-/// only, and never for Level 3 (launch-resolver FR-029).
-pub(crate) fn stands_in(tool: &str) -> bool {
-    OtherCompany::from_tool(tool) == Some(OtherCompany::ZAi)
-        || gwt_agent::resolve_agent_id(tool) == Some(AgentId::GrokBuild)
 }
 
 /// What a tool starts for one proficiency level.
@@ -252,7 +240,6 @@ mod tests {
             ("gpt-6.1-sol", 2),
             ("gpt-6.1-terra", 1),
             ("zai/glm-5.3", 1),
-            ("glm-5.4", 1),
             ("gemini-4-neon", 3),
             (" grok-4.7 ", 1),
         ] {

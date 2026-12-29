@@ -3749,7 +3749,7 @@ function ServerTools({ tools }) {
 const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
 function CompanyUse({ service, startsWith = [] }) {
   const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}` : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent." });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, on tasks these models are strong enough for. The Project Manager does not use this account. ${sent}` : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent." });
 }
 const BY_HAND = "Model when you start an agent yourself";
 const unlistedBy = (service) => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
@@ -6203,7 +6203,7 @@ function Detail({ model, row, headingRef, actions }) {
   ] });
 }
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. They and Grok do small tasks; GLM and Grok also do ordinary ones while every Claude and Codex account is at its limit. Design tasks wait. Of two keys of the same one, the second does not take over. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. A tool takes only tasks one of its models is strong enough for, so harder ones can wait. Of two keys of the same one, the second does not take over. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
 const onlyIn = (projects = [], id) => projects.filter((project) => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;

@@ -21862,23 +21862,13 @@ impl SchedulerState {
     /// FR-105: a review waits while every tool it may use is at its limit, so
     /// that no window opens only to be refused.
     fn review_limit_wait(&self, issue_number: u64, pr_number: u64, now: &str) -> Option<String> {
-        if self.launch_profiles.is_empty() {
+        if self.provider_quota_holds.is_empty() || self.launch_profiles.is_empty() {
             return None;
         }
         let shared = SharedPrefs::new();
-        // No review starts on what only stands in for the main tools
-        // (launch-resolver FR-029). They may be used up without a refusal.
-        let stand_ins = self.shared_prefs(&shared).stand_ins(issue_number);
-        if self.provider_quota_holds.is_empty() && stand_ins.is_empty() {
-            return None;
-        }
-        let pool = self
-            .shared_prefs(&shared)
-            .registered_launch_profiles_with_tool_filter(issue_number, |tool| {
-                !stand_ins.iter().any(|stand_in| stand_in == tool)
-            });
+        let pool = self.shared_launch_profiles(&shared, issue_number);
         let holds = self.shared_admission_holds(&shared);
-        if (pool.is_empty() && stand_ins.is_empty())
+        if pool.is_empty()
             || select_launch_profile(&pool, holds, None, now)
                 .selected
                 .is_some()

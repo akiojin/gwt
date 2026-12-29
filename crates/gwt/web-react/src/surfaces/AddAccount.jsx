@@ -65,12 +65,11 @@ export function ServerTools({ tools }) {
 const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
 
 // How gwt uses the key of another company (tools-and-accounts FR-042 and
-// FR-046): with which model, and where the work goes. Only GLM stands in for
-// Claude and Codex (launch-resolver FR-029).
+// FR-046): with which model, and where the work goes.
 export function CompanyUse({ service, startsWith = [] }) {
   const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
   return (
-    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}`
+    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, on tasks these models are strong enough for. The Project Manager does not use this account. ${sent}`
       : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent."}</p>
   );
 }

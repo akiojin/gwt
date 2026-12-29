@@ -272,9 +272,9 @@ function Detail({ model, row, headingRef, actions }) {
 // monitor/launch-resolver FR-026, in the words of the list.
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
 
-// monitor/launch-resolver FR-024 and FR-029, and tools-and-accounts FR-043, in the words
+// monitor/launch-resolver FR-018 and FR-024, and tools-and-accounts FR-043, in the words
 // of the list.
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. They and Grok do small tasks; GLM and Grok also do ordinary ones while every Claude and Codex account is at its limit. Design tasks wait. Of two keys of the same one, the second does not take over. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. A tool takes only tasks one of its models is strong enough for, so harder ones can wait. Of two keys of the same one, the second does not take over. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
 
 // Projects that chose this account and no other.
 const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);

@@ -3,7 +3,7 @@ use crate::agent_names::Proficiency;
 use crate::environment_choice::{self, kept_from_agents, Place};
 use crate::execution_environments::{self, takes_work, tool_name, Store};
 use crate::launch_wizard::model_ranks::{
-    first_level_offered, has_levels, level_unavailable, model_for, RankedModel, MAIN_TOOLS,
+    first_level_offered, has_levels, level_unavailable, model_for, RankedModel,
 };
 use gwt_agent::model_connection::OtherCompany;
 
@@ -207,8 +207,8 @@ pub(super) fn levels_missing(work: Option<IssueWorkSettings>) -> impl Fn(&str) -
         if let Some(missing) = known.borrow().get(tool) {
             return *missing;
         }
-        let level = if work.level_decided || work.is_stand_in(tool) {
-            work.level_on(tool)
+        let level = if work.level_decided {
+            work.level
         } else {
             first_level_offered(&[tool.to_string()], work.level)
         };
@@ -597,49 +597,7 @@ impl SchedulerPrefs {
                 .unwrap_or_else(|| own_tool.map(str::to_string).into_iter().collect());
             work.level = self.level_that_can_start(store, &tools, work.level);
         }
-        work.main_tools_at_limit = work.level == Proficiency::Level2
-            && store.is_some_and(|store| self.main_tools_are_at_limit(store, work.level));
         work
-    }
-
-    /// The project's tools that could take this work now only because the main
-    /// tools are at their limits.
-    pub fn stand_ins(&self, issue_number: u64) -> Vec<String> {
-        let Ok(store) = execution_environments::load_for_work() else {
-            return Vec::new();
-        };
-        let work = self.work_to_start(Some(&store), issue_number, None);
-        let mut tools = self.environment_tools_in(Some(&store)).unwrap_or_default();
-        tools.retain(|tool| work.is_stand_in(tool));
-        tools
-    }
-
-    /// Whether the project has Claude Code or Codex, and none of the ones it
-    /// has can go on before its limit is over (launch-resolver FR-029). What is
-    /// kept for the Project Manager is not used up, and one that waits for the
-    /// person's yes is none it has.
-    fn main_tools_are_at_limit(&self, store: &Store, level: Proficiency) -> bool {
-        let mut tools = self.environment_tools_in(Some(store)).unwrap_or_default();
-        self.leave_out_what_waits_for_a_yes(store, &mut tools);
-        tools.retain(|tool| MAIN_TOOLS.contains(&tool.as_str()));
-        if tools.is_empty() {
-            return false;
-        }
-        let now = gwt_core::timestamp::UtcTimestamp::now();
-        let holds = self.holds_by_account(store);
-        let store = &store.used_by(self);
-        let limits = crate::usage_reading::accounts();
-        tools.iter().all(|tool| {
-            let used_up = || {
-                let RankedModel::Model(model) = model_for(tool, level) else {
-                    return false;
-                };
-                crate::usage_reading::account_with_room(&limits, store, tool, &model, 0.0, now)
-                    .1
-                    .is_some_and(|room| room.left <= 0.0)
-            };
-            hold_reset_after(&holds, tool, now).is_some() || used_up()
-        })
     }
 
     /// The environments that can start this work now, in the machine's order:
@@ -676,14 +634,14 @@ impl SchedulerPrefs {
             .filter(|tool| {
                 !store.tool_waits_for_a_yes(tool)
                     && hold_reset_after(&holds, tool, now).is_none()
-                    && level_unavailable(tool, work.level_on(tool)).is_none()
+                    && level_unavailable(tool, work.level).is_none()
                     && has_levels(tool) == known
                     && usable(tool)
             })
             .map(|tool| {
                 let shared = model_at(&tool, Proficiency::Level3).is_some();
                 Place {
-                    room: model_at(&tool, work.level_on(&tool))
+                    room: model_at(&tool, work.level)
                         .and_then(|model| room(&tool, &model, kept_from_agents(shared))),
                     shared_with_project_manager: shared,
                     project_manager_is_here: project_manager
@@ -726,7 +684,7 @@ impl SchedulerPrefs {
         let holds = self.holds_by_account(store);
         tools.into_iter().find(|tool| {
             hold_reset_after(&holds, tool, now).is_some()
-                && level_unavailable(tool, work.level_on(tool)).is_none()
+                && level_unavailable(tool, work.level).is_none()
                 && has_levels(tool) == known
                 && usable(tool)
         })
@@ -746,7 +704,7 @@ impl SchedulerPrefs {
         let holds = self.holds_by_account(store);
         let limited = |tool: &&String| {
             hold_reset_after(&holds, tool, now).is_some()
-                && level_unavailable(tool, work.level_on(tool)).is_none()
+                && level_unavailable(tool, work.level).is_none()
         };
         let preferred = tools
             .iter()
@@ -803,7 +761,7 @@ impl SchedulerPrefs {
             let name = tool_name(tool);
             used.tool_waits_for_a_yes(tool)
                 .then(|| execution_environments::paid_use_reason(tool))
-                .or_else(|| level_unavailable(tool, work.level_on(tool)))
+                .or_else(|| level_unavailable(tool, work.level))
                 .or_else(|| {
                     (has_levels(tool) != known)
                         .then(|| format!("{name} chooses its own model, so its level is unknown"))
@@ -888,8 +846,7 @@ impl SchedulerPrefs {
                 (!on_list
                     && !store.environment_was_deleted(&candidate.agent_id)
                     && work.as_ref().is_none_or(|work| {
-                        level_unavailable(&candidate.agent_id, work.level_on(&candidate.agent_id))
-                            .is_none()
+                        level_unavailable(&candidate.agent_id, work.level).is_none()
                     }))
                 .then_some(candidate)
             })
@@ -1741,7 +1698,7 @@ mod tests {
         let next = started(&prefs, "m-claude", 1).unwrap();
         assert_eq!(
             (next.0.as_str(), next.1.as_deref()),
-            ("claude", Some("glm-5.4"))
+            ("claude", Some("glm-5.3"))
         );
         assert_eq!(pick(&prefs, 1).as_deref(), Some("company-zai"));
         // The level never changes: GLM has no model of Level 2 in the table.
@@ -1790,86 +1747,35 @@ mod tests {
         assert_eq!(pick(&prefs, 1).as_deref(), Some("company-zai"));
     }
 
-    /// launch-resolver FR-029.
+    /// launch-resolver AC-026: a tool is a candidate where it has a model of the
+    /// level, whatever its name and whoever else is at a limit.
     #[test]
-    fn glm_and_grok_take_level_2_only_while_claude_and_codex_are_at_their_limits() {
+    fn glm_and_grok_take_work_of_their_level_like_claude_and_codex() {
         use execution_environments::companies::tests::computer_with;
         let home = tempfile::tempdir().unwrap();
         let tools = ["claude", "codex", "grok"];
         let _machine = machine(&home, &tools, &["gpt-6.1-terra", "gpt-6.1-sol"]);
-        let keys = [
-            ("model-server-other", "deepseek", true),
-            ("model-server-plan", "zai", true),
-        ];
-        let _keys = computer_with(&home, &tools, &keys);
+        let _keys = computer_with(&home, &tools, &[("model-server-plan", "zai", true)]);
         let mut prefs = roster_prefs();
-        decide(&mut prefs, 2, serde_json::json!({"level": "level_2"}));
-        decide(&mut prefs, 3, serde_json::json!({"level": "level_3"}));
-        let hold = |prefs: &mut SchedulerPrefs, tool: &str| {
-            prefs.provider_quota_holds.insert(tool.into(), LATER.into());
-        };
-        hold(&mut prefs, "claude");
-        assert_eq!(pick(&prefs, 2).as_deref(), Some("codex"));
-        assert_eq!(prefs.stand_ins(2), [""; 0]);
-        hold(&mut prefs, "codex");
-        let on = |prefs: &SchedulerPrefs| started(prefs, "m-claude", 2).unwrap();
-        let grok = on(&prefs);
-        assert_eq!(
-            (grok.0.as_str(), grok.1.as_deref()),
-            ("grok", Some("grok-4.7"))
-        );
-        assert_eq!(prefs.stand_ins(2), ["grok", "company-zai"], "not DeepSeek");
-        assert_eq!(prefs.issue_work_settings(2).level, Proficiency::Level2);
-        hold(&mut prefs, "grok");
-        let glm = on(&prefs);
-        assert_eq!(
-            (glm.0.as_str(), glm.1.as_deref()),
-            ("claude", Some("glm-5.4"))
-        );
-
-        assert_eq!(pick(&prefs, 3), None, "Level 3 waits");
-        prefs.provider_quota_holds.remove("codex");
-        assert_eq!(pick(&prefs, 2).as_deref(), Some("codex"));
-    }
-
-    /// launch-resolver FR-029: no review is sent to a tool that only stands in,
-    /// so it waits instead of being refused once a minute.
-    #[test]
-    fn a_review_waits_while_only_a_stand_in_could_take_it() {
-        let home = tempfile::tempdir().unwrap();
-        let _machine = machine(&home, &["claude", "codex", "grok"], &["gpt-6.1-sol"]);
-        let mut prefs = roster_prefs();
-        decide(&mut prefs, 1, serde_json::json!({"level": "level_1"}));
-        decide(&mut prefs, 2, serde_json::json!({"level": "level_2"}));
-        for tool in ["claude", "codex"] {
-            prefs.provider_quota_holds.insert(tool.into(), LATER.into());
+        for (issue, level) in [(1, "level_1"), (2, "level_2")] {
+            decide(&mut prefs, issue, serde_json::json!({ "level": level }));
         }
-        let state = SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone());
-        assert_eq!(pick(&prefs, 2).as_deref(), Some("grok"), "the work goes on");
-        let reason = state
-            .review_limit_wait(2, 9, NOW)
-            .expect("the review waits");
-        assert!(reason.contains(LATER), "{reason}");
-        assert_eq!(state.review_limit_wait(1, 9, NOW), None, "Grok has Level 1");
-
-        // Used up without a refusal is the same.
-        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState, UsageWindow, WindowKind};
-        let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(LATER);
-        let rows = [
-            gwt_core::usage::UsageProvider::ClaudeCode,
-            gwt_core::usage::UsageProvider::Codex,
-        ]
-        .map(|provider| ProviderUsage {
-            windows: vec![UsageWindow::new(WindowKind::Weekly, 100.0, reset)],
-            ..ProviderUsage::degraded(provider, UsageState::Ok)
-        });
-        let path = snapshot_store::provider_usage_snapshot_path();
-        let now = gwt_core::timestamp::UtcTimestamp::now();
-        snapshot_store::write_provider_usage_snapshot(&path, &rows, now).unwrap();
-        prefs.provider_quota_holds.clear();
-        assert_eq!(pick(&prefs, 2).as_deref(), Some("grok"));
-        let state = SchedulerState::with_prefs(SchedulerConfig::default(), prefs);
-        assert!(state.review_limit_wait(2, 9, NOW).is_some());
+        let all = ["claude", "codex", "grok", "company-zai"];
+        let only = |prefs: &mut SchedulerPrefs, open: &[&str]| {
+            let held = all.iter().filter(|tool| !open.contains(tool));
+            prefs.provider_quota_holds = held
+                .map(|tool| (tool.to_string(), LATER.to_string()))
+                .collect();
+        };
+        for tool in all {
+            only(&mut prefs, &[tool]);
+            assert_eq!(pick(&prefs, 1).as_deref(), Some(tool));
+        }
+        // Level 2 waits for a tool that has such a model.
+        only(&mut prefs, &["grok", "company-zai"]);
+        assert_eq!(pick(&prefs, 2), None);
+        only(&mut prefs, &["codex", "grok", "company-zai"]);
+        assert_eq!(pick(&prefs, 2).as_deref(), Some("codex"));
     }
 
     /// tools-and-accounts FR-042: work saved for later goes on with the key it

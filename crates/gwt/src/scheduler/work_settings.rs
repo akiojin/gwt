@@ -78,28 +78,6 @@ pub struct IssueWorkSettings {
     /// The tool whose usage limit stopped this work, while that limit holds.
     #[serde(skip)]
     pub left_at_limit: Option<String>,
-    /// Every main tool of the project is at its usage limit now, so that some
-    /// others may do this Level 2 work with a Level 1 model (launch-resolver
-    /// FR-029).
-    #[serde(skip)]
-    pub main_tools_at_limit: bool,
-}
-
-impl IssueWorkSettings {
-    /// Whether `tool` does this work only because the main tools cannot.
-    pub fn is_stand_in(&self, tool: &str) -> bool {
-        self.main_tools_at_limit
-            && self.level == Proficiency::Level2
-            && crate::launch_wizard::model_ranks::stands_in(tool)
-    }
-
-    /// The level whose model `tool` starts this work with.
-    pub(crate) fn level_on(&self, tool: &str) -> Proficiency {
-        match self.is_stand_in(tool) {
-            true => Proficiency::Level1,
-            false => self.level,
-        }
-    }
 }
 
 /// The settings of one Issue as its screen shows them, with who decided them.
@@ -208,7 +186,6 @@ impl SchedulerPrefs {
             level_decided: level.is_some(),
             reasoning_decided: reasoning.is_some(),
             left_at_limit: None,
-            main_tools_at_limit: false,
         }
     }
 

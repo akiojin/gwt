@@ -76,9 +76,9 @@ fn a_key_counts_as_a_tool_of_its_own_once_it_may_take_work() {
 fn the_model_decides_that_work_goes_to_another_company() {
     let home = tempfile::tempdir().unwrap();
     let _home = computer_with(&home, &["claude"], &[KEY]);
-    // The person chose the first of the two that are of this level.
+    // The table does not know the other model of the key.
     let level_1 = model_for(OtherCompany::ZAi, Proficiency::Level1);
-    assert_eq!(level_1.as_deref(), Some("glm-5.4"));
+    assert_eq!(level_1.as_deref(), Some("glm-5.3"));
     assert_eq!(model_for(OtherCompany::ZAi, Proficiency::Level2), None);
     assert_eq!(model_for(OtherCompany::DeepSeek, Proficiency::Level1), None);
 
