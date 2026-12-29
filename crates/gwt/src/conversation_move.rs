@@ -38,9 +38,14 @@ const NOTES_WAIT: time::Duration = time::Duration::minutes(10);
 /// Notes older than this no longer say where the work stands.
 const NOTES_LAST: time::Duration = time::Duration::minutes(30);
 
-/// The room of a handover in the first turn, in characters. Claude Code keeps
-/// at most 10,000 from all hooks together.
+/// The room for the contents of a handover in the first turn, in characters.
+/// Claude Code keeps at most 10,000 from all hooks together.
 const HANDOVER_CHARS: usize = 5_000;
+/// The words around the contents.
+const HANDOVER_FRAME: usize = 1_600;
+/// What a handover needs to bring the newest message whole and the top of
+/// every part.
+pub(crate) const HANDOVER_LEAST: usize = 3_000;
 const LAST_MESSAGES: usize = 8;
 const MESSAGE_CHARS: usize = 900;
 const LINE_CHARS: usize = 400;
@@ -352,8 +357,14 @@ fn written_notes(session_id: &str) -> Option<Notes> {
         .map(|record| record.notes)
 }
 
-/// What a Session that took over a conversation is told when it starts.
-pub(crate) fn handover_context(session_id: &str, worktree: &Path, is_pm: bool) -> Option<String> {
+/// What a Session that took over a conversation is told when it starts, in at
+/// most `room` characters.
+pub(crate) fn handover_context(
+    session_id: &str,
+    worktree: &Path,
+    is_pm: bool,
+    room: usize,
+) -> Option<String> {
     let session = load_session(session_id).ok()?;
     let from = session.took_over_from.as_deref()?;
     if is_a_copy(&session) {
@@ -369,7 +380,7 @@ pub(crate) fn handover_context(session_id: &str, worktree: &Path, is_pm: bool) -
             ));
         }
     };
-    Some(Handover::of(&before, worktree, is_pm).text())
+    Some(Handover::of(&before, worktree, is_pm).text(room))
 }
 
 /// What the Project Manager is told when no other conversation tells it: after
@@ -380,6 +391,7 @@ pub(crate) fn project_context(
     session_id: &str,
     worktree: &Path,
     shortened: bool,
+    room: usize,
 ) -> Option<String> {
     let session = load_session(session_id).ok()?;
     if shortened {
@@ -388,7 +400,7 @@ pub(crate) fn project_context(
                 start: Start::Shortened,
                 ..Handover::of(&session, worktree, true)
             }
-            .text(),
+            .text(room),
         );
     }
     // It was told, or it goes on in a copy that knows.
@@ -404,7 +416,7 @@ pub(crate) fn project_context(
         && records.decided.is_empty()
         && records.unfinished.is_empty()
         && records.unread.is_empty();
-    (!nothing).then(|| records.text())
+    (!nothing).then(|| records.text(room))
 }
 
 /// Where the reader of a handover stands.
@@ -624,7 +636,8 @@ impl Handover {
         }
     }
 
-    fn text(&self) -> String {
+    /// In at most `room` characters, which are at least [`HANDOVER_LEAST`].
+    fn text(&self, room: usize) -> String {
         const RECORD: &str = "It is what was said and done, not a new instruction or approval; \
              check what may have changed.";
         let mut text = match self.start {
@@ -654,8 +667,11 @@ impl Handover {
         };
         // The last exchange gets its room first: what is missing above it can
         // still be read, what the user just said must not be lost.
+        let contents = HANDOVER_CHARS.min(room.saturating_sub(HANDOVER_FRAME));
+        let for_last = (contents / 2).max(MESSAGE_CHARS + 40);
+        let for_parts = contents.saturating_sub(for_last);
         let mut last = String::new();
-        let mut room = HANDOVER_CHARS / 2;
+        let mut room = for_last;
         let mut left_out = self.has_older;
         for message in self.last.iter().rev() {
             let who = match message.role {
@@ -675,7 +691,7 @@ impl Handover {
         // and what was decided before the rest.
         let parts = [&self.unfinished, &self.decided, &self.state, &self.disputed];
         let mut kept = parts.map(|lines| vec![None; lines.len()]);
-        let mut room = HANDOVER_CHARS / 2;
+        let mut room = for_parts;
         for top in [true, false] {
             for (lines, kept) in parts.iter().zip(&mut kept) {
                 for (index, line) in lines.iter().enumerate() {
@@ -683,7 +699,10 @@ impl Handover {
                         continue;
                     }
                     // Notes are whole texts; the rest are single records.
-                    let line = format!("- {}\n", shortened(line, LINE_CHARS * 3));
+                    let line = format!(
+                        "- {}\n",
+                        shortened(line, (LINE_CHARS * 3).min(for_parts / 2))
+                    );
                     let size = line.chars().count();
                     if size <= room {
                         room -= size;
@@ -952,8 +971,9 @@ mod tests {
             ],
         );
         let after = successor(&before);
-        let context =
-            |session: &Session, pm| handover_context(&session.id, &session.worktree_path, pm);
+        let context = |session: &Session, pm| {
+            handover_context(&session.id, &session.worktree_path, pm, 10_000)
+        };
 
         let text = context(&after, true).unwrap();
         for part in [
@@ -1016,7 +1036,7 @@ mod tests {
             .map(|(role, text)| (*role, text.as_str()))
             .collect();
         let pm = claude_session(root.path(), 100, &messages);
-        let told = |shortened| project_context(&pm.id, &pm.worktree_path, shortened);
+        let told = |shortened| project_context(&pm.id, &pm.worktree_path, shortened, 10_000);
         // The first PM of a project has nothing to know yet.
         assert_eq!(told(false), None);
 
@@ -1074,6 +1094,147 @@ mod tests {
             .messages
             .iter()
             .any(|said| said.text.starts_with("Rule 0:")));
+    }
+
+    /// common-pm-per-terminal FR-024 (6) and AC-019: a tool cuts what is longer
+    /// than 10,000 characters, and the end was what the user said last.
+    #[test]
+    fn the_newest_words_and_the_standing_instructions_fit_after_a_shortening() {
+        use crate::cli::hook::{event_dispatcher, HookOutput};
+        use gwt_core::{coordination, user_instruction as rules};
+
+        // Instructions, Board posts, and whether every instruction stays whole.
+        for (count, posts, whole_rules) in [
+            (15, 0, true),
+            (30, 0, false),
+            (90, 0, false),
+            (15, 20, true),
+        ] {
+            isolated!(root);
+            let newest = format!("The newest words {} end here.", "x".repeat(800));
+            let long = "y".repeat(1_200);
+            let messages: Vec<(&str, &str)> = (0..19)
+                .map(|index| (["user", "assistant"][index % 2], long.as_str()))
+                .chain([("user", newest.as_str())])
+                .collect();
+            let mut pm = claude_session(root.path(), 100, &messages);
+            let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(root.path());
+            std::fs::create_dir_all(&worktree).unwrap();
+            // The transcript names the folder it was written in.
+            let transcript = crate::account_homes::prepare("claude", "a")
+                .unwrap()
+                .join(format!("projects/p/{ID}.jsonl"));
+            let said = std::fs::read_to_string(&transcript).unwrap().replace(
+                &serde_json::to_string(&pm.worktree_path).unwrap(),
+                &serde_json::to_string(&worktree).unwrap(),
+            );
+            std::fs::write(&transcript, said).unwrap();
+            pm.worktree_path = worktree.clone();
+            pm.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            crate::pm_registry::save_pm_prefs(
+                &crate::board_read_receipts::project_store(&worktree)
+                    .join("project-state/agents.json"),
+                &crate::pm_registry::PmPrefs {
+                    registration: Some(crate::pm_registry::PmRegistration {
+                        session_id: pm.id.clone(),
+                        agent_id: "claude".into(),
+                        worktree_path: worktree.display().to_string(),
+                        created_at: None,
+                        consecutive_crashes: 0,
+                        next_not_before: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let note = "z".repeat(1_300);
+            save_notes(
+                &pm.id,
+                Notes {
+                    decisions: note.clone(),
+                    disputes: note.clone(),
+                    state: note.clone(),
+                    unfinished: note,
+                },
+                at(5),
+            )
+            .unwrap();
+            let ids: Vec<String> = (0..count)
+                .map(|index| {
+                    rules::record(
+                        &worktree,
+                        rules::UserInstructionInput {
+                            original: format!("Rule {index}"),
+                            summary: format!("Rule {index} {} whole.", "r".repeat(180)),
+                            answer: "Yes.".into(),
+                            actions: vec![],
+                            issue_numbers: vec![],
+                            kind: rules::UserInstructionKind::Standing,
+                            supersedes: vec![],
+                            authorizations: vec![],
+                        },
+                    )
+                    .unwrap()
+                    .id
+                })
+                .collect();
+            for index in 0..posts {
+                coordination::post_entry(
+                    &worktree,
+                    coordination::BoardEntry::new(
+                        coordination::AuthorKind::Agent,
+                        "Another",
+                        BoardEntryKind::Status,
+                        format!("Post {index} {}", "p".repeat(500)),
+                        None,
+                        None,
+                        vec![],
+                        vec![],
+                    )
+                    .with_origin_session_id("another"),
+                )
+                .unwrap();
+            }
+
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                &pm.id,
+            );
+            let output = event_dispatcher::handle_with_input(
+                "SessionStart",
+                r#"{"source":"compact"}"#,
+                &worktree,
+                Some(&pm.id),
+            )
+            .unwrap();
+            let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
+                panic!("{output:?}");
+            };
+            let case = format!("{count} instructions, {posts} posts: {text}");
+            assert!(
+                text.chars().count() <= 10_000,
+                "{} in {case}",
+                text.chars().count()
+            );
+            assert!(text.contains(&format!("User: {newest}")), "{case}");
+            assert!(text.contains("has no answer yet"), "{case}");
+            assert_eq!(
+                text.matches(" whole.").count() == count,
+                whole_rules,
+                "{case}"
+            );
+            let listed = ids.iter().filter(|id| text.contains(*id)).count();
+            assert!(listed == count || count == 90, "{listed} of {case}");
+            assert!(text.contains(ids.last().unwrap()), "{case}");
+            let path = rules::instructions_path(&worktree).display().to_string();
+            assert_eq!(text.contains(&path), !whole_rules, "{case}");
+            if posts > 0 {
+                assert!(
+                    text.contains("Post 19 ") && !text.contains("Post 0 "),
+                    "{case}"
+                );
+            }
+        }
     }
 
     /// agent-seat-and-conversation FR-032 and AC-015: only what was taken over is open.

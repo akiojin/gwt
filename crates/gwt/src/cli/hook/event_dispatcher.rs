@@ -15,6 +15,7 @@ use super::{
     workspace_identity, GwtSessionId, HookAgentSessionId, HookError, HookOutput,
     IntentBoundaryEvent, RawHookEvent,
 };
+use crate::conversation_move;
 use crate::discussion_resume::{
     load_pending_goal, load_pending_goal_from_worktree_files, PendingDiscussionGoal,
 };
@@ -144,10 +145,18 @@ fn handle_with_observation(
                 })
                 .flatten();
             let output = append_additional_context(output, intent_event, context);
-            let handover = run_value(event, "conversation-handover", || {
-                conversation_handover(intent_event, input, worktree_root, current_session, is_pm)
+            let output = run_value(event, "conversation-handover", || {
+                let room = SHOWN_CHARS.saturating_sub(BEHIND_HANDOVER + context_chars(&output));
+                let handover = conversation_handover(
+                    intent_event,
+                    input,
+                    worktree_root,
+                    current_session,
+                    is_pm,
+                    room.max(conversation_move::HANDOVER_LEAST),
+                );
+                append_handover(output, intent_event, worktree_root, is_pm, handover)
             });
-            let output = append_additional_context(output, intent_event, handover);
             // Taking what the PM left spends it, so only where it is shown.
             if matches!(
                 (&output, intent_event),
@@ -1215,8 +1224,8 @@ fn conversation_handover(
     worktree_root: &Path,
     session: Option<&str>,
     is_pm: bool,
+    room: usize,
 ) -> Option<String> {
-    use crate::conversation_move;
     let session = session?;
     match event {
         IntentBoundaryEvent::SessionStart => {
@@ -1227,17 +1236,21 @@ fn conversation_handover(
                 // A conversation that is opened again knows it.
                 Some("resume") => None,
                 Some("compact") => on_its_own
-                    .then(|| conversation_move::project_context(session, worktree_root, true))
+                    .then(|| conversation_move::project_context(session, worktree_root, true, room))
                     .flatten(),
-                _ => conversation_move::handover_context(session, worktree_root, is_pm).or_else(
-                    || {
+                _ => conversation_move::handover_context(session, worktree_root, is_pm, room)
+                    .or_else(|| {
                         on_its_own
                             .then(|| {
-                                conversation_move::project_context(session, worktree_root, false)
+                                conversation_move::project_context(
+                                    session,
+                                    worktree_root,
+                                    false,
+                                    room,
+                                )
                             })
                             .flatten()
-                    },
-                ),
+                    }),
             }
         }
         IntentBoundaryEvent::UserPromptSubmit => {
@@ -1245,6 +1258,74 @@ fn conversation_handover(
         }
         _ => None,
     }
+}
+
+/// An agent cuts off what is longer than this from all hooks together.
+const SHOWN_CHARS: usize = 10_000;
+/// Room for the notices that come behind a handover.
+const BEHIND_HANDOVER: usize = 700;
+
+fn context_chars(output: &HookOutput) -> usize {
+    match output {
+        HookOutput::HookSpecificAdditionalContext { text, .. } => text.chars().count(),
+        _ => 0,
+    }
+}
+
+/// A handover ends with what the user said last, so it has to fit. The oldest
+/// posts of the Board make room first, then the standing instructions get
+/// shorter and say where they are in full. What still does not fit is cut
+/// behind the handover, not in it.
+fn append_handover(
+    output: HookOutput,
+    event: IntentBoundaryEvent,
+    worktree_root: &Path,
+    is_pm: bool,
+    handover: Option<String>,
+) -> HookOutput {
+    let Some(handover) = handover else {
+        return output;
+    };
+    let mut missing =
+        (context_chars(&output) + conversation_move::HANDOVER_LEAST + BEHIND_HANDOVER)
+            .saturating_sub(SHOWN_CHARS);
+    let HookOutput::HookSpecificAdditionalContext { event, mut text } = output else {
+        return append_additional_context(output, event, Some(handover));
+    };
+    if missing == 0 {
+        return HookOutput::hook_specific_additional_context(
+            event,
+            format!("{text}\n\n{handover}"),
+        );
+    }
+    let before = text.chars().count();
+    text = board_reminder::without_oldest_posts(&text, missing);
+    missing = missing.saturating_sub(before - text.chars().count());
+    if missing > 0 && is_pm {
+        let overall = crate::overall_pm::standing_instructions_for(worktree_root);
+        let standing = |room| {
+            gwt_core::user_instruction::standing_context_within(
+                worktree_root,
+                overall.as_deref(),
+                room,
+            )
+        };
+        if let Ok(full) = standing(usize::MAX) {
+            let length = full.chars().count();
+            if let Ok(short) = standing(length.saturating_sub(missing)) {
+                if !full.is_empty() && text.contains(&full) {
+                    missing = missing.saturating_sub(length.saturating_sub(short.chars().count()));
+                    text = text.replacen(&full, &short, 1);
+                }
+            }
+        }
+    }
+    let text = if missing == 0 {
+        format!("{text}\n\n{handover}")
+    } else {
+        format!("{handover}\n\n{text}")
+    };
+    HookOutput::hook_specific_additional_context(event, text)
 }
 
 fn append_pm_standing_context(
@@ -1302,7 +1383,6 @@ fn append_pm_standing_context(
 /// all hooks together, and a message that was cut counts as delivered. The
 /// first prompt follows and brings little of its own.
 fn has_room_for_kept_messages(output: &HookOutput, event: IntentBoundaryEvent) -> bool {
-    const SHOWN: usize = 10_000;
     // The words around the messages.
     const FRAME: usize = 600;
     let HookOutput::HookSpecificAdditionalContext { text, .. } = output else {
@@ -1310,7 +1390,7 @@ fn has_room_for_kept_messages(output: &HookOutput, event: IntentBoundaryEvent) -
     };
     !matches!(event, IntentBoundaryEvent::SessionStart)
         || text.chars().count() + FRAME + crate::pm_registry::messages::PM_HELD_MESSAGE_CHARS
-            <= SHOWN
+            <= SHOWN_CHARS
 }
 
 /// Claude Code names the sub-agent in the input of a hook that runs for one.
@@ -1385,7 +1465,7 @@ mod tests {
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
         let handover = |event, source: &str| {
             let input = serde_json::json!({"source": source}).to_string();
-            conversation_handover(event, &input, root.path(), Some(&session.id), false)
+            conversation_handover(event, &input, root.path(), Some(&session.id), false, 10_000)
         };
         let start = IntentBoundaryEvent::SessionStart;
         assert!(handover(start, "startup")
@@ -1395,7 +1475,7 @@ mod tests {
         // told what is on record, another agent's keeps its own summary.
         let compact = |is_pm| {
             let input = r#"{"source": "compact"}"#;
-            conversation_handover(start, input, root.path(), Some(&session.id), is_pm)
+            conversation_handover(start, input, root.path(), Some(&session.id), is_pm, 10_000)
         };
         assert!(compact(true)
             .unwrap()
