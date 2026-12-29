@@ -9632,6 +9632,20 @@ mod execution_environment_choice_tests {
             self.temp.path().join("repo")
         }
 
+        /// Another project's Project Manager, in this fixture's own home.
+        fn place_a_project_manager_on_claude_code(&self) {
+            let gwt_home = self.temp.path().join("home/.gwt");
+            let session =
+                gwt_agent::Session::new("/tmp/pm", "develop", gwt_agent::AgentId::ClaudeCode);
+            session.save(&gwt_home.join("sessions")).unwrap();
+            let running = serde_json::from_value(serde_json::json!({"registration": {
+                "session_id": session.id, "agent_id": "claude", "worktree_path": "",
+            }}))
+            .unwrap();
+            let prefs = gwt_home.join("projects/another/project-state/agents.json");
+            gwt::pm_registry::save_pm_prefs(&prefs, &running).unwrap();
+        }
+
         fn prefs_path(&self) -> PathBuf {
             gwt::scheduler_prefs_path_for_repo_path(&self.root())
         }
@@ -9812,15 +9826,8 @@ mod execution_environment_choice_tests {
             let path = snapshot_store::provider_usage_snapshot_path();
             snapshot_store::write_provider_usage_snapshot(&path, &rows, now).unwrap();
         };
-        // A Project Manager is on Claude Code, so its share is kept there alone.
-        let session = gwt_agent::Session::new("/tmp/pm", "develop", gwt_agent::AgentId::ClaudeCode);
-        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let running = serde_json::from_value(serde_json::json!({"registration": {
-            "session_id": session.id, "agent_id": "claude", "worktree_path": "",
-        }}))
-        .unwrap();
-        let another = gwt_core::paths::gwt_projects_dir().join("another/project-state/agents.json");
-        gwt::pm_registry::save_pm_prefs(&another, &running).unwrap();
+        // Its share is kept on the tool the Project Manager is on, alone.
+        project.place_a_project_manager_on_claude_code();
         used(85.0, 100.0);
         let refused = project.choose(signed_in).unwrap_err();
         assert!(
