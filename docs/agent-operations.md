@@ -123,6 +123,7 @@ gwt のフックが働くのは、gwt（v9.187.0-rc.366 以降）が始めた Co
 | security-guidance | 編集とコミットを、危険な書き方と鍵について調べる。安全を緩めないために残す |
 | typescript-lsp | 会話に足す文がほぼ無く、入っている PC では型の誤りを知らせる |
 
+- 画面を開いて操作するために playwright のプラグインは要らない。固定した版の Playwright を端末から使う（browser-check スキルの readiness）。
 - 1 人だけが使う物は、Git に入らない `.claude/settings.local.json` でオンにする。この設定は個人の設定（`~/.claude/settings.json`）より優先される。
 - プラグインを足す時は、使う手順をスキルか文書に書いてからオンにする。
 
