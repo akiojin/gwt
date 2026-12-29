@@ -295,6 +295,9 @@ impl OfficialPlaces {
             }
             AgentId::Antigravity | AgentId::Hermes | AgentId::MuseCode => {
                 places.commands = vec![bin];
+                if let Some(programs) = programs.filter(|_| descriptor.command == "agy") {
+                    places.commands.push(programs.join("agy").join("bin"));
+                }
             }
             _ => {}
         }
