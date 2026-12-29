@@ -11808,6 +11808,7 @@ impl OwnerState {
         if progress || event.source_event.as_deref() == Some("Stop") {
             self.account_turn_was_heard(&id);
         }
+        self.account_input_was_told(&id, event.source_event.as_deref());
         let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         let publish_heartbeat = runtime
             .policy

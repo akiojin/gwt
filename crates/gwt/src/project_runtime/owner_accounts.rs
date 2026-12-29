@@ -129,6 +129,7 @@ impl AccountSwitchState {
         }
         if submits {
             self.input.by_gwt = by == InputBy::Wake;
+            self.input.unheard = by != InputBy::Wake;
         }
         if self
             .request
@@ -176,8 +177,24 @@ impl AccountSwitchState {
     }
 
     fn mark_turn_completed(&mut self, completed: Instant) {
+        // Typed while another turn went on, it is the turn that comes next.
+        if self.input.hears && std::mem::take(&mut self.input.unheard) {
+            return;
+        }
         self.turn_completed_at = Some(completed);
         self.input.submitted = None;
+    }
+
+    fn turn_began(&mut self) {
+        self.input.hears = true;
+        self.input.unheard = false;
+    }
+
+    /// The person cut the turn off, and what was asked in it with it.
+    fn forget_what_was_cut_off(&mut self) {
+        if self.request.is_none() && self.input.hears && !self.input.unheard {
+            self.input.submitted = None;
+        }
     }
 
     fn take_replay(&mut self, incarnation: u64) -> Option<String> {
@@ -262,6 +279,10 @@ struct SubmittedInput {
     submitted: Option<String>,
     /// gwt wrote what was submitted, to wake the Project Manager.
     by_gwt: bool,
+    /// The person submitted it, and no turn has begun since.
+    unheard: bool,
+    /// The tool tells when a turn begins.
+    hears: bool,
     pasting: bool,
 }
 
@@ -536,6 +557,18 @@ impl OwnerState {
             });
         if !quota_pending {
             state.mark_turn_completed(Instant::now());
+        }
+    }
+
+    /// The tool told of a hook that says how far what was typed has got.
+    pub(super) fn account_input_was_told(&mut self, id: &str, source_event: Option<&str>) {
+        let Some(state) = self.account_switches.get_mut(id) else {
+            return;
+        };
+        match source_event {
+            Some("UserPromptSubmit") => state.turn_began(),
+            Some("Interrupt") => state.forget_what_was_cut_off(),
+            _ => {}
         }
     }
 
@@ -2771,6 +2804,48 @@ mod tests {
         }
         let typed = after(&[(b"by hand\r", InputBy::Keys), wake]);
         assert_eq!(typed.input.submitted.as_deref(), Some("by hand"));
+    }
+
+    /// The Project Manager looks around when the person asks. Its turn ends,
+    /// and the limit refuses the turn of the question.
+    #[test]
+    fn a_question_typed_in_the_turn_of_a_wake_outlives_that_turn() {
+        for hears in [true, false] {
+            let mut state = AccountSwitchState::default();
+            let tell = |state: &mut AccountSwitchState, text: &[u8], by| {
+                state.record_input(1, text, by, Instant::now());
+            };
+            tell(&mut state, b"wake\r", InputBy::Wake);
+            if hears {
+                state.turn_began();
+            }
+            tell(&mut state, b"a question\r", InputBy::Text);
+            state.mark_turn_completed(Instant::now());
+            // A tool that never says when a turn begins is taken as before.
+            let waits = hears.then_some("a question");
+            assert_eq!(state.input.submitted.as_deref(), waits);
+            // Its own turn ends it.
+            if hears {
+                state.turn_began();
+            }
+            state.mark_turn_completed(Instant::now());
+            assert_eq!(state.input.submitted, None);
+        }
+    }
+
+    #[test]
+    fn a_question_that_the_person_cut_off_is_not_asked_again() {
+        let mut state = AccountSwitchState::default();
+        state.record_input(1, b"a question\r", InputBy::Text, Instant::now());
+        state.turn_began();
+        // What waits behind the turn goes on.
+        state.record_input(1, b"another\r", InputBy::Text, Instant::now());
+        state.forget_what_was_cut_off();
+        assert_eq!(state.input.submitted.as_deref(), Some("another"));
+        state.turn_began();
+        state.forget_what_was_cut_off();
+        state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+        assert_eq!(state.input.submitted.as_deref(), Some("wake"));
     }
 
     #[test]
