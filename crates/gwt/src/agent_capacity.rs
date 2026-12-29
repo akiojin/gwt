@@ -683,7 +683,7 @@ fn calculate(input: &Inputs) -> AgentCapacity {
     let reason = format!(
         "{}; other={}; own_pm={}; pm_reserve={}; own_untracked={}; monitor_reviews={}",
         if complete {
-            "measured machine budget".to_string()
+            "measured on this computer".to_string()
         } else {
             format!(
                 "measurement_unavailable: {}; inventory_complete={}",
