@@ -1,4 +1,5 @@
-//! Bounded, credential-silent access to Codex's free reset-credit API.
+//! Bounded, credential-silent access to Codex's own app-server: the limits of
+//! its account, and its free reset-credit API.
 use std::{path::Path, process::Stdio, time::Duration};
 
 use serde::Deserialize;
@@ -10,6 +11,8 @@ use tokio::{
 };
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long Codex may take to end once nobody talks to it any more.
+const END_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
@@ -173,6 +176,7 @@ pub struct CodexResetClient {
     reader: BufReader<ChildStdout>,
     writer: ChildStdin,
     runtime: Runtime,
+    response_timeout: Duration,
     next_id: u64,
     available_ids: Vec<String>,
 }
@@ -184,15 +188,42 @@ impl CodexResetClient {
         home: &Path,
         auth_root: &Path,
     ) -> Result<Self, String> {
+        Self::start_with(
+            app_server_request(executable, cwd, home, auth_root),
+            RESPONSE_TIMEOUT,
+        )
+    }
+
+    /// What Codex says is left of the plan `auth_root` is signed in to, as its
+    /// app-server answers `account/rateLimits/read`. No conversation starts
+    /// and no model runs, and Codex has ended when this returns.
+    pub fn limits(
+        executable: &Path,
+        cwd: &Path,
+        home: &Path,
+        auth_root: &Path,
+        response_timeout: Duration,
+    ) -> Result<Value, String> {
+        // Plugins have no part in the answer, and Codex would look for them.
+        let request = app_server_request(executable, cwd, home, auth_root)
+            .args(["-c", "features.plugins=false"]);
+        let mut client = Self::start_with(request, response_timeout)?;
+        let answer = client.call("account/rateLimits/read", Value::Null);
+        client.end();
+        answer
+    }
+
+    fn start_with(
+        request: gwt_core::process::ProcessPlanRequest,
+        response_timeout: Duration,
+    ) -> Result<Self, String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| "Could not initialize Codex API runtime")?;
         let (child, reader, writer) = runtime.block_on(async {
-            let mut command = gwt_core::process::resolved_tokio_command(app_server_request(
-                executable, cwd, home, auth_root,
-            ))
-            .map_err(|_| "Could not resolve the installed Codex executable")?;
+            let mut command = gwt_core::process::resolved_tokio_command(request)
+                .map_err(|_| "Could not resolve the installed Codex executable")?;
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -209,13 +240,14 @@ impl CodexResetClient {
             reader,
             writer,
             runtime,
+            response_timeout,
             next_id: 1,
             available_ids: Vec::new(),
         };
         client.call("initialize", json!({"clientInfo":{"name":"gwt","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         let result = client.runtime.block_on(async {
             tokio::time::timeout(
-                RESPONSE_TIMEOUT,
+                response_timeout,
                 send(&mut client.writer, json!({"method":"initialized"})),
             )
             .await
@@ -232,7 +264,7 @@ impl CodexResetClient {
         self.next_id += 1;
         let result = self.runtime.block_on(async {
             tokio::time::timeout(
-                RESPONSE_TIMEOUT,
+                self.response_timeout,
                 request(&mut self.reader, &mut self.writer, id, method, params),
             )
             .await
@@ -250,6 +282,26 @@ impl CodexResetClient {
                 }
             }
         }
+    }
+
+    /// Codex ends by itself once its input is closed. That reaches the program
+    /// behind an npm wrapper too, which stopping the wrapper would not.
+    fn end(self) {
+        let Self {
+            mut child,
+            writer,
+            runtime,
+            ..
+        } = self;
+        drop(writer);
+        runtime.block_on(async {
+            if tokio::time::timeout(END_TIMEOUT, child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
+            }
+        });
     }
 
     pub fn read(&mut self) -> Result<ResetSnapshot, String> {
@@ -371,6 +423,44 @@ mod tests {
         ] {
             assert!(!environment.contains_key(std::ffi::OsStr::new(key)));
         }
+    }
+
+    /// A Codex behind a wrapper, as npm installs it.
+    #[cfg(unix)]
+    #[test]
+    fn the_limits_are_read_and_codex_has_ended() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let codex = home.path().join("codex");
+        std::fs::write(
+            &codex,
+            r#"#!/bin/sh
+sh -c '
+read -r line; echo "{\"id\":1,\"result\":{}}"
+read -r line; read -r line
+echo "{\"method\":\"configWarning\",\"params\":{}}"
+echo "{\"id\":2,\"result\":{\"rateLimits\":{}}}"
+echo "$line" > asked
+while read -r line; do :; done
+echo "$@" > ended' codex "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer = CodexResetClient::limits(
+            &codex,
+            home.path(),
+            home.path(),
+            home.path(),
+            Duration::from_secs(10),
+        );
+        assert_eq!(answer, Ok(json!({"rateLimits":{}})));
+        let left = |name| std::fs::read_to_string(home.path().join(name)).unwrap();
+        assert!(left("asked").contains("account/rateLimits/read"));
+        assert_eq!(
+            left("ended").trim(),
+            "app-server --stdio -c features.plugins=false"
+        );
     }
 
     #[test]
