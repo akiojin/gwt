@@ -227,6 +227,34 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");
   }));
 
+  // scheduler AC-048. A limit takes the task off its agent for a moment, and the
+  // next look, some 20 seconds later, gives it back.
+  test("a limit, and the machine goes down right after it", () => walk({ pace: 12 }, async (rig, step) => {
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    const limit = limitFor(100_000), recorded = rig.at(".gwt/usage/account-limits.json");
+    await step("the limit is recorded, and all ends", async () => {
+      rig.weather(limit);
+      rig.answer(question);
+      const end = Date.now() + 60_000;
+      while (!existsSync(recorded)) { assert.ok(Date.now() < end, "no limit was recorded"); await sleep(5); }
+      await rig.powerCut();
+    });
+    const agents = () => rig.lines("claude-starts.jsonl").filter(row => isAgent(row.cwd));
+    const before = agents().length;
+    await step("the agent is back in its conversation", async () => {
+      await rig.start(); await rig.openProject();
+      const back = await rig.until("the agent starts again", () => agents()[before], 60_000);
+      assert.ok(back.argv.includes("--resume"), JSON.stringify(back.argv));
+    });
+    await step("it goes on by itself after the limit", async () => {
+      await sleep(Math.max(0, limit.until - Date.now()));
+      await rig.goesOn("the agent works after the limit");
+      assert.equal(agents().length, before + 1, "nothing else started for the task");
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+  }));
+
   // The seat host is off until a person turns it on. With it, an agent outlives
   // the gwtd that started it, gwt itself, and an update.
   test("with the seat host: an ended gwtd, an ended gwt and an update on the way", { skip: process.platform === "win32" && "a seat host needs a Unix socket" }, () => walk({ pace: 40, updates: true, config: "[project_owner]\nseat_host = true\n" }, async (rig, step) => {
