@@ -558,6 +558,11 @@ jobs:
           hdiutil create -volname GWT -srcfolder dmg_temp -ov -format UDZO dist/${{ matrix.dmg_name }}
       - name: Sign and notarize DMG
         shell: bash
+        # It takes about a minute. One candidate waited more than an hour for
+        # Apple's answer, and every later push waited behind it. The next one
+        # brings the same changes. An official release has nothing behind it, so
+        # it keeps GitHub's own limit.
+        timeout-minutes: ${{ github.ref == 'refs/heads/main' && 360 || 30 }}
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
