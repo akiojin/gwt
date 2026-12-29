@@ -51,6 +51,7 @@ pub struct HostWebRtcPeer {
     unstarted: Option<Instant>,
     dtls_connected: bool,
     fell_silent: bool,
+    hung_up: bool,
     channel_id: Option<ChannelId>,
 }
 
@@ -131,6 +132,7 @@ impl HostWebRtcPeer {
                 unstarted: Some(now),
                 dtls_connected: false,
                 fell_silent: false,
+                hung_up: false,
                 channel_id: None,
             },
             answer.to_sdp_string(),
@@ -184,6 +186,8 @@ impl HostWebRtcPeer {
             }
         }
         match &output {
+            // Closing here would keep what is still to be told from leaving.
+            Output::Event(_) if self.hung_up => {}
             Output::Event(Event::Connected) => self.dtls_connected = true,
             Output::Event(Event::ChannelOpen(id, _)) => {
                 if self.channel_id.is_some()
@@ -273,11 +277,14 @@ impl HostWebRtcPeer {
         self.fell_silent
     }
 
-    /// Tell the phone that nothing more follows. The connection must still be
-    /// driven for a moment so that the message leaves.
+    /// Tell the phone that the PC ends the connection, and take nothing from it
+    /// any more. The words leave with the next polls: poll until the connection
+    /// is no longer alive.
     pub fn hang_up(&mut self) {
-        if let Some(id) = self.channel_id {
-            self.rtc.direct_api().close_data_channel(id);
+        self.hung_up = true;
+        self.channel_id = None;
+        if self.rtc.close().is_err() {
+            self.close();
         }
     }
 

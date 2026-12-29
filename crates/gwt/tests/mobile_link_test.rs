@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::{
     net::Ipv4Addr,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -344,6 +344,8 @@ struct Line {
     connection_id: Uuid,
     write: mpsc::UnboundedSender<String>,
     frames: mpsc::UnboundedReceiver<String>,
+    /// The PC said that it ended the connection.
+    told: Arc<AtomicBool>,
 }
 
 impl Line {
@@ -365,6 +367,7 @@ impl Line {
             connection_id: Uuid::new_v4(),
             write: mpsc::unbounded_channel().0,
             frames: mpsc::unbounded_channel().1,
+            told: Arc::default(),
         }
     }
 
@@ -379,7 +382,15 @@ impl Line {
         let (write, written) = mpsc::unbounded_channel();
         let (read, frames) = mpsc::unbounded_channel();
         (self.write, self.frames) = (write, frames);
-        tokio::spawn(drive(rtc, socket, channel, opened, written, read));
+        tokio::spawn(drive(
+            rtc,
+            socket,
+            channel,
+            opened,
+            written,
+            read,
+            self.told.clone(),
+        ));
         // test-hygiene: allow-wall-clock-deadline Hang guard only; the opened channel decides.
         tokio::time::timeout(PATIENCE, open)
             .await
@@ -492,6 +503,12 @@ impl Line {
     async fn ended(&mut self) {
         while self.frame().await.is_some() {}
     }
+
+    /// The PC ended the connection and said so, instead of falling silent.
+    async fn heard_the_end(&mut self) {
+        self.ended().await;
+        assert!(self.told.load(Ordering::Acquire), "the PC only fell silent");
+    }
 }
 
 async fn drive(
@@ -501,6 +518,7 @@ async fn drive(
     opened: oneshot::Sender<()>,
     mut written: mpsc::UnboundedReceiver<String>,
     read: mpsc::UnboundedSender<String>,
+    told: Arc<AtomicBool>,
 ) {
     let local = socket.local_addr().unwrap();
     let mut opened = Some(opened);
@@ -515,10 +533,13 @@ async fn drive(
                 Output::Event(Event::ChannelOpen(_, _)) => {
                     let _ = opened.take().unwrap().send(());
                 }
-                Output::Event(
-                    Event::ChannelClose(_)
-                    | Event::IceConnectionStateChange(IceConnectionState::Disconnected),
-                ) => return,
+                Output::Event(Event::Closed | Event::ChannelClose(_)) => {
+                    told.store(true, Ordering::Release);
+                    return;
+                }
+                Output::Event(Event::IceConnectionStateChange(
+                    IceConnectionState::Disconnected,
+                )) => return,
                 Output::Event(Event::ChannelData(data)) => {
                     let _ = read.send(String::from_utf8(data.data).unwrap());
                 }
@@ -742,7 +763,7 @@ async fn ending_a_phones_access_cuts_it_off_here_and_at_github() {
         .panel(json!({"action": "revoke", "device_id": first.device_id}))
         .unwrap();
     assert_eq!(view["link"]["revocations_left"], 1);
-    first_line.ended().await;
+    first_line.heard_the_end().await;
     stage
         .view(|view| view["link"]["github_problem"].as_str().map(str::to_owned))
         .await;
@@ -1444,7 +1465,7 @@ async fn a_code_admits_one_phone_and_only_in_its_time() {
         .pc
         .panel(json!({"action": "refuse", "request_id": request_id}))
         .unwrap();
-    line.ended().await;
+    line.heard_the_end().await;
     wait_for(|| stage.github.lock().revoked.contains(&code.token)).await;
 
     // Never used: it expires, and its key with it.
