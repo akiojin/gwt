@@ -1110,7 +1110,7 @@ const ASK_LIFETIME: Duration = Duration::from_secs(60);
 /// Larger than any datagram str0m sends or accepts.
 pub(crate) const DATAGRAM_BYTES: usize = 2048;
 
-/// Longest wait for the PC's goodbye to leave.
+/// Longest wait for the PC's goodbye to leave, sending included.
 const GOODBYE_TIME: Duration = Duration::from_millis(500);
 
 /// One authenticated connection, ready for `drive_peer`. `socket` holds the
@@ -1217,7 +1217,11 @@ pub async fn drive_peer(
 /// meanwhile is read.
 pub(crate) async fn say_goodbye(peer: &mut HostWebRtcPeer, sockets: &HostSockets) {
     peer.hang_up();
-    let until = Instant::now() + GOODBYE_TIME;
+    // One that cannot leave in time is lost: the phone notices the silence.
+    let _ = tokio::time::timeout(GOODBYE_TIME, send_what_is_left(peer, sockets)).await;
+}
+
+async fn send_what_is_left(peer: &mut HostWebRtcPeer, sockets: &HostSockets) {
     let mut datagram = vec![0; DATAGRAM_BYTES];
     loop {
         let next = loop {
@@ -1232,7 +1236,7 @@ pub(crate) async fn say_goodbye(peer: &mut HostWebRtcPeer, sockets: &HostSockets
                 Err(_) => return,
             }
         };
-        if !peer.is_alive() || Instant::now() >= until {
+        if !peer.is_alive() {
             return;
         }
         let input = tokio::select! {
@@ -1246,7 +1250,7 @@ pub(crate) async fn say_goodbye(peer: &mut HostWebRtcPeer, sockets: &HostSockets
                 let received = Receive { proto: Protocol::Udp, source, destination, contents };
                 Input::Receive(Instant::now(), received)
             }
-            () = tokio::time::sleep_until(next.min(until).into()) => {
+            () = tokio::time::sleep_until(next.into()) => {
                 Input::Timeout(Instant::now())
             }
         };
