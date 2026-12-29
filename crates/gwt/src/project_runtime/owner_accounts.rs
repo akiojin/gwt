@@ -1373,7 +1373,8 @@ fn pm_start_that_was_refused(source: &gwt_agent::Session, account_id: &str) -> O
 }
 
 /// The signed-in accounts a switch may choose from. A quota refusal switches
-/// unasked, so it never leaves a plan for an account billed per request.
+/// unasked, so it leaves a plan only for an account the person added or turned
+/// on since that is so (tools-and-accounts FR-048).
 fn accounts_to_go_on_with(
     store: &crate::execution_environments::Store,
     tool: &str,
@@ -1394,7 +1395,7 @@ fn accounts_to_go_on_with(
                 && !without_model.contains(&account.id)
                 && crate::account_homes::pool_sign_in(account).is_some()
         },
-        crate::account_homes::is_billed_by_api_key,
+        |account| store.running_work_stays_away(account),
     )
 }
 
@@ -1404,16 +1405,16 @@ fn switch_candidates(
     current: &str,
     reason: AccountSwitchReason,
     signed_in: impl Fn(&Account) -> bool,
-    billed_by_key: impl Fn(&Account) -> bool,
+    stays_away: impl Fn(&Account) -> bool,
 ) -> Vec<String> {
-    let may_bill = reason != AccountSwitchReason::RateLimit
+    let may_take_all = reason != AccountSwitchReason::RateLimit
         || accounts
             .iter()
-            .any(|account| account.id == current && billed_by_key(account));
+            .any(|account| account.id == current && stays_away(account));
     accounts
         .iter()
         .filter(|account| {
-            account.tool == tool && (may_bill || !billed_by_key(account)) && signed_in(account)
+            account.tool == tool && (may_take_all || !stays_away(account)) && signed_in(account)
         })
         .map(|account| account.id.clone())
         .collect()
@@ -1586,7 +1587,7 @@ mod tests {
     use super::{InputCapture, OwnerState};
 
     #[test]
-    fn a_quota_refusal_never_moves_from_a_plan_to_an_api_key() {
+    fn a_quota_refusal_moves_to_no_key_that_stays_away_from_running_work() {
         use gwt_agent::AccountSwitchReason::{Manual, RateLimit};
         let accounts = ["plan-1", "key", "plan-2"].map(|id| super::Account {
             id: id.into(),
@@ -1660,6 +1661,42 @@ mod tests {
         assert_eq!(next(&store, &plans[1], Manual), [""; 0]);
         store.set_account_used("codex", true, &[]).unwrap();
         assert_eq!(next(&store, &plans[1], Manual), ["codex"]);
+    }
+
+    /// tools-and-accounts FR-048: an update moves no running work to a key that
+    /// was on before. Turned off and on, it is like any other account.
+    #[test]
+    fn running_work_goes_on_with_a_key_only_once_the_person_turned_it_on() {
+        use gwt_agent::AccountSwitchReason::RateLimit;
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = crate::execution_environments::Store::default();
+        let mut ids = Vec::new();
+        for auth in [
+            r#"{"tokens":{"refresh_token":"fixture"}}"#,
+            r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#,
+        ] {
+            let account = store.add_pool_account("codex").unwrap();
+            let home = std::path::PathBuf::from(account.credential_home.unwrap());
+            std::fs::write(home.join("auth.json"), auth).unwrap();
+            ids.push(account.id);
+        }
+        // Added as a key before this was kept.
+        store.accounts[1].api_key_end = Some("ture".into());
+        let saved = serde_json::to_value(&store).unwrap();
+        assert!(saved.get("running_work_may_take").is_none());
+        let next =
+            |store: &_| super::accounts_to_go_on_with(store, "codex", &ids[0], RateLimit, &[]);
+        assert_eq!(next(&store), ids[..1]);
+        assert_eq!(
+            store.accounts_only_new_work_takes(),
+            [ids[1].clone()].into()
+        );
+        store.set_account_used(&ids[1], false, &[]).unwrap();
+        assert!(store.accounts_only_new_work_takes().is_empty(), "it is off");
+        store.set_account_used(&ids[1], true, &[]).unwrap();
+        assert_eq!(next(&store), ids);
+        assert!(store.accounts_only_new_work_takes().is_empty());
     }
 
     #[test]

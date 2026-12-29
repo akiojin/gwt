@@ -452,11 +452,14 @@ test("the last account that can start work by itself stays on", () => {
 });
 
 // tools-and-accounts FR-008
-test("a sign-in that is billed for each use says so, and is off until it is turned on", () => {
-  const detail = extra => inOrder({ accounts_paid_by_use: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
-  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Billed for each use, so gwt uses it only after you turn it on"]);
-  assert.deepEqual(detail(), [true, "Billed for each use"]);
-  assert.deepEqual(inOrder({ accounts_paid_by_use: ["codex"], accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
+test("a key gwt found is off until it is turned on, and says which key it is", () => {
+  const row = extra => inOrder({ accounts_found_on_a_key: { codex: "9f3e" }, ...extra }).column.find(item => item.id === "codex");
+  const read = extra => [row(extra).on, row(extra).title, row(extra).detail, row(extra).note];
+  assert.deepEqual(read({ accounts_off: ["codex"] }), [false, "Codex API key ••••9f3e", "", ""]);
+  assert.deepEqual(read(), [true, "Codex API key ••••9f3e", "", ""]);
+  assert.equal(row({ accounts_found_on_a_key: { codex: "" } }).name, "Codex 1", "its key cannot be read");
+  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^Only new work uses it\./);
+  assert.deepEqual(inOrder({ accounts_found_on_a_key: { codex: "" }, accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
 });
 
 test("a move sends the whole order", () => {

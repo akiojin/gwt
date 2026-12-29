@@ -60,8 +60,7 @@ export function ServerTools({ tools }) {
   return <p className="exec-env__hint">{`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : `${tool.name} (not installed)`)).join(", ")}.`}</p>;
 }
 
-// What a person who adds the key of another company has to know
-// (tools-and-accounts FR-043).
+// What a person who adds a key has to know (tools-and-accounts FR-043).
 const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
 
 // How gwt uses the key of another company (tools-and-accounts FR-042 and
@@ -181,7 +180,7 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
               : way.kind === "token" ? <CopilotTokenFields />
                 : way.kind === "api_key" ? (
                   <>
-                    <p>{`${way.service} bills you for what gwt uses with it.`}</p>
+                    <p>{USED_BY_ITSELF}</p>
                     <Key label={`${way.service} API key`} hint={KEEPS_KEY} />
                   </>
                 ) : way.kind === "company" ? (

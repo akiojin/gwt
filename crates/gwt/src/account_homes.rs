@@ -431,6 +431,32 @@ pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Acco
     }
 }
 
+/// The last characters of the key a tool signs in with, as the tool keeps it:
+/// they tell the person which key it is.
+pub(crate) fn found_key_end(account: &crate::execution_environments::Account) -> Option<String> {
+    let home = account.credential_home.as_deref().map(Path::new);
+    let used = home
+        .map(Path::to_path_buf)
+        .or_else(|| usual_home(&account.tool))?;
+    let key = match resolve_agent_id(&account.tool)? {
+        AgentId::Codex => read_json(&used.join("auth.json"))?["OPENAI_API_KEY"].take(),
+        AgentId::ClaudeCode => {
+            let set = read_json(&used.join("settings.json"))
+                .map(|mut settings| settings["env"]["ANTHROPIC_API_KEY"].take());
+            let state = match home {
+                Some(home) => home.join(".claude.json"),
+                None => used.with_file_name(".claude.json"),
+            };
+            set.filter(has_secret)
+                .or_else(|| Some(read_json(&state)?["primaryApiKey"].take()))?
+        }
+        _ => return None,
+    };
+    let key: Vec<char> = key.as_str()?.trim().chars().collect();
+    // As much of a short one would be most of it.
+    (key.len() > 12).then(|| key[key.len() - 4..].iter().collect())
+}
+
 fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
@@ -1816,6 +1842,37 @@ mod tests {
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
         }
+    }
+
+    #[test]
+    fn a_key_a_tool_signs_in_with_is_known_by_its_end() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| fs::write(home.path().join(name), text).unwrap();
+        let end = |tool: &str| {
+            let mut store = crate::execution_environments::Store::default();
+            store.register_account(tool);
+            let mut account = store.accounts[0].clone();
+            account.credential_home = Some(home.path().display().to_string());
+            found_key_end(&account)
+        };
+        assert_eq!(
+            [end("codex"), end("claude"), end("grok")],
+            [None, None, None]
+        );
+        file("auth.json", r#"{"OPENAI_API_KEY":"fixture-key-000009f3e"}"#);
+        assert_eq!(end("codex").as_deref(), Some("9f3e"));
+        file(
+            ".claude.json",
+            r#"{"primaryApiKey":"fixture-key-000004f2a"}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("4f2a"));
+        file(
+            "settings.json",
+            r#"{"env":{"ANTHROPIC_API_KEY":"fixture-key-000001c1d"}}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("1c1d"));
+        file("auth.json", r#"{"OPENAI_API_KEY":"short"}"#);
+        assert_eq!(end("codex"), None);
     }
 
     #[test]

@@ -86,8 +86,7 @@ fn add_checked(
         account.name = default_name(&tool, &end);
         account.api_key_end = Some(end.clone());
         let account = account.clone();
-        // A plan goes before the keys; a key goes last.
-        store.use_last(&account.id);
+        store.let_running_work_take(&account.id);
         Ok(account)
     });
     if let (Err(_), Some(id)) = (&result, &created) {
@@ -199,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_added_later_is_used_before_the_key_unless_the_person_moved_the_key_up() {
+    fn an_account_added_later_comes_after_the_key_until_the_person_moves_it() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let keys = Keys::default();
@@ -213,20 +212,20 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(order(&store, "codex"), [plan.as_str(), key.as_str()]);
+        assert_eq!(order(&store, "codex"), [key.as_str(), plan.as_str()]);
         let (store, ()) = mutate(|store| {
-            store.move_pool_account(&key, true)?;
+            store.move_pool_account(&plan, true)?;
             store.add_pool_account("codex")?;
             Ok(())
         })
         .unwrap();
         let after = order(&store, "codex");
-        assert_eq!(after[..2], [key, plan]);
+        assert_eq!(after[..2], [plan, key]);
         assert_eq!(after.len(), 3);
     }
 
     #[test]
-    fn a_plan_added_later_goes_before_the_keys_in_the_order_across_tools_too() {
+    fn an_account_added_later_comes_last_in_the_order_across_tools_too() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let keys = Keys::default();
@@ -241,11 +240,11 @@ mod tests {
         let (store, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
         assert_eq!(
             store.account_order(&[]),
-            [first.id, plan.id, key.clone()],
-            "whatever is billed comes last"
+            [first.id, key.clone(), plan.id],
+            "a key has its place like any other account"
         );
         let mut moved = store.account_order(&[]);
-        moved.rotate_right(1);
+        moved.rotate_left(1);
         let (store, _) = mutate(|store| {
             store.set_account_order(&moved, &[])?;
             store.add_pool_account("codex")

@@ -98,6 +98,21 @@ fn the_model_decides_that_work_goes_to_another_company() {
 }
 
 #[test]
+fn work_done_with_a_key_stays_the_work_of_its_company() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = computer_with(&home, &["claude"], &[("model-server-key", "zai", false)]);
+    let worked = |agent, model| tool_that_worked(agent, Some(model));
+    for _ in ["the key is off", "the key is deleted"] {
+        assert_eq!(tool_of("claude", Some("glm-5.3")), "claude");
+        assert_eq!(worked("claude", "glm-5.3"), "company-zai");
+        assert_eq!(worked("codex", "kimi-k3.1-pro"), "company-moonshot");
+        assert_eq!(worked("claude", "opus"), "claude");
+        assert_eq!(worked("grok", "grok-4.7"), "grok");
+        let _ = std::fs::remove_file(model_servers::path());
+    }
+}
+
+#[test]
 fn a_key_runs_on_a_tool_this_computer_has() {
     let home = tempfile::tempdir().unwrap();
     let _home = computer_with(&home, &["codex"], &[KEY]);

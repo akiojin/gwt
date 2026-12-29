@@ -206,7 +206,8 @@ pub(crate) fn execution_environments_view(
     ExecutionEnvironmentsView {
         account_order: environments::account_order(store),
         accounts_off: store.accounts_not_used(),
-        accounts_paid_by_use: store.accounts_paid_by_use(),
+        accounts_found_on_a_key: store.accounts_found_on_a_key(),
+        accounts_only_new_work_takes: store.accounts_only_new_work_takes(),
         model_servers: Vec::new(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
