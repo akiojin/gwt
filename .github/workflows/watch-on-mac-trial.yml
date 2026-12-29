@@ -1,122 +1,28 @@
-# A trial for one branch, never merged: the watch of the worktrees with what
-# macOS and Windows themselves tell of a change (PR #9694 and PR #9701).
-name: Watch trial
+name: watch-on-mac-trial
 on:
   push:
     branches: [bridge/watch-on-mac-trial]
 permissions:
   contents: read
 jobs:
-  watch:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    env:
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: bridge/stores-asked-in-one-go
           persist-credentials: false
-      - name: Reset broken pre-installed Rust on macOS runners
-        if: runner.os == 'macOS'
+      - name: The probe on 600 worktrees
         shell: bash
         run: |
-          set -e
-          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain none --no-modify-path
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: 'false'
-          shared-key: ${{ runner.os == 'macOS' && 'macos-workspace-v3' || 'windows-workspace' }}
-        continue-on-error: true
-      - name: How long a pass asks, one by one and in one go
-        shell: bash
-        run: |
-          file=crates/gwt/src/project_work_events/folder_listing.rs
-          sed -i '' -e '$ d' $file
-          cat >> $file <<'RS'
-
-              #[test]
-              fn volumes() {
-                  for volume in std::env::var("VOLUMES").unwrap().split(':') {
-                      let folder = std::path::Path::new(volume).join("store");
-                      std::fs::create_dir(&folder).unwrap();
-                      for bucket in 0..256 {
-                          std::fs::create_dir(folder.join(format!("{bucket:02x}"))).unwrap();
-                      }
-                      std::fs::write(folder.join("a.jsonl"), "x").unwrap();
-                      let (go, each) = (asked_in_one_go(&folder), asked_one_by_one(&folder));
-                      eprintln!("{volume}: answered {:?}, the same {}", go.as_ref().map(Vec::len), go.as_ref() == Some(&each));
-                      for (go, each) in go.iter().flatten().zip(&each).filter(|(go, each)| go != each).take(2) {
-                          eprintln!("  {go:?}\n  {each:?}");
-                      }
-                      std::thread::sleep(Duration::from_secs(4));
-                      use super::super::{buckets_stand_as, settled_buckets, settled_buckets_in_one_go, shard_buckets_digest};
-                      let digest = shard_buckets_digest(&settled_buckets(&folder).unwrap());
-                      let at_once = settled_buckets_in_one_go(&folder).is_some_and(|buckets| shard_buckets_digest(&buckets) == digest);
-                      eprintln!("  one go is enough {at_once}, stands {}", buckets_stand_as(&digest, &folder));
-                      std::fs::write(folder.join("0a/new.jsonl"), "x").unwrap();
-                      std::fs::File::open(folder.join("0a")).unwrap().set_modified(UNIX_EPOCH + Duration::new(1_000_000_000, 0)).unwrap();
-                      eprintln!("  stands after a bucket moved {}", buckets_stand_as(&digest, &folder));
-                  }
-              }
-
-              fn cpu() -> f64 {
-                  let mut used: libc::rusage = unsafe { std::mem::zeroed() };
-                  unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut used) };
-                  let of = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
-                  of(used.ru_utime) + of(used.ru_stime)
-              }
-
-              #[test]
-              fn measured() {
-                  let temp = tempfile::tempdir().unwrap();
-                  let stores: Vec<_> = (0..668).map(|n| temp.path().join(format!("w{n}/.gwt/work/events"))).collect();
-                  for store in &stores {
-                      for bucket in 0..256 {
-                          let bucket = store.join(format!("{bucket:02x}"));
-                          std::fs::create_dir_all(&bucket).unwrap();
-                          std::fs::write(bucket.join("a.jsonl"), "x").unwrap();
-                      }
-                  }
-                  for round in 0..3 {
-                      let _ = std::process::Command::new("sudo").arg("purge").status();
-                      let (began, before) = (std::time::Instant::now(), cpu());
-                      let mut seen = 0;
-                      for store in &stores {
-                          for entry in std::fs::read_dir(store).unwrap() {
-                              seen += usize::from(std::fs::symlink_metadata(entry.unwrap().path()).unwrap().is_dir());
-                          }
-                      }
-                      eprintln!("round {round} one by one: {seen} folders, {:.2} s, cpu {:.2} s", began.elapsed().as_secs_f64(), cpu() - before);
-                      let _ = std::process::Command::new("sudo").arg("purge").status();
-                      let (began, before) = (std::time::Instant::now(), cpu());
-                      let seen: usize = stores.iter().map(|store| list(store).unwrap().len()).sum();
-                      eprintln!("round {round} in one go: {seen} folders, {:.2} s, cpu {:.2} s", began.elapsed().as_secs_f64(), cpu() - before);
-                  }
-              }
-          }
-          RS
-          for kind in APFS "Case-sensitive APFS" HFS+ ExFAT "MS-DOS FAT32"; do
-            name=$(echo "$kind" | tr -cd 'A-Za-z0-9' | cut -c1-11 | tr a-z A-Z)
-            hdiutil create -quiet -size 200m -fs "$kind" -volname "$name" "$RUNNER_TEMP/$name.dmg" && hdiutil attach -quiet "$RUNNER_TEMP/$name.dmg" && list="$list:/Volumes/$name"
-          done
-          cargo test --locked -p gwt --lib -- folder_listing::tests::measured --nocapture
-          VOLUMES="${list#:}" cargo test --locked -p gwt --lib -- folder_listing::tests::volumes --nocapture
-          for i in 1 2 3; do cargo test --locked -p gwt --lib -- project_work_events --skip measured --skip volumes; done
-          git checkout -q $file
-      - name: Clippy on macOS
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          rustup component add clippy
-          cargo clippy --locked -p gwt --lib --tests -- -D warnings
+          mkdir -p "$RUNNER_TEMP/p" && cd "$RUNNER_TEMP/p"
+          git init -q main && cd main
+          git config user.name trial && git config user.email trial@example.invalid
+          perl -e 'use File::Path "make_path"; for (0..255) { my $d = sprintf ".gwt/work/events/%02x", $_; make_path $d; open my $f, ">", "$d/a.jsonl"; print $f "x$_\n" }'
+          git add -A && git commit -qm one
+          for i in $(seq 600); do git worktree add -q --detach "../w$i"; done
+          sleep 3
+          perl "$GITHUB_WORKSPACE/.github/trial/bulk-check.pl" "$RUNNER_TEMP/p/main"
+          sudo purge
+          perl "$GITHUB_WORKSPACE/.github/trial/bulk-check.pl" "$RUNNER_TEMP/p/w7"
+          git -C ../w7 status --short | head
