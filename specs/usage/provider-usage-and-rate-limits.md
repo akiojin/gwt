@@ -182,7 +182,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 ### Fable 5 limit & usage credits（2026-07-09 Follow-up）
 
 - **FR-029**: Claude アカウント枠 parse は Fable 週次制限を `WindowKind::FableWeekly`（wire: `fable_weekly`）として取り込み、Usage hover の Claude カードに「Fable weekly」バー（% + リセット時刻）として表示する。`/api/oauth/usage` 応答の (a) `seven_day_overage_included` キー、(b) `model_scoped[]` / server `limits[]` 由来 per-model weekly のどちらの形状で届いても写像できること。実装前に live レスポンス capture（T-080 ゲート）で実形状を確定し fixture 化する（mock 前提の投機実装禁止）。（読み替え、2026-12-29：Fable の週の枠は、Claude Code の答えの `weekly_scoped` で、モデルの名前が Fable の物から読む。FR-056）
-- **FR-030**: `extra_usage` を parse して `ProviderUsage` に保持し（`#[serde(default)]` で後方互換）、Claude カードに Usage credits 行を表示する。enabled 時は utilization バー + used/limit + currency、absent / null / disabled 時は非表示または理由の明示に留め、既存の graceful degradation（FR-012）を壊さない。
+- **FR-030**: `extra_usage` を parse して `ProviderUsage` に保持し（`#[serde(default)]` で後方互換）、Claude カードに Usage credits 行を表示する。enabled 時は utilization バー + used/limit + currency、absent / null / disabled 時は非表示または理由の明示に留め、既存の graceful degradation（FR-012）を壊さない。（明記、2026-12-29：Claude Code が渡す金額は、その通貨の小さい単位である（USD はセント、JPY は円。公式の `SDKUsageReport` の説明）。表示は通貨の桁に直す。通貨が分からない金額は `—` とする）
 - **FR-031**: `model_context::context_limit` は `claude-fable-5` / `claude-mythos-5` に 1,000,000 を返す。既存の `[1m]` override と Claude 系 200,000 fallback は維持する。
 
 ### Safe Claude User-Agent Probe（2026-07-15 更新、Issue #3290）
@@ -404,4 +404,5 @@ status summary が表示されているとき、hover / focus / click / touch �
 - v10 r1（2026-12-27、オーナーの発言）：意味変更。上限で止まったと決めるのを、止まった時だけにし、使用量と合わせて決める（FR-054、AC-051）。Codex が 100 % を超えて続けている間に、画面に残った断りの文で止まったと取り違え、別のアカウントや担当へ移すことがあったため。
 - v11 r1（2026-12-29、オーナーの発言）：意味変更。今のペースだと上限がいつ頃来そうかの見込みを、枠ごとに戻る時刻のそばに出すこと（FR-055、AC-052〜AC-055）を足した。
 - v12 r1（2026-12-29、#2970）：意味変更。Claude のアカウント枠を、gwt がサインインの情報で問い合わせる形から、Claude Code が公式に渡す数字を読む形に変えた（FR-056、AC-056・AC-057）。FR-004・FR-005 を置き換え、FR-006・FR-009・FR-027・FR-029・FR-032・FR-033 に読み替えを明記した。元の文面は変えていない。
+- v12 r2（2026-12-29、#2970）：明記。Usage credits の金額は、通貨の小さい単位で届くので、通貨の桁に直して出す（FR-030）。
 - v13 r1（2026-12-29、#2970）：意味変更。Codex の枠を、手元の記録が古い時に、Codex 自身にも聞く（FR-057、AC-058）。FR-056 の 4 に、待つのをやめた後のツールの扱いと、追加の利用が読めない時を足した。

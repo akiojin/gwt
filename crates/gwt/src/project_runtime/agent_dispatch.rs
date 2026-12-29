@@ -2845,11 +2845,25 @@ pub fn write_current_pane_input(
     text: &str,
     held_session: Option<HeldMonitorPromptSession<'_>>,
 ) -> Result<(), String> {
+    write_current_pane_input_noting(writers, id, entry, text, held_session, &Default::default())
+}
+
+/// [`write_current_pane_input`], which also notes in `began` whether any of
+/// `text` may have reached the agent. Only text that did not is sent again.
+pub(crate) fn write_current_pane_input_noting(
+    writers: &PtyWriterRegistry,
+    id: &str,
+    entry: &Arc<PtyWriterEntry>,
+    text: &str,
+    held_session: Option<HeldMonitorPromptSession<'_>>,
+    began: &std::cell::Cell<bool>,
+) -> Result<(), String> {
     let (body, submit) = split_pane_submit(text);
     let Some(submit) = submit else {
         return if body.is_empty() {
             Ok(())
         } else {
+            began.set(true);
             write_current_raw_input_with_session(writers, id, entry, body.as_bytes(), held_session)
         };
     };
@@ -2864,7 +2878,9 @@ pub fn write_current_pane_input(
         with_current_writer(writers, id, entry, |_| {
             reservation
                 .write_input_authorized(&bytes, |commit| {
-                    with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
+                    with_current_monitor_prompt_input(entry, held_session, || {
+                        commit(&mut || began.set(true))
+                    })
                 })
                 .map_err(|error| error.to_string())
         })?;
@@ -2873,7 +2889,9 @@ pub fn write_current_pane_input(
     with_current_writer(writers, id, entry, |_| {
         reservation
             .write_input_authorized(submit.as_bytes(), |commit| {
-                with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
+                with_current_monitor_prompt_input(entry, held_session, || {
+                    commit(&mut || began.set(true))
+                })
             })
             .map_err(|error| error.to_string())
     })
