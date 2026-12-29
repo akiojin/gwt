@@ -22266,6 +22266,9 @@ impl SchedulerState {
                     .any(|dispatch| dispatch.issue_number == issue)
         };
         self.takes_work_at_all()
+            // The check at the start refuses a second review on this computer,
+            // but only after its folder was made. Do not ask while one runs.
+            && !(self.agent_capacity.is_fresh() && self.agent_capacity.other_review_agents > 0)
             && self.active_issue_numbers().contains(&issue_number)
             && self
                 .review_windows
@@ -22278,22 +22281,20 @@ impl SchedulerState {
             })
     }
 
-    /// Whether one more review can be asked of this computer. While its load
-    /// lowers the number, processes that count but do no task, such as the
-    /// Project Managers, can use up what the load leaves this project. The
-    /// computer still works then, and the start itself is decided at the
-    /// machine-wide check (work-slots FR-014).
+    /// Whether one more review can be asked of this computer. What this project
+    /// does not run can use up the number: the work of other projects, and,
+    /// while the load lowers it, the Project Managers. All of it can wait for
+    /// a review too, so the review is asked for, and the machine-wide check at
+    /// its start decides (work-slots FR-014).
     fn takes_work_at_all(&self) -> bool {
         if self.effective_max_active_agents() > 0 {
             return true;
         }
         let capacity = &self.agent_capacity;
-        self.roster_machine_policy.as_ref().is_some_and(|policy| {
-            policy.lowers_when_busy()
-                && policy
-                    .worker_count
-                    .is_some_and(|count| count > capacity.workers_outside())
-        }) && !(capacity.memory_critical && capacity.is_fresh())
+        (self.roster_machine_policy.as_ref())
+            .and_then(|policy| policy.worker_count)
+            .is_some_and(|count| count > 0)
+            && !(capacity.memory_critical && capacity.is_fresh())
             && capacity.measured_budget().is_some_and(|budget| budget > 0)
     }
 
@@ -68017,9 +68018,9 @@ mod tests {
     }
 
     /// work-slots FR-014: the load lowers the number, and the Project Managers
-    /// of other projects use up what it leaves. The review is still asked for,
-    /// and only the check at its start decides. A number that a person set
-    /// alone, or a computer that is running out of memory, asks for none.
+    /// of other projects use up what it leaves, or their tasks hold every place
+    /// of the number itself. The review is still asked for, and only the check
+    /// at its start decides. A computer that takes nothing on asks for none.
     #[test]
     fn a_review_is_asked_for_when_the_load_leaves_this_project_nothing() {
         let now = std::time::SystemTime::now()
@@ -68083,43 +68084,45 @@ mod tests {
             ..full.clone()
         };
         assert!(asks(true, 3, unmeasured));
-        for (auto, count, capacity) in [
-            (
-                true,
-                3,
-                AgentCapacity {
+        // The tasks of other projects hold every place of the number.
+        let elsewhere = AgentCapacity {
+            other_live_agents: 7,
+            ..full.clone()
+        };
+        for auto in [true, false] {
+            assert!(asks(auto, 3, elsewhere.clone()));
+            // One review runs above the number already, in another project.
+            let reviewed = AgentCapacity {
+                other_review_agents: 1,
+                ..elsewhere.clone()
+            };
+            assert!(!asks(auto, 3, reviewed));
+            for capacity in [full.clone(), elsewhere.clone()] {
+                let critical = AgentCapacity {
                     memory_critical: true,
-                    ..full.clone()
-                },
-            ),
-            (
-                true,
-                3,
-                AgentCapacity {
-                    machine_budget: Some(0),
-                    ..full.clone()
-                },
-            ),
-            // The tasks of other projects hold every place of the number.
-            (
-                true,
-                3,
-                AgentCapacity {
-                    other_live_agents: 7,
-                    ..full.clone()
-                },
-            ),
-            (
-                false,
-                3,
-                AgentCapacity {
-                    other_live_agents: 7,
-                    ..full.clone()
-                },
-            ),
-        ] {
-            assert!(!asks(auto, count, capacity));
+                    ..capacity.clone()
+                };
+                assert!(!asks(auto, 3, critical));
+            }
+            let no_room = AgentCapacity {
+                machine_budget: Some(0),
+                ..elsewhere.clone()
+            };
+            assert!(!asks(auto, 3, no_room));
+            let not_measured = AgentCapacity {
+                expires_at: Some(now - 1),
+                ..elsewhere.clone()
+            };
+            assert!(!asks(auto, 3, not_measured));
         }
+        assert!(!asks(
+            true,
+            3,
+            AgentCapacity {
+                machine_budget: Some(0),
+                ..full
+            }
+        ));
     }
 
     /// work-slots FR-014: which makers have nothing to do before a review.

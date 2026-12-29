@@ -166,7 +166,7 @@ fn open_url_with_os_default(url: &str) -> Result<(), std::io::Error> {
     let child = gwt_core::process::hidden_command(program)
         .args(&args)
         .spawn()?;
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-open-url", move || {
         let mut child = child;
         let _ = child.wait();
     });
@@ -195,7 +195,7 @@ fn open_path_with_os_default(path: &str) -> Result<(), std::io::Error> {
         cmd.arg(path);
         cmd.spawn()?
     };
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-open-path", move || {
         let mut child = child;
         let _ = child.wait();
     });

@@ -6150,6 +6150,7 @@ function Detail({ model, row, headingRef, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${used ? `${row.toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.` }),
         used ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__usage-slot", "data-tokens-used": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProviderUsage.Consumption, { data: used }) }) : null
       ] }),
+      usage?.windows.some((window) => window.forecast) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one." }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LastLimit, { usage }),
       usage?.provider === "claude_code" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
@@ -14829,6 +14830,7 @@ __export(ProviderUsage_exports, {
 module.exports = __toCommonJS(ProviderUsage_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_time_format = require("../web/time-format.js");
+var import_usage_forecast = require("src/surfaces/usage-forecast.js");
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
   weekly: "Weekly",
@@ -14892,7 +14894,8 @@ function usageSessionSeverity(left) {
   if (left <= 25) return "warning";
   return "normal";
 }
-function UsageRow({ label, minutes, percent, limit, credits, detail }) {
+function UsageRow({ label, minutes, percent, limit, credits, detail, forecast }) {
+  const ahead = (0, import_usage_forecast.forecastText)(forecast);
   const width = Math.max(0, Math.min(100, percent));
   const severity = limit || width >= 95 ? "danger" : width >= 80 ? "warning" : "normal";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "op-usage-win", "data-usage-credits": credits, children: [
@@ -14907,7 +14910,8 @@ function UsageRow({ label, minutes, percent, limit, credits, detail }) {
     ),
     percent == null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__bar" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar op-usage-win__bar", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar__fill", style: { width: `${Math.round(width)}%` }, "data-severity": severity }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__pct", children: percent == null ? "—" : `${Math.round(percent)}%` }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__reset", children: detail })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__reset", children: detail }),
+    ahead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__forecast", "data-forecast": forecast.kind, children: ahead }) : null
   ] });
 }
 function UsageWindow({ window: w, limit }) {
@@ -14921,7 +14925,8 @@ function UsageWindow({ window: w, limit }) {
       minutes: usageWindowMinutes(w),
       percent,
       limit: limit && !["fable_weekly", "opus_weekly"].includes(w.kind),
-      detail: w.resets_at ? `↻ ${usageFmtResetShort(w.resets_at)}` : ""
+      detail: w.resets_at ? `↻ ${usageFmtResetShort(w.resets_at)}` : "",
+      forecast: w.forecast
     }
   );
 }
@@ -20681,6 +20686,46 @@ function localTimeLabel(iso) {
   const then = new Date(iso);
   if (Number.isNaN(then.getTime())) return null;
   return (0, import_time_format.dateAndClock)(then);
+}
+});
+
+define("src/surfaces/usage-forecast.js", (module, require) => {
+var usage_forecast_exports = {};
+__export(usage_forecast_exports, {
+  forecastText: () => forecastText
+});
+module.exports = __toCommonJS(usage_forecast_exports);
+var import_time_format = require("../web/time-format.js");
+const MINUTE = 6e4, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const withoutYear = (at) => (0, import_time_format.dateAndClock)(at).replace(/, \d{4}(?=,)/, "");
+function partOfDay(at) {
+  const [day, clock] = withoutYear(at).split(", ");
+  const hour = Number(clock.slice(0, 2));
+  return hour < 5 ? `early ${day}` : `${day} ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}`;
+}
+function aroundWhen(at, left) {
+  if (left > DAY) return partOfDay(at);
+  const step = left > 5 * HOUR ? HOUR : 10 * MINUTE;
+  return withoutYear(new Date(Math.floor(at / step) * step));
+}
+function forecastText(forecast, now = Date.now()) {
+  switch (forecast?.kind) {
+    case "lasts":
+      return "Lasts until the reset at this pace";
+    case "close":
+      return "Close to the limit by the reset at this pace";
+    case "early":
+      return "Too early to tell how long it lasts";
+    case "idle":
+      return "Not used lately, so no estimate";
+    case "limit": {
+      const at = Date.parse(forecast.at), left = at - now;
+      if (!(left > 0)) return "";
+      return left < 10 * MINUTE ? "Limit within minutes at this pace" : `Limit around ${aroundWhen(at, left)} at this pace`;
+    }
+    default:
+      return "";
+  }
 }
 });
 

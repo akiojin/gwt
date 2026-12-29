@@ -96,7 +96,7 @@ pub(super) fn spawn_owner_worker<T: Send + 'static>(
     #[cfg(any(test, feature = "test-gh-guard"))]
     let fixture_env = super::test_support::capture_owner_fixture_env();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-owner-work", move || {
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
         #[cfg(any(test, feature = "test-gh-guard"))]
         let _home = home

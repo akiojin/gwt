@@ -41,7 +41,7 @@ impl DockerLaunchOutputMirror {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let mut receiver = hub.subscribe();
-        let handle = thread::spawn(move || loop {
+        let handle = gwt_core::named_thread::spawn("gwt-output-copy", move || loop {
             // Read the stop flag before draining so one final drain runs
             // after stop is requested, flushing lines pushed right before
             // the launch preparation finished.

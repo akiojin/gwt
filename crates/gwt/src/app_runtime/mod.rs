@@ -6229,7 +6229,7 @@ impl AppRuntime {
         let work_items_path = gwt_core::paths::gwt_workspace_work_items_path(&project_key);
         let state_path = gwt_core::paths::gwt_workspace_work_events_intake_state_path(&project_key);
         let projection_path = gwt_core::paths::gwt_workspace_projection_path(&project_key);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-work-intake", move || {
             let mut context = context;
             let mut project_root = project_root;
             let mut inventory = worktree_inventory;
@@ -6436,7 +6436,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         #[cfg(test)]
         let fixture_home = gwt_core::test_support::gwt_home_override();
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-merge-state", move || {
             #[cfg(test)]
             let _fixture_home = fixture_home
                 .as_ref()
@@ -6789,7 +6789,7 @@ impl AppRuntime {
             return;
         };
         let proxy = self.proxy.for_project(context);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-work-summary", move || {
             let inputs = build_ai_summary_inputs(&project_root, AI_SUMMARY_BRANCH_CAP);
             if inputs.is_empty() {
                 return;
@@ -14427,7 +14427,7 @@ impl AppRuntime {
                     context,
                     serde_json::json!({ "enabled": enabled }),
                 );
-                self.scheduler_authorizing_control_result_events(
+                let events = self.scheduler_authorizing_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14443,7 +14443,11 @@ impl AppRuntime {
                         );
                         Ok(())
                     },
-                )
+                );
+                if !enabled {
+                    self.give_up_the_start_with_the_first_order(context);
+                }
+                events
             }
             FrontendEvent::SetProjectAutonomy {
                 project_key,
@@ -14476,7 +14480,7 @@ impl AppRuntime {
                     context,
                     serde_json::json!({ "autonomous_mode": enabled }),
                 );
-                self.scheduler_authorizing_control_result_events(
+                let events = self.scheduler_authorizing_control_result_events(
                     context,
                     &client_id,
                     publication,
@@ -14492,7 +14496,11 @@ impl AppRuntime {
                         );
                         Ok(())
                     },
-                )
+                );
+                if !enabled {
+                    self.give_up_the_start_with_the_first_order(context);
+                }
+                events
             }
             FrontendEvent::SetAutoApplyUpdates { enabled } => {
                 self.set_global_auto_apply_updates_events(&client_id, enabled)
@@ -15540,6 +15548,8 @@ impl AppRuntime {
         if !running {
             // At once, before anything that still waits its turn to start.
             events.extend(self.stop_from_home(context));
+            // Before the PM is paused: the yes is only looked at while it works.
+            self.give_up_the_start_with_the_first_order(context);
         }
         if let Some(force) = force_stop {
             if running {
