@@ -46,8 +46,10 @@ async function part(api, text, takesOver = false) {
       for (const text of more) await pm(api, text);
       return;
     }
-    await api.gwtd("scheduler.status");
+    const now = await api.gwtd("scheduler.status");
     await acknowledge(api, "waiting", "Your next request", "A message from you");
+    // A change that passed its review before this PM came is its first work.
+    if ((now.gui_status?.autonomous_issues ?? []).some(row => row.phase === "delivering")) await round(api, text);
     return;
   }
   // On another tool: what the person asked last is in the conversation before.
@@ -246,8 +248,12 @@ async function agent(api, text) {
     keep(api, { verified: true });
   }
   if (!read(api).pr) {
-    await api.gwtd("issue.edit", { number, body_replace: { old: "- [ ] AC-1", new: "- [x] AC-1" }, expected_body_version: await version(api, number) });
-    await api.gwtd("issue.edit", { number, body_replace: { old: "- [ ] AC-2", new: "- [x] AC-2" }, expected_body_version: await version(api, number) });
+    for (const id of ["AC-1", "AC-2"]) {
+      // Stopped right after it ticked one, it does not tick it again.
+      const seen = await api.gwtd("issue.view", { number });
+      if (!JSON.stringify(seen).includes(`- [ ] ${id}`)) continue;
+      await api.gwtd("issue.edit", { number, body_replace: { old: `- [ ] ${id}`, new: `- [x] ${id}` }, expected_body_version: versionOf(seen) });
+    }
     await api.bash("git push -q -u origin HEAD");
     const made = await api.gwtd("pr.create", { base: api.rehearsal.base, title: "feat: say goodbye as well as hello", body: PULL.replaceAll("{number}", number) });
     keep(api, { pr: made.number ?? Number(/(?:pull\/|#)(\d+)/.exec(JSON.stringify(made))?.[1]) });
@@ -270,8 +276,7 @@ async function decisions(api, number) {
   const listed = await api.gwtd("decision.list", { issue: number });
   return [...listed.decisions, ...(listed.not_recorded ?? [])];
 }
-async function version(api, number) {
-  const seen = await api.gwtd("issue.view", { number });
+function versionOf(seen) {
   return seen.body_version ?? /body_version["']?\s*[:=]\s*["']?([\w:.-]+)/.exec(JSON.stringify(seen))?.[1];
 }
 const PULL = ["## Summary", "", "- `greet.sh` says goodbye with `--bye`, because the task asks for it.", "", "## Changes", "", "- `greet.sh`: the new option", "- `test.sh`: both greetings", "", "## Testing", "", "- [x] `npm test` — ok", "", "User Verification Result: n/a (autonomous)", "Agent Visual Check: n/a (no UI surface)", "", "## PR Readiness", "", "- State: Ready for review", "- Releaseable slice: yes, the option works by itself", "- Known blockers: None", "- Remaining acceptance: None", "", "## Closing Issues", "", "- Closes #{number}", "", "## Related Issues / Links", "", "- None", "", "## Checklist", "", "- [x] Tests added/updated", "- [x] Lint/format passed", "- [x] CHANGELOG impact considered", ""].join("\n");
