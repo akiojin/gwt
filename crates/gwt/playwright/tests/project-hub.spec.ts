@@ -448,11 +448,26 @@ test.describe("Project Hub and routes", () => {
     await expect(menu).toBeHidden();
     await expect(name).toBeFocused();
     await name.click();
-    await menu.locator(`[data-switch-project="${projectB.project_key}"]`).click();
-    await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}\\?view=chat$`));
+    // The next project opens in this page, which takes the screen off the
+    // address once it has read it (project-per-browser-tab FR-047).
+    await page.evaluate(() => { (window as any).__samePage = true; });
+    const beta = menu.locator(`[data-switch-project="${projectB.project_key}"]`);
+    await expect(beta).toHaveAttribute("href", `/p/${projectB.project_key}?view=chat`);
+    await beta.click();
+    await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}(\\?view=chat)?$`));
     await page.setViewportSize({ width: 1280, height: 900 });
     await expect(name).toBeHidden();
-    await expect(page.locator(".app-head__project .app-head__project-name")).toHaveText("Beta");
+    const shownName = page.locator(".app-head__project .app-head__project-name");
+    await expect(shownName).toHaveText("Beta");
+    const current = page.locator('a[data-side-project][aria-current="page"]');
+    await expect(current).toHaveAttribute("data-side-project", projectB.project_key);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/p/${projectA.project_key}`));
+    await expect(shownName).toHaveText("Alpha");
+    await expect(current).toHaveAttribute("data-side-project", projectA.project_key);
+    await page.goForward();
+    await expect(shownName).toHaveText("Beta");
+    expect(await page.evaluate(() => (window as any).__samePage), "nothing was loaded again").toBe(true);
     expect(errors).toEqual([]);
   });
 
