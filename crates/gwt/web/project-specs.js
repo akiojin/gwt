@@ -36,7 +36,7 @@ const sourceOf = view => view?.source ? {
 const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, source: null, specs: [], unreadable: [],
   selected: null, showing: false, detail: null, detailLoading: false, detailError: null,
-  notice: null, fromIssue: null,
+  notice: null, fromIssue: null, fromTitle: "",
 });
 
 export function createProjectSpecs({
@@ -138,8 +138,9 @@ export function createProjectSpecs({
   return {
     element: container,
     reload,
-    // A spec opened from an Issue offers the way back to that Issue.
-    openSpec: (id, { fromIssue = null } = {}) => select(id, { fromIssue }),
+    // A spec opened from a task is read there: without the list, with the way back.
+    openSpec: (id, { fromIssue = null, fromTitle = "" } = {}) => select(id, { fromIssue, fromTitle }),
+    fromTask: () => model.read().fromIssue != null,
     // The rail opens the screen itself, with no Issue to go back to.
     forgetIssue: () => model.update(state => (state.fromIssue == null ? state : { ...state, fromIssue: null })),
     loadOnce: () => { if (!asked) loadList(); },

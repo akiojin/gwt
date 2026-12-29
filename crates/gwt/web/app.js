@@ -2947,7 +2947,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
         // Search and Logs are screens of their own, not the surface that hosts them.
-        appChrome.setActiveSurface(["index", "logs"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
+        appChrome.setActiveSurface(["index", "logs"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface === "specs" && projectSpecs?.fromTask() ? "task-spec" : surface);
       }
 
       // The screen in view, as the browser's Back finds it again.
@@ -3827,8 +3827,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectSpecs?.loadOnce();
           return projectSpecs?.specsForIssue(number) || [];
         },
-        openSpec: (id, number) => {
-          projectSpecs.openSpec(id, { fromIssue: number });
+        openSpec: (id, number, title) => {
+          projectSpecs.openSpec(id, { fromIssue: number, fromTitle: title });
           openSurface("specs");
         },
         formatTime: formatObservedTime,

@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
+import { ThemeKind } from "../components/ThemeKind.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { useMenu } from "../hosts/useMenu.js";
@@ -32,7 +33,7 @@ const COPY = {
   reload: "Read from GitHub again",
   again: "Try again",
   back: "Tasks",
-  theme: "View theme",
+  theme: "Open theme",
   clear: "Clear",
   selected: count => `${count} selected`,
   waiting: rest => `${rest} more waiting`,
@@ -157,16 +158,20 @@ const Row = memo(function Row({ row, current, actions }) {
 
 function Section({ section, selected, actions }) {
   return (
-    <section className="task-section" data-task-section={section.id} aria-label={section.title}>
+    <section className="task-section" data-task-section={section.id} data-theme-section={section.number ?? undefined} aria-label={section.title}>
       <div className="task-section__head">
         <button type="button" className="task-section__fold" aria-expanded={!section.folded} onClick={() => actions.fold(section.id, !section.folded)}>
-          <Chevron open={!section.folded} /><h2>{section.title}</h2>
+          <Chevron open={!section.folded} />
+          <span className="task-section__name">
+            <span>{section.number === null ? null : <ThemeKind />}<h2>{section.title}</h2></span>
+            {section.purpose ? <small>{section.purpose}</small> : null}
+          </span>
           {section.pill ? <span className="task-pill">{section.pill}</span> : null}
         </button>
         {section.progress ? (
           <>
-            <span className="task-tally"><span className="task-tally__bar"><i style={{ width: `${section.progress.percent}%` }} /></span>
-              {`${section.progress.done} / ${section.progress.total}`}</span>
+            <span className="task-tally">{section.progress.total ? <span className="task-tally__bar"><i style={{ width: `${section.progress.percent}%` }} /></span> : null}
+              {section.progress.total ? `${section.progress.done} of ${section.progress.total} tasks finished` : "No tasks yet"}</span>
             <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
         ) : <span className="task-tally">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
