@@ -400,6 +400,10 @@ it lasts until then at the present pace, or around when it runs out. `—` or
   them. A key from an earlier gwt waits until you turn it on in the list. A tool
   takes the tasks one of its models is strong enough for, and harder ones wait for a
   tool that is. What a task sends goes to the company it runs on.
+- Antigravity CLI keeps one Google account at a time. **Add account** signs in to it,
+  and **Sign in with another account** in its details signs out the first one. At the
+  end of the sign-in it asks for your plan by its number. gwt offers the models that
+  account can use.
 - A project uses the same accounts as this computer, or only the ones you choose
   under **Settings → This project**. The order is always this computer's.
 - **Tools** on the same screen installs and updates the tools. gwt never installs

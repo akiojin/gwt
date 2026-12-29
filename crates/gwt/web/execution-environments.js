@@ -199,7 +199,9 @@ export function providerRows(snapshot, now = Date.now()) {
 export function accountPools(view, usage) {
   const pools = [];
   const registered = Array.isArray(view?.pool_providers);
-  const availableTools = new Set((view?.pool_providers || []).filter(option => !option.blocked_reason).map(option => option.tool));
+  const availableTools = new Set((view?.pool_providers || []).filter(option => !option.blocked_reason || option.one_account_here).map(option => option.tool));
+  // A sign-in there replaces the one that is here (tools-and-accounts FR-048).
+  const replaced = new Set((view?.pool_providers || []).filter(option => option.one_account_here).map(option => option.tool));
   for (const account of view?.accounts || []) {
     let pool = pools.find(candidate => candidate.tool === account.tool);
     if (!pool) {
@@ -219,6 +221,7 @@ export function accountPools(view, usage) {
       signInIdentity: account.sign_in_identity,
       registered,
       signedIn,
+      replacesSignIn: signedIn && replaced.has(account.tool),
       managed: account.id !== account.tool,
       canSignIn: !account.sign_in_blocked_reason && availableTools.has(account.tool),
       deleteBlockedReason: account.delete_blocked_reason,

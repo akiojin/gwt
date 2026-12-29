@@ -3790,6 +3790,10 @@ pub struct PoolAccountProviderView {
     pub api_key: Option<crate::setup_checks::ApiKeyWay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// The tool keeps one account and it is signed in, so a new sign-in takes
+    /// its place (tools-and-accounts FR-048).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_account_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

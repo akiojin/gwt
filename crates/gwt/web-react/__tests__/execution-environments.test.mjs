@@ -219,6 +219,32 @@ test("accounts are signed in to, moved and switched off from the list", async ()
   assert.deepEqual(calls.pool, [["sign-in", "claude-2"], ["move", "codex", 1], ["on", "claude", false]]);
 });
 
+// tools-and-accounts FR-048 and AC-054.
+test("a tool that keeps one account says what a new sign-in replaces", async () => {
+  const google = signIn => {
+    const definitions = definitionsOf(definition("codex"), definition("agy", { name: "Antigravity CLI 1", account_name: "Antigravity CLI 1", via_tool: "agy", via_tool_name: "Antigravity CLI" }));
+    definitions.accounts.push({ id: "agy", tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", name: "Antigravity CLI 1", sign_in: signIn, email: "dev@example.test" });
+    const here = signIn === "signed_in";
+    definitions.pool_providers = [{ tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", ...(here && { one_account_here: true, blocked_reason: "Antigravity CLI keeps one account at a time." }) }];
+    definitions.active_sessions = [{ id: "s", title: "Fix the shelf", execution_account: { account_id: "agy" }, account_switches: [] }];
+    return mount({ accounts: [codex()] }, { definitions, view: detail("agy") });
+  };
+  const here = await google("signed_in");
+  await here.click(here.button("Sign in with another account"));
+  const dialog = here.document.querySelector('[role="dialog"]');
+  assert.match(dialog.textContent, /keeps one account at a time\. gwt signs out dev@example\.test first.*They stopFix the shelf/);
+  assert.deepEqual(here.calls.pool, [], "nothing is signed out before the answer");
+  await here.click(here.button("Cancel"));
+  assert.equal(here.document.querySelector('[role="dialog"]'), null);
+  await here.click(here.button("Sign in with another account"));
+  await here.click(here.button("Sign out and sign in"));
+  assert.deepEqual(here.calls.pool, [["sign-in", "agy"]]);
+
+  const signedOut = await google("signed_out");
+  await signedOut.click(signedOut.button("Sign in"));
+  assert.deepEqual(signedOut.calls.pool, [["sign-in", "agy"]]);
+});
+
 test("a second press at the same spot goes on with the account that just moved", async () => {
   const { document, model, calls } = await mount({ accounts: [claude(), codex()] }, { definitions: withSecond(definition("claude"), definition("codex")) });
   const press = async (id, at) => act(async () => {

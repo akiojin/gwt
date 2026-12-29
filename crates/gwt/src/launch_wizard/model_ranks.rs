@@ -84,8 +84,27 @@ fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
             .map_or(RankedModel::Unavailable { series: None }, |(model, _)| {
                 RankedModel::Model((*model).to_string())
             }),
+        AgentId::Antigravity => google_models()
+            .into_iter()
+            .find(|model| google_level(&model.id) == Some(level))
+            .map_or(RankedModel::Unavailable { series: None }, |model| {
+                RankedModel::Model(model.id)
+            }),
         _ => RankedModel::ToolChooses,
     }
+}
+
+/// The models of the signed-in Google account, the strongest first.
+pub(super) fn google_models() -> Vec<gwt_agent::AntigravityModel> {
+    let mut models = gwt_agent::antigravity_models();
+    models.sort_by_key(|model| std::cmp::Reverse(google_level(&model.id).map(|level| level as u8)));
+    models
+}
+
+/// The models of other makers in Antigravity draw on a small limit of their
+/// own, so gwt picks none of them.
+fn google_level(model: &str) -> Option<Proficiency> {
+    level_of_model(model).filter(|_| model.starts_with("gemini-"))
 }
 
 /// The newest model of the level Codex offers. It lists them in its own
@@ -207,9 +226,34 @@ mod tests {
             models("grok"),
             vec![RankedModel::Model("grok-4.7".into()), none.clone(), none]
         );
-        for tool in ["agy", "opencode", "my-codex-wrapper", ""] {
+        for tool in ["opencode", "my-codex-wrapper", ""] {
             assert_eq!(models(tool), vec![RankedModel::ToolChooses; 3], "{tool}");
         }
+    }
+
+    /// tools-and-accounts FR-049: the plan of the account decides what there is.
+    #[test]
+    fn antigravity_starts_what_its_account_lists() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let none = RankedModel::Unavailable { series: None };
+        assert_eq!(models("agy"), vec![none.clone(); 3], "signed out");
+        let model = |id: &str| RankedModel::Model(id.into());
+        let lists = crate::antigravity_cli::tests::signed_in_with;
+        lists(&[
+            "gemini-9-new-high",
+            "gemini-4-hydrogen-high",
+            "claude-fable-5-2",
+        ]);
+        let hydrogen = model("gemini-4-hydrogen");
+        assert_eq!(models("agy"), vec![none.clone(), hydrogen.clone(), none]);
+        lists(&[
+            "gemini-4-argon-low",
+            "gemini-4-hydrogen-high",
+            "gemini-4-neon-high",
+        ]);
+        let all = vec![model("gemini-4-argon"), hydrogen, model("gemini-4-neon")];
+        assert_eq!(models("agy"), all);
     }
 
     #[test]

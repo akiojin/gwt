@@ -3522,6 +3522,7 @@ __export(AccountPool_exports, {
   CopilotTokenFields: () => CopilotTokenFields,
   DeleteRow: () => DeleteRow,
   DeletionImpact: () => DeletionImpact,
+  ReplaceSignIn: () => ReplaceSignIn,
   submitCopilot: () => submitCopilot
 });
 module.exports = __toCommonJS(AccountPool_exports);
@@ -3653,10 +3654,26 @@ function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
     ] })
   ] });
 }
+function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(AccountDialog, { title: "Sign in with another account?", initialFocus: "[data-account-cancel]", onDismiss, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: `${row.toolName} keeps one account at a time. gwt signs out ${row.who || "this one"} first. To use it here again, you have to sign in to it again.` }),
+      sessions.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { className: "exec-env__facts", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Using it now. They stop" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: sessions.map((name, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: name }, index)) }) })
+      ] }) }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-account-cancel": true, onClick: onDismiss, children: "Cancel" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", onClick: onSignIn, children: "Sign out and sign in" })
+    ] })
+  ] });
+}
+const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
 function AccountLogin({ login, row, error, onMount, onClose }) {
   const terminal = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => onMount(terminal.current, login.id), [login.id, onMount]);
-  let status = "Complete sign-in in the terminal.";
+  let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
     status = error ? "The terminal has closed." : login.checking ? "Checking sign-in…" : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
@@ -6153,7 +6170,7 @@ function Detail({ model, row, headingRef, actions }) {
       ] }),
       sharing.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${sharing.map((item) => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.` }) : null,
       account ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
-        account.canSignIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: model.saving, onClick: () => onSignIn(row), children: account.signedIn ? "Sign in again" : "Sign in" }) : null,
+        account.canSignIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: model.saving, onClick: () => onSignIn(row), children: account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in" }) : null,
         place?.planPage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: place.planPage, target: "_blank", rel: "noopener noreferrer", "data-plan-page": true, children: place.kind === "api_key" ? "See its cost" : "Open the plan's page" }) : null
       ] }) : null,
       place ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -6267,12 +6284,12 @@ function ExecutionEnvironments({
     if (login) setDialog(null);
   }, [login]);
   const titles = new Map((model.column || []).map((item) => [item.id, item.title]));
-  const rows = (model.rows || []).map((item) => ({ ...item, title: titles.get(item.id) || item.name }));
+  const rows = (model.rows || []).map((item) => ({ ...item, title: titles.get(item.id) || item.name, who: (model.column || []).find((place) => place.id === item.id)?.who }));
   const row = rows.find((item) => item.id === view.key) || rows.find((item) => item.environment.id === view.key) || null;
   const server = view.name === "detail" ? (model.column || []).find((item) => item.id === view.key && item.server) : null;
   const target = rows.find((item) => item.id === dialog?.id);
   const closeDialog = () => setDialog(null);
-  const signIn = (item) => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : onSignInPoolAccount(item.id);
+  const signIn = (item) => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : item.account?.replacesSignIn ? setDialog({ kind: "replace", id: item.id }) : onSignInPoolAccount(item.id);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env", "aria-label": inTools ? "Tools" : "Accounts", "data-view": view.name, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_ToolNavigation.ToolNavigation,
@@ -6317,6 +6334,17 @@ function ExecutionEnvironments({
         onSave: (id, user, token) => {
           closeDialog();
           onSaveCopilotAccount(id, user, token);
+        }
+      }
+    ) : target && dialog.kind === "replace" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_AccountPool.ReplaceSignIn,
+      {
+        row: target,
+        sessions: (model.activeSessions || []).filter((item) => item.execution_account?.account_id === target.id).map((item) => item.title),
+        onDismiss: closeDialog,
+        onSignIn: () => {
+          closeDialog();
+          onSignInPoolAccount(target.id);
         }
       }
     ) : target ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.DeleteRow, { row: target, onlyIn: onlyIn(model.projectAccounts, target.id), onDismiss: closeDialog, onDelete: () => {

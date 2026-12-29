@@ -207,6 +207,8 @@ pub struct Poller {
     /// What is left on the plans of other companies' keys, by the id of the
     /// key's row, with the time Z.ai was asked.
     plans: HashMap<String, (UtcTimestamp, ProviderUsage)>,
+    /// What is left of the Google plan, with the time Antigravity CLI was asked.
+    google: Option<(UtcTimestamp, ProviderUsage)>,
     /// Which account ran each Codex conversation that a pool account with its
     /// own home had a part in. Account homes share `sessions/`, so what the
     /// rollouts say is attributed here.
@@ -218,6 +220,8 @@ pub struct Poller {
     /// What the forecasts are measured from, once it was read.
     pace: Option<UsagePace>,
 }
+
+const GOOGLE_ASK_AGAIN_AFTER: SignedDuration = SignedDuration::minutes(5);
 
 /// No official usage source exists for this provider yet (Issue #7841 AC-2).
 const NO_OFFICIAL_USAGE_SOURCE: &str = "no official usage source";
@@ -802,6 +806,47 @@ impl Poller {
             self.last_consumption_at = None;
         }
         account
+    }
+
+    /// The row of the one Google account of Antigravity CLI
+    /// (tools-and-accounts FR-050). Asking starts the CLI, so it is asked less
+    /// often than the services gwt can ask itself.
+    fn google_account(&mut self, now: UtcTimestamp, force: bool) -> ProviderUsage {
+        if !crate::antigravity_cli::is_signed_in() {
+            self.google = None;
+            return ProviderUsage::degraded(
+                UsageProvider::Antigravity,
+                UsageState::Unknown {
+                    reason: "not signed in".into(),
+                },
+            );
+        }
+        let kept = self.google.as_ref().map(|(_, row)| row.clone());
+        let due = self
+            .google
+            .as_ref()
+            .is_none_or(|(asked, _)| now - *asked >= GOOGLE_ASK_AGAIN_AFTER);
+        if !force && !due {
+            return serve_cached_or(
+                &kept,
+                now,
+                kept.clone().expect("a plan that was asked about"),
+            );
+        }
+        let fresh = crate::antigravity_cli::usage(now);
+        let good = fresh
+            .clone()
+            .filter(|row| matches!(row.state, UsageState::Ok));
+        let shown = good.clone().unwrap_or_else(|| {
+            let unclear = UsageState::Unavailable {
+                reason: "Antigravity CLI gave no answer".into(),
+            };
+            let fallback = fresh
+                .unwrap_or_else(|| ProviderUsage::degraded(UsageProvider::Antigravity, unclear));
+            serve_stale_cached_or(&kept, now, fallback)
+        });
+        self.google = Some((now, good.or(kept).unwrap_or_else(|| shown.clone())));
+        shown
     }
 
     /// The default Claude home's row.

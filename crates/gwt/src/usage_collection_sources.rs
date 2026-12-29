@@ -92,6 +92,19 @@ impl<'p> UsageSource<PollContext<'p>> for ClaudeUsageSource {
     }
 }
 
+/// What is left of the Google plan, from Antigravity CLI's own command.
+struct GoogleUsageSource(UsageSourceDescriptor);
+
+impl<'p> UsageSource<PollContext<'p>> for GoogleUsageSource {
+    fn descriptor(&self) -> &UsageSourceDescriptor {
+        &self.0
+    }
+
+    fn poll<'a>(&'a mut self, ctx: &'a mut PollContext<'p>) -> UsagePoll<'a> {
+        Box::pin(async move { ctx.poller.google_account(ctx.now, ctx.force) })
+    }
+}
+
 /// The default-account sources: one per built-in agent, in the agents'
 /// order (FR-002). Providers gwt has no usage source for report
 /// [`UsageState::Unknown`](gwt_core::usage::UsageState::Unknown) (FR-003).
@@ -115,6 +128,9 @@ pub(super) fn default_account_sources<'p>() -> UsageSourceRegistry<PollContext<'
             }
             UsageProvider::ClaudeCode => {
                 Box::new(ClaudeUsageSource(descriptor(UsageAcquisition::Api)))
+            }
+            UsageProvider::Antigravity => {
+                Box::new(GoogleUsageSource(descriptor(UsageAcquisition::CliOutput)))
             }
             _ => Box::new(UnknownUsageSource::new(provider, agent.display_name, label)),
         };
@@ -183,12 +199,15 @@ mod tests {
             UsageAcquisition::CliOutput
         );
         assert_eq!(
+            acquisition(UsageProvider::Antigravity),
+            UsageAcquisition::CliOutput
+        );
+        assert_eq!(
             acquisition(UsageProvider::ClaudeCode),
             UsageAcquisition::Api
         );
         for provider in [
             UsageProvider::GrokBuild,
-            UsageProvider::Antigravity,
             UsageProvider::OpenCode,
             UsageProvider::OpenClaw,
             UsageProvider::Hermes,

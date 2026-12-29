@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt_agent::{resolve_agent_id, AgentId};
+use gwt_agent::{antigravity_account, resolve_agent_id, AgentId};
 use gwt_core::process_console::{
     self, spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions,
 };
@@ -96,7 +96,9 @@ pub struct AccountLogin {
 
 pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
     match resolve_agent_id(tool) {
-        Some(AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild) => None,
+        Some(
+            AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild | AgentId::Antigravity,
+        ) => None,
         Some(AgentId::Copilot) if crate::github_apps::keys::unavailable().is_none() => None,
         Some(AgentId::Copilot) => Some(
             "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
@@ -129,6 +131,9 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
             &["login", "--device-auth"],
             &["GROK_API_KEY", "XAI_API_KEY", "XAI_BASE_URL"],
         ),
+        // It asks for a code from the browser, so that the browser can be on
+        // another device than gwt.
+        AgentId::Antigravity => (&["login", "--no-browser"], &[]),
         AgentId::Copilot => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -137,7 +142,6 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
         }
         _ => unreachable!("supported pool tool"),
     };
-    let home_key = home_env_key(&account.tool).expect("supported pool tool");
     let user_home = user_home()?;
     let user_home = user_home.to_str().ok_or_else(|| {
         io::Error::new(
@@ -162,9 +166,10 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
                 "The managed account's credential path is unavailable.",
             ));
         }
+        let home_key = home_env_key(&account.tool).expect("a tool with account homes");
         env.insert(home_key.into(), home.clone());
     } else {
-        remove_env.push(home_key.into());
+        remove_env.extend(home_env_key(&account.tool).map(str::to_owned));
     }
     Ok(AccountLogin {
         program: agent.command().into(),
@@ -296,9 +301,13 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
         });
     }
 
-    // Antigravity has a single native keyring profile and no documented
-    // non-interactive identity probe. Opening it to test sign-in can trigger
-    // browser login, so it continues to use the existing launch path.
+    if agent == AgentId::Antigravity {
+        // It keeps one sign-in, in the credential store of the computer, and
+        // says itself whether there is one.
+        return antigravity_account()
+            .filter(|account| account.signed_in && home.is_none())
+            .map(|_| SignIn { identity: None });
+    }
     let default_home = user_home.join(local_home_name(&agent)?);
     let effective_home = home.unwrap_or(&default_home);
     if home.is_some() && !isolated_credentials(&agent, effective_home) {
@@ -313,6 +322,9 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
 /// sign-in, so ask [`sign_in_state`] whether there is one.
 pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
     let agent = resolve_agent_id(tool)?;
+    if agent == AgentId::Antigravity {
+        return antigravity_account()?.email.clone();
+    }
     let home = match home {
         Some(home) => home.to_owned(),
         None => gwt_config::home::user_home()?.join(local_home_name(&agent)?),

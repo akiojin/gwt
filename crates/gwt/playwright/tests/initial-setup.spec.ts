@@ -44,22 +44,27 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       id, tool, name: id, tool_name, service_name, sign_in: "signed_in", ...more });
     // Keys of other companies, for the pages that ask for them.
     const withCompanies = location.search.includes("companies=1");
+    // The one Google account of Antigravity CLI, signed in.
+    const withGoogle = location.search.includes("google=1");
     const companyKey = (id: string, name: string, product: string, more = {}) => ({
       id: `key:${id}`, name: `${name} key`, address: "", company: { id, name, product, tools: [] },
       tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: true }], ...more });
     const environments = {
-      model_choices: {}, active_sessions: [], agent_priorities: {}, windows_shell_supported: false, tools_without_hooks: ["gh"],
+      model_choices: {}, active_sessions: withGoogle ? [{ id: "s1", title: "Sort the shelves by color", execution_account: { account_id: "agy" }, account_switches: [] }] : [], agent_priorities: {}, windows_shell_supported: false, tools_without_hooks: ["gh"],
       accounts: [account("claude", "claude", "Claude Code", "Claude", { email: "dev@example.com" }),
         account("claude-2", "claude", "Claude Code", "Claude", { email: "team@example.com", sign_in: "signed_out" }),
         account("codex", "codex", "Codex", "ChatGPT", { email: "dev@example.com", given_name: "Night work" }),
-        account("claude-3", "claude", "Claude Code", "Claude", { key_end: "4f2a" })],
-      account_order: ["claude", "codex", "claude-2", "claude-3", "local:1", ...(withCompanies ? ["key:zai", "key:deepseek"] : [])],
+        account("claude-3", "claude", "Claude Code", "Claude", { key_end: "4f2a" }),
+        ...(withGoogle ? [account("agy", "agy", "Antigravity CLI", "Google", { email: "dev@example.com",
+          delete_blocked_reason: "This is the tool's own sign-in. Sign out in the tool itself to remove it." })] : [])],
+      account_order: ["claude", "codex", "claude-2", "claude-3", "local:1", ...(withGoogle ? ["agy"] : []), ...(withCompanies ? ["key:zai", "key:deepseek"] : [])],
       accounts_off: ["claude-3", ...(withCompanies ? ["key:deepseek"] : [])],
       model_servers: [{ id: "local:1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", key_end: "9c1d", model: "qwen3-coder",
         models: ["qwen3-coder", "gpt-oss"], tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] },
         ...(withCompanies ? [companyKey("zai", "Z.ai", "GLM", { key_end: "77aa", model: "glm-5.4", models: ["glm-5.4", "glm-5.3"], starts_with: ["glm-5.4"] }),
           companyKey("deepseek", "DeepSeek", "DeepSeek", { key_end: "0b2e", model: "deepseek-v4.1-flash", models: ["deepseek-v4.1-flash"], starts_with: ["deepseek-v4.1-flash"] })] : [])],
       environments: [environment("claude", "claude", "claude", "Claude Code", "Claude Code"), environment("codex", "codex", "codex", "Codex", "Codex"),
+        ...(withGoogle ? [environment("agy", "agy", "agy", "Antigravity CLI", "Antigravity CLI 1")] : []),
         environment("codex:hermes", "codex", "hermes", "Hermes Agent", "ChatGPT (Hermes Agent)", "via")],
       pm: { saved: true, entries: ["claude", "codex", "codex:hermes"].map(environment_id => ({ environment_id })), available: [] },
       other_companies: [["zai", "Z.ai", "GLM"], ["deepseek", "DeepSeek", "DeepSeek"], ["moonshot", "Moonshot AI", "Kimi"]].map(([id, name, product]) => ({ id, name, product,
@@ -67,7 +72,9 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       pool_providers: [{ tool: "claude", tool_name: "Claude Code", service_name: "Claude", api_key: { service: "Anthropic" } },
         { tool: "codex", tool_name: "Codex", service_name: "ChatGPT", api_key: { service: "OpenAI" } },
         { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
-        { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "This tool is not installed. Install it first." }],
+        { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", ...(withGoogle
+          ? { one_account_here: true, blocked_reason: "Antigravity CLI keeps one account at a time. Open Google in the list to sign in with another." }
+          : { blocked_reason: "This tool is not installed. Install it first." }) }],
       via_options: [{ account_id: "claude", via_tool: "hermes", via_tool_name: "Hermes Agent", blocked_reason: "A Claude plan works only in Claude Code." }],
       project_accounts: [
         { project_key: "0123456789abcdef", title: "library-desk", same: true, takes_later: true, accounts: ["claude", "codex", "claude-2", "claude-3"] },
@@ -90,10 +97,12 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
     const usage = { kind: "provider_usage", sessions: [], providers: [
       { provider: "claude_code", display_name: "Claude Code", short_label: "CC", default_account_id: "claude" },
       { provider: "codex", display_name: "Codex", short_label: "CX", default_account_id: "codex" },
+      ...(withGoogle ? [{ provider: "antigravity", display_name: "Antigravity CLI", short_label: "AG", default_account_id: "agy" }] : []),
       ...(withCompanies ? [{ provider: "zai", display_name: "Z.ai GLM", short_label: "ZA", default_account_id: "key:zai" }] : []),
     ], accounts: [
       { provider: "claude_code", pool_account_id: "claude", state: { kind: "ok" }, windows: [quota("five_hour", 12), quota("weekly", 58)] },
       { provider: "codex", pool_account_id: "codex", state: { kind: "ok" }, windows: [quota("weekly", 34)] },
+      ...(withGoogle ? [{ provider: "antigravity", pool_account_id: "agy", account_label: "dev@example.com", state: { kind: "ok" }, windows: [quota("weekly", 27)] }] : []),
       ...(withCompanies ? [{ provider: "zai", pool_account_id: "key:zai", account_label: "API key ••••77aa", plan: "pro", state: { kind: "ok" }, windows: [quota("five_hour", 100), quota("weekly", 41)], limit_reached: true }] : []),
     ] };
     class FixtureWebSocket extends EventTarget {
@@ -124,6 +133,10 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
           this.reply({ kind: "supported_agent_maintenance", agent_id: message.agent_id, pending: true, message: "Agent maintenance is in progress." });
           setTimeout(() => this.reply({ kind: "supported_agent_maintenance", agent_id: message.agent_id, pending: false, success: false,
             message: "npm could not write to its folder. Check its permissions, then try again." }), 50);
+        }
+        if (message.kind === "sign_in_pool_account") {
+          this.reply({ kind: "pool_account_login_started", login_id: "l1", account_id: message.account_id });
+          this.reply({ kind: "pool_account_login_output", login_id: "l1", data_base64: btoa("Open this link to sign in:\r\n\r\nEnter the authorization code: ") });
         }
         if (message.kind === "set_account_order") {
           environments.account_order = message.account_ids;
@@ -387,6 +400,19 @@ test.describe("Agents and accounts of this computer", () => {
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "model_server").action))
       .toEqual({ kind: "add", company: "zai", model: "glm-5.4", key: "fixture-key" });
+  });
+
+  test("tools-and-accounts FR-048: another Google account takes the place of the first", async ({ page }, info) => {
+    await openHub(page, info, "?view=environments&google=1", false);
+    await page.locator('[data-account="agy"] .gwt-env__open').click();
+    await picture(page, info, "account-google");
+    await page.getByRole("button", { name: "Sign in with another account" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("gwt signs out dev@example.com first");
+    await expect(dialog).toContainText("Sort the shelves by color");
+    await picture(page, info, "account-google-replace");
+    await dialog.getByRole("button", { name: "Sign out and sign in" }).click();
+    await expect(page.getByRole("dialog")).toContainText("choose your plan by its number");
   });
 
   test("tools-and-accounts FR-042: the keys of other companies stand in the order of use", async ({ page }, info) => {

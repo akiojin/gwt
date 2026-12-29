@@ -8,6 +8,7 @@ pub mod agent_registry;
 pub mod agent_registry_import;
 pub mod agent_resource_policy;
 pub mod agents_migration;
+pub(crate) mod antigravity_cli;
 pub mod assignment_scope;
 pub mod docker_launch;
 pub mod launch_runtime;

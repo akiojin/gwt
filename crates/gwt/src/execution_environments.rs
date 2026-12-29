@@ -330,6 +330,12 @@ pub fn carries_own_account(tool: &str) -> bool {
     )
 }
 
+/// Tools that gwt signs in, but that keep one account at a time
+/// (tools-and-accounts FR-048).
+pub fn keeps_one_account(tool: &str) -> bool {
+    gwt_agent::resolve_agent_id(tool) == Some(gwt_agent::AgentId::Antigravity)
+}
+
 /// The service an account of `tool` signs in to, as people know it.
 pub fn service_name(tool: &str) -> Option<&'static str> {
     Some(match gwt_agent::resolve_agent_id(tool)? {
@@ -438,6 +444,9 @@ impl Store {
             return Err(refusal.into());
         }
         let tool = tool_command(tool).expect("supported pool tool");
+        if keeps_one_account(&tool) {
+            return self.add_only_account(&tool).cloned().map_err(Into::into);
+        }
         let mut number = 2u64;
         let id = loop {
             let id = format!("{tool}-{number}");
@@ -481,6 +490,38 @@ impl Store {
         self.add_to_order(&account.id);
         self.never_signed_in.insert(account.id.clone());
         Ok(account)
+    }
+
+    /// Register the one account of a tool that keeps no second one.
+    fn add_only_account(&mut self, tool: &str) -> Result<&Account, Refusal> {
+        if let Some(refusal) = self.only_account_refusal(tool) {
+            return Err(refusal);
+        }
+        let own = |account: &Account| account.tool == tool && account.credential_home.is_none();
+        let account = match self.accounts.iter().position(own) {
+            Some(index) => &mut self.accounts[index],
+            None => self.insert_default_account(tool),
+        };
+        account.origin = Some(AccountOrigin::Added);
+        account
+            .added_at
+            .get_or_insert_with(gwt_core::timestamp::UtcTimestamp::now);
+        Ok(account)
+    }
+
+    /// Why no account of `tool` can be added next to the one that is here.
+    pub fn only_account_refusal(&self, tool: &str) -> Option<Refusal> {
+        let signed_in = |account: &&Account| {
+            account.tool == tool && crate::account_homes::pool_sign_in(account).is_some()
+        };
+        let here = self.accounts.iter().find(signed_in)?;
+        keeps_one_account(tool).then(|| {
+            Refusal(format!(
+                "{} keeps one account at a time. Open {} in the list to sign in with another.",
+                tool_name(tool),
+                service_name(tool).unwrap_or(&here.name),
+            ))
+        })
     }
 
     /// Where a new account of `tool` goes: last, but before the API keys at
@@ -531,7 +572,8 @@ impl Store {
             .iter()
             .position(|account| account.id == account_id)
             .ok_or_else(|| Refusal("This account is no longer registered.".into()))?;
-        if crate::account_homes::home_env_key(&self.accounts[index].tool).is_none() {
+        let tool = &self.accounts[index].tool;
+        if crate::account_homes::home_env_key(tool).is_none() && !keeps_one_account(tool) {
             return Err(Refusal("This provider allows only one account.".into()));
         }
         Ok(index)
@@ -963,6 +1005,12 @@ impl Store {
     pub fn pool_delete_refusal(&self, account_id: &str) -> Option<Refusal> {
         match self.account(account_id) {
             None => Some(Refusal("This account is no longer registered.".into())),
+            Some(account)
+                if keeps_one_account(&account.tool)
+                    && crate::account_homes::pool_sign_in(account).is_none() =>
+            {
+                None
+            }
             Some(account) if account.credential_home.is_none() => Some(Refusal(
                 "This is the tool's own sign-in. Sign out in the tool itself to remove it.".into(),
             )),
@@ -1638,6 +1686,30 @@ pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
     mutate(|store| store.add_pool_account(&tool)).map(|(_, account)| account)
 }
 
+/// The account to open the sign-in of. The one of a tool that keeps a single
+/// account is signed out first, so that the next one can be another
+/// (tools-and-accounts FR-048).
+pub fn account_to_sign_in(account_id: &str) -> Result<Account, String> {
+    let account = load().map_err(|error| error.to_string())?;
+    let account = account.account(account_id).cloned();
+    let account = account.ok_or("Account not found.")?;
+    if keeps_one_account(&account.tool) && crate::account_homes::pool_sign_in(&account).is_some() {
+        crate::antigravity_cli::sign_out()?;
+    }
+    Ok(account)
+}
+
+/// Look again who is signed in, after the sign-in of `tool` closed, and keep
+/// that somebody did before they can sign out again.
+pub fn note_sign_in(tool: &str) {
+    if keeps_one_account(tool) {
+        crate::antigravity_cli::refresh(true);
+    }
+    if let Err(error) = mutate(|_| Ok(())) {
+        tracing::warn!(%error, "the new sign-in could not be noted");
+    }
+}
+
 pub fn save_copilot_account(account_id: Option<&str>, login: &str, token: &str) -> io::Result<()> {
     if let Some(refusal) = Store::pool_add_refusal("gh") {
         return Err(refusal.into());
@@ -1715,6 +1787,9 @@ fn save_verified_copilot_account(
 }
 
 pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
+    if tools.contains(&"agy") {
+        crate::antigravity_cli::refresh(false);
+    }
     let current = load()?;
     let signed_in: Vec<_> = tools
         .iter()
@@ -2270,11 +2345,44 @@ mod tests {
     fn refused_pool_tools_leave_the_store_unchanged() {
         let mut store = store_with(&["agy"]);
         let before = store.clone();
-        for tool in ["agy", "qwen", "hermes", "muse", "zcode"] {
+        for tool in ["qwen", "hermes", "muse", "zcode"] {
             assert!(Store::pool_add_refusal(tool).is_some());
             assert!(store.add_pool_account(tool).is_err());
         }
         assert_eq!(store, before);
+    }
+
+    /// tools-and-accounts FR-048.
+    #[test]
+    fn antigravity_has_one_account_that_can_be_added_and_signed_in_again() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude"]);
+        let added = store.add_pool_account("agy").unwrap();
+        assert_eq!((added.id.as_str(), added.credential_home), ("agy", None));
+        assert_eq!(added.origin, Some(AccountOrigin::Added));
+        assert!(store.environment_for_tool("agy").is_some());
+        // Left before the sign-in was finished: it goes on, or it goes away.
+        assert_eq!(store.add_pool_account("agy").unwrap().id, "agy");
+        assert_eq!(store.accounts.len(), 2);
+        assert_eq!(store.pool_delete_refusal("agy"), None);
+
+        crate::antigravity_cli::tests::signed_in_with(&["gemini-4-neon-high"]);
+        let refusal = store.only_account_refusal("agy").unwrap().0;
+        assert!(refusal.contains("one account at a time"), "{refusal}");
+        assert!(store.add_pool_account("agy").is_err());
+        assert!(store.pool_delete_refusal("agy").is_some());
+        assert!(store.use_pool_account("agy").is_ok());
+        assert_eq!(store.only_account_refusal("claude"), None);
+        let email = crate::account_homes::account_email("agy", None);
+        assert_eq!(email.as_deref(), Some("dev@example.com"));
+        // A sign-in made in the tool itself is found too.
+        let mut found = Store::default();
+        found.adopt_defaults(|tool| {
+            crate::account_homes::sign_in_state(tool, None).map(|state| state.identity)
+        });
+        assert_eq!(found.accounts.len(), 1);
+        assert_eq!(found.accounts[0].origin, Some(AccountOrigin::Adopted));
     }
 
     #[cfg(any(target_os = "macos", windows))]
