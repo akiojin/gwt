@@ -232,7 +232,8 @@ pub enum UsageState {
     Unknown { reason: String },
 }
 
-/// Optional Claude usage credits, in the units reported by the provider.
+/// Optional Claude usage credits. The amounts are in the smallest unit of
+/// `currency`, cents for USD, as Claude Code reports them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraUsage {
