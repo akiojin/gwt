@@ -572,6 +572,25 @@ test("FR-040: the versions to choose from are asked for, and old once one is kep
   assert.equal(sent.length, 3);
 });
 
+test("FR-041: two copies are not updated, and the switch says what it does", () => {
+  const copies = [{ path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false }, { path: "/home/me/.local/bin/codex", official: true }];
+  const agents = shown => catalog.agents.map(agent => agent.id === "codex" ? { ...agent, copies: shown } : agent);
+  const of = (shown, extra = {}) => tool(toolRows({ ...catalog, agents: agents(shown), ...extra }, used, canAdd), "codex");
+  assert.ok(kinds(of(copies.slice(0, 1))).includes("update"), "one goes on as it is");
+  assert.equal(of(copies.slice(0, 1)).copies.updates, true);
+  assert.ok(!kinds(of(copies)).includes("update"));
+  assert.deepEqual(of(copies).copies.items.map(item => [item.version, item.way]), [["0.164.0", "npm"], ["does not run", "its maker's installer"]]);
+  assert.equal(of([]).copies, null);
+
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  createSupportedAgents({ send: message => sent.push(message), model }).send({ kind: "use_official_agent", agent_id: "codex" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(of(copies, { maintenanceByAgent: state.maintenanceByAgent }).busy, "Switching to the official one");
+  assert.deepEqual(sent, [{ kind: "use_official_agent", agent_id: "codex" }]);
+});
+
 test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {
   const maintenanceByAgent = { codex: { pending: false, success: true, message: "Installed Codex.\nAdd it to your terminal's PATH." } };
   const problems = { claude: "gwt cannot follow this tool in this project.", codex: "Later.", opencode: "Not installed, so nothing to follow." };

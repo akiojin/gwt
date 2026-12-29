@@ -485,7 +485,7 @@ fn a_git_identity_is_checked_before_it_is_saved() {
 fn a_missing_tool_comes_with_the_command_that_installs_it() {
     assert_eq!(
         install_command("codex", "linux").as_deref(),
-        Some("npm install -g @openai/codex@latest")
+        Some("curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh")
     );
     assert_eq!(
         install_command("github", "macos").as_deref(),
@@ -506,14 +506,18 @@ fn a_missing_tool_comes_with_the_command_that_installs_it() {
 // setup-prerequisites-discoverability AC-002.
 #[test]
 fn a_tool_npm_installs_names_node_while_it_is_missing() {
-    let codex = |npm: Answer| {
-        with(&[
-            ("codex --version", Err(io::ErrorKind::NotFound)),
-            ("claude --version", Err(io::ErrorKind::NotFound)),
-            ("npm --version", npm),
-        ])
+    let opencode = |npm: Answer| {
+        run(
+            &["claude", "opencode"],
+            machine(&[
+                ("opencode --version", Err(io::ErrorKind::NotFound)),
+                ("claude --version", Err(io::ErrorKind::NotFound)),
+                ("npm --version", npm),
+            ]),
+            Arc::new(Saved::default()),
+        )
     };
-    let checks = codex(Err(io::ErrorKind::NotFound));
+    let checks = opencode(Err(io::ErrorKind::NotFound));
     assert_eq!(checks[1].needs_first.as_deref(), Some("node"));
     assert_eq!(
         checks[1].install_command.as_deref(),
@@ -522,7 +526,7 @@ fn a_tool_npm_installs_names_node_while_it_is_missing() {
     // Claude Code has its own installer.
     assert_eq!(checks[0].needs_first, None);
     for present in [Ok((0, "11.0.0")), Err(io::ErrorKind::TimedOut)] {
-        let checks = codex(present);
+        let checks = opencode(present);
         assert_eq!(checks[1].needs_first, None);
         assert!(checks[1].install_command.is_some());
     }
@@ -551,11 +555,13 @@ fn an_empty_machine_lists_every_supported_tool() {
             "{}",
             check.id
         );
-        // What npm installs waits for Node.js.
-        let npm = tool
-            .install
-            .as_ref()
-            .is_some_and(|plan| plan.source == "npm");
+        // What npm installs waits for Node.js, and OpenClaw's own script runs
+        // npm.
+        let npm = check.id == "openclaw"
+            || tool
+                .install
+                .as_ref()
+                .is_some_and(|plan| plan.source == "npm");
         assert_eq!(check.needs_first.is_some(), npm, "{}", check.id);
     }
     assert!(!can_continue(&checks, true));

@@ -120,6 +120,7 @@ async function mount(reported, {
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
     onVersions: id => calls.tools.push(["versions", id]),
+    onUseOfficial: id => calls.tools.push(["official", id]),
     onKeep: (id, version) => calls.tools.push(["keep", id, version]),
     onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
@@ -724,6 +725,44 @@ test("FR-040: a person goes back to a version, stays on it, and lets it go", asy
   assert.match(gone.document.body.textContent, /gwt's copy of 0\.1\.0 is gone/);
   const refused = await at({}, "claude");
   assert.match(refused.document.body.textContent, /No way back\./);
+});
+
+test("FR-041: what goes is named before the switch to the official copy, and nothing is shown when that is the only one", async () => {
+  const npm = { path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false, removal: "npm uninstall -g --prefix /usr/local @openai/codex" };
+  const official = { path: "/Users/me/.local/bin/codex", version: "codex-cli 0.165.0", official: true };
+  const install = { command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", source: "chatgpt.com" };
+  const at = (copies, extra = {}) => mountTools({}, { name: "tool", key: "codex" }, { agents: [agents[0], { ...agents[1], copies, install, ...extra }] });
+  const box = page => page.document.querySelector(".gwt-tools__copies");
+
+  const one = await at([npm]);
+  assert.match(box(one).textContent, /did not come from its maker's own installer\. gwt goes on updating it/);
+  assert.match(box(one).textContent, /installer from chatgpt\.com.*then removes this one\./);
+  assert.match(box(one).textContent, /sign-ins, settings and conversations stay/);
+  assert.ok(box(one).textContent.includes(install.command) && box(one).textContent.includes(npm.removal));
+  await one.click(one.button("Switch to the official one"));
+  assert.deepEqual(one.calls.tools, [["official", "codex"]]);
+
+  const two = await at([npm, official], { update_available: true });
+  assert.match(box(two).textContent, /2 copies of Codex\. gwt uses the first, and updates none/);
+  assert.match(box(two).textContent, /then removes this:\/usr\/local\/bin\/codexCommands/);
+  assert.equal(two.button("Update"), undefined);
+
+  const theirs = await at([{ ...npm, by_hand: true }]);
+  assert.match(box(theirs).textContent, /removes nothing.*An administrator has to remove this one.*npm uninstall/);
+  const unknown = await at([{ path: "/opt/codex", official: false }]);
+  assert.match(box(unknown).textContent, /remove it yourself afterwards: \/opt\/codex/);
+  assert.doesNotMatch(box(unknown).textContent, /goes on updating/);
+
+  assert.equal(box(await at([])), null);
+  const list = await mountTools({}, undefined, { agents: [{ ...agents[0], copies: [npm] }, { ...agents[1], copies: [npm, official] }] });
+  const facts = [...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent);
+  assert.ok(facts.includes("Installed more than onceCodex") && facts.includes("Not its maker's installerClaude Code"), facts.join());
+});
+
+test("a tool with an update of its own offers it without a version to compare", async () => {
+  const page = await mountTools({}, { name: "tool", key: "codex" }, { agents: [agents[0], { ...agents[1], update_available: false, updates_unchecked: true }] });
+  await page.click(page.button("Update"));
+  assert.deepEqual(page.calls.tools, [["update", "codex"]]);
 });
 
 test("a tool's details never call an unknown version up to date", async () => {

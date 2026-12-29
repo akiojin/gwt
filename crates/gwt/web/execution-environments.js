@@ -502,6 +502,22 @@ function versionOf(tools, agent) {
   return { kept, lost: Boolean(kept) && toolVersion(agent.installed_version) !== kept, refusal: agent.keep_refusal || null, reading: pending, choices: pending ? null : versions, error };
 }
 
+// The copies of a tool that did not come from its maker's own way, or beside
+// it (FR-041). null when the official one is alone, as it should be. `updates`
+// says that gwt goes on updating the one that is there.
+function copiesOf(agent) {
+  const copies = agent.copies || [];
+  if (!copies.length) return null;
+  return {
+    several: copies.length > 1, command: agent.install?.command || "", source: agent.install?.source || "",
+    updates: copies.length === 1 && copies[0].by === "npm" && !agent.auto_update_refusal,
+    items: copies.map(copy => ({
+      path: copy.path, official: copy.official, version: toolVersion(copy.version) || "does not run",
+      way: copy.official ? "its maker's installer" : copy.by || "not known", removal: copy.removal || "", byHand: Boolean(copy.by_hand),
+    })),
+  };
+}
+
 export function toolRows(tools, column, choices, shown = {}, { problems = {}, left = {} } = {}) {
   const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
   return (tools?.agents || []).map(agent => {
@@ -510,18 +526,18 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
     const row = {
       id: agent.id, name: agent.name, state: agent.installed ? "ready" : "missing", detail: "", actions: [],
       opens: agent.installed, installed: agent.installed, version: toolVersion(agent.installed_version), latest: agent.available_version || null,
-      latestError: agent.update_check_error || null, upToDate: agent.up_to_date, updateAvailable: agent.update_available,
+      latestError: agent.update_check_error || null, updatesUnchecked: Boolean(agent.updates_unchecked), upToDate: agent.up_to_date, updateAvailable: agent.update_available,
       items: accounts.map(({ id, title, name, state }) => ({ id, title, name, state })),
       canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
       error: result && !result.pending && result.success === false ? result.message
         : agent.installed && !result?.pending ? problems[agent.id] || "" : "",
       left: (agent.installed && left[agent.id]) || null,
-      autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent),
+      autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent), copies: agent.installed ? copiesOf(agent) : null,
     };
     const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
-    if (result?.pending) return { ...row, busy: result.keep ? "Changing the version" : agent.installed ? "Updating" : "Installing" };
+    if (result?.pending) return { ...row, busy: result.keep ? "Changing the version" : result.official ? "Switching to the official one" : agent.installed ? "Updating" : "Installing" };
     if (agent.installed) {
-      if (agent.update_available && !agent.kept_version) act("update", "Update", false, busy);
+      if (agent.update_available && !agent.kept_version && !row.copies?.several) act("update", "Update", false, busy);
       if (accounts.length) {
         row.accounts = { label: `${accounts.length} account${accounts.length === 1 ? "" : "s"}`, open: shown.accounts === agent.id, names: row.items };
       }
@@ -734,6 +750,7 @@ export function createExecutionEnvironments({
     },
     onCopy: text => document.defaultView.navigator.clipboard?.writeText(text),
     onVersions: id => supportedAgents.send({ kind: "list_agent_versions", agent_id: id }),
+    onUseOfficial: id => supportedAgents.send({ kind: "use_official_agent", agent_id: id }),
     onKeep: (id, version) => supportedAgents.send({ kind: "keep_agent_version", agent_id: id, version }),
     onAutoUpdate: (enabled, id = null) => supportedAgents.send({ kind: "set_agent_auto_update", ...(id && { agent_id: id }), enabled }),
     onAdd: input => request({ kind: "add_execution_environment", ...input }),

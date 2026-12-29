@@ -288,7 +288,7 @@ const nothing = () => {};
 
 export function ExecutionEnvironments({
   store, toolActions, agentTools = null, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
-  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing, onVersions = nothing, onKeep = nothing,
+  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing, onVersions = nothing, onKeep = nothing, onUseOfficial = nothing,
   onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
   onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
@@ -332,7 +332,7 @@ export function ExecutionEnvironments({
       ) : agentTool ? (
         <AgentTool tool={agentTool} parts={agentTools} headingRef={headingRef} onNavigate={onNavigate} />
       ) : view.name === "tool" ? (
-        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate, onVersions, onKeep }} />
+        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial }} />
       ) : server ? (
         <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer} />
       ) : view.name === "detail" ? (

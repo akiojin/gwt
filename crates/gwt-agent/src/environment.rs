@@ -99,7 +99,7 @@ where
 /// Compute the hydrated `PATH` for the given base environment.
 ///
 /// On non-Windows the result includes macOS `/usr/libexec/path_helper` output
-/// and `~/.bun/bin`, `~/.local/bin`, `~/.cargo/bin` if they exist. On Windows
+/// and `~/.bun/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/.grok/bin` if they exist. On Windows
 /// the result echoes the input PATH (if any) without modification. Returns
 /// `None` only when no PATH entries can be derived (input had no PATH and
 /// hydration found no fallbacks).
@@ -694,7 +694,7 @@ fn hydrate_host_path(env: &mut HashMap<String, String>) {
 
     if let Some(home) = env.get("HOME").filter(|home| !home.trim().is_empty()) {
         let home = PathBuf::from(home);
-        for relative in [".bun/bin", ".local/bin", ".cargo/bin"] {
+        for relative in [".bun/bin", ".local/bin", ".cargo/bin", ".grok/bin"] {
             let candidate = home.join(relative);
             if candidate.is_dir() {
                 push_unique_path(&mut entries, candidate);
@@ -1453,7 +1453,7 @@ mod tests {
     #[test]
     fn host_runtime_expands_minimal_gui_path_with_existing_user_bins() {
         let home = tempfile::tempdir().unwrap();
-        for relative in [".bun/bin", ".local/bin", ".cargo/bin"] {
+        for relative in [".bun/bin", ".local/bin", ".cargo/bin", ".grok/bin"] {
             std::fs::create_dir_all(home.path().join(relative)).unwrap();
         }
         let (_dir, config_path) = write_profile_config(Profile::new("default"));
@@ -1761,7 +1761,7 @@ mod tests {
     #[test]
     fn compute_hydrated_path_adds_user_bins_when_present() {
         let home = tempfile::tempdir().unwrap();
-        for relative in [".bun/bin", ".local/bin", ".cargo/bin"] {
+        for relative in [".bun/bin", ".local/bin", ".cargo/bin", ".grok/bin"] {
             std::fs::create_dir_all(home.path().join(relative)).unwrap();
         }
         let base_env = vec![

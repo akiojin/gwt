@@ -285,6 +285,8 @@ impl LaunchWizardMemoryCache {
                     auto_update: None,
                     kept_version: None,
                     keep_refusal: crate::agent_maintenance::keep_refusal(descriptor),
+                    copies: Vec::new(),
+                    updates_unchecked: crate::agent_maintenance::updates_unchecked(descriptor),
                     auto_update_refusal: crate::agent_maintenance::auto_update_refusal(descriptor),
                     install_supported: !matches!(
                         descriptor.distribution,

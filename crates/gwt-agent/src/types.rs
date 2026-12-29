@@ -293,6 +293,47 @@ pub struct BuiltinAgentDescriptor {
     pub version_prefix_args: &'static [&'static str],
 }
 
+impl BuiltinAgentDescriptor {
+    /// The one command its maker puts first for installing it on this platform
+    /// (tools-and-accounts FR-041). `None` when it has none to offer.
+    pub fn official_install_command(&self) -> Option<String> {
+        self.official_install_command_on(cfg!(windows))
+    }
+
+    /// [`Self::official_install_command`] for the platform named.
+    pub fn official_install_command_on(&self, windows: bool) -> Option<String> {
+        // Tools that are also on npm, where `distribution` reads the newest
+        // version from.
+        let (unix, on_windows) = match self.id {
+            AgentId::ClaudeCode => (
+                "curl -fsSL https://claude.ai/install.sh | bash",
+                r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#,
+            ),
+            AgentId::Codex => (
+                "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+                r#"powershell -NoProfile -ExecutionPolicy ByPass -Command "$env:CODEX_NON_INTERACTIVE=1; irm https://chatgpt.com/codex/install.ps1 | iex""#,
+            ),
+            AgentId::GrokBuild => (
+                "curl -fsSL https://x.ai/cli/install.sh | bash",
+                r#"powershell -NoProfile -Command "irm https://x.ai/cli/install.ps1 | iex""#,
+            ),
+            AgentId::OpenClaw => (
+                "curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-prompt --no-onboard",
+                r#"powershell -NoProfile -Command "& ([scriptblock]::Create((irm https://openclaw.ai/install.ps1))) -NoOnboard""#,
+            ),
+            AgentId::QwenCode => (
+                "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
+                r#"powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex""#,
+            ),
+            // Its maker's own script installs version 2, which gwt has not been
+            // made for yet, so version 1 stays with npm.
+            AgentId::OpenCode => return Some("npm install -g opencode-ai@latest".into()),
+            _ => return self.distribution.install_shell_command_on(windows),
+        };
+        Some(if windows { on_windows } else { unix }.to_owned())
+    }
+}
+
 const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
     BuiltinAgentDescriptor {
         id: AgentId::ClaudeCode,

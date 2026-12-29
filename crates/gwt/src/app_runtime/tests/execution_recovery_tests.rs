@@ -2630,7 +2630,7 @@ No viable candidates found in PATH \
         })
         .expect("terminal status detail");
     assert!(detail.contains("OpenCode (`opencode`) was not found"));
-    assert!(detail.contains("npm i -g opencode-ai"));
+    assert!(detail.contains("npm install -g opencode-ai"));
     assert!(!detail.contains("No viable candidates found in PATH"));
     assert!(!detail.contains("/private/var/folders"));
 }
@@ -2685,7 +2685,7 @@ No viable candidates found in PATH \
         })
         .expect("launch wizard open error");
     assert!(message.contains("OpenCode (`opencode`) was not found"));
-    assert!(message.contains("npm i -g opencode-ai"));
+    assert!(message.contains("npm install -g opencode-ai"));
     assert!(!message.contains("No viable candidates found in PATH"));
     assert!(!message.contains("/private/var/folders"));
 }

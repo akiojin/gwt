@@ -1124,15 +1124,9 @@ pub(super) fn agent_install_update_command(
 ) -> Option<String> {
     match descriptor.id {
         gwt_agent::AgentId::ClaudeCode if update => Some("claude update".to_string()),
-        gwt_agent::AgentId::ClaudeCode if cfg!(windows) => Some(
-            r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#
-                .to_string(),
-        ),
-        gwt_agent::AgentId::ClaudeCode => {
-            Some("curl -fsSL https://claude.ai/install.sh | bash".to_string())
-        }
-        gwt_agent::AgentId::Codex => Some("npm install -g @openai/codex".to_string()),
-        _ => descriptor.distribution.install_shell_command(),
+        // Each updates itself the way it was installed.
+        gwt_agent::AgentId::Codex if update => Some("codex update".to_string()),
+        _ => descriptor.official_install_command(),
     }
 }
 
@@ -1168,7 +1162,7 @@ pub fn agent_setup_affordance(
     }
     if !available && !descriptor.distribution.supports_runtime_latest() {
         let title = format!("{name} is not installed");
-        return Some(match descriptor.distribution.install_shell_command() {
+        return Some(match descriptor.official_install_command() {
             Some(command) => AgentSetupAffordance {
                 kind: AgentSetupKind::Install,
                 title,
@@ -1673,8 +1667,7 @@ mod tests {
                 affordance.title
             );
             let install_command = descriptor
-                .distribution
-                .install_shell_command()
+                .official_install_command()
                 .expect("install command");
             assert!(
                 affordance.detail.contains(&install_command),

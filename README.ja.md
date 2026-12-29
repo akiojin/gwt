@@ -169,7 +169,7 @@ Codex の警告が端末に表示されます。[Codex の速度要件](https://
   カスタムエージェントによる独自コマンドの利用は引き続き可能です。
 
   Grok Build は xAI 公式の `grok` command で提供されます。
-  `npm install -g @xai-official/grok` でインストールし、初回起動時に認証するか、
+  `curl -fsSL https://x.ai/cli/install.sh | bash` でインストールし、初回起動時に認証するか、
   API-key workflow では `XAI_API_KEY` を設定してください。ホスト起動では、gwt が
   Grok 公式の `--trust` を付け、対象 Git リポジトリ（main checkout と全 worktree）
   の hook・MCP/LSP・instructions・skills を許可します。この許可は
@@ -185,7 +185,7 @@ Codex の警告が端末に表示されます。[Codex の速度要件](https://
   gwt の安全のためのフックは、Muse Code ではまだ動きません。そのため gwt は
   Muse Code 自身の承認とサンドボックスの設定を変えず、Issue の作業には使いません。
 
-  Qwen Code（`npm install -g @qwen-code/qwen-code@latest`）と ZCode も同じ扱いです。
+  Qwen Code（gwt は公式のインストーラーで入れます）と ZCode も同じ扱いです。
   ZCode のコマンドライン版は、Z.ai がソースだけを公開しています。
   [zai-org/ZCode](https://github.com/zai-org/ZCode) からビルドし、`zcode` を PATH に
   置いてください。ZCode は、起動時に最初の指示を渡せません。起動した後で入力してください。
@@ -227,7 +227,10 @@ gwt の Installed 表示は、端末側の PATH 設定を確認したことを�
 gwt がシェルの起動設定ファイルを書き換えることはありません。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
 Codex・Grok・OpenCode・OpenClaw・Qwen Code は npm、Antigravity は platform manifest を照会します。
-Claude native・Hermes・Muse Code・ZCode は実効更新チャネルを検証できないため、理由を表示し、
+gwt は、ツールごとに、作っている会社が一番にすすめる方法だけで入れます。別の方法で入れた物や
+2 つ以上ある時は、ツールのページに場所を出します。**Switch to the official one** を押すと、
+公式の物を入れて動くと確かめてから、ほかの物を外します。Hermes は、ツールのページから更新できます。
+Claude native・Muse Code・ZCode は実効更新チャネルを検証できないため、理由を表示し、
 更新は手動で行います。`gh copilot` も、検出した配布物と extension updater の対象が
 一致すると保証できないため手動更新とします。取得に失敗した場合も理由を表示して更新操作を無効にします。
 

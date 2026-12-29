@@ -19,7 +19,8 @@ export function supportedAgentsListed(state, event) {
 }
 
 // `supported_agent_maintenance`
-export function supportedAgentMaintained(state, event) {
+// `asked` is what the person asked for, which the event does not say.
+export function supportedAgentMaintained(state, event, asked = state.maintenanceByAgent[event.agent_id]) {
   const refused = event.agent_id === "" && event.success === false;
   const versionsByAgent = { ...state.versionsByAgent };
   if (event.success) delete versionsByAgent[event.agent_id];
@@ -29,7 +30,7 @@ export function supportedAgentMaintained(state, event) {
     toolAutoUpdateDrafts: refused ? {} : state.toolAutoUpdateDrafts,
     versionsByAgent,
     // The answer that it began does not say again what was asked for.
-    maintenanceByAgent: { ...state.maintenanceByAgent, [event.agent_id]: event.pending && state.maintenanceByAgent[event.agent_id]?.keep ? { ...event, keep: true } : event },
+    maintenanceByAgent: { ...state.maintenanceByAgent, [event.agent_id]: event.pending ? { ...event, keep: asked?.keep, official: asked?.official } : event },
   };
 }
 
@@ -48,7 +49,9 @@ export function createSupportedAgents({ send, model }) {
         agent_id: message.agent_id, pending: true, message: message.action === "install" ? "Installing…" : "Updating…",
       }));
     } else if (message.kind === "keep_agent_version") {
-      model.update(state => supportedAgentMaintained(state, { agent_id: message.agent_id, pending: true, keep: true, message: "" }));
+      model.update(state => supportedAgentMaintained(state, { agent_id: message.agent_id, pending: true, message: "" }, { keep: true }));
+    } else if (message.kind === "use_official_agent") {
+      model.update(state => supportedAgentMaintained(state, { agent_id: message.agent_id, pending: true, message: "" }, { official: true }));
     } else if (message.kind === "list_agent_versions") {
       model.update(state => agentVersionsListed(state, { agent_id: message.agent_id, pending: true, versions: [] }));
     } else if (message.kind === "set_agent_auto_update") {

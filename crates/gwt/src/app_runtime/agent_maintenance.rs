@@ -6,10 +6,12 @@ use std::{
 };
 
 use gwt::agent_maintenance::{
-    agent_versions, auto_update_refusal, keep_refusal, latest_version, prepare_kept_version,
-    remove_other_kept_versions, run_maintenance, supports_updates, update_available,
-    version_is_current, MaintenanceAction, MaintenanceResult,
+    agent_versions, auto_update_refusal, install_plan, keep_refusal, latest_version,
+    prepare_kept_version, remove_other_kept_versions, run_maintenance, supports_updates,
+    update_available, version_is_current, MaintenanceAction, MaintenanceResult,
 };
+
+use gwt::official_install::{copies_to_settle, has_several_copies, use_official_copy};
 
 use super::{
     AppRuntime, BackendEvent, ClientId, LaunchWizardMemoryCache, OutboundEvent, UserEvent,
@@ -101,25 +103,36 @@ pub(super) fn supported_agent_catalog(
     // owns one row, retaining catalog order and the existing per-probe deadline.
     std::thread::scope(|scope| {
         for agent in &mut agents {
-            scope.spawn(move || match latest_version(&agent.id, config_path, cwd) {
-                Ok(Some(version)) => {
-                    agent.update_available = agent.installed
-                        && agent
-                            .installed_version
-                            .as_deref()
-                            .is_some_and(|installed| update_available(installed, &version));
-                    agent.up_to_date = agent.installed
-                        && agent
-                            .installed_version
-                            .as_deref()
-                            .is_some_and(|installed| version_is_current(installed, &version));
-                    agent.available_version = Some(version);
+            scope.spawn(move || {
+                match copies_to_settle(&agent.id, config_path, cwd) {
+                    Ok(copies) => {
+                        if !copies.is_empty() {
+                            agent.install = install_plan(&agent.id);
+                        }
+                        agent.copies = copies;
+                    }
+                    Err(error) => tracing::warn!(%error, tool = agent.id, "copies not read"),
                 }
-                Ok(None) => {
-                    agent.update_check_error =
-                        Some("Updater metadata unavailable for this agent.".into());
+                match latest_version(&agent.id, config_path, cwd) {
+                    Ok(Some(version)) => {
+                        agent.update_available = agent.installed
+                            && agent
+                                .installed_version
+                                .as_deref()
+                                .is_some_and(|installed| update_available(installed, &version));
+                        agent.up_to_date = agent.installed
+                            && agent
+                                .installed_version
+                                .as_deref()
+                                .is_some_and(|installed| version_is_current(installed, &version));
+                        agent.available_version = Some(version);
+                    }
+                    Ok(None) => {
+                        agent.update_check_error =
+                            Some("Updater metadata unavailable for this agent.".into());
+                    }
+                    Err(error) => agent.update_check_error = Some(error),
                 }
-                Err(error) => agent.update_check_error = Some(error),
             });
         }
     });
@@ -366,6 +379,48 @@ impl AppRuntime {
         agent_id: String,
         action: MaintenanceAction,
     ) -> Vec<OutboundEvent> {
+        if !matches!(
+            action,
+            MaintenanceAction::Install | MaintenanceAction::Update
+        ) {
+            return vec![OutboundEvent::reply(
+                client_id,
+                result_event(failed_result(
+                    agent_id,
+                    action,
+                    "Only a person can do this, under Tools.".into(),
+                )),
+            )];
+        }
+        if let Some(version) = self.kept_version_of(&agent_id) {
+            return vec![OutboundEvent::reply(
+                client_id,
+                result_event(failed_result(
+                    agent_id,
+                    action,
+                    format!("gwt keeps version {version} of this tool. Stop keeping it before you update."),
+                )),
+            )];
+        }
+        self.begin_agent_maintenance(client_id, agent_id, action)
+    }
+
+    /// The person leaves only the copy its maker's own way installs
+    /// (tools-and-accounts FR-041). A version gwt keeps is not one of them.
+    pub(super) fn use_official_agent_events(
+        &mut self,
+        client_id: ClientId,
+        agent_id: String,
+    ) -> Vec<OutboundEvent> {
+        self.begin_agent_maintenance(client_id, agent_id, MaintenanceAction::UseOfficial)
+    }
+
+    fn begin_agent_maintenance(
+        &mut self,
+        client_id: ClientId,
+        agent_id: String,
+        action: MaintenanceAction,
+    ) -> Vec<OutboundEvent> {
         if let Some(message) = self.agent_maintenance_rejection(&agent_id) {
             return vec![OutboundEvent::reply(
                 client_id,
@@ -379,16 +434,6 @@ impl AppRuntime {
                     agent_id,
                     action,
                     "Unknown supported agent.".into(),
-                )),
-            )];
-        }
-        if let Some(version) = self.kept_version_of(&agent_id) {
-            return vec![OutboundEvent::reply(
-                client_id,
-                result_event(failed_result(
-                    agent_id,
-                    action,
-                    format!("gwt keeps version {version} of this tool. Stop keeping it before you update."),
                 )),
             )];
         }
@@ -623,6 +668,8 @@ impl AppRuntime {
                                     && !skipped.contains(&agent.id)
                                     && gwt_agent::builtin_agent_descriptor_for_command(&agent.id)
                                         .is_some_and(supports_updates)
+                                    // The person decides about those first.
+                                    && !has_several_copies(&agent.id, &config_path)
                             })
                             .map(|agent| (agent.id, MaintenanceAction::Update))
                             .collect()
@@ -630,7 +677,12 @@ impl AppRuntime {
                 };
                 let results = targets
                     .into_iter()
-                    .map(|(id, action)| run_maintenance(&id, action, &config_path, &cwd))
+                    .map(|(id, action)| match action {
+                        MaintenanceAction::UseOfficial => {
+                            use_official_copy(&id, &config_path, &cwd)
+                        }
+                        _ => run_maintenance(&id, action, &config_path, &cwd),
+                    })
                     .collect();
                 cache.refresh_agent_options_for_profile(&config_path, &cwd);
                 let catalog = supported_agent_catalog(&cache, &config_path, &cwd);

@@ -874,8 +874,8 @@ where
     if !outcome.success {
         let setup = config
             .agent_id
-            .distribution()
-            .install_shell_command()
+            .builtin_descriptor()
+            .and_then(|descriptor| descriptor.official_install_command())
             .map_or_else(
                 || "Install the agent manually and relaunch.".to_string(),
                 |command| format!("Install it with `{command}` and relaunch."),

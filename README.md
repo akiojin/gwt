@@ -178,7 +178,7 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   custom agents.
 
   Grok Build is provided by xAI's official `grok` command. Install it with
-  `npm install -g @xai-official/grok`, then authenticate on first launch or set
+  `curl -fsSL https://x.ai/cli/install.sh | bash`, then authenticate on first launch or set
   `XAI_API_KEY` for API-key workflows. For host launches, gwt passes Grok’s
   official `--trust` for the launched Git repository, including its main checkout
   and linked worktrees. This enables project hooks, MCP/LSP, instructions, and
@@ -196,7 +196,7 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   Code's own approval and sandbox settings unchanged, and does not start Issue
   work with it.
 
-  Qwen Code (`npm install -g @qwen-code/qwen-code@latest`) and ZCode follow the
+  Qwen Code (gwt installs it with its maker's installer) and ZCode follow the
   same rule. Z.ai publishes ZCode's command-line version as source only: build it
   from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put `zcode` on PATH.
   ZCode cannot start with a task already entered; type it in the session.
@@ -232,9 +232,12 @@ implementers. Select the review task to open its terminal.
 The **Tools** section of **Tools and accounts** lists every supported tool. Install
 missing CLIs there; press a tool's name for its version. Updates appear when
 official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. Claude native,
-Hermes, Muse Code and ZCode require manual updates because their effective update channel
-cannot be verified. `gh copilot` also requires manual updates because the detected
+OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. gwt installs each
+tool only the way its maker puts first. If one is there another way, or more than
+once, its page shows where, and **Switch to the official one** installs the
+official one, checks that it runs, and only then removes the others. Claude native,
+Muse Code and ZCode require manual updates because their effective update channel
+cannot be verified; Hermes updates from its own page when you press it. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
 

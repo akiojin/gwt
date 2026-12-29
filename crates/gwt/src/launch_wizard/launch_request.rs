@@ -2013,7 +2013,12 @@ mod tests {
                 };
                 let args = config.command_args_override.unwrap();
                 if agent == "codex" {
-                    assert_eq!(args.last().unwrap(), "npm install -g @openai/codex");
+                    let command = args.last().unwrap();
+                    if available {
+                        assert_eq!(command, "codex update");
+                    } else {
+                        assert!(command.contains("https://chatgpt.com/codex/install."));
+                    }
                 } else if available {
                     assert_eq!(args.last().unwrap(), "claude update");
                 } else {

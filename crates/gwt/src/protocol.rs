@@ -1991,6 +1991,10 @@ pub enum FrontendEvent {
         agent_id: String,
         version: Option<String>,
     },
+    /// Leave only the copy of a tool that its maker's own way installs.
+    UseOfficialAgent {
+        agent_id: String,
+    },
     /// Whether gwt updates the tools by itself. With `agent_id` it is the
     /// choice for that tool alone, and no `enabled` takes it away again.
     SetAgentAutoUpdate {
@@ -3572,6 +3576,13 @@ pub struct SupportedAgentView {
     /// Why gwt cannot keep an earlier version of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_refusal: Option<String>,
+    /// Its copies, when there is more than one or the one there did not come
+    /// from its maker's own way (tools-and-accounts FR-041).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<crate::official_install::CopyView>,
+    /// gwt can update it, and cannot tell whether there is something newer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub updates_unchecked: bool,
     pub install_supported: bool,
     /// What installing it from gwt does, while it is not installed
     /// (tools-and-accounts FR-012).

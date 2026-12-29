@@ -611,6 +611,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::KeepAgentVersion { agent_id, .. } => {
             FrontendUserActionLog::new("keep_agent_version", "settings").agent(agent_id)
         }
+        FrontendEvent::UseOfficialAgent { agent_id } => {
+            FrontendUserActionLog::new("use_official_agent", "settings").agent(agent_id)
+        }
         FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
             let mut log = FrontendUserActionLog::new("set_agent_auto_update", "settings");
             if let Some(agent_id) = agent_id {

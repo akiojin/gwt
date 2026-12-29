@@ -6301,6 +6301,7 @@ function ExecutionEnvironments({
   onAutoUpdate = nothing,
   onVersions = nothing,
   onKeep = nothing,
+  onUseOfficial = nothing,
   onAdd = nothing,
   onCheckAgain = nothing,
   onUpdate = nothing,
@@ -6355,7 +6356,7 @@ function ExecutionEnvironments({
         actions: { ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }
       }
     ),
-    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate }, children: agentTools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.MoreTools, { onNavigate }) : null }) : agentTool ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.AgentTool, { tool: agentTool, parts: agentTools, headingRef, onNavigate }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate, onVersions, onKeep } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
+    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate }, children: agentTools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.MoreTools, { onNavigate }) : null }) : agentTool ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentTools.AgentTool, { tool: agentTool, parts: agentTools, headingRef, onNavigate }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
       onNavigate,
       onCheckAgain,
       onRename,
@@ -19991,6 +19992,8 @@ function AutoUpdate({ model, onAutoUpdate }) {
     ["Always on", names(chosen.filter((tool) => tool.autoUpdate.own === true))],
     ["Always off", names(chosen.filter((tool) => tool.autoUpdate.own === false))],
     ["Not updated by gwt", names(installed.filter((tool) => tool.autoUpdate.refusal && !tool.keep.kept))],
+    ["Installed more than once", names(installed.filter((tool) => tool.copies?.several))],
+    ["Not its maker's installer", names(installed.filter((tool) => tool.copies && !tool.copies.several))],
     ["Version kept", kept.map((tool) => `${tool.name} ${tool.keep.kept}`).join(", ")]
   ].filter(([, tools]) => tools);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Updates", children: [
@@ -20039,6 +20042,33 @@ function Tools({ model, headingRef, actions, children = null }) {
     children
   ] });
 }
+function Copies({ tool, disabled, onUseOfficial }) {
+  const title = (0, import_react.useId)();
+  const { several, items, command, source, updates } = tool.copies;
+  const goes = items.filter((item) => item.removal && !item.byHand);
+  const stays = items.filter((item) => !item.official && (item.byHand || !item.removal));
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail gwt-tools__copies", "aria-labelledby": title, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: title, children: "How it is installed" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: several ? `This computer has ${items.length} copies of ${tool.name}. gwt uses the first, and updates none of them until one is left.` : `This ${tool.name} did not come from its maker's own installer.${updates ? " gwt goes on updating it as it is." : ""}` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__places", children: items.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: item.version }),
+      ` · ${item.way} · `,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: item.path })
+    ] }, item.path)) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `To leave only the official one, gwt runs its maker's installer${source ? ` from ${source}` : ""}, checks that it runs, ${!goes.length ? "and removes nothing." : several ? "and then removes this:" : "and then removes this one."}` }),
+    several && goes.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__places", children: goes.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: item.path }) }, item.path)) }) : null,
+    stays.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__hint", children: [
+      item.byHand ? "An administrator has to remove this one. Run it in a terminal afterwards: " : "gwt cannot tell how this one was installed, so remove it yourself afterwards: ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: item.byHand ? item.removal : item.path })
+    ] }, item.path)),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "exec-env__more", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "Commands" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__places", children: [command, ...goes.map((item) => item.removal)].filter(Boolean).map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: line }) }, line)) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled, onClick: () => onUseOfficial(tool.id), children: "Switch to the official one" }) })
+  ] });
+}
 const published = (time) => {
   const date = new Date(time);
   return Number.isNaN(date.getTime()) ? "" : ` · ${date.toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" })}`;
@@ -20077,8 +20107,9 @@ function KeepVersion({ tool, onVersions, onKeep }) {
   ] });
 }
 const needsAttention = (tool) => Boolean(tool.installed && (tool.error || tool.items.length && tool.items.every((item) => item.state.kind === "signed_out")));
-function versionNote({ version, latest, latestError, upToDate, updateAvailable, keep }) {
+function versionNote({ copies, version, latest, latestError, upToDate, updateAvailable, keep }) {
   if (updateAvailable && keep.kept) return `New version ${latest}. Not installed while you keep this one.`;
+  if (updateAvailable && copies?.several) return `New version ${latest}. Not installed while there is more than one copy.`;
   if (updateAvailable) return `New version ${latest}`;
   if (version && upToDate) return "Up to date";
   return latestError || "Whether a newer one exists is not known.";
@@ -20103,8 +20134,8 @@ function LeftAlone({ name, left: { unverified, disabled } }) {
   ] });
 }
 function Tool({ model, tool, headingRef, actions }) {
-  const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep } = actions;
-  const update = tool?.actions.find((action) => action.kind === "update");
+  const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial } = actions;
+  const update = tool?.actions.find((action) => action.kind === "update") || (tool?.updatesUnchecked && !tool.copies?.several ? { disabled: false } : null);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("tools"), children: "← Tools" }),
@@ -20129,6 +20160,7 @@ function Tool({ model, tool, headingRef, actions }) {
         tool.busy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", role: "status", children: `${tool.busy}…` }) : update ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: update.disabled, onClick: () => onTool("update", tool.id), children: "Update" }) }) : null,
         tool.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: tool.error }) : null
       ] }),
+      tool.copies ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Copies, { tool, disabled: Boolean(tool.busy), onUseOfficial }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Accounts it uses", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Accounts it uses" }),
         tool.items.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-env__choices gwt-account__tools", children: tool.items.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [

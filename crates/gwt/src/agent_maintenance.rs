@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt_agent::{
-    AgentDetector, AgentId, BuiltinAgentDescriptor, DistributionRoute, LaunchEnvironment,
-};
+use gwt_agent::{AgentDetector, AgentId, BuiltinAgentDescriptor, LaunchEnvironment};
 use gwt_core::process_console::{
     spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions, SpawnOutput,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::official_install::{run_install, several_copies, tool_copies};
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
@@ -24,6 +24,8 @@ pub enum MaintenanceAction {
     Update,
     /// Keep one version for the agents gwt starts, or stop keeping it.
     Keep,
+    /// Leave only the copy that the maker's own way installs.
+    UseOfficial,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,12 @@ pub fn supports_updates(descriptor: &BuiltinAgentDescriptor) -> bool {
         || (descriptor.id != AgentId::ClaudeCode && descriptor.distribution.npm_package().is_some())
 }
 
+/// Updated with a command of its own, but nothing tells whether there is
+/// something newer, so only a person starts it.
+pub fn updates_unchecked(descriptor: &BuiltinAgentDescriptor) -> bool {
+    descriptor.id == AgentId::Hermes
+}
+
 /// Why gwt never updates this tool by itself, for the person to read. `None`
 /// when it can (tools-and-accounts FR-039).
 pub fn auto_update_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
@@ -64,6 +72,8 @@ pub fn auto_update_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String
         None
     } else if descriptor.id == AgentId::ClaudeCode {
         Some(format!("{name} updates itself, so gwt does not update it."))
+    } else if updates_unchecked(descriptor) {
+        Some(format!("gwt cannot tell whether there is a newer {name}, so it does not look when it starts. You can update it here."))
     } else {
         Some(format!("gwt cannot tell which version of {name} is the newest, so it does not update it. Update it the way its maker describes."))
     }
@@ -266,6 +276,13 @@ pub fn remove_other_kept_versions(agent_id: &str, keep: Option<&str>) {
     }
 }
 
+/// What [`run_maintenance`] runs.
+enum Step {
+    /// The maker's own way in ([`run_install`]).
+    Install,
+    Run(String, Vec<String>),
+}
+
 /// Execute only catalog-owned commands. The runtime owns admission against live agents.
 pub fn run_maintenance(
     agent_id: &str,
@@ -306,33 +323,40 @@ pub fn run_maintenance(
     let operation = (|| -> Result<String, String> {
         let mut checked_target = None;
         let mut update_source = None;
-        let other_grok = (descriptor.id == AgentId::GrokBuild)
-            .then(|| grok_npm_would_replace(&environment.0))
-            .flatten();
-        let (program, args) = match action {
-            MaintenanceAction::Keep => {
-                return Err("Choose the version to keep.".into());
-            }
-            MaintenanceAction::Install => {
-                if let Some(grok) = other_grok {
-                    return Err(format!(
-                        "{} is already installed at {}, and npm would replace it. Add its folder to the active profile's PATH and restart gwt.",
-                        descriptor.display_name,
-                        grok.display()
-                    ));
+        let copies = tool_copies(descriptor, &environment.0);
+        let step = 'step: {
+            match action {
+                MaintenanceAction::Keep => {
+                    return Err("Choose the version to keep.".into());
                 }
-                install_command(descriptor).ok_or_else(|| {
-                    "No installer is available; install this CLI manually".to_string()
-                })?
-            }
-            MaintenanceAction::Update => {
-                if detected.is_none() {
-                    return Err(format!(
-                        "{} is not installed. Install it first.",
+                MaintenanceAction::UseOfficial => {
+                    return Err("The person switches a tool to its official copy.".into());
+                }
+                MaintenanceAction::Install => {
+                    if copies.iter().any(|copy| !copy.official) {
+                        return Err(format!(
+                        "{0} is already on this computer, but not from its maker's installer. Restart gwt if you have just installed it, then open {0} under Tools.",
                         descriptor.display_name
                     ));
+                    }
+                    Step::Install
                 }
-                let current = result
+                MaintenanceAction::Update => {
+                    if detected.is_none() {
+                        return Err(format!(
+                            "{} is not installed. Install it first.",
+                            descriptor.display_name
+                        ));
+                    }
+                    if copies.len() > 1 {
+                        return Err(several_copies(descriptor.display_name, &copies));
+                    }
+                    let official = copies.first().is_some_and(|copy| copy.official);
+                    if updates_unchecked(descriptor) {
+                        let args = vec!["update".into(), "--yes".into()];
+                        break 'step Step::Run(descriptor.command.into(), args);
+                    }
+                    let current = result
                     .before_version
                     .as_deref()
                     .and_then(parse_version)
@@ -340,86 +364,104 @@ pub fn run_maintenance(
                         "Cannot determine the current {} version. Check `{} --version` and PATH before updating.",
                         descriptor.display_name, descriptor.command
                     ))?;
-                let latest = latest_with_environment(descriptor, &environment, cwd)?
+                    let latest = latest_with_environment(descriptor, &environment, cwd)?
                     .ok_or_else(|| format!(
                         "Latest-version metadata is unavailable for {}. Update it manually using its official installation instructions.",
                         descriptor.display_name
                     ))?;
-                let latest_semver = parse_version(&latest).ok_or_else(|| {
-                    "Latest-version metadata is not a semantic version".to_string()
-                })?;
-                if !latest_semver.cmp_precedence(&current).is_gt() {
-                    result.after_version = result.before_version.clone();
-                    return Ok(format!(
-                        "Latest · {} · installed {} (latest available {})",
-                        descriptor.display_name,
-                        result
-                            .before_version
-                            .as_deref()
-                            .unwrap_or("version unavailable"),
-                        latest,
-                    ));
-                }
-                checked_target = Some(latest_semver);
-                let executable = detected.as_ref().map(|agent| agent.path.as_path());
-                if descriptor.id == AgentId::Antigravity {
-                    ("agy".into(), vec!["update".into()])
-                } else if descriptor.id == AgentId::GrokBuild {
-                    // Issue #7819: update through the route that owns the
-                    // installed binary; npm must not overwrite another
-                    // installer's binary or symlink.
-                    let package = descriptor.distribution.npm_package().unwrap_or_default();
-                    let source = executable.map_or(GrokInstallSource::Other, |path| {
-                        grok_install_source(
-                            path,
-                            package,
-                            home_directory(&environment.0).as_deref(),
-                        )
-                    });
-                    update_source = Some(source);
-                    match source {
-                        GrokInstallSource::OfficialInstaller => (
-                            descriptor.command.into(),
-                            vec!["update".into(), "--version".into(), latest.clone()],
-                        ),
-                        GrokInstallSource::NpmGlobal if other_grok.is_some() => {
-                            return Err(format!(
-                                "This computer has two copies of {0}: one from npm and one from the Grok installer (~/.grok). Updating the npm one would replace the other, so gwt left both. Update it in a terminal, or remove the one you do not use.",
-                                descriptor.display_name
-                            ));
+                    let latest_semver = parse_version(&latest).ok_or_else(|| {
+                        "Latest-version metadata is not a semantic version".to_string()
+                    })?;
+                    if !latest_semver.cmp_precedence(&current).is_gt() {
+                        result.after_version = result.before_version.clone();
+                        return Ok(format!(
+                            "Latest · {} · installed {} (latest available {})",
+                            descriptor.display_name,
+                            result
+                                .before_version
+                                .as_deref()
+                                .unwrap_or("version unavailable"),
+                            latest,
+                        ));
+                    }
+                    checked_target = Some(latest_semver);
+                    let executable = detected.as_ref().map(|agent| agent.path.as_path());
+                    if descriptor.id == AgentId::Antigravity {
+                        Step::Run("agy".into(), vec!["update".into()])
+                    } else if official
+                        && matches!(descriptor.id, AgentId::Codex | AgentId::QwenCode)
+                    {
+                        // Their installers bring what is there up to date.
+                        Step::Install
+                    } else if official && descriptor.id == AgentId::OpenClaw {
+                        // A gateway of the person's that runs is theirs to restart.
+                        let args = ["update", "--yes", "--no-restart"].map(str::to_owned);
+                        Step::Run(descriptor.command.into(), args.to_vec())
+                    } else if descriptor.id == AgentId::GrokBuild {
+                        // Issue #7819: update through the route that owns the
+                        // installed binary; npm must not overwrite another
+                        // installer's binary or symlink.
+                        let package = descriptor.distribution.npm_package().unwrap_or_default();
+                        let source = executable.map_or(GrokInstallSource::Other, |path| {
+                            grok_install_source(
+                                path,
+                                package,
+                                home_directory(&environment.0).as_deref(),
+                            )
+                        });
+                        update_source = Some(source);
+                        match source {
+                            GrokInstallSource::OfficialInstaller => Step::Run(
+                                descriptor.command.into(),
+                                vec!["update".into(), "--version".into(), latest.clone()],
+                            ),
+                            GrokInstallSource::NpmGlobal => Step::Run(
+                                "npm".into(),
+                                vec!["install".into(), "-g".into(), format!("{package}@{latest}")],
+                            ),
+                            GrokInstallSource::Other => {
+                                return Err(foreign_install_refusal(
+                                    descriptor,
+                                    executable,
+                                    "npm or the Grok installer (~/.grok)",
+                                ));
+                            }
                         }
-                        GrokInstallSource::NpmGlobal => (
+                    } else {
+                        let package = descriptor
+                            .distribution
+                            .npm_package()
+                            .ok_or_else(|| "No supported updater is available".to_string())?;
+                        // npm would add a second copy beside, say, Homebrew's, and
+                        // PATH would keep finding the old one.
+                        if !executable.is_some_and(|path| npm_owns(path, package)) {
+                            return Err(foreign_install_refusal(descriptor, executable, "npm"));
+                        }
+                        Step::Run(
                             "npm".into(),
                             vec!["install".into(), "-g".into(), format!("{package}@{latest}")],
-                        ),
-                        GrokInstallSource::Other => {
-                            return Err(foreign_install_refusal(
-                                descriptor,
-                                executable,
-                                "npm or the Grok installer (~/.grok)",
-                            ));
-                        }
+                        )
                     }
-                } else {
-                    let package = descriptor
-                        .distribution
-                        .npm_package()
-                        .ok_or_else(|| "No supported updater is available".to_string())?;
-                    // npm would add a second copy beside, say, Homebrew's, and
-                    // PATH would keep finding the old one.
-                    if !executable.is_some_and(|path| npm_owns(path, package)) {
-                        return Err(foreign_install_refusal(descriptor, executable, "npm"));
-                    }
-                    (
-                        "npm".into(),
-                        vec!["install".into(), "-g".into(), format!("{package}@{latest}")],
-                    )
                 }
             }
         };
-        let output = execute(&program, &args, &environment, cwd, INSTALL_TIMEOUT)?;
+        let by_script = matches!(step, Step::Install);
+        let (output, ran) = match step {
+            Step::Install => (run_install(descriptor, &environment, cwd)?, None),
+            Step::Run(program, args) => {
+                // OpenClaw builds the new version beside the old one first.
+                let timeout = match descriptor.id {
+                    AgentId::OpenClaw => 3 * INSTALL_TIMEOUT,
+                    _ => INSTALL_TIMEOUT,
+                };
+                (
+                    execute(&program, &args, &environment, cwd, timeout)?,
+                    Some((program, args)),
+                )
+            }
+        };
         if !output.success() {
-            if let Some(source) = update_source {
+            if let (Some(source), Some((program, args))) = (update_source, ran) {
                 return Err(format!(
                     "{} update from {} failed. Ran `{}`. {} Next: {}",
                     descriptor.display_name,
@@ -459,6 +501,14 @@ pub fn run_maintenance(
                     "Cannot verify the updated {} version. Check `{} --version`, the active profile's PATH, and npm global prefix for npm installs, then retry.",
                     descriptor.display_name, descriptor.command
                 ))?;
+            // The registry can name a version its maker's installer does not
+            // give out yet.
+            if actual.cmp_precedence(&target).is_lt() && by_script {
+                return Err(format!(
+                    "The installer of {} still gives {}; {} is not there yet. Try again later.",
+                    descriptor.display_name, actual, target
+                ));
+            }
             if actual.cmp_precedence(&target).is_lt() {
                 return Err(format!(
                     "The updater finished, but {} reports {} below checked version {}. Check the active profile's PATH and the updater's installation location (npm global prefix for npm installs), then retry.",
@@ -467,7 +517,7 @@ pub fn run_maintenance(
             }
         }
         Ok(match action {
-            MaintenanceAction::Keep => String::new(),
+            MaintenanceAction::Keep | MaintenanceAction::UseOfficial => String::new(),
             MaintenanceAction::Install => format!(
                 "Installed {} · {}",
                 descriptor.display_name,
@@ -476,6 +526,16 @@ pub fn run_maintenance(
                     .as_deref()
                     .unwrap_or("version unavailable"),
             ),
+            MaintenanceAction::Update if result.before_version == result.after_version => {
+                format!(
+                    "Latest · {} · {}",
+                    descriptor.display_name,
+                    result
+                        .after_version
+                        .as_deref()
+                        .unwrap_or("version unavailable"),
+                )
+            }
             MaintenanceAction::Update => format!(
                 "Update finished · {} · {} → {}",
                 descriptor.display_name,
@@ -570,8 +630,13 @@ impl GrokInstallSource {
     }
 }
 
-fn home_directory(environment: &HashMap<String, String>) -> Option<PathBuf> {
-    ["HOME", "USERPROFILE"]
+pub(crate) fn home_directory(environment: &HashMap<String, String>) -> Option<PathBuf> {
+    // A shell can set `HOME` to a folder of its own on Windows.
+    let names = match cfg!(windows) {
+        true => ["USERPROFILE", "HOME"],
+        false => ["HOME", "USERPROFILE"],
+    };
+    names
         .iter()
         .find_map(|key| {
             environment
@@ -631,19 +696,9 @@ fn grok_install_source(executable: &Path, package: &str, home: Option<&Path>) ->
     GrokInstallSource::Other
 }
 
-/// The Grok in `~/.grok/bin` that is the Grok installer's. The npm package's own
-/// install step can put its version in that place over the one that is there, so
-/// npm is not run beside it.
-fn grok_npm_would_replace(environment: &HashMap<String, String>) -> Option<PathBuf> {
-    let root = environment
-        .get("GROK_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(home_directory(environment)?.join(".grok")))?;
-    let grok = root
-        .join("bin")
-        .join(if cfg!(windows) { "grok.exe" } else { "grok" });
-    std::fs::symlink_metadata(&grok).ok()?;
+/// Whether the Grok in `root` (`~/.grok`) is one its npm package put there: its
+/// install step can put its version over the one of Grok's own installer.
+pub(crate) fn grok_is_from_npm(root: &Path) -> bool {
     // Only that installer keeps its downloads, and they stay after npm has put
     // its version in the place once.
     let installers = std::fs::read_dir(root.join("downloads")).is_ok_and(|entries| {
@@ -651,7 +706,7 @@ fn grok_npm_would_replace(environment: &HashMap<String, String>) -> Option<PathB
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().starts_with("grok"))
     });
-    let from_npm = if installers {
+    if installers {
         false
     } else if cfg!(windows) {
         // A copy there, so only the settings tell who made it.
@@ -662,14 +717,13 @@ fn grok_npm_would_replace(environment: &HashMap<String, String>) -> Option<PathB
             .unwrap_or(true)
     } else {
         // npm links `grok` to `grok-<version>` beside it.
-        std::fs::read_link(&grok).is_ok_and(|target| {
+        std::fs::read_link(root.join("bin").join("grok")).is_ok_and(|target| {
             target
                 .to_str()
                 .and_then(|name| name.strip_prefix("grok-"))
                 .is_some_and(|version| semver::Version::parse(version).is_ok())
         })
-    };
-    (!from_npm).then_some(grok)
+    }
 }
 
 fn version_check_command(descriptor: &BuiltinAgentDescriptor) -> String {
@@ -707,7 +761,7 @@ fn safe_install_directory(
 /// home-local installs (e.g. `~/.local/bin`), and is idempotent; every other
 /// situation is `Skipped` and the caller falls back to printed guidance.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ShellPathRegistration {
+pub(crate) enum ShellPathRegistration {
     Registered { files: Vec<String> },
     AlreadyRegistered { files: Vec<String> },
     Skipped,
@@ -748,7 +802,7 @@ fn shell_startup_entries(
     }
 }
 
-fn register_install_directory_on_shell_path(
+pub(crate) fn register_install_directory_on_shell_path(
     descriptor: &BuiltinAgentDescriptor,
     executable: &Path,
     environment: &HashMap<String, String>,
@@ -881,36 +935,18 @@ fn shell_path_guidance(
     )
 }
 
-fn install_command(descriptor: &BuiltinAgentDescriptor) -> Option<(String, Vec<String>)> {
-    if descriptor.id == AgentId::ClaudeCode {
-        let installer = if cfg!(windows) {
-            r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#
-        } else {
-            "curl -fsSL https://claude.ai/install.sh | bash"
-        };
-        return Some(shell_command(installer.to_string()));
-    }
-    match descriptor.distribution {
-        DistributionRoute::Npm { package } => Some((
+pub(crate) fn install_command(
+    descriptor: &BuiltinAgentDescriptor,
+) -> Option<(String, Vec<String>)> {
+    let command = descriptor.official_install_command()?;
+    // A plain npm command needs no shell around it.
+    Some(match command.strip_prefix("npm ") {
+        Some(args) => (
             "npm".into(),
-            vec!["install".into(), "-g".into(), format!("{package}@latest")],
-        )),
-        DistributionRoute::GhExtension { repository } => Some((
-            "gh".into(),
-            vec!["extension".into(), "install".into(), repository.into()],
-        )),
-        distribution => {
-            let command = distribution.install_shell_command()?;
-            // A plain npm command needs no shell around it.
-            Some(match command.strip_prefix("npm ") {
-                Some(args) => (
-                    "npm".into(),
-                    args.split_whitespace().map(str::to_owned).collect(),
-                ),
-                None => shell_command(command),
-            })
-        }
-    }
+            args.split_whitespace().map(str::to_owned).collect(),
+        ),
+        None => shell_command(command),
+    })
 }
 
 /// What installing a tool from gwt does, for the person to read first.
@@ -942,24 +978,31 @@ pub fn install_plan(tool: &str) -> Option<InstallPlan> {
     let source = if npm {
         "npm".to_owned()
     } else {
-        let (_, address) = command.split_once("https://")?;
-        address.split('/').next()?.to_owned()
+        let address = crate::official_install::script_address(&command)?;
+        address
+            .strip_prefix("https://")?
+            .split('/')
+            .next()?
+            .to_owned()
     };
     Some(InstallPlan {
-        also_installs: (descriptor.id == AgentId::Hermes)
-            .then(|| "Python, Node.js, FFmpeg and a Chromium browser".to_owned()),
+        also_installs: match descriptor.id {
+            AgentId::Hermes => Some("Python, Node.js, FFmpeg and a Chromium browser".to_owned()),
+            AgentId::OpenClaw => Some("Git and a newer Node.js, when it needs them".to_owned()),
+            _ => None,
+        },
         may_edit_shell_startup: !cfg!(windows),
         command,
         source,
     })
 }
 
-/// Whether installing `tool` from here runs npm.
+/// Whether installing `tool` from here runs npm. OpenClaw's own script does.
 pub(crate) fn installs_with_npm(tool: &str) -> bool {
-    install_plan(tool).is_some_and(|plan| plan.source == "npm")
+    tool == "openclaw" || install_plan(tool).is_some_and(|plan| plan.source == "npm")
 }
 
-fn shell_command(command: String) -> (String, Vec<String>) {
+pub(crate) fn shell_command(command: String) -> (String, Vec<String>) {
     let (program, flag) = if cfg!(windows) {
         ("cmd", "/C")
     } else {
@@ -1022,23 +1065,13 @@ fn latest_with_environment(
         let platform = antigravity_platform().ok_or_else(||
             "Antigravity update metadata is unavailable for this platform. Run `agy update` manually.".to_string())?;
         let url = format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json");
-        let args = [
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "10",
-            &url,
-        ]
-        .map(str::to_string);
-        let output = execute("curl", &args, environment, cwd, METADATA_TIMEOUT)?;
+        let output = execute(
+            "curl",
+            &metadata_request(&url),
+            environment,
+            cwd,
+            METADATA_TIMEOUT,
+        )?;
         let metadata = native_metadata(&output)?;
         return metadata_version(metadata.get("version").and_then(serde_json::Value::as_str))
             .map(Some);
@@ -1046,6 +1079,23 @@ fn latest_with_environment(
     let Some(package) = descriptor.distribution.npm_package() else {
         return Ok(None);
     };
+    if !has_program("npm", environment, cwd) {
+        // Its maker's installer needs no Node.js, so there may be none.
+        let url = format!(
+            "https://registry.npmjs.org/{}/latest",
+            package.replace('/', "%2f")
+        );
+        let output = execute(
+            "curl",
+            &metadata_request(&url),
+            environment,
+            cwd,
+            METADATA_TIMEOUT,
+        )?;
+        let metadata = native_metadata(&output)?;
+        return metadata_version(metadata.get("version").and_then(serde_json::Value::as_str))
+            .map(Some);
+    }
     let args = [
         "view",
         package,
@@ -1073,6 +1123,37 @@ fn latest_with_environment(
         "Latest-version metadata was not a semantic version; update was not started".to_string()
     })?;
     Ok(Some(version.to_string()))
+}
+
+fn has_program(
+    name: &str,
+    environment: &(HashMap<String, String>, Vec<String>),
+    cwd: &Path,
+) -> bool {
+    environment
+        .0
+        .get("PATH")
+        .is_some_and(|path| which::which_in(name, Some(path), cwd).is_ok())
+}
+
+/// What `curl` is asked for a small answer about versions.
+fn metadata_request(url: &str) -> [String; 13] {
+    [
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "10",
+        url,
+    ]
+    .map(str::to_string)
 }
 
 fn antigravity_platform() -> Option<String> {
@@ -1112,7 +1193,7 @@ fn metadata_version(value: Option<&str>) -> Result<String, String> {
         })
 }
 
-fn execute(
+pub(crate) fn execute(
     program: &str,
     args: &[String],
     environment: &(HashMap<String, String>, Vec<String>),
@@ -1147,7 +1228,7 @@ fn execute(
     })
 }
 
-fn process_failure(output: &SpawnOutput) -> String {
+pub(crate) fn process_failure(output: &SpawnOutput) -> String {
     let detail = if output.stderr.trim().is_empty() {
         &output.stdout
     } else {
@@ -1162,7 +1243,7 @@ fn process_failure(output: &SpawnOutput) -> String {
     )
 }
 
-fn redact_output(value: &str, environment: &HashMap<String, String>) -> String {
+pub(crate) fn redact_output(value: &str, environment: &HashMap<String, String>) -> String {
     let stripped = gwt_core::process_console::strip_ansi(value);
     let mut redacted = gwt_core::process_console::redact_line(&stripped);
     let mut values = environment
@@ -1199,47 +1280,35 @@ mod tests {
 
     #[test]
     fn install_commands_come_from_the_supported_catalog() {
-        for command in ["codex", "grok", "opencode", "openclaw", "qwen"] {
+        // Only what its maker puts first (tools-and-accounts FR-041).
+        for (command, package) in [("gh", "@github/copilot"), ("opencode", "opencode-ai")] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command).unwrap();
             assert_eq!(
                 install_command(descriptor),
                 Some((
                     "npm".into(),
-                    vec![
-                        "install".into(),
-                        "-g".into(),
-                        format!("{}@latest", descriptor.distribution.npm_package().unwrap()),
-                    ],
+                    vec!["install".into(), "-g".into(), format!("{package}@latest")],
                 ))
             );
         }
-        let copilot = gwt_agent::builtin_agent_descriptor_for_command("gh").unwrap();
-        assert_eq!(
-            install_command(copilot),
-            Some((
-                "npm".into(),
-                vec![
-                    "install".into(),
-                    "-g".into(),
-                    "@github/copilot@latest".into()
-                ],
-            ))
-        );
-        for command in ["agy", "hermes", "muse"] {
+        for (command, host) in [
+            ("claude", "claude.ai"),
+            ("codex", "chatgpt.com"),
+            ("grok", "x.ai"),
+            ("agy", "antigravity.google"),
+            ("openclaw", "openclaw.ai"),
+            ("hermes", "hermesagent.com"),
+            ("muse", "dev.meta.ai"),
+            ("qwen", "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com"),
+        ] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command).unwrap();
             let (_, args) = install_command(descriptor).unwrap();
-            assert_eq!(
-                args.last(),
-                descriptor.distribution.install_shell_command().as_ref()
-            );
+            assert_eq!(args.last(), descriptor.official_install_command().as_ref());
+            assert_eq!(install_plan(command).unwrap().source, host);
         }
         // Issue #9072: gwt runs nothing for a CLI the vendor ships as source.
         let zcode = gwt_agent::builtin_agent_descriptor_for_command("zcode").unwrap();
         assert_eq!(install_command(zcode), None);
-        let claude = gwt_agent::builtin_agent_descriptor_for_command("claude").unwrap();
-        let (_, args) = install_command(claude).unwrap();
-        assert!(args.last().unwrap().contains("https://claude.ai/install."));
-        assert!(!args.last().unwrap().contains("npm"));
     }
 
     #[test]
@@ -1313,6 +1382,24 @@ mod tests {
             std::fs::read_to_string(self.root.path().join("calls")).unwrap_or_default()
         }
 
+        /// The maker's server: `curl` saves `script` where it is asked to and
+        /// says that `answered` sent it, or the address it was asked for.
+        fn installer(&self, script: &str, answered: Option<&str>) {
+            self.program(
+                "curl",
+                &format!(
+                    "while [ $# -gt 1 ]; do if [ \"$1\" = --output ]; then out=$2; fi; shift; done\nprintf 'curl %s\\n' \"$1\" >> {0}/calls\n/bin/cat > \"$out\" <<'INSTALLER'\n{script}\nINSTALLER\nprintf '%s' \"{1}\"",
+                    self.root.path().display(),
+                    answered.unwrap_or("$1"),
+                ),
+            );
+            let mut settings = gwt_config::Settings::load_from_path(&self.config).unwrap();
+            let env = &mut settings.profiles.profiles[0].env_vars;
+            let path = format!("{}:/usr/bin:/bin", env["PATH"]);
+            env.insert("PATH".into(), path);
+            settings.save(&self.config).unwrap();
+        }
+
         fn program(&self, name: &str, script: &str) {
             use std::os::unix::fs::PermissionsExt;
             let path = self.root.path().join(name);
@@ -1324,8 +1411,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn install_succeeds_when_the_cli_is_detected_without_a_version() {
-        let fixture = Fixture::new(
-            "printf '%s\\n' \"$*\" >> calls\nprintf '#!/bin/sh\\nexit 1\\n' > codex\n/bin/chmod +x codex",
+        let fixture = Fixture::new("exit 99", None);
+        fixture.installer(
+            "printf '#!/bin/sh\\nexit 1\\n' > codex\nchmod +x codex",
             None,
         );
         let mut settings = gwt_config::Settings::load_from_path(&fixture.config).unwrap();
@@ -1355,7 +1443,10 @@ mod tests {
             "{}",
             result.message
         );
-        assert_eq!(fixture.calls().trim(), "install -g @openai/codex@latest");
+        assert_eq!(
+            fixture.calls().trim(),
+            "curl https://chatgpt.com/codex/install.sh"
+        );
     }
 
     #[cfg(unix)]
@@ -1413,13 +1504,11 @@ mod tests {
     #[test]
     fn native_claude_install_explains_shell_path_even_when_detection_succeeds() {
         let fixture = Fixture::new("exit 99", None);
-        fixture.program(
-            "curl",
-            r#"/bin/cat <<'INSTALLER'
-/bin/mkdir -p "$HOME/.local/bin"
+        fixture.installer(
+            r#"/bin/mkdir -p "$HOME/.local/bin"
 printf '#!/bin/sh\nprintf "2.1.0 (Claude Code)\\n"\n' > "$HOME/.local/bin/claude"
-/bin/chmod +x "$HOME/.local/bin/claude"
-INSTALLER"#,
+/bin/chmod +x "$HOME/.local/bin/claude""#,
+            None,
         );
         let mut settings = gwt_config::Settings::load_from_path(&fixture.config).unwrap();
         settings.profiles.profiles[0].env_vars.extend([
@@ -1606,7 +1695,8 @@ INSTALLER"#,
     #[cfg(unix)]
     #[test]
     fn installer_failure_reports_its_exit_status() {
-        let fixture = Fixture::new("printf 'permission denied\\n' >&2\nexit 7", None);
+        let fixture = Fixture::new("exit 99", None);
+        fixture.installer("printf 'permission denied\\n' >&2\nexit 7", None);
         let result = fixture.run(MaintenanceAction::Install);
         assert!(!result.success);
         assert!(result.message.contains("7"));
@@ -1616,7 +1706,8 @@ INSTALLER"#,
     #[cfg(unix)]
     #[test]
     fn profile_environment_reaches_the_installer_and_secrets_are_redacted() {
-        let fixture = Fixture::new("printf '%s' \"$SERVICE_TOKEN\" >&2\nexit 1", None);
+        let fixture = Fixture::new("exit 99", None);
+        fixture.installer("printf '%s' \"$SERVICE_TOKEN\" >&2\nexit 1", None);
         let mut settings = gwt_config::Settings::load_from_path(&fixture.config).unwrap();
         settings.profiles.profiles[0]
             .env_vars
@@ -1631,7 +1722,8 @@ INSTALLER"#,
     #[cfg(unix)]
     #[test]
     fn successful_installer_without_a_detected_cli_explains_path_recovery() {
-        let fixture = Fixture::new("exit 0", None);
+        let fixture = Fixture::new("exit 99", None);
+        fixture.installer("exit 0", None);
         let result = fixture.run(MaintenanceAction::Install);
         assert!(!result.success);
         assert!(result.message.contains("PATH"));
@@ -1731,13 +1823,55 @@ INSTALLER"#,
         assert!(fixture.calls().lines().any(|line| line == "update"));
     }
 
+    /// Its maker's command moves it on, and nothing says beforehand whether
+    /// there is something newer.
+    #[cfg(unix)]
+    #[test]
+    fn hermes_updates_with_its_own_command_without_a_version_to_compare() {
+        let fixture = Fixture::new("exit 99", None);
+        fixture.program("hermes", "if [ \"$1\" = update ]; then printf '%s\\n' \"$*\" >> calls; : > updated; elif [ -f updated ]; then printf '1.2.0\\n'; else printf '1.0.0\\n'; fi");
+        let update = || {
+            run_maintenance(
+                "hermes",
+                MaintenanceAction::Update,
+                &fixture.config,
+                fixture.root.path(),
+            )
+        };
+        let result = update();
+        assert!(result.success, "{}", result.message);
+        assert_eq!(result.after_version.as_deref(), Some("1.2.0"));
+        assert_eq!(fixture.calls().trim(), "update --yes");
+        assert!(update().message.starts_with("Latest"));
+        let hermes = gwt_agent::builtin_agent_descriptor_for_command("hermes").unwrap();
+        assert!(!supports_updates(hermes), "nothing starts it by itself");
+    }
+
+    /// The registry answers without Node.js as well.
+    #[cfg(unix)]
+    #[test]
+    fn the_newest_version_is_read_without_npm() {
+        let fixture = Fixture::new("exit 99", None);
+        std::fs::remove_file(fixture.root.path().join("npm")).unwrap();
+        fixture.program(
+            "curl",
+            "printf '%s\\n' \"$*\" >> calls\nprintf '{\"version\":\"1.2.3\"}'",
+        );
+        assert_eq!(
+            latest_version("codex", &fixture.config, fixture.root.path()),
+            Ok(Some("1.2.3".into()))
+        );
+        assert!(fixture
+            .calls()
+            .contains("https://registry.npmjs.org/@openai%2fcodex/latest"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn unverified_native_routes_refuse_metadata_and_mutation() {
         for (agent, channel) in [
             ("claude", "stable"),
             ("claude", "latest"),
-            ("hermes", "stable"),
             ("muse", "stable"),
             ("zcode", "stable"),
             ("gh", "enterprise.example.invalid"),
@@ -1948,31 +2082,18 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
             let home = fixture.root.path();
             let installers = home.join(".grok/bin");
             std::fs::create_dir_all(&installers).unwrap();
-            std::os::unix::fs::symlink(target, installers.join("grok")).unwrap();
             if downloads {
-                let kept = home.join(".grok/downloads");
-                std::fs::create_dir_all(&kept).unwrap();
-                std::fs::write(kept.join("grok-macos-aarch64"), "").unwrap();
+                std::fs::create_dir_all(home.join(".grok/downloads")).unwrap();
+                fixture.program(".grok/downloads/grok-macos-aarch64", "exit 0");
             }
+            if !target.starts_with("..") {
+                fixture.program(&format!(".grok/bin/{target}"), "exit 0");
+            }
+            std::os::unix::fs::symlink(target, installers.join("grok")).unwrap();
 
             let updated = run_grok_update(&fixture);
             assert!(!updated.success);
-            assert_eq!(
-                updated.message.contains("two copies"),
-                !npm_runs,
-                "{target}"
-            );
-            // gwt does not find it, as when its folder is not on the PATH.
-            std::fs::remove_file(home.join("bin/grok")).unwrap();
-            let installed =
-                run_maintenance("grok", MaintenanceAction::Install, &fixture.config, home);
-            assert!(!installed.success);
-            assert_eq!(
-                installed.message.contains("already installed at"),
-                !npm_runs,
-                "{target}: {}",
-                installed.message
-            );
+            assert_eq!(updated.message.contains("2 copies"), !npm_runs, "{target}");
             let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
             assert_eq!(calls.contains("npm install"), npm_runs, "{target}: {calls}");
         }
@@ -2026,7 +2147,6 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
         for (command, package) in [
             ("codex", "@openai/codex"),
             ("opencode", "opencode-ai"),
-            ("openclaw", "openclaw"),
             ("qwen", "@qwen-code/qwen-code"),
         ] {
             let brewed = format!("opt/homebrew/Caskroom/{command}/1.0.77/{command}");
@@ -2059,6 +2179,31 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
                 );
             }
         }
+    }
+
+    /// Its installer is npm underneath, so what npm put there is the official
+    /// one, and it moves on with a command of its own.
+    #[cfg(unix)]
+    #[test]
+    fn openclaw_updates_with_its_own_command() {
+        let fixture = linked_fixture(
+            "openclaw",
+            "lib/node_modules/openclaw/bin/openclaw",
+            "if [ \"$1\" = update ]; then printf 'openclaw %s\\n' \"$*\" >> \"$HOME/calls\"; : > \"$HOME/updated\"; elif [ -f \"$HOME/updated\" ]; then printf '1.0.92\\n'; else printf '1.0.77\\n'; fi",
+        );
+        let home = fixture.root.path();
+        assert_eq!(
+            crate::official_install::copies_to_settle("openclaw", &fixture.config, home),
+            Ok(Vec::new())
+        );
+        let result = run_maintenance("openclaw", MaintenanceAction::Update, &fixture.config, home);
+        assert!(result.success, "{}", result.message);
+        let calls = fixture.calls();
+        assert!(
+            calls.contains("openclaw update --yes --no-restart"),
+            "{calls}"
+        );
+        assert!(!calls.contains("npm install"), "{calls}");
     }
 
     // Issue #7819 AC-3: a failed update names the source, the command and the

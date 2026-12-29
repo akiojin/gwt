@@ -18,6 +18,8 @@ function AutoUpdate({ model, onAutoUpdate }) {
     ["Always on", names(chosen.filter(tool => tool.autoUpdate.own === true))],
     ["Always off", names(chosen.filter(tool => tool.autoUpdate.own === false))],
     ["Not updated by gwt", names(installed.filter(tool => tool.autoUpdate.refusal && !tool.keep.kept))],
+    ["Installed more than once", names(installed.filter(tool => tool.copies?.several))],
+    ["Not its maker's installer", names(installed.filter(tool => tool.copies && !tool.copies.several))],
     ["Version kept", kept.map(tool => `${tool.name} ${tool.keep.kept}`).join(", ")],
   ].filter(([, tools]) => tools);
   return (
@@ -85,6 +87,33 @@ export function Tools({ model, headingRef, actions, children = null }) {
   );
 }
 
+// Which copies are here, and leaving only the one its maker's own way installs
+// (FR-041). What goes is named before anything is pressed.
+function Copies({ tool, disabled, onUseOfficial }) {
+  const title = useId();
+  const { several, items, command, source, updates } = tool.copies;
+  const goes = items.filter(item => item.removal && !item.byHand);
+  const stays = items.filter(item => !item.official && (item.byHand || !item.removal));
+  return (
+    <section className="exec-env__detail gwt-tools__copies" aria-labelledby={title}>
+      <h2 id={title}>How it is installed</h2>
+      <p>{several ? `This computer has ${items.length} copies of ${tool.name}. gwt uses the first, and updates none of them until one is left.`
+        : `This ${tool.name} did not come from its maker's own installer.${updates ? " gwt goes on updating it as it is." : ""}`}</p>
+      <ul className="exec-env__places">
+        {items.map(item => <li key={item.path}><b>{item.version}</b>{` · ${item.way} · `}<code>{item.path}</code></li>)}
+      </ul>
+      <p className="exec-env__hint">{`To leave only the official one, gwt runs its maker's installer${source ? ` from ${source}` : ""}, checks that it runs, ${!goes.length ? "and removes nothing." : several ? "and then removes this:" : "and then removes this one."}`}</p>
+      {several && goes.length ? <ul className="exec-env__places">{goes.map(item => <li key={item.path}><code>{item.path}</code></li>)}</ul> : null}
+      {stays.map(item => (
+        <p key={item.path} className="exec-env__hint">{item.byHand ? "An administrator has to remove this one. Run it in a terminal afterwards: " : "gwt cannot tell how this one was installed, so remove it yourself afterwards: "}<code>{item.byHand ? item.removal : item.path}</code></p>
+      ))}
+      <details className="exec-env__more"><summary>Commands</summary><ul className="exec-env__places">{[command, ...goes.map(item => item.removal)].filter(Boolean).map(line => <li key={line}><code>{line}</code></li>)}</ul></details>
+      <p className="exec-env__hint">Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too.</p>
+      <div className="exec-env__actions"><button type="button" disabled={disabled} onClick={() => onUseOfficial(tool.id)}>Switch to the official one</button></div>
+    </section>
+  );
+}
+
 const published = time => {
   const date = new Date(time);
   return Number.isNaN(date.getTime()) ? "" : ` · ${date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`;
@@ -132,8 +161,9 @@ function KeepVersion({ tool, onVersions, onKeep }) {
 export const needsAttention = tool => Boolean(tool.installed && (tool.error
   || (tool.items.length && tool.items.every(item => item.state.kind === "signed_out"))));
 
-function versionNote({ version, latest, latestError, upToDate, updateAvailable, keep }) {
+function versionNote({ copies, version, latest, latestError, upToDate, updateAvailable, keep }) {
   if (updateAvailable && keep.kept) return `New version ${latest}. Not installed while you keep this one.`;
+  if (updateAvailable && copies?.several) return `New version ${latest}. Not installed while there is more than one copy.`;
   if (updateAvailable) return `New version ${latest}`;
   if (version && upToDate) return "Up to date";
   return latestError || "Whether a newer one exists is not known.";
@@ -172,8 +202,9 @@ function LeftAlone({ name, left: { unverified, disabled } }) {
 }
 
 export function Tool({ model, tool, headingRef, actions }) {
-  const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep } = actions;
-  const update = tool?.actions.find(action => action.kind === "update");
+  const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial } = actions;
+  const update = tool?.actions.find(action => action.kind === "update")
+    || (tool?.updatesUnchecked && !tool.copies?.several ? { disabled: false } : null);
   return (
     <>
       <div className="exec-env__header">
@@ -193,6 +224,7 @@ export function Tool({ model, tool, headingRef, actions }) {
             ) : null}
             {tool.error ? <p className="exec-env__error" role="alert">{tool.error}</p> : null}
           </section>
+          {tool.copies ? <Copies tool={tool} disabled={Boolean(tool.busy)} onUseOfficial={onUseOfficial} /> : null}
           <section className="exec-env__detail" aria-label="Accounts it uses">
             <h2>Accounts it uses</h2>
             {tool.items.length ? (

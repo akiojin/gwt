@@ -696,6 +696,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "UpdateProjectBoardConfig",
         "Bring a project's messages back to this computer in gwt's settings, under Notifications & messages.",
     ),
+    (
+        "UseOfficialAgent",
+        "Open the tool in Tools and accounts, read which copies are there, and press the switch. It removes what the user installed another way.",
+    ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 

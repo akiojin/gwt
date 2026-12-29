@@ -12992,6 +12992,9 @@ impl AppRuntime {
             FrontendEvent::KeepAgentVersion { agent_id, version } => {
                 self.keep_agent_version_events(client_id, agent_id, version)
             }
+            FrontendEvent::UseOfficialAgent { agent_id } => {
+                self.use_official_agent_events(client_id, agent_id)
+            }
             FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
                 self.set_agent_auto_update_events(client_id, agent_id, enabled)
             }
@@ -14746,6 +14749,9 @@ impl AppRuntime {
             }
             FrontendEvent::KeepAgentVersion { agent_id, version } => {
                 self.keep_agent_version_events(client_id, agent_id, version)
+            }
+            FrontendEvent::UseOfficialAgent { agent_id } => {
+                self.use_official_agent_events(client_id, agent_id)
             }
             FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
                 self.set_agent_auto_update_events(client_id, agent_id, enabled)
