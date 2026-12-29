@@ -65,6 +65,8 @@ pub(super) struct AccountSwitchState {
     request: Option<SwitchRequest>,
     retired: Option<RetiredAccountPane>,
     replay: Option<String>,
+    /// What the person asked last, where the replay holds more than one question.
+    replay_ends_with: Option<String>,
     replay_incarnation: Option<u64>,
     /// The replay on its way to the terminal, until the write has ended.
     replay_sent: Option<(u64, String)>,
@@ -136,10 +138,14 @@ impl AccountSwitchState {
             return;
         };
         let before = waits.trim_end();
-        if self.input.by_gwt || waits == GO_ON || before.ends_with(next.trim_end()) {
+        let last = (self.replay_ends_with.as_deref())
+            .filter(|last| before.ends_with(last))
+            .unwrap_or(before);
+        if self.input.by_gwt || waits == GO_ON || last == next.trim_end() {
             return;
         }
         *waits = format!("{before}\n\n{next}");
+        self.replay_ends_with = Some(next.trim_end().into());
     }
 
     fn start_turn_was_heard(&mut self) {
@@ -2646,6 +2652,22 @@ mod tests {
         // The same question, and a wake by gwt, add nothing.
         let one = Some("one?".to_string());
         assert_eq!(after(Some("one?"), &[(first, InputBy::Text)]), one);
+        assert_eq!(
+            after(
+                None,
+                &[
+                    (first, InputBy::Text),
+                    (next, InputBy::Text),
+                    (next, InputBy::Text)
+                ]
+            ),
+            both
+        );
+        // Another question that the one before happens to end with.
+        assert_eq!(
+            after(Some("one? two?"), &[(next, InputBy::Text)]).as_deref(),
+            Some("one? two?\n\ntwo?")
+        );
         assert_eq!(after(Some("one?"), &[(b"wake\r", InputBy::Wake)]), one);
         assert_eq!(
             after(Some(super::GO_ON), &[(first, InputBy::Text)]).as_deref(),
