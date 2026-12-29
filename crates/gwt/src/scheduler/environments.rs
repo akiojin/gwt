@@ -736,7 +736,7 @@ impl SchedulerPrefs {
                 })
                 .or_else(|| {
                     let reset = hold_reset_after(&holds, tool, now)?;
-                    Some(format!("{name} is at its usage limit until {reset}"))
+                    Some(format!("{name} {AT_ITS_LIMIT} until {reset}"))
                 })
                 .or_else(|| {
                     let place = places.iter().find(|place| place.tool == *tool)?;
@@ -746,12 +746,9 @@ impl SchedulerPrefs {
                         .map(|reset| format!(" until {}", reset.to_rfc3339()))
                         .unwrap_or_default();
                     Some(if room.left <= 0.0 {
-                        format!("{name} has nothing left of the limit for this model{until}")
+                        format!("{name} {NOTHING_LEFT}{until}")
                     } else {
-                        format!(
-                            "{name} has {:.0}% left, which is kept for the Project Manager{until}",
-                            room.left
-                        )
+                        format!("{name} has {:.0}% {KEPT_FOR_THE_PM}{until}", room.left)
                     })
                 })
         };

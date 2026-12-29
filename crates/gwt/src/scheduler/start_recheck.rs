@@ -64,6 +64,9 @@ impl SchedulerState {
                         .all(|profile| used.tool_waits_for_a_yes(&profile.agent_id))
                 });
         }
+        if waits_for_room(refusal) {
+            return self.shared_launch_profiles(shared, number).is_empty();
+        }
         if refusal.starts_with(TOOL_SIGN_IN_REFUSAL) {
             let profiles = self.shared_launch_profiles(shared, number);
             return !profiles.is_empty()

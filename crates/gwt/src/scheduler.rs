@@ -2352,6 +2352,32 @@ pub(crate) const CAPACITY_READ_REFUSAL: &str = "Monitor capacity read failed: ";
 /// The tool is signed out.
 pub const TOOL_SIGN_IN_REFUSAL: &str = "provider_unauthenticated: ";
 
+/// No agent of the project can start the Issue with a tool of its own now.
+const NO_AGENT_READY_REFUSAL: &str =
+    "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable";
+/// What [`SchedulerPrefs::unavailable_tools_reason`] says of a tool that has
+/// room again by itself.
+const AT_ITS_LIMIT: &str = "is at its usage limit";
+const NOTHING_LEFT: &str = "has nothing left of the limit for this model";
+const KEPT_FOR_THE_PM: &str = "left, which is kept for the Project Manager";
+
+/// `tools` is what [`SchedulerPrefs::unavailable_tools_reason`] says.
+pub fn no_agent_ready_refusal(tools: &str) -> String {
+    if tools.is_empty() {
+        NO_AGENT_READY_REFUSAL.to_string()
+    } else {
+        format!("{NO_AGENT_READY_REFUSAL}. {tools}")
+    }
+}
+
+/// Whether a start was refused only until a tool has room again.
+pub fn waits_for_room(message: &str) -> bool {
+    message.starts_with(NO_AGENT_READY_REFUSAL)
+        && [AT_ITS_LIMIT, NOTHING_LEFT, KEPT_FOR_THE_PM]
+            .iter()
+            .any(|reason| message.contains(reason))
+}
+
 /// Why gwt put a task back whose sign-in is there again.
 const SIGNED_IN_AGAIN: &str = "signed in again";
 
@@ -2374,6 +2400,7 @@ fn is_start_wait_refusal(message: &str) -> bool {
         .iter()
         .any(|refusal| message.starts_with(refusal))
         || waits_for_a_yes_to_paid_use(message)
+        || waits_for_room(message)
 }
 
 fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
@@ -68890,6 +68917,39 @@ mod tests {
         monitor.record_launch_failed_at(41, EVERY_TOOL_HELD_REFUSAL, reset);
         assert_eq!(review_attempts_of(&monitor, 41).unwrap().count, 0);
         assert!(review_hold_of(&monitor, 41).is_some_and(|hold| hold.contains("waits to start")));
+    }
+
+    /// FR-105, AC-072: the rest of a limit is kept for the Project Manager, so a
+    /// review waits for its reset like one whose tools were refused.
+    #[test]
+    fn a_review_that_waits_for_room_spends_no_try() {
+        let start = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-09-07T04:00:00Z")
+            .expect("start");
+        let tries = |tools: &str| {
+            let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+            monitor.set_max_active_agents(3);
+            for round in 0..5 {
+                let now = (start + time::Duration::seconds(round * 400)).to_rfc3339_seconds();
+                if monitor
+                    .dispatch_review(review_dispatch_for(41, 410), &now)
+                    .is_err()
+                {
+                    break;
+                }
+                monitor.take_pending_review_dispatches();
+                monitor.record_launch_failed_at(41, no_agent_ready_refusal(tools), &now);
+            }
+            let hold = review_hold_of(&monitor, 41).unwrap_or_default();
+            let count = review_attempts_of(&monitor, 41).unwrap().count;
+            (
+                count,
+                hold.contains("waits to start") && hold.contains(tools),
+            )
+        };
+        let kept = format!("Claude Code has 15% {KEPT_FOR_THE_PM} until 2026-09-07T09:00:00Z");
+        assert_eq!(tries(&kept), (0, true));
+        // What no limit explains still counts, and stops after three.
+        assert_eq!(tries("").0, 3);
     }
 
     /// FR-105, AC-069: a review whose tool is signed out never uses up the
