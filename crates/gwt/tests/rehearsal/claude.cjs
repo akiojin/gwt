@@ -159,7 +159,7 @@ const api = {
     let envelope; try { envelope = JSON.parse(done.stdout); } catch { envelope = { ok: false, output: `${done.stdout}${done.stderr}` }; }
     log("operations.jsonl", { at: new Date().toISOString(), session, cwd, operation, params, ok: envelope.ok, code: done.code, output: String(envelope.output ?? JSON.stringify(envelope)).slice(0, 8000), ...(done.stderr ? { stderr: done.stderr.slice(0, 3000) } : {}) });
     if (!envelope.ok && !allowFailure) throw new Error(`${operation} failed: ${envelope.output ?? JSON.stringify(envelope)}`.slice(0, 3000));
-    let output = envelope.output; try { output = JSON.parse(envelope.output); } catch { /* plain text */ }
+    let output = envelope.data ?? envelope.output; try { output = JSON.parse(envelope.output); } catch { /* plain text, or only `data` holds it */ }
     return allowFailure ? { ok: envelope.ok, output, envelope } : output;
   },
   // What reached this conversation since the last call (typed while busy).

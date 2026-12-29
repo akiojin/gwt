@@ -754,7 +754,8 @@ including `execution.status`, `board.show`, `pr.list` and PM status operations.
 `issue.view` exposes issue fields in `data`; `pr.view` and `pr.current` expose
 the PR snapshot (`pr.current` uses `data:null` when no PR exists). Existing
 `pr.checks` and verification data contracts are preserved. Text-only operations
-may omit `data`. Prefer `data` to parsing `output` in new callers.
+may omit `data`. Prefer `data` to parsing `output` in new callers. For the resident
+Project Manager, `output` does not repeat what `data` holds; it says to read `data`.
 
 After moving a repository, stop its running sessions and run `gwtd` in each
 moved worktree that has a generation ledger. Send the following JSON on stdin,

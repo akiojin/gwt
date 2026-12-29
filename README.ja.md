@@ -708,6 +708,7 @@ JSON object/array のレポートは `data` にも直接入ります。対象に
 PR が無い `pr.current` は `data:null` です。`pr.checks` と verify 系の既存 data 契約も
 維持します。テキストのみの operation は `data` を省略する場合があります。
 新規の呼び出し側では `output` の解析より `data` を優先してください。
+常駐の PM への応答では、`output` は `data` と同じ中身を繰り返さず、`data` を読むよう示します。
 
 リポジトリを移動した場合は、実行中のセッションを停止し、実行台帳がある移動先の
 各 worktree で `gwtd` を起動します。次の JSON の旧パスを移動前の絶対パスに置き換え、

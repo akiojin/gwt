@@ -108,6 +108,9 @@ fn handle_with_observation(
             && super::is_resident_pm_session(worktree_root, current_session)
     });
     pm_loop_stop_check::handle_grok_delivery_acceptance(worktree_root, event, input);
+    if is_pm && event == "SessionStart" {
+        super::pm_told::forget(current_session);
+    }
     let result = match event {
         "SessionStart" => handle_session_start(event, input, worktree_root, completion),
         "UserPromptSubmit" => {
@@ -1198,13 +1201,26 @@ fn conversation_handover(
     use crate::conversation_move;
     let session = session?;
     match event {
-        // A conversation that is opened again or was shortened knows it.
         IntentBoundaryEvent::SessionStart => {
             let input: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
-            if matches!(input["source"].as_str(), Some("resume" | "compact")) {
-                return None;
+            // The overall PM's record of what is open comes with every start.
+            let on_its_own = is_pm && !crate::overall_pm::enabled();
+            match input["source"].as_str() {
+                // A conversation that is opened again knows it.
+                Some("resume") => None,
+                Some("compact") => on_its_own
+                    .then(|| conversation_move::project_context(session, worktree_root, true))
+                    .flatten(),
+                _ => conversation_move::handover_context(session, worktree_root, is_pm).or_else(
+                    || {
+                        on_its_own
+                            .then(|| {
+                                conversation_move::project_context(session, worktree_root, false)
+                            })
+                            .flatten()
+                    },
+                ),
             }
-            conversation_move::handover_context(session, worktree_root, is_pm)
         }
         IntentBoundaryEvent::UserPromptSubmit => {
             conversation_move::ask_for_notes(session, gwt_core::timestamp::UtcTimestamp::now())
@@ -1357,6 +1373,16 @@ mod tests {
         assert!(handover(start, "startup")
             .unwrap()
             .starts_with("# You go on from another conversation"));
+        // common-pm-per-terminal FR-024: a shortened conversation of the PM is
+        // told what is on record, another agent's keeps its own summary.
+        let compact = |is_pm| {
+            let input = r#"{"source": "compact"}"#;
+            conversation_handover(start, input, root.path(), Some(&session.id), is_pm)
+        };
+        assert!(compact(true)
+            .unwrap()
+            .starts_with("# This conversation was shortened"));
+        assert_eq!(compact(false), None);
         assert_eq!(handover(start, "resume"), None);
         assert_eq!(handover(start, "compact"), None);
         assert_eq!(

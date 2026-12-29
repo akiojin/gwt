@@ -16,7 +16,7 @@
 
 use std::{io, path::Path};
 
-use super::HookOutput;
+use super::{pm_told, HookOutput};
 use crate::pm_registry::{self, PmLoopState};
 
 // The floor between continuations comes from `PmSettings::loop_interval_secs`
@@ -668,7 +668,15 @@ fn handle_at(
     } else {
         ""
     };
-    let output = HookOutput::stop_block(format!(
+    let first_order_clause = if monitor_prefs
+        .as_ref()
+        .is_some_and(|prefs| prefs.start_gate.waits_for_first_order())
+    {
+        format!("{} ", pm_registry::PM_FIRST_ORDER_WAKE_CLAUSE)
+    } else {
+        String::new()
+    };
+    let rules = format!(
         "Resident PM loop: run one cycle before stopping. {execution_clause} \
          If a background task is unavailable or the subscribe fails (e.g. no daemon endpoint), \
          skip it and continue the same cycle in degraded polling mode instead of treating it as a \
@@ -718,21 +726,30 @@ fn handle_at(
          If nothing is actionable after request-task reconciliation, stop again — the loop parks on its own \
          after repeated empty cycles (a cycle whose monitor snapshot changed — new launches, \
          escalations, or undigested failures — does not count as empty; an unchanged snapshot \
-         counts as empty even while launches run).{unchanged_clause}{refresh_context}",
+         counts as empty even while launches run).",
         steering_clause = pm_registry::PM_STEERING_CLAUSE,
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
         request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
         assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
-        first_order_clause = if monitor_prefs
-            .as_ref()
-            .is_some_and(|prefs| prefs.start_gate.waits_for_first_order())
-        {
-            format!("{} ", pm_registry::PM_FIRST_ORDER_WAKE_CLAUSE)
-        } else {
-            String::new()
-        },
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
-    ));
+    );
+    let named = pm_told::holds(current_session, pm_told::RESIDENT_LOOP, &rules);
+    let output = HookOutput::stop_block(if named {
+        format!(
+            "Resident PM loop: run one cycle before stopping, by the \"Resident PM loop\" rules \
+             given in full earlier in this conversation. They still hold, all of them. If you no \
+             longer see them, read `references/resident-loop.md`, `references/pr-inventory.md` \
+             and `references/agent-supervision.md` of the `gwt-pm` skill before you act. \
+             {first_order_clause}{execution_clause} {request_task_clause} Run `concern.list` and \
+             measure with `concern.measure`. Never close an idle agent on the count alone, and \
+             never auto-close a PR. {clause}{unchanged_clause}{refresh_context}",
+            execution_clause = pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE,
+            request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
+            clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
+        )
+    } else {
+        format!("{rules}{unchanged_clause}{refresh_context}")
+    });
     // Refresh can outlive a Pause toggle. Recheck under Pause's prefs lock
     // when committing the continuation, without holding that lock over Git I/O.
     match pm_registry::with_active_pm_loop(&pm_prefs_path, || {
@@ -756,6 +773,7 @@ fn handle_at(
         state.pending_own_block = true;
         state.last_snapshot_fingerprint = snapshot_fingerprint;
         let _ = pm_registry::save_pm_loop_state(&state_path, &state);
+        pm_told::gave(current_session, pm_told::RESIDENT_LOOP, &rules, !named);
         output
     }) {
         Ok(Some(output)) => output,
@@ -1410,6 +1428,43 @@ mod tests {
         assert!(reason.contains("background task"));
         assert!(reason.contains("do not wait for it"));
         assert!(reason.contains("immediately reconcile a fresh `issue.monitor.status` snapshot"));
+    }
+
+    /// common-pm-per-terminal FR-036: the rules go into a conversation once.
+    #[test]
+    fn a_later_cycle_names_the_rules_the_conversation_holds() {
+        let (_env_lock, home, _repo, worktree) = pm_fixture();
+        let _guard = set_fixture_gwt_home(&home);
+        let cycle = |minute: u32| {
+            let now = format!("2026-08-08T00:{minute:02}:00Z");
+            match handle_at(&worktree, &now, false, Some(FIXTURE_PM_SESSION)) {
+                HookOutput::StopBlock { reason } => reason,
+                other => panic!("cycle {minute}: {other:?}"),
+            }
+        };
+        let full = cycle(0);
+        assert!(full.contains("An orphan is a window"), "{full}");
+        let named = cycle(2);
+        assert!(
+            named.chars().count() * 3 < full.chars().count(),
+            "{} of {}: {named}",
+            named.chars().count(),
+            full.chars().count()
+        );
+        for kept in [
+            "Resident PM loop: run one cycle before stopping",
+            "references/resident-loop.md",
+            "Never close an idle agent on the count alone",
+            "never auto-close a PR",
+            "pm.request_tasks.read",
+            pm_registry::PM_CYCLE_REPORTING_CLAUSE,
+        ] {
+            assert!(named.contains(kept), "`{kept}` is missing: {named}");
+        }
+        // A conversation that starts again or was shortened holds them no more.
+        pm_told::forget(Some(FIXTURE_PM_SESSION));
+        assert!(cycle(4).contains("An orphan is a window"));
+        assert!(!cycle(6).contains("An orphan is a window"));
     }
 
     /// common-pm-per-terminal FR-026: with the overall PM in use a finished

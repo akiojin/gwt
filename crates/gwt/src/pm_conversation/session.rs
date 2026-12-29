@@ -890,13 +890,14 @@ fn codex_message(value: &Value, id: &str) -> Option<Said> {
     message(id, role, text, value["timestamp"].as_str())
 }
 
-const CODEX_CONTEXT: [&str; 6] = [
+const CODEX_CONTEXT: [&str; 7] = [
     "<environment_context>",
     "<user_instructions>",
     "# AGENTS.md instructions",
     "<permissions instructions>",
     "<skill>",
     "<turn_aborted>",
+    "<hook_prompt ",
 ];
 
 fn codex_arguments(payload: &Value) -> Value {

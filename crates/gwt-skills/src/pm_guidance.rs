@@ -1821,7 +1821,7 @@ drive them.
   blocked entry carries `escalation.resolved`.
 - `pane.list` enumerates the live agent panes in this project.
 - `pane.health` returns a read-only project health snapshot; read `panes` in
-  the JSON decoded from the response's `output` string.
+  the response's `data`.
   Omit `params.id` for all panes, or select one using the same ID as `pane.list`
   or its raw pane ID. It reads existing project workspace/runtime sidecar state
   without depending on the GUI event loop. The health operation does not execute

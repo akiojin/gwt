@@ -124,7 +124,28 @@ pub(crate) fn handle_with_input_for_session(
         Err(error) => return Err(error.into()),
     }
     debug_assert_eq!(intent_event, plan_event(&plan.output));
-    Ok(plan.output)
+    Ok(name_the_pm_reminder_it_holds(plan.output, &session.id))
+}
+
+/// The Project Manager keeps its reminder in full once in a conversation.
+fn name_the_pm_reminder_it_holds(output: HookOutput, session: &str) -> HookOutput {
+    use super::pm_told;
+    match output {
+        HookOutput::HookSpecificAdditionalContext { event, text }
+            if text.contains(texts::PM_REMINDER) =>
+        {
+            let session = Some(session);
+            let named = pm_told::holds(session, pm_told::REMINDER, texts::PM_REMINDER);
+            pm_told::gave(session, pm_told::REMINDER, texts::PM_REMINDER, !named);
+            let text = if named {
+                text.replace(texts::PM_REMINDER, texts::PM_REMINDER_NAMED)
+            } else {
+                text
+            };
+            HookOutput::hook_specific_additional_context(event, text)
+        }
+        other => other,
+    }
 }
 
 pub fn is_intent_boundary(event: &str) -> bool {
