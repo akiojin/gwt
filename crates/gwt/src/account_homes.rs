@@ -45,6 +45,9 @@ pub const COPILOT_TOKEN_ENV: &str = "COPILOT_GITHUB_TOKEN";
 /// the provider's own credentials and is also used by the enrollment slice.
 pub const COPILOT_KEYCHAIN_SERVICE: &str = "gwt.accounts.copilot";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Claude Code asks its maker before it answers `/usage`. Every row of the
+/// usage waits for this one, and so does the notice that a limit is over.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const COPILOT_ADOPTION_OVERRIDES: &[&str] = &[
     COPILOT_TOKEN_ENV,
     "COPILOT_GH_HOST",
@@ -666,10 +669,67 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     })
 }
 
+/// What Claude Code answers when it is asked how much of its plan is left. It
+/// signs in by itself, as in a session; gwt only reads the answer.
+pub(crate) fn ask_claude_usage(home: Option<&Path>) -> Option<String> {
+    // A folder without a project, so that there is none for it to look into.
+    let nowhere = gwt_core::paths::gwt_home().join("tmp").join("claude-usage");
+    fs::create_dir_all(&nowhere).ok()?;
+    account_cli_in(
+        &nowhere,
+        USAGE_TIMEOUT,
+        &AgentId::ClaudeCode,
+        home,
+        &user_home().ok()?,
+        "Read Claude plan usage",
+        gwt_core::usage::claude::USAGE_QUESTION,
+        CLAUDE_AUTH_OVERRIDES,
+    )
+    .filter(process_console::SpawnOutput::success)
+    .map(|output| output.stdout)
+}
+
+/// The name of the plan Claude Code is signed in to, like `max`.
+pub(crate) fn ask_claude_plan(home: Option<&Path>) -> Option<String> {
+    let output = account_cli(
+        &AgentId::ClaudeCode,
+        home,
+        &user_home().ok()?,
+        "Read the Claude plan",
+        &["auth", "status", "--json"],
+        CLAUDE_AUTH_OVERRIDES,
+    )?;
+    let said = serde_json::from_str::<Value>(&output.stdout).ok()?;
+    said["subscriptionType"].as_str().map(str::to_owned)
+}
+
 /// Run the provider's own command against one account home, isolated from the
 /// credentials in this process's environment. Never in a test or a relocated
 /// gwt home, which must not reach the person's real sign-ins.
 fn account_cli(
+    agent: &AgentId,
+    home: Option<&Path>,
+    user_home: &Path,
+    label: &str,
+    args: &[&str],
+    credential_overrides: &[&str],
+) -> Option<process_console::SpawnOutput> {
+    account_cli_in(
+        user_home,
+        PROBE_TIMEOUT,
+        agent,
+        home,
+        user_home,
+        label,
+        args,
+        credential_overrides,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn account_cli_in(
+    folder: &Path,
+    timeout: Duration,
     agent: &AgentId,
     home: Option<&Path>,
     user_home: &Path,
@@ -684,7 +744,7 @@ fn account_cli(
     let mut options = SpawnOptions::new(label)
         .env("HOME", user_home)
         .env("USERPROFILE", user_home)
-        .current_dir(user_home.to_path_buf())
+        .current_dir(folder.to_path_buf())
         .capture(true, false)
         .forward_output(false);
     options = if let Some(home) = home {
@@ -701,7 +761,7 @@ fn account_cli(
         agent.command(),
         args,
         options,
-        Instant::now() + PROBE_TIMEOUT,
+        Instant::now() + timeout,
     )
     .ok()
 }
