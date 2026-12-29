@@ -9655,7 +9655,7 @@ const IssueTool = ({ plan, send }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx
     "#",
     plan.issue_number
   ] }) }),
-  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Tool", copy: "gwt picks the tool that has room, and the model for this work. Choose one yourself only when you need it.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "start-method-list", role: "group", "aria-label": "Tool", children: (plan.tools || []).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Tool", copy: "gwt picks the tool and the model for this work. Choose one yourself only when you need it.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "start-method-list", role: "group", "aria-label": "Tool", children: (plan.tools || []).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "button",
     {
       type: "button",
@@ -17964,7 +17964,7 @@ function Form({ view, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Similar, { advisory: view.advisory, disabled: view.starting, onOpen: actions.openSimilar })
     ] }) : null,
     agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Tool", note: view.toolNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "tool", "aria-label": "Tool", value: form.tool, onChange: (event) => actions.setTool(event.target.value), children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "gwt picks (the one with room)" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "gwt picks" }),
       choices.tools.filter((tool) => tool.tool).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: tool.tool, disabled: Boolean(tool.unavailable), children: tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name }, tool.tool))
     ] }) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Branch", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "branch", "aria-label": "Branch", value: form.branch, onChange: (event) => actions.setBranch(event.target.value), children: [

@@ -130,8 +130,8 @@ export function howItRuns(work, { open = false, agents = [], toolName, formatTim
     { id: "reasoning", title: "Reasoning", value: reasoningName(work.reasoning),
       note: work.reasoning_decided ? decided : "Decided by the kind of task." },
     ...(running.length ? running.map(agent => ({ id: `account:${agent.id}`, title: running.length > 1 ? `Account (${agent.name})` : "Account", value: agent.account, note: accountChoice(agent.choice), opens: "accounts" }))
-      : open ? [{ id: "account", title: "Account", value: "", note: tool ? `The PM picked ${tool}. At its limit, gwt uses another one.`
-        : "gwt picks the one with room when the task starts." }] : []),
+      : open ? [{ id: "account", title: "Account", value: "", note: tool ? `The PM picked ${tool}. ${work.tool_reason ? `Reason: ${work.tool_reason}. ` : ""}At its limit, gwt uses another one.`
+        : "gwt picks a tool when the task starts, and the accounts of that tool take turns." }] : []),
   ];
 }
 

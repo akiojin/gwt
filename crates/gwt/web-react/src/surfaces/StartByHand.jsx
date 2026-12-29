@@ -58,7 +58,7 @@ function Form({ view, actions }) {
       {agent ? (
         <Field label="Tool" note={view.toolNote}>
           <select className="settings-select" data-start-field="tool" aria-label="Tool" value={form.tool} onChange={event => actions.setTool(event.target.value)}>
-            <option value="">gwt picks (the one with room)</option>
+            <option value="">gwt picks</option>
             {choices.tools.filter(tool => tool.tool).map(tool => (
               <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name}</option>))}
           </select>
