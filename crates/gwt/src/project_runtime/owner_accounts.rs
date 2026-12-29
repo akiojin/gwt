@@ -244,7 +244,14 @@ impl OwnerState {
             return false;
         }
         let account_id = account.map(|account| account.account_id.clone());
-        let has_feedback = agent.feedback.is_some();
+        // A seat that a restart of gwt opened again has no launch to report to.
+        let works_on_a_task = agent.feedback.is_some()
+            || (agent.snapshot.launch_route == gwt_agent::LaunchRoute::Autonomous
+                && agent.snapshot.linked_issue_number.is_some());
+        // The Project Manager looks again at what waits for it.
+        let starts_the_pm =
+            crate::pm_registry::is_canonical_pm_worktree(&agent.snapshot.worktree_path)
+                .then(|| crate::pm_registry::pm_bootstrap_prompt(&agent.snapshot.agent_id));
         if self.account_switches.get(id).is_some_and(|state| {
             state.request.as_ref().is_some_and(|request| {
                 request.incarnation == runtime.incarnation
@@ -302,10 +309,11 @@ impl OwnerState {
         state.next_check = None;
         state.replay_incarnation = None;
         if state.replay.is_none() {
-            state.replay = if has_feedback {
+            state.replay = if works_on_a_task {
                 Some("Please continue the work.\r".into())
             } else {
-                state.input.submitted.clone()
+                let submitted = state.input.submitted.clone();
+                submitted.or_else(|| starts_the_pm.map(str::to_owned))
             };
         }
         true
@@ -1988,6 +1996,18 @@ mod tests {
             let request = state.account_switches["pane"].request.as_ref().unwrap();
             assert_eq!(request.no_other_account, !allowed);
         }
+
+        // A gwt that started again opened the seat with its first words, and
+        // no launch of the scheduler. They were refused, and it goes on later.
+        let runtime = state.runtimes.get_mut("pane").unwrap();
+        let agent = runtime.agent.as_mut().unwrap();
+        agent.feedback = None;
+        agent.snapshot.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        agent.snapshot.linked_issue_number = Some(42);
+        state.account_switches.clear();
+        assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
+        let replay = state.account_switches["pane"].replay.as_deref();
+        assert_eq!(replay, Some("Please continue the work.\r"));
     }
 
     /// launch-resolver FR-024, on the second account: the pane that goes on
