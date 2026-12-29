@@ -132,11 +132,33 @@ pub fn offered_as_base(branch: &str) -> bool {
 /// What gwt takes by itself, without a choice.
 pub fn automatic_base_branch(repo_path: &Path) -> Option<String> {
     let root = crate::worktree::main_worktree_root(repo_path).ok()?;
+    if develop_ref_on_disk(&root) {
+        return Some(FALLBACK_BRANCH.to_string());
+    }
     let output = gwt_core::process::run_git_logged(&INTEGRATION_BASE_REFS, Some(&root)).ok()?;
     if !output.status.success() {
         return None;
     }
     parse_integration_base(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Whether Git's own files name `origin/develop`, which settles the answer. The
+/// open windows ask all the time, and each question started a Git process.
+/// Anything else, another ref storage included, is left to Git.
+fn develop_ref_on_disk(root: &Path) -> bool {
+    let Some(common) = gwt_core::repo_hash::repository_common_dir(root) else {
+        return false;
+    };
+    let names_a_commit =
+        |oid: &str| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit());
+    std::fs::read_to_string(common.join(DEVELOP_REF))
+        .is_ok_and(|oid| names_a_commit(oid.trim_end()))
+        || std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|refs| {
+            refs.lines().any(|line| {
+                line.split_once(' ')
+                    .is_some_and(|(oid, name)| name == DEVELOP_REF && names_a_commit(oid))
+            })
+        })
 }
 
 /// [`known_integration_base_branch`], keeping the historical `develop` for a
@@ -216,6 +238,42 @@ mod tests {
         assert_eq!(known_integration_base_branch(temp.path()), None);
         assert_eq!(integration_base_ref(temp.path()), "origin/develop");
         assert_eq!(integration_base_from_refs(""), "develop");
+    }
+
+    /// The shortcut says the same as Git while the ref is loose, packed, both
+    /// or gone.
+    #[test]
+    fn develop_is_read_from_the_files_of_git() {
+        let temp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .env("GIT_DEFAULT_REF_FORMAT", "files")
+                .current_dir(temp.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        };
+        let same_as_git = |known: bool| {
+            assert_eq!(develop_ref_on_disk(temp.path()), known);
+            let expected = known.then_some("develop");
+            assert_eq!(automatic_base_branch(temp.path()).as_deref(), expected);
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["update-ref", "refs/remotes/origin/develop-2", "HEAD"]);
+        same_as_git(false);
+        git(&["update-ref", DEVELOP_REF, "HEAD"]);
+        same_as_git(true);
+        git(&["pack-refs", "--all"]);
+        assert!(!temp.path().join(".git").join(DEVELOP_REF).exists());
+        same_as_git(true);
+        git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        git(&["update-ref", DEVELOP_REF, "HEAD"]);
+        same_as_git(true);
+        git(&["update-ref", "-d", DEVELOP_REF]);
+        same_as_git(false);
     }
 
     // workspace-initialization FR-070 and AC-055.
