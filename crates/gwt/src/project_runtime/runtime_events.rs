@@ -673,19 +673,6 @@ fn tells_of_its_plan(agent_id: Option<&str>) -> Option<gwt_core::usage::UsagePro
     }
 }
 
-/// When the limit that is used up is back, as gwt read it.
-fn used_up_until(
-    accounts: &[gwt_core::usage::ProviderUsage],
-    now: gwt_core::timestamp::UtcTimestamp,
-) -> Option<gwt_core::timestamp::UtcTimestamp> {
-    let windows = accounts.iter().flat_map(|account| &account.windows);
-    windows
-        .filter(|window| window.used_percent.round() >= 100.0)
-        .filter_map(|window| window.resets_at)
-        .filter(|reset| *reset > now)
-        .max()
-}
-
 pub fn composed_policy_status(
     state: &RuntimePolicyState,
     raw_status: crate::WindowProcessStatus,
@@ -1043,8 +1030,16 @@ fn company_notice(
     accounts: &[gwt_core::usage::ProviderUsage],
     now: gwt_core::timestamp::UtcTimestamp,
 ) -> (gwt_core::usage::ProviderLimitNotice, String) {
+    let used_up = || {
+        let windows = accounts.iter().flat_map(|account| &account.windows);
+        windows
+            .filter(|window| window.used_percent.round() >= 100.0)
+            .filter_map(|window| window.resets_at)
+            .filter(|reset| *reset > now)
+            .max()
+    };
     let resets_at = (refusal.lacks == KeyLacks::Room)
-        .then(|| used_up_until(accounts, now).or(refusal.resets_at.filter(|reset| *reset > now)))
+        .then(|| used_up().or(refusal.resets_at.filter(|reset| *reset > now)))
         .flatten();
     let notice = gwt_core::usage::ProviderLimitNotice {
         provider: None,
@@ -1064,6 +1059,81 @@ fn company_notice(
         ),
     };
     (notice, detail)
+}
+
+/// The limit of this agent's own provider that `text` tells of.
+fn limit_in(
+    text: &str,
+    input: &ScreenPolicyInput<'_>,
+) -> Option<gwt_core::usage::ProviderLimitNotice> {
+    gwt_core::usage::detect_provider_limit_notice(text, input.now)
+        .filter(|notice| notice.provider == quota_provider(input.agent_id))
+}
+
+/// When the account has room again, where the limits that every model shares say
+/// that it is used up. One of a single model does not stop the others.
+fn used_up_until(
+    input: &ScreenPolicyInput<'_>,
+) -> Option<Option<gwt_core::timestamp::UtcTimestamp>> {
+    use gwt_core::usage::WindowKind;
+    let [account] = input.accounts else {
+        return None;
+    };
+    let is_fresh = account
+        .fetched_at
+        .is_some_and(|at| (input.now - at).whole_seconds() <= USAGE_READING_SECS);
+    account
+        .windows
+        .iter()
+        .filter(|window| matches!(window.kind, WindowKind::FiveHour | WindowKind::Weekly))
+        .filter(|window| window.used_percent.round() >= 100.0)
+        .filter(|window| window.resets_at.map_or(is_fresh, |reset| reset > input.now))
+        .map(|window| window.resets_at)
+        .max()
+}
+
+/// Whether the tool's report has the words of its maker for a plan of which
+/// nothing is left. They are the limit whatever gwt read before.
+fn says_its_plan_is_used_up(state: &RuntimePolicyState, input: &ScreenPolicyInput<'_>) -> bool {
+    let words_of = (state.turn_failure.as_ref()).and_then(|failure| failure.used_up);
+    input.company.is_none() && words_of.is_some() && words_of == tells_of_its_plan(input.agent_id)
+}
+
+/// The limit that the tool's own report told of, with its words, which its screen
+/// need not show. The report of a refusal needs no words that gwt knows where the
+/// readings say that the account is used up: a newer tool words it anew.
+fn told_limit(
+    state: &RuntimePolicyState,
+    input: &ScreenPolicyInput<'_>,
+) -> Option<(String, gwt_core::usage::ProviderLimitNotice)> {
+    // The server of another company refuses in its own words.
+    if input.company.is_some() {
+        return None;
+    }
+    let failure = state.turn_failure.as_ref()?;
+    if let Some(words) = &failure.plan_limit {
+        if let Some(mut notice) = limit_in(words, input) {
+            // Not every refusal says until when.
+            notice.resets_at = notice.resets_at.or_else(|| used_up_until(input).flatten());
+            return Some((words.clone(), notice));
+        }
+    }
+    let own = tells_of_its_plan(input.agent_id);
+    if says_its_plan_is_used_up(state, input) {
+        let notice = gwt_core::usage::ProviderLimitNotice {
+            provider: own,
+            resets_at: used_up_until(input).flatten(),
+        };
+        return Some((failure.error.summary.clone(), notice));
+    }
+    if !state.quota_refusal_reported || failure.error.is_a_crowd() {
+        return None;
+    }
+    let notice = gwt_core::usage::ProviderLimitNotice {
+        provider: Some(quota_provider(input.agent_id).or(own)?),
+        resets_at: used_up_until(input)?,
+    };
+    Some((String::new(), notice))
 }
 
 /// What a refusal rests on. The account it names is the tool's own sign-in,
@@ -1177,8 +1247,11 @@ pub fn observe_screen_policy(
         state.approval = None;
         outcome.clear_detail = true;
     }
-    // The limit menu names credits too, and its own quota rules handle it.
-    let credits_choice = provider == crate::window_state::ApprovalPromptProvider::ClaudeCode
+    let told = told_limit(state, &input);
+    // The limit menu names credits too, and its own quota rules handle it. A tool
+    // that told of its limit shows that menu, whatever words it has.
+    let credits_choice = told.is_none()
+        && provider == crate::window_state::ApprovalPromptProvider::ClaudeCode
         && input.screen.is_some_and(|screen| {
             gwt_terminal::usage_credits_choice(screen)
                 && gwt_core::usage::detect_provider_limit_notice(screen, input.now).is_none()
@@ -1297,8 +1370,6 @@ pub fn observe_screen_policy(
     let mut not_the_limit = None;
     let limited = limited_tool(input.company, input.agent_id);
     if state.quota_hold.is_none() {
-        // The tool can tell of the limit in words that its screen does not show.
-        let told = (state.turn_failure.as_ref()).and_then(|failure| failure.plan_limit.clone());
         let of_company = input.company.and_then(|company| {
             let refused = |text: &str, refusal| (text.to_owned(), company, refusal);
             let on_screen = || {
@@ -1321,46 +1392,30 @@ pub fn observe_screen_policy(
                             == LimitUsage::Full
                 })
         });
-        let of_tool = tells_of_its_plan(input.agent_id).and_then(|provider| {
-            let failure = state.turn_failure.as_ref()?;
-            let said = &failure.error.summary;
-            // A busy server refuses too, so another refusal counts where gwt
-            // read that the plan is used up.
-            let used_up = failure.used_up == Some(provider)
-                || provider == gwt_core::usage::UsageProvider::Antigravity
-                    && failure.passes
-                    && limit_usage(input.accounts, said, input.now, input.now) == LimitUsage::Full;
-            used_up.then(|| (said.clone(), provider))
-        });
-        let certain =
-            of_tool.is_some() || (of_company.as_ref()).is_some_and(|(.., refusal)| refusal.certain);
+        let certain = match &of_company {
+            Some((.., refusal)) => refusal.certain,
+            None => says_its_plan_is_used_up(state, &input),
+        };
         let (refusal, notice, detail) = match &of_company {
-            None if of_tool.is_some() => {
-                let (said, provider) = of_tool.as_ref().expect("just checked");
-                let notice = gwt_core::usage::ProviderLimitNotice {
-                    provider: Some(*provider),
-                    resets_at: used_up_until(input.accounts, input.now),
-                };
-                let tool = input.agent_id.and_then(gwt_agent::resolve_agent_id);
-                let detail = limit_detail(&notice, tool.as_ref().map(|tool| tool.display_name()));
-                (said.as_str(), Some(notice), detail)
-            }
             Some((text, company, refusal)) => {
                 let (notice, detail) =
                     company_notice(*company, *refusal, input.accounts, input.now);
                 (text.as_str(), Some(notice), detail)
             }
             None if input.company.is_some() => Default::default(),
-            None => [input.screen, told.as_deref()]
-                .into_iter()
-                .flatten()
-                .find_map(|text| {
-                    gwt_core::usage::detect_provider_limit_notice(text, input.now)
-                        .filter(|notice| notice.provider == quota_provider(input.agent_id))
-                        .map(|notice| {
-                            let detail = limit_detail(&notice, input.agent_id);
-                            (text, Some(notice), detail)
-                        })
+            None => input
+                .screen
+                .and_then(|screen| Some((screen, limit_in(screen, &input)?)))
+                .or_else(|| {
+                    told.as_ref()
+                        .map(|(words, it)| (words.as_str(), it.clone()))
+                })
+                .map(|(words, notice)| {
+                    let own = tells_of_its_plan(input.agent_id).and(input.agent_id);
+                    let own = own.and_then(gwt_agent::resolve_agent_id);
+                    let name = own.as_ref().map(|tool| tool.display_name());
+                    let detail = limit_detail(&notice, name.or(input.agent_id));
+                    (words, Some(notice), detail)
                 })
                 .unwrap_or_default(),
         };
@@ -1713,6 +1768,132 @@ mod tests {
             observe("claude", &format!("{choice}\n❯ ")),
             (false, None, true)
         );
+    }
+
+    /// Claude Code opens a menu at its limit that also sells credits. Nobody has
+    /// to close it before gwt goes on with another account.
+    #[test]
+    fn a_reported_limit_does_not_wait_for_its_menu_to_close() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        use gwt_core::usage::{ProviderUsage, UsageProvider, UsageState, UsageWindow, WindowKind};
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let account = |used: f32| ProviderUsage {
+            windows: vec![UsageWindow::new(WindowKind::Weekly, used, None)],
+            fetched_at: Some(now),
+            ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::Ok)
+        };
+        let refusal = "You've hit your monthly spend limit · raise it at clau.de/usage-credits";
+        let menu = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically at Dec 31 at 6am\n  3. Add funds to continue with usage credits";
+        let reworded = "How do you want to go on?\n\n❯ 1. Rest\n  2. Pay with usage credits";
+        // Whether the limit is known, and whether the person is waited for.
+        let look = |screen: &str, reported: Option<&str>, used| {
+            let mut state = RuntimePolicyState {
+                quota_refusal_reported: reported.is_some(),
+                turn_failure: reported
+                    .map(|said| gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
+                ..Default::default()
+            };
+            let outcome = observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    queued: false,
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    company: None,
+                    hook_state: Some(crate::WindowState::Running),
+                    cli: Default::default(),
+                    screen: Some(screen),
+                    accounts: &[account(used)],
+                    now,
+                    monotonic_now: std::time::Instant::now(),
+                },
+            );
+            // The person is told of it where no other account takes the work.
+            let held = state.quota_hold.is_some();
+            assert_eq!(outcome.failure.is_some(), held);
+            let detail = outcome.detail.unwrap_or_default();
+            assert_eq!(detail.contains("usage limit reached"), held, "{detail}");
+            (held, state.approval.is_some())
+        };
+        assert_eq!(look(menu, Some(refusal), 100.0), (true, false));
+        assert_eq!(look(reworded, Some(refusal), 100.0), (true, false));
+        // Words that gwt does not know, on an account that is used up.
+        let new_words = "No more for this week.";
+        assert_eq!(look(reworded, Some(new_words), 100.0), (true, false));
+        assert_eq!(look(reworded, Some(new_words), 40.0), (false, true));
+        // A crowded provider, and a choice that comes without a refusal.
+        let crowded = "API Error: 429 Too many requests";
+        assert_eq!(look(reworded, Some(crowded), 100.0), (false, true));
+        for crowded in [
+            "API Error: Server is temporarily limiting requests (not your usage limit)",
+            "API Error: Request rejected (429) · this may be a temporary capacity issue",
+        ] {
+            assert_eq!(look(reworded, Some(crowded), 100.0), (false, true));
+        }
+        assert_eq!(look(reworded, None, 100.0), (false, true));
+    }
+
+    /// The limit of another model, and a reading from before the reset, say
+    /// nothing about words that gwt does not know.
+    #[test]
+    fn unknown_words_are_the_limit_only_where_the_shared_limits_are_used_up() {
+        use super::{told_limit, RuntimePolicyState, ScreenPolicyInput};
+        use gwt_core::usage::{ProviderUsage, UsageProvider, UsageState, UsageWindow, WindowKind};
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let later = now + time::Duration::days(3);
+        let before = now - time::Duration::hours(1);
+        let told_on = |company, said: &str, windows: Vec<UsageWindow>, read_at| {
+            let state = RuntimePolicyState {
+                quota_refusal_reported: true,
+                turn_failure: Some(gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
+                ..Default::default()
+            };
+            let account = ProviderUsage {
+                windows,
+                limit_reached: true,
+                fetched_at: Some(read_at),
+                ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::Ok)
+            };
+            let input = ScreenPolicyInput {
+                queued: false,
+                window_id: "owner::agent",
+                preset: crate::WindowPreset::Agent,
+                agent_id: Some("claude"),
+                company,
+                hook_state: Some(crate::WindowState::Running),
+                cli: Default::default(),
+                screen: None,
+                accounts: &[account],
+                now,
+                monotonic_now: std::time::Instant::now(),
+            };
+            told_limit(&state, &input).map(|(_, notice)| notice.resets_at)
+        };
+        let told = |said: &str, windows, read_at| told_on(None, said, windows, read_at);
+        let new_words = "No more for this week.";
+        let window = UsageWindow::new;
+        let weekly = |used, reset| vec![window(WindowKind::Weekly, used, reset)];
+        assert_eq!(
+            told(new_words, weekly(100.0, Some(later)), now),
+            Some(Some(later))
+        );
+        assert_eq!(told(new_words, weekly(100.0, None), now), Some(None));
+        // The server of another company has rules of its own.
+        let zai = Some(gwt_agent::model_connection::OtherCompany::ZAi);
+        assert_eq!(told_on(zai, new_words, weekly(100.0, None), now), None);
+        assert_eq!(told(new_words, weekly(100.0, None), before), None);
+        assert_eq!(told(new_words, weekly(100.0, Some(before)), before), None);
+        let mut one_model = weekly(30.0, Some(later));
+        one_model.push(window(WindowKind::FableWeekly, 100.0, Some(later)));
+        assert_eq!(told(new_words, one_model, now), None);
+        // Words that gwt knows, and that do not say until when.
+        let spend = "You've hit your monthly spend limit · raise it at clau.de/usage-credits";
+        assert_eq!(
+            told(spend, weekly(100.0, Some(later)), now),
+            Some(Some(later))
+        );
+        assert_eq!(told(spend, Vec::new(), now), Some(None));
     }
 
     /// agent-management FR-251: a conversation that was opened with nothing to

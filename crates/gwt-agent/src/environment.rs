@@ -100,7 +100,8 @@ where
 ///
 /// On non-Windows the result includes macOS `/usr/libexec/path_helper` output
 /// and `~/.bun/bin`, `~/.local/bin`, `~/.cargo/bin` if they exist. On Windows
-/// the result echoes the input PATH (if any) without modification. Returns
+/// it includes the last three, and what the person's own `Path` setting holds by
+/// now: an installer adds its folder there after gwt has started. Returns
 /// `None` only when no PATH entries can be derived (input had no PATH and
 /// hydration found no fallbacks).
 pub fn compute_hydrated_path<I>(base_env: I) -> Option<String>
@@ -123,16 +124,13 @@ where
 /// that live in those directories.
 ///
 /// Idempotent: re-running on an already-hydrated PATH yields the same value
-/// because `push_unique_path` deduplicates entries. No-op on Windows.
+/// because `push_unique_path` deduplicates entries.
 ///
 /// Reads the current process env via `vars_os` (not `vars`) and lossily
 /// decodes non-Unicode entries so a single value does not panic startup. Skips
 /// writing to `std::env` if the computed PATH is empty so we never blank a
 /// usable PATH.
 pub fn apply_host_path_hydration_to_std_env() {
-    if cfg!(windows) {
-        return;
-    }
     apply_host_path_hydration(process_env_lossy(), |hydrated| {
         std::env::set_var("PATH", hydrated);
     });
@@ -143,9 +141,6 @@ where
     I: IntoIterator<Item = (String, String)>,
     F: FnMut(&str),
 {
-    if cfg!(windows) {
-        return;
-    }
     let base_env = base_env.into_iter().collect::<Vec<_>>();
     let before = base_env
         .iter()
@@ -651,7 +646,42 @@ fn normalize_windows_path_key(env: &mut HashMap<String, String>) {
 fn normalize_windows_path_key(_env: &mut HashMap<String, String>) {}
 
 #[cfg(windows)]
-fn hydrate_host_path(_env: &mut HashMap<String, String>) {}
+fn hydrate_host_path(env: &mut HashMap<String, String>) {
+    let Some(home) = env
+        .iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case("USERPROFILE") && !value.trim().is_empty())
+        .map(|(_, value)| PathBuf::from(value))
+    else {
+        return;
+    };
+    let before = env.get("PATH").cloned().unwrap_or_default();
+    let mut entries: Vec<_> = std::env::split_paths(&before).collect();
+    let mut push = |path: PathBuf| {
+        let known = |entry: &PathBuf| entry.as_os_str().eq_ignore_ascii_case(path.as_os_str());
+        if !path.as_os_str().is_empty() && !entries.iter().any(known) && path.is_dir() {
+            entries.push(path);
+        }
+    };
+    for relative in [r".bun\bin", r".local\bin", r".cargo\bin"] {
+        push(home.join(relative));
+    }
+    // The setting is of the person gwt runs as, not of another home.
+    if dirs_match(&home, gwt_core::env::var_os("USERPROFILE")) {
+        if let Some(path) = gwt_core::process::windows_user_path() {
+            std::env::split_paths(&path).for_each(push);
+        }
+    }
+    if let Ok(path) = std::env::join_paths(&entries) {
+        if !path.is_empty() {
+            env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn dirs_match(home: &Path, own: Option<std::ffi::OsString>) -> bool {
+    own.is_some_and(|own| home.as_os_str().eq_ignore_ascii_case(own))
+}
 
 #[cfg(not(windows))]
 fn hydrate_host_path(env: &mut HashMap<String, String>) {
@@ -1282,6 +1312,26 @@ mod tests {
             compute_hydrated_path(base_env).as_deref(),
             Some(r"C:\Windows\System32")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_folders_installers_use_are_added_on_windows() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home.path().join(r".local\bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let path_in = |entries: &str| {
+            let env = [
+                ("Path", entries),
+                ("USERPROFILE", home.path().to_str().unwrap()),
+            ];
+            let env = env.map(|(key, value)| (key.to_string(), value.to_string()));
+            compute_hydrated_path(env).expect("PATH")
+        };
+        let once = path_in(r"C:\Windows\System32");
+        let entries: Vec<_> = std::env::split_paths(&once).collect();
+        assert_eq!(entries, [PathBuf::from(r"C:\Windows\System32"), bin]);
+        assert_eq!(path_in(&once), once, "nothing is added twice");
     }
 
     #[test]

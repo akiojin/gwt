@@ -9,9 +9,9 @@ use crate::timestamp::UtcTimestamp;
 
 use super::types::UsageState;
 
-/// Minimum interval between Claude account-usage fetches. The undocumented
-/// `/api/oauth/usage` endpoint 429s aggressively below ~180s, so this is a
-/// hard floor.
+/// Minimum interval between two times gwt asks Claude Code for an account's
+/// usage. Claude Code itself gets no answer when it is asked much more often,
+/// so this is a hard floor.
 pub const CLAUDE_MIN_FETCH_SECS: i64 = 180;
 
 /// Data older than this is rendered as [`UsageState::Stale`]. Chosen well above

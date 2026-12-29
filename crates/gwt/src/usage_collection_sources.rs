@@ -75,7 +75,7 @@ impl<'p> UsageSource<PollContext<'p>> for CodexUsageSource {
     }
 }
 
-/// The default Claude home's usage, from the opt-in OAuth usage API.
+/// The default Claude home's usage, as Claude Code itself tells it. Opt-in.
 struct ClaudeUsageSource(UsageSourceDescriptor);
 
 impl<'p> UsageSource<PollContext<'p>> for ClaudeUsageSource {
@@ -84,11 +84,7 @@ impl<'p> UsageSource<PollContext<'p>> for ClaudeUsageSource {
     }
 
     fn poll<'a>(&'a mut self, ctx: &'a mut PollContext<'p>) -> UsagePoll<'a> {
-        Box::pin(async move {
-            ctx.poller
-                .claude_account(ctx.config, ctx.now, ctx.force)
-                .await
-        })
+        Box::pin(async move { ctx.poller.claude_account(ctx.config, ctx.now, ctx.force) })
     }
 }
 
@@ -127,7 +123,7 @@ pub(super) fn default_account_sources<'p>() -> UsageSourceRegistry<PollContext<'
                 Box::new(CodexUsageSource(descriptor(UsageAcquisition::CliOutput)))
             }
             UsageProvider::ClaudeCode => {
-                Box::new(ClaudeUsageSource(descriptor(UsageAcquisition::Api)))
+                Box::new(ClaudeUsageSource(descriptor(UsageAcquisition::CliOutput)))
             }
             UsageProvider::Antigravity => {
                 Box::new(GoogleUsageSource(descriptor(UsageAcquisition::CliOutput)))
@@ -204,7 +200,7 @@ mod tests {
         );
         assert_eq!(
             acquisition(UsageProvider::ClaudeCode),
-            UsageAcquisition::Api
+            UsageAcquisition::CliOutput
         );
         for provider in [
             UsageProvider::GrokBuild,
@@ -257,7 +253,7 @@ mod tests {
         };
         let mut direct = Poller::default();
         let expected = vec![
-            direct.claude_account(&config, now(), false).await,
+            direct.claude_account(&config, now(), false),
             direct.codex_account(&config, now()),
         ];
 
