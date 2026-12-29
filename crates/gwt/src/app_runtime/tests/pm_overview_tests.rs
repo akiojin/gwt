@@ -192,6 +192,7 @@ fn how_a_pm_did_is_read_for_one_project_and_the_check_is_turned_off() {
         reason: word("It costs little."),
         against: word("Two formats to care for."),
         unknowns: word("Nothing found."),
+        session_id: word("pm-a"),
         from_pm: true,
         ..Default::default()
     };
