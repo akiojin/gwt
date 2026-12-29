@@ -691,7 +691,6 @@ impl SchedulerPrefs {
                     // Faster speeds of Claude Code are paid; the plans of the
                     // others include theirs, or they have none.
                     gives_the_speed: !fast || tool == "codex",
-                    billed: store.is_billed_for_each_use(&tool),
                     tool,
                 }
             })
@@ -1714,7 +1713,7 @@ mod tests {
         assert!(prefs.registered_launch_profiles_for_issue(2).is_empty());
     }
 
-    /// tools-and-accounts AC-043 and AC-047, launch-resolver AC-025: a
+    /// tools-and-accounts AC-046 and AC-050, launch-resolver AC-025: a
     /// key of another company takes over at a limit like the next tool, in the
     /// order of the account list, with a model of the level.
     #[test]
@@ -1723,7 +1722,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _machine = machine(&home, &["claude", "codex"], &["gpt-6.1-terra"]);
         let key = "model-server-plan";
-        let _keys = computer_with(&home, &["claude", "codex"], &[(key, "zai", Some("plan"))]);
+        let _keys = computer_with(&home, &["claude", "codex"], &[(key, "zai", true)]);
         let order = |ids: [&str; 3]| {
             execution_environments::set_account_order(&ids.map(str::to_string)).unwrap();
         };
@@ -1799,8 +1798,8 @@ mod tests {
         let tools = ["claude", "codex", "grok"];
         let _machine = machine(&home, &tools, &["gpt-6.1-terra", "gpt-6.1-sol"]);
         let keys = [
-            ("model-server-other", "deepseek", Some("plan")),
-            ("model-server-plan", "zai", Some("plan")),
+            ("model-server-other", "deepseek", true),
+            ("model-server-plan", "zai", true),
         ];
         let _keys = computer_with(&home, &tools, &keys);
         let mut prefs = roster_prefs();

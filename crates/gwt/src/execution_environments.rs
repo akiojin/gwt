@@ -888,9 +888,7 @@ impl Store {
 
     /// What starts something: nothing here is turned off.
     pub(crate) fn without_accounts_off(self) -> Self {
-        self.with_what_waits()
-            .take_accounts_off()
-            .without_billed_keys_beside_a_plan()
+        self.with_what_waits().take_accounts_off()
     }
 
     fn take_accounts_off(mut self) -> Self {
@@ -1054,14 +1052,6 @@ impl Store {
             .filter(|account| account.tool == tool && !waiting.contains(&account.id))
             .map(|account| account.id.as_str())
             .collect()
-    }
-
-    /// Whether nothing but accounts that are billed for each use could take
-    /// work of `tool`.
-    pub(crate) fn is_billed_for_each_use(&self, tool: &str) -> bool {
-        let pool = self.accounts_without_extra_charge(tool);
-        let mut pool = pool.iter().filter_map(|id| self.account(id)).peekable();
-        pool.peek().is_some() && pool.all(|account| account.uses_api_key() || paid_by_use(account))
     }
 
     pub fn for_project(self, root: &Path) -> io::Result<Self> {
@@ -1566,9 +1556,8 @@ pub fn set_account_used(account_id: &str, on: bool) -> io::Result<()> {
         Ok(on && servers.iter().any(|id| id == account_id))
     })
     .and_then(|(_, turned_on)| {
-        // Whoever turns a key on that is billed for each use agrees to that.
         if turned_on {
-            model_servers::allow_paid_use(account_id)
+            model_servers::turn_on(account_id)
                 .map_err(|error| io::Error::other(error.to_string()))?;
         }
         Ok(())
@@ -1851,7 +1840,7 @@ pub fn candidate_as_started(
         };
     }
     // From here on it is the tool that runs on the key of another company. Its
-    // model says whose key that is (tools-and-accounts FR-044).
+    // model says whose key that is (tools-and-accounts FR-045).
     let of_company = gwt_agent::model_connection::OtherCompany::from_tool(&profile.agent_id);
     if of_company.is_some() {
         profile.agent_id = store

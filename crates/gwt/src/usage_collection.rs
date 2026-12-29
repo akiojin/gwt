@@ -245,7 +245,7 @@ fn default_account_id(
 
 /// The rows Issues' quota handling and `issue.monitor.status` read: the
 /// default home's Codex and Claude rows, as before accounts were pooled, and the
-/// plans of other companies' keys (tools-and-accounts FR-042). A forecast is for
+/// plans of other companies' keys (tools-and-accounts FR-043). A forecast is for
 /// people, so none of them sees it (FR-055).
 pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
     let mut seen = HashSet::new();
@@ -641,9 +641,8 @@ impl Poller {
         rows
     }
 
-    /// One row for every key of Z.ai: what is left of its plan, or that each
-    /// use is billed (tools-and-accounts FR-042). The answer also settles how
-    /// a key is paid that was saved without it.
+    /// One row for every key of Z.ai: what is left of its plan
+    /// (tools-and-accounts FR-043).
     async fn company_plans(
         &mut self,
         keys: &dyn SecretStore,
@@ -678,9 +677,6 @@ impl Poller {
                 Ok(Some(key)) => zai::ask(&model_servers::quota_url(), &key).await,
                 _ => zai::KeyPlan::Unclear("no credentials"),
             };
-            if let Err(error) = model_servers::note_billing(server, &plan) {
-                tracing::warn!(%error, "how a key is paid could not be saved");
-            }
             let unclear = matches!(plan, zai::KeyPlan::Unclear(_));
             let fresh = ProviderUsage {
                 account_label: label,
@@ -2790,7 +2786,7 @@ mod tests {
         assert_eq!(out, cached);
     }
 
-    /// tools-and-accounts FR-042: a plan of Z.ai is read like the others, its
+    /// tools-and-accounts FR-043: a plan of Z.ai is read like the others, its
     /// last answer outlives a failure, and a key without a plan says so.
     #[test]
     fn a_key_of_zai_says_what_is_left_of_its_plan() {
@@ -2861,10 +2857,6 @@ mod tests {
         assert!(matches!(rows[1].state, UsageState::Unknown { .. }));
         let head = requests.recv().unwrap().to_ascii_lowercase();
         assert!(head.contains("authorization: sk-of-plan\r\n"), "{head}");
-        let billed: Vec<_> = model_servers::list().unwrap();
-        let billed: Vec<_> = billed.iter().map(|server| server.billing).collect();
-        use model_servers::Billing::{PerUse, Plan};
-        assert_eq!(billed, [Some(Plan), Some(PerUse), None]);
         assert_eq!(monitor_rows(&rows), rows);
 
         requests.recv().unwrap();

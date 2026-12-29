@@ -56,7 +56,7 @@ export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange
           <input type="checkbox" className="settings-checkbox settings-switch" checked={row.on} disabled={saving} onChange={() => onUse(row.id, !row.on)} />
           <span>Use this account on this computer</span>
         </label>
-        {company ? <CompanyUse service={company.name} billing={server.billing} startsWith={server.starts_with} on={row.on} /> : <p className="exec-env__hint">{CHOSEN_ONLY}</p>}
+        {company ? <CompanyUse service={company.name} startsWith={server.starts_with} /> : <p className="exec-env__hint">{CHOSEN_ONLY}</p>}
       </section>
       {children}
       <p className="exec-env__status" role="status">{saving ? "Saving…" : model.saved ? "Saved" : ""}</p>

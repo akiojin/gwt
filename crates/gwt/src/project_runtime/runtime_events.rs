@@ -1013,7 +1013,7 @@ fn limit_detail(notice: &gwt_core::usage::ProviderLimitNotice, agent_id: Option<
 }
 
 /// The refusal of a company's server as a limit, and what the pane says of it
-/// (tools-and-accounts FR-043). gwt's own reading knows the reset in a time
+/// (tools-and-accounts FR-044). gwt's own reading knows the reset in a time
 /// zone, so it comes before the words of the refusal.
 fn company_notice(
     company: OtherCompany,
@@ -1940,7 +1940,7 @@ mod tests {
         assert!(state.sign_in_notice.is_none());
     }
 
-    /// tools-and-accounts FR-045: only the pane of Grok Build says something
+    /// tools-and-accounts FR-046: only the pane of Grok Build says something
     /// about its sign-in, and work goes no further there.
     #[test]
     fn grok_build_that_asks_to_sign_in_again_waits_for_the_person() {
@@ -2125,7 +2125,7 @@ mod tests {
         }
     }
 
-    /// tools-and-accounts AC-046: the answer of a company's server holds that
+    /// tools-and-accounts AC-049: the answer of a company's server holds that
     /// company, never the tool that runs on its key, and a busy server holds
     /// nothing.
     #[test]

@@ -3746,31 +3746,10 @@ function ServerTools({ tools }) {
   if (!tools.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", children: "No tool of gwt can use this server: it speaks none of the APIs they need." });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `Tools that can use it: ${tools.map((tool) => tool.installed ? tool.name : `${tool.name} (not installed)`).join(", ")}.` });
 }
-function CompanyUse({ service, billing, startsWith = [], on = null }) {
+const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
+function CompanyUse({ service, startsWith = [] }) {
   const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__hint gwt-account__use", "data-billing": billing || "unknown", children: [
-    billing === "plan" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "This key belongs to a plan with a fixed price. gwt uses it by itself, like your other accounts." }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { "data-paid": true, children: [
-      billing === "per_use" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: `Each use costs money: ${service} bills you for what gwt uses with it.` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt does not know yet whether each use of this key costs money." }),
-      on === false ? " gwt uses it by itself only after you turn it on." : " gwt uses it by itself, but only when no plan has room."
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}` : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent." })
-  ] });
-}
-function Billing({ service, value, onChange }) {
-  const name = (0, import_react.useId)();
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "exec-env__field gwt-account__billing", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("legend", { children: `${service} does not tell gwt how this key is paid. Which is it?` }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name, required: true, checked: value === "plan", onChange: () => onChange("plan") }),
-      " ",
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "It belongs to a plan with a fixed price" })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name, required: true, checked: value === "per_use", onChange: () => onChange("per_use") }),
-      " ",
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Each use costs money" })
-    ] })
-  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}` : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent." });
 }
 const BY_HAND = "Model when you start an agent yourself";
 const unlistedBy = (service) => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
@@ -3778,15 +3757,12 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
   const id = (0, import_react.useId)();
   const [typed, setTyped] = (0, import_react.useState)(false);
   const [model, setModel] = (0, import_react.useState)("");
-  const [told, tell] = (0, import_react.useState)(null);
   const found = look?.found;
-  const billing = found?.billing || told;
   const check = (event) => onLook({ company, key: event.currentTarget.closest("form").querySelector('[name="key"]').value.trim() });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Key, { label: `${service} API key`, hint: KEEPS_KEY, onChange: (event) => {
       setTyped(Boolean(event.target.value.trim()));
       setModel("");
-      tell(null);
       onForgetLook();
     } }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
@@ -3797,8 +3773,8 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
     found ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ModelPicker, { id: `${id}-model`, label: BY_HAND, models: found.models, value: model, onChange: setModel, unlisted: unlistedBy(service) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ServerTools, { tools: found.tools }),
-      found.billing ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Billing, { service, value: told, onChange: tell }),
-      billing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompanyUse, { service, billing, startsWith: found.starts_with }) : null
+      found.starts_with?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: USED_BY_ITSELF }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompanyUse, { service, startsWith: found.starts_with })
     ] }) : null
   ] });
 }
@@ -3862,11 +3838,10 @@ function AddAccount({ model, tool = null, headingRef, actions }) {
     if (!way || model.saving) return;
     const form = event.currentTarget;
     const field = (name) => form.querySelector(`[name="${name}"]`)?.value.trim() || "";
-    const billing = form.querySelector("[data-billing]")?.dataset.billing;
     if (way.kind === "sign_in") actions.onSignIn(choice.tool);
     else if (way.kind === "token") (0, import_AccountPool.submitCopilot)(form, (login, token) => actions.onSaveCopilot(null, login, token));
     else if (way.kind === "api_key") actions.onSaveApiKey(choice.tool, field("key"));
-    else if (model.look?.found) actions.onAddServer({ ...choice.company ? { company: choice.company } : { address: field("address") }, model: field("model"), ...billing && { billing }, ...field("key") && { key: field("key") } });
+    else if (model.look?.found) actions.onAddServer({ ...choice.company ? { company: choice.company } : { address: field("address") }, model: field("model"), ...field("key") && { key: field("key") } });
   };
   const looks = way?.kind === "local" || way?.kind === "company";
   const ready = way && !way.refusal && (!looks || Boolean(model.look?.found));
@@ -6228,7 +6203,7 @@ function Detail({ model, row, headingRef, actions }) {
   ] });
 }
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. They and Grok do small tasks; GLM and Grok also do ordinary ones while every Claude and Codex account is at its limit. Design tasks wait. Of two keys of the same one, the second does not take over. An account that is billed for each use comes last, wherever it stands here. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. They and Grok do small tasks; GLM and Grok also do ordinary ones while every Claude and Codex account is at its limit. Design tasks wait. Of two keys of the same one, the second does not take over. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
 const onlyIn = (projects = [], id) => projects.filter((project) => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;
@@ -10088,7 +10063,7 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, child
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: row.on, disabled: saving, onChange: () => onUse(row.id, !row.on) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Use this account on this computer" })
       ] }),
-      company ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.CompanyUse, { service: company.name, billing: server.billing, startsWith: server.starts_with, on: row.on }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: import_AddAccount.CHOSEN_ONLY })
+      company ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.CompanyUse, { service: company.name, startsWith: server.starts_with }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: import_AddAccount.CHOSEN_ONLY })
     ] }),
     children,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__status", role: "status", children: saving ? "Saving…" : model.saved ? "Saved" : "" }),

@@ -396,21 +396,17 @@ test("the key of another company needs no address, and a model of it is chosen",
   await look({ found: { tools: ZAI.tools } });
   assert.match(document.body.textContent, /Z\.ai did not list its models, so gwt cannot tell whether it accepts this key/);
   assert.doesNotMatch(document.body.textContent, /accepts this key$/m);
-  assert.match(document.body.textContent, /gwt cannot tell|does not tell gwt how this key is paid/);
-  // A company that does not say how the key is paid leaves that to the person.
-  const [plan, perUse] = document.querySelectorAll('.gwt-account__billing input[type="radio"]');
-  assert.ok(plan.hasAttribute("required"));
-  await click(perUse);
-  assert.match(document.body.textContent, /Each use costs money: Z\.ai bills you/);
-  assert.match(document.body.textContent, /only when no plan has room/);
-  await look({ found: { models: ["glm-5.3", "glm-5.4"], tools: ZAI.tools, billing: "plan", starts_with: ["glm-5.3"] } });
+  assert.match(document.body.textContent, /gwt cannot tell how strong these models are/);
+  assert.doesNotMatch(document.body.textContent, /uses this account by itself/);
+  await look({ found: { models: ["glm-5.3", "glm-5.4"], tools: ZAI.tools, starts_with: ["glm-5.3"] } });
   assert.match(document.body.textContent, /Z\.ai accepts this key/);
-  assert.equal(document.querySelector(".gwt-account__billing"), null);
-  assert.match(document.body.textContent, /belongs to a plan with a fixed price/);
+  // tools-and-accounts FR-042: that is said, and nothing is asked.
+  assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
+  assert.equal(document.querySelector('input[type="radio"]'), null);
   assert.match(document.body.textContent, /Work that gwt starts by itself uses glm-5\.3, and only for small tasks\. While every Claude and Codex .* When a task moves here .* in a new conversation .* goes to Z\.ai\./);
   await change(document.querySelector('[name="model"]'), "glm-5.4");
   await submit(document);
-  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.4", billing: "plan", key: "fixture-key" }]);
+  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.4", key: "fixture-key" }]);
 });
 
 test("a key of another company is replaced, not taken away", async () => {
@@ -418,8 +414,6 @@ test("a key of another company is replaced, not taken away", async () => {
   const { document, click, button } = await mount({ accounts: [] }, { definitions: { ...DEFAULT_DEFINITIONS, model_servers: [server] }, view: detail("model-server-2") });
   assert.equal(document.querySelector("h1").textContent, "API key ••••9c1d");
   assert.match(document.body.textContent, /API key of Z\.ai/);
-  // From an earlier gwt, before the company was asked how the key is paid.
-  assert.match(document.body.textContent, /does not know yet whether each use of this key costs money/);
   assert.match(document.body.textContent, /cannot tell how strong these models are/);
   assert.ok(document.querySelector('[aria-label="Usage and limits"]'));
   assert.doesNotMatch(document.body.textContent, /Address/);

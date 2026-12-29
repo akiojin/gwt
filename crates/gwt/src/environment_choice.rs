@@ -97,9 +97,6 @@ pub(crate) struct Place {
     pub project_manager_is_here: bool,
     /// It works at the agent's speed without a payment on top of the plan.
     pub gives_the_speed: bool,
-    /// Each use costs money, so it comes after every plan with room, wherever
-    /// it stands in the machine's order.
-    pub billed: bool,
 }
 
 /// What agents leave of a limit, in percent.
@@ -122,10 +119,9 @@ impl Place {
 /// The place to start work on, out of `places` in the machine's order. The
 /// tool the Project Manager asked for wins while it is open. Then, of those
 /// that give the agent's speed where any does, the one with the most to spare;
-/// one that does not say comes after those that do, and one that is billed for
-/// each use after all of them. Work that `left_a_limit` goes on in the
-/// machine's order instead, so that a person can tell where it goes
-/// (launch-resolver FR-024).
+/// one that does not say comes after those that do. Work that `left_a_limit`
+/// goes on in the machine's order instead, so that a person can tell where it
+/// goes (launch-resolver FR-024).
 pub(crate) fn choose<'a>(
     places: &'a [Place],
     wanted: Option<&str>,
@@ -135,8 +131,6 @@ pub(crate) fn choose<'a>(
     if let Some(place) = open().find(|place| Some(place.tool.as_str()) == wanted) {
         return Some(place);
     }
-    let billed = open().all(|place| place.billed);
-    let open = || open().filter(|place| place.billed == billed);
     if left_a_limit {
         return open().next();
     }
@@ -336,7 +330,6 @@ mod tests {
             shared_with_project_manager: true,
             project_manager_is_here: false,
             gives_the_speed: true,
-            billed: false,
         }
     }
 
@@ -387,25 +380,6 @@ mod tests {
         assert_eq!(chosen(&places, Some("agy")).as_deref(), Some("codex"));
         let silent = [place("grok", None), place("hermes", None)];
         assert_eq!(chosen(&silent, None).as_deref(), Some("grok"));
-    }
-
-    /// tools-and-accounts AC-044: a plan with room comes before what costs money
-    /// each time, whatever the order and the room.
-    #[test]
-    fn what_is_billed_for_each_use_comes_after_every_plan_with_room() {
-        let mut places = [
-            place("company-deepseek", None),
-            place("grok", None),
-            place("claude", Some((60.0, -50.0))),
-        ];
-        places[0].billed = true;
-        assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
-        let after = |places: &[Place]| choose(places, None, true).map(|place| place.tool.clone());
-        assert_eq!(after(&places).as_deref(), Some("grok"));
-        assert_eq!(
-            chosen(&places[..1], None).as_deref(),
-            Some("company-deepseek")
-        );
     }
 
     /// launch-resolver AC-025: work that a limit stopped goes on with the first

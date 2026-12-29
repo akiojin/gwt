@@ -368,7 +368,7 @@ export function accountColumn(view, rows, usage = []) {
   const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
   const column = order.flatMap(id => {
     const server = servers.get(id);
-    if (server) return [serverRow(server, !off.has(id), usage.find(item => item.poolAccountId === id) || null)];
+    if (server) return [serverRow(server, usage.find(item => item.poolAccountId === id) || null)];
     const account = accounts.get(id);
     const row = rows.find(item => item.id === id);
     if (!account || !row) return [];
@@ -387,26 +387,28 @@ export function accountColumn(view, rows, usage = []) {
       planPage: paid.has(id) ? null : PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,
     }];
   });
+  // Two sign-ins of one person are told apart by the names gwt gave them
+  // (tools-and-accounts FR-042).
+  const twin = row => !row.server && !row.named && column.some(other => other !== row && other.title === row.title);
   const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;
   return column.map((row, index) => ({
     ...row, place: index + 1, on: !off.has(row.id),
+    detail: twin(row) ? [accounts.get(row.id).name, row.detail].filter(Boolean).join(" · ") : row.detail,
     onlyOne: lastOn && !row.server && !off.has(row.id),
     canMoveUp: index > 0, canMoveDown: index < column.length - 1,
   }));
 }
 
-function serverRow(server, on, usage) {
+function serverRow(server, usage) {
   const { company } = server;
   if (company) {
     const key = `API key ••••${server.key_end || ""}`;
     const maker = company.product.startsWith(company.name) ? "" : company.name;
-    const paid = server.billing === "plan" ? ""
-      : server.billing || on ? paidText(!on) : "gwt does not know yet how this key is paid, so it waits for you to turn it on";
     return {
       ...serverState(server), ...companyState(server, usage), kind: "company", maker, product: company.product,
       name: server.given_name || key, title: `${company.product} ${server.given_name || key}`,
-      detail: [server.given_name ? key : "", (server.starts_with?.length ? server.starts_with : [server.model]).join(" or "), paid].filter(Boolean).join(" · "),
-      paid, usage,
+      detail: [server.given_name ? key : "", (server.starts_with?.length ? server.starts_with : [server.model]).join(" or ")].filter(Boolean).join(" · "),
+      usage,
     };
   }
   const host = server.address.replace(/^https?:\/\//, "");
@@ -418,7 +420,7 @@ function serverRow(server, on, usage) {
   };
 }
 
-// The key of another company takes work by itself (tools-and-accounts FR-040),
+// The key of another company takes work by itself (tools-and-accounts FR-041),
 // unless gwt knows the strength of none of its models.
 function companyState(server, usage) {
   if (server.not_ready || !server.starts_with?.length) return {};

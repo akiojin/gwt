@@ -322,6 +322,14 @@ pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
         AgentId::Codex => fs::read_to_string(home.join("auth.json"))
             .ok()
             .and_then(|auth| gwt_core::usage::codex::parse_auth_account_label(&auth)),
+        AgentId::GrokBuild => {
+            let auth: Value =
+                serde_json::from_slice(&fs::read(home.join("auth.json")).ok()?).ok()?;
+            let mut profiles = auth.as_object()?.values();
+            profiles
+                .find_map(|profile| profile["email"].as_str())
+                .map(str::to_owned)
+        }
         _ => None,
     }
 }
@@ -1511,6 +1519,18 @@ mod tests {
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
         }
+    }
+
+    #[test]
+    fn a_grok_sign_in_says_whose_it_is() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(account_email("grok", Some(home.path())), None);
+        let auth = r#"{"https://auth.x.ai::fixture":{"key":"fixture","email":"dev@example.com"}}"#;
+        fs::write(home.path().join("auth.json"), auth).unwrap();
+        assert_eq!(
+            account_email("grok", Some(home.path())).as_deref(),
+            Some("dev@example.com")
+        );
     }
 
     #[test]

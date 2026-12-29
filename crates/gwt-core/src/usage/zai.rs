@@ -1,5 +1,5 @@
 //! What is left of a GLM Coding Plan, and whether a key of Z.ai belongs to one
-//! (the tools-and-accounts specification, FR-042).
+//! (the tools-and-accounts specification, FR-043).
 //!
 //! Z.ai's own `glm-plan-usage` plugin reads this address. Its guides do not
 //! describe it, so an answer in any other form counts as not known, never as
@@ -134,7 +134,7 @@ pub fn usage_row(id: &str, plan: KeyPlan, now: UtcTimestamp) -> ProviderUsage {
             ..row(UsageState::Ok)
         },
         KeyPlan::NoPlan => row(UsageState::Unknown {
-            reason: "billed for each use".into(),
+            reason: "no plan with limits".into(),
         }),
         KeyPlan::Unclear(reason) => row(UsageState::Unavailable {
             reason: reason.into(),

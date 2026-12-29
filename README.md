@@ -397,10 +397,9 @@ it lasts until then at the present pace, or around when it runs out. `—` or
   first another account of the same tool, then the next tool in the list. When all
   of them are at their limit, the work waits.
 - Keys of Z.ai GLM, DeepSeek and Kimi are used in the same way, from when you add
-  them. A key of a plan with a fixed price takes its place in the list. One that is
-  billed for each use comes last, wherever it stands. They do small tasks, and GLM
-  and Grok also ordinary ones while every Claude and Codex account is at its limit.
-  What a task sends then goes to that company.
+  them. A key from an earlier gwt waits until you turn it on in the list. They do
+  small tasks, and GLM and Grok also ordinary ones while every Claude and Codex
+  account is at its limit. What a task sends then goes to that company.
 - A project uses the same accounts as this computer, or only the ones you choose
   under **Settings → This project**. The order is always this computer's.
 - **Tools** on the same screen installs and updates the tools. gwt never installs

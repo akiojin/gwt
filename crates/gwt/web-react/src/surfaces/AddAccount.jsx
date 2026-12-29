@@ -60,35 +60,18 @@ export function ServerTools({ tools }) {
   return <p className="exec-env__hint">{`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : `${tool.name} (not installed)`)).join(", ")}.`}</p>;
 }
 
-// How gwt uses the key of another company (tools-and-accounts FR-040 to
-// FR-044): what it costs, with which model, and where the work goes. `on` is
-// left out while the key is not saved. Only GLM stands in for Claude and Codex
-// (launch-resolver FR-029).
-export function CompanyUse({ service, billing, startsWith = [], on = null }) {
+// What a person who adds the key of another company has to know
+// (tools-and-accounts FR-042).
+const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
+
+// How gwt uses the key of another company (tools-and-accounts FR-041 and
+// FR-045): with which model, and where the work goes. Only GLM stands in for
+// Claude and Codex (launch-resolver FR-029).
+export function CompanyUse({ service, startsWith = [] }) {
   const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
   return (
-    <div className="exec-env__hint gwt-account__use" data-billing={billing || "unknown"}>
-      {billing === "plan" ? <p>This key belongs to a plan with a fixed price. gwt uses it by itself, like your other accounts.</p> : (
-        <p data-paid>
-          {billing === "per_use" ? <b>{`Each use costs money: ${service} bills you for what gwt uses with it.`}</b> : <b>gwt does not know yet whether each use of this key costs money.</b>}
-          {on === false ? " gwt uses it by itself only after you turn it on." : " gwt uses it by itself, but only when no plan has room."}
-        </p>
-      )}
-      <p>{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}`
-        : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent."}</p>
-    </div>
-  );
-}
-
-// A company that does not say how a key is paid: then the person does.
-function Billing({ service, value, onChange }) {
-  const name = useId();
-  return (
-    <fieldset className="exec-env__field gwt-account__billing">
-      <legend>{`${service} does not tell gwt how this key is paid. Which is it?`}</legend>
-      <label><input type="radio" name={name} required checked={value === "plan"} onChange={() => onChange("plan")} /> <span>It belongs to a plan with a fixed price</span></label>
-      <label><input type="radio" name={name} required checked={value === "per_use"} onChange={() => onChange("per_use")} /> <span>Each use costs money</span></label>
-    </fieldset>
+    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, and only for small tasks. ${service === "Z.ai" ? "While every Claude and Codex account is at its limit, it does ordinary tasks too. " : ""}Design tasks and the Project Manager do not use this account. ${sent}`
+      : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent."}</p>
   );
 }
 
@@ -102,13 +85,11 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
   const id = useId();
   const [typed, setTyped] = useState(false);
   const [model, setModel] = useState("");
-  const [told, tell] = useState(null);
   const found = look?.found;
-  const billing = found?.billing || told;
   const check = event => onLook({ company, key: event.currentTarget.closest("form").querySelector('[name="key"]').value.trim() });
   return (
     <>
-      <Key label={`${service} API key`} hint={KEEPS_KEY} onChange={event => { setTyped(Boolean(event.target.value.trim())); setModel(""); tell(null); onForgetLook(); }} />
+      <Key label={`${service} API key`} hint={KEEPS_KEY} onChange={event => { setTyped(Boolean(event.target.value.trim())); setModel(""); onForgetLook(); }} />
       <div className="exec-env__actions">
         <button type="button" disabled={!typed || look?.checking} onClick={check}>{look?.checking ? "Checking…" : "Check the key"}</button>
         <span role="status">{found?.models?.length ? `${service} accepts this key` : ""}</span>
@@ -118,8 +99,8 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
         <>
           <ModelPicker id={`${id}-model`} label={BY_HAND} models={found.models} value={model} onChange={setModel} unlisted={unlistedBy(service)} />
           <ServerTools tools={found.tools} />
-          {found.billing ? null : <Billing service={service} value={told} onChange={tell} />}
-          {billing ? <CompanyUse service={service} billing={billing} startsWith={found.starts_with} /> : null}
+          {found.starts_with?.length ? <p className="exec-env__hint">{USED_BY_ITSELF}</p> : null}
+          <CompanyUse service={service} startsWith={found.starts_with} />
         </>
       ) : null}
     </>
@@ -173,11 +154,10 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
     if (!way || model.saving) return;
     const form = event.currentTarget;
     const field = name => form.querySelector(`[name="${name}"]`)?.value.trim() || "";
-    const billing = form.querySelector("[data-billing]")?.dataset.billing;
     if (way.kind === "sign_in") actions.onSignIn(choice.tool);
     else if (way.kind === "token") submitCopilot(form, (login, token) => actions.onSaveCopilot(null, login, token));
     else if (way.kind === "api_key") actions.onSaveApiKey(choice.tool, field("key"));
-    else if (model.look?.found) actions.onAddServer({ ...(choice.company ? { company: choice.company } : { address: field("address") }), model: field("model"), ...(billing && { billing }), ...(field("key") && { key: field("key") }) });
+    else if (model.look?.found) actions.onAddServer({ ...(choice.company ? { company: choice.company } : { address: field("address") }), model: field("model"), ...(field("key") && { key: field("key") }) });
   };
   const looks = way?.kind === "local" || way?.kind === "company";
   const ready = way && !way.refusal && (!looks || Boolean(model.look?.found));

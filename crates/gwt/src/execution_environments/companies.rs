@@ -1,5 +1,5 @@
 //! The keys of other companies where work goes to one tool or the next
-//! (tools-and-accounts FR-040 to FR-044).
+//! (tools-and-accounts FR-041 to FR-045).
 //!
 //! Claude Code or Codex runs on such a key, but its models, its limits and who
 //! gets the work differ. So each company counts as a tool of its own there,
@@ -103,14 +103,28 @@ pub fn tool_of(agent_id: &str, model: Option<&str>) -> String {
 
 /// The company whose key a launch of `agent_id` with `model` needs.
 pub(crate) fn company_of(agent_id: &str, model: Option<&str>) -> Option<OtherCompany> {
+    company_among(&in_use(), agent_id, model)
+}
+
+/// The same, also where no key of the company is in use.
+pub(crate) fn registered_for(agent_id: &str, model: Option<&str>) -> Option<OtherCompany> {
+    company_among(&model_servers::list().ok()?, agent_id, model)
+}
+
+fn company_among(
+    servers: &[ModelServer],
+    agent_id: &str,
+    model: Option<&str>,
+) -> Option<OtherCompany> {
     let model = model?;
     let agent = gwt_agent::resolve_agent_id(agent_id)?;
     let runs = |server: &&ModelServer| {
         let mut tools = server.tools().into_iter();
         tools.any(|tool| gwt_agent::resolve_agent_id(tool).as_ref() == Some(&agent))
     };
-    in_use()
+    servers
         .iter()
+        .filter(|server| server.other_company().is_some())
         .filter(runs)
         .find(|server| server.offers(model))
         .and_then(ModelServer::other_company)
@@ -225,21 +239,6 @@ pub(crate) fn changed_at(tool: &str) -> Option<UtcTimestamp> {
 }
 
 impl Store {
-    /// Leaves out the keys that are billed for each use where the same company
-    /// has a plan here: they would be used before the plans of other tools.
-    pub(super) fn without_billed_keys_beside_a_plan(mut self) -> Self {
-        let billed = |account: &Account| account.api_key_end.is_some();
-        let with_a_plan: Vec<String> = self
-            .accounts
-            .iter()
-            .filter(|account| OtherCompany::from_tool(&account.tool).is_some() && !billed(account))
-            .map(|account| account.tool.clone())
-            .collect();
-        self.accounts
-            .retain(|account| !billed(account) || !with_a_plan.contains(&account.tool));
-        self
-    }
-
     /// The same accounts and the keys of other companies that take work.
     pub(super) fn with_companies(mut self) -> Self {
         for server in in_use() {
@@ -257,11 +256,8 @@ impl Store {
                 });
             }
             self.accounts.push(Account {
-                // It pays for each use like an API key of a tool's own maker,
-                // so what puts those last puts this one last.
-                api_key_end: server
-                    .is_billed_by_use()
-                    .then(|| server.key_end.clone().unwrap_or_default()),
+                // The key is that of the server, not one of a tool's maker.
+                api_key_end: None,
                 id: server.id,
                 tool: tool.to_owned(),
                 name: server.name,

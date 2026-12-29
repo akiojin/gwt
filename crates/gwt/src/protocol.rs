@@ -3912,9 +3912,6 @@ pub struct ModelServerView {
     /// The models gwt starts work with by itself, for a key of another company.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub starts_with: Vec<String>,
-    /// How a key of another company is paid, once that is known.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub billing: Option<crate::execution_environments::model_servers::Billing>,
 }
 
 /// What the person is told about a server before adding it.
@@ -3929,10 +3926,6 @@ pub struct ModelServerLookView {
     /// company.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub starts_with: Vec<String>,
-    /// How the key is paid. `None` when the company does not say it: then the
-    /// person does.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub billing: Option<crate::execution_environments::model_servers::Billing>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3959,10 +3952,6 @@ pub enum ModelServerAction {
         key: Option<SecretInput>,
         #[serde(default)]
         model: Option<String>,
-        /// What the screen said about how the key is paid, or what the person
-        /// chose there.
-        #[serde(default)]
-        billing: Option<crate::execution_environments::model_servers::Billing>,
     },
     ChooseModel {
         id: String,

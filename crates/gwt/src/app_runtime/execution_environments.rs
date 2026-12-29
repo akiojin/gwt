@@ -306,7 +306,6 @@ fn model_server_view(
             .other_company()
             .map(|company| other_company_view(company, installed)),
         given_name: server.has_given_name().then(|| server.name.clone()),
-        billing: server.billing,
         starts_with: server.models_by_itself(),
         id: server.id,
         name: server.name,
@@ -331,7 +330,6 @@ fn change_model_server(
             name,
             key,
             model,
-            billing,
         } => model_servers::add(
             keys,
             &model_servers::NewModelServer {
@@ -339,7 +337,6 @@ fn change_model_server(
                 name: &name,
                 key: key.as_ref().map(SecretInput::expose),
                 model: model.as_deref(),
-                billing,
             },
         )
         .map(|_| ()),
@@ -690,14 +687,8 @@ impl AppRuntime {
                 );
                 view.model_servers = match model_servers::list() {
                     Ok(servers) => {
-                        let ids = |chosen: fn(&model_servers::ModelServer) -> bool| {
-                            let chosen = servers.iter().filter(move |server| chosen(server));
-                            chosen.map(|server| server.id.clone()).collect::<Vec<_>>()
-                        };
-                        view.accounts_off
-                            .extend(ids(model_servers::ModelServer::waits_for_a_yes));
-                        view.accounts_paid_by_use
-                            .extend(ids(model_servers::ModelServer::is_billed_by_use));
+                        let off = servers.iter().filter(|key| key.waits_to_be_turned_on());
+                        view.accounts_off.extend(off.map(|key| key.id.clone()));
                         servers
                             .into_iter()
                             .map(|server| model_server_view(server, &is_installed))
@@ -894,7 +885,6 @@ impl AppRuntime {
                             _ => Vec::new(),
                         },
                         models: look.models,
-                        billing: look.billing,
                         sends_in_clear: model_servers::sends_in_clear(&address),
                     }),
                     None,

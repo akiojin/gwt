@@ -2,9 +2,8 @@
 //! are servers with an address of their own, and other companies whose API key
 //! the person has (tools-and-accounts FR-015 to FR-018 and FR-034,
 //! runtime-environment-model FR-035). gwt starts work with a local model only
-//! when the person chooses it. A key of another company takes work by itself,
-//! one that is billed for each use only after the person agreed to that
-//! (tools-and-accounts FR-040 and FR-041).
+//! when the person chooses it. A key of another company takes work by itself
+//! (tools-and-accounts FR-041 and FR-042).
 //!
 //! The file keeps the address or the company, the models and the last four characters of a
 //! key. The key itself is only in the credential store of the OS, and no
@@ -23,7 +22,7 @@ use gwt_ai::{
     list_company_models, listed_models, look_at_endpoint, ApiFormat, EndpointAddress,
     EndpointProblem,
 };
-use gwt_core::usage::zai::{self, KeyPlan};
+use gwt_core::usage::zai;
 use serde::{Deserialize, Serialize};
 
 use crate::github_apps::keys::SecretStore;
@@ -36,16 +35,6 @@ pub(crate) const ID_PREFIX: &str = "model-server-";
 /// Whether the id is that of a local model or of a key of another company.
 pub(crate) fn is_server(id: &str) -> bool {
     id.starts_with(ID_PREFIX)
-}
-
-/// How the use of a key of another company is paid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Billing {
-    /// A monthly plan with limits, as with the sign-in of a tool.
-    Plan,
-    /// Each use costs money.
-    PerUse,
 }
 
 /// One saved server.
@@ -73,15 +62,12 @@ pub struct ModelServer {
     /// gwt which does not know companies starts nothing with the key.
     #[serde(default)]
     pub formats: Vec<ApiFormat>,
-    /// How its use is paid, for a company. `None` while nothing said so, as
-    /// with a key from before gwt kept this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing: Option<Billing>,
-    /// The person saw that each use costs money, and lets gwt use it by itself.
+    /// The person added the key of a company, or turned it on, since gwt starts
+    /// work with such keys by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub paid_use_allowed: bool,
-    /// When the person last did something for the key: entered it, allowed its
-    /// cost, or read its models. What its company refused before is over then.
+    pub takes_work: bool,
+    /// When the person last did something for the key: entered it, turned it
+    /// on, or read its models. What its company refused before is over then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_at: Option<String>,
 }
@@ -101,22 +87,16 @@ impl ModelServer {
         self.company.as_deref().and_then(OtherCompany::from_id)
     }
 
-    /// Whether each use may cost money: a key that nobody knows more about
-    /// counts as one that does.
-    pub fn is_billed_by_use(&self) -> bool {
-        self.company.is_some() && self.billing != Some(Billing::Plan)
-    }
-
-    /// Whether gwt may start work with it by itself. A key that is billed for
-    /// each use waits until the person says so: one added while gwt used such
-    /// keys only on request must not start to cost money with an update.
+    /// Whether gwt may start work with it by itself: a key of a company, from
+    /// when the person added it or turned it on.
     pub fn takes_work_by_itself(&self) -> bool {
-        self.other_company().is_some() && !self.waits_for_a_yes()
+        self.other_company().is_some() && self.takes_work
     }
 
-    /// Whether it is left out only because nobody agreed to pay for each use.
-    pub fn waits_for_a_yes(&self) -> bool {
-        self.is_billed_by_use() && !self.paid_use_allowed
+    /// Whether it is a key from a gwt that used such keys only on request. An
+    /// update turns none of them on.
+    pub fn waits_to_be_turned_on(&self) -> bool {
+        self.other_company().is_some() && !self.takes_work
     }
 
     pub fn has_given_name(&self) -> bool {
@@ -253,8 +233,6 @@ pub enum ModelServerError {
     Unsupported,
     #[error("Enter a name for the model.")]
     ModelName,
-    #[error("gwt could not tell how {0} bills this key. Choose whether it belongs to a plan.")]
-    BillingUnknown(&'static str),
     #[error("The local models and the keys of other companies could not be saved or read: {0}")]
     Io(#[from] io::Error),
 }
@@ -277,10 +255,6 @@ pub struct NewModelServer<'a> {
     /// Not needed by a server that asks for none.
     pub key: Option<&'a str>,
     pub model: Option<&'a str>,
-    /// How the screen told the person that the key is paid, or what the person
-    /// chose there. Only [`Billing::PerUse`] is their word that gwt may use it
-    /// although each use costs money.
-    pub billing: Option<Billing>,
 }
 
 /// What a server or a company offers.
@@ -289,8 +263,6 @@ pub struct Look {
     /// `None` when it lists none.
     pub models: Option<Vec<String>>,
     pub formats: Vec<ApiFormat>,
-    /// `None` for a server, and for a company that does not say it.
-    pub billing: Option<Billing>,
 }
 
 /// Looks at a server or a company without saving anything, for the choice of
@@ -302,7 +274,6 @@ pub fn look(place: Place<'_>, key: Option<&str>) -> Result<Look> {
             Look {
                 models: look.models,
                 formats: look.formats,
-                billing: None,
             }
         }
         Place::Company(company) => {
@@ -311,31 +282,9 @@ pub fn look(place: Place<'_>, key: Option<&str>) -> Result<Look> {
                 models: list_company_models(&models_url(company), key)?
                     .filter(|models| !models.is_empty()),
                 formats: Vec::new(),
-                billing: billing_of(company, key),
             }
         }
     })
-}
-
-/// How a key the company accepts is paid, or `None` when that is not clear.
-/// Only Z.ai has plans whose keys these tools can use.
-fn billing_of(company: OtherCompany, key: &str) -> Option<Billing> {
-    if company != OtherCompany::ZAi {
-        return Some(Billing::PerUse);
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    billing_in(&runtime.block_on(zai::ask(&quota_url(), key)))
-}
-
-fn billing_in(plan: &KeyPlan) -> Option<Billing> {
-    match plan {
-        KeyPlan::Plan { .. } => Some(Billing::Plan),
-        KeyPlan::NoPlan => Some(Billing::PerUse),
-        KeyPlan::Unclear(_) => None,
-    }
 }
 
 #[cfg(test)]
@@ -377,14 +326,6 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         Place::Company(company) => (String::new(), Some(company.id().to_owned())),
     };
     let look = look(new.place, key)?;
-    let billing = match new.place {
-        Place::Address(_) => None,
-        Place::Company(company) => Some(
-            look.billing
-                .or(new.billing)
-                .ok_or(ModelServerError::BillingUnknown(company.name()))?,
-        ),
-    };
     let key_end = key.map(end_of);
     if company.is_some() {
         for saved in list()? {
@@ -397,6 +338,7 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         }
     }
     let mut server = ModelServer {
+        takes_work: company.is_some(),
         id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
         name: String::new(),
         address,
@@ -405,13 +347,10 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         model,
         models: None,
         formats: Vec::new(),
-        billing: None,
-        paid_use_allowed: agreed_to_pay_by_use(billing, new.billing),
         changed_at: Some(now()),
     };
     server.name = given(Some(new.name)).map_or_else(|| server.own_name(), str::to_owned);
     take(&mut server, look);
-    server.billing = billing;
     if let Some(key) = key {
         keys.put(&server.id, key)
             .map_err(ModelServerError::KeyStore)?;
@@ -425,11 +364,6 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         let _ = keys.delete(&server.id);
     }
     saved
-}
-
-/// Whether the person was told that each use of the key costs money.
-fn agreed_to_pay_by_use(billing: Option<Billing>, told: Option<Billing>) -> bool {
-    billing == Some(Billing::PerUse) && told == Some(Billing::PerUse)
 }
 
 fn host_of(root: &str) -> String {
@@ -521,10 +455,6 @@ pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<Mo
         if !named {
             server.name = server.own_name();
         }
-        // The new key may be paid in another way. Only a yes that was given
-        // for paying by use goes on.
-        server.paid_use_allowed &= server.billing == Some(Billing::PerUse);
-        server.billing = None;
         server.changed_at = Some(now());
         take(server, look);
     });
@@ -544,37 +474,16 @@ pub fn choose_model(id: &str, model: &str) -> Result<ModelServer> {
     edit(id, |server| server.model = Some(model.to_owned()))
 }
 
-/// The person turned a key on that waited because each use costs money.
-pub fn allow_paid_use(id: &str) -> Result<ModelServer> {
+/// The person turned the key of a company on.
+pub fn turn_on(id: &str) -> Result<ModelServer> {
     edit(id, |server| {
-        server.paid_use_allowed = server.is_billed_by_use();
+        server.takes_work = server.company.is_some();
         server.changed_at = Some(now());
     })
 }
 
 fn now() -> String {
     gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis()
-}
-
-/// Keeps how a key is paid once the company said so. `asked` is the server as
-/// it was then: the answer says nothing about a key that replaced its own.
-pub(crate) fn note_billing(asked: &ModelServer, plan: &KeyPlan) -> Result<()> {
-    let Some(billing) = billing_in(plan) else {
-        return Ok(());
-    };
-    let same_key = |server: &ModelServer| {
-        (&server.key_end, &server.changed_at) == (&asked.key_end, &asked.changed_at)
-    };
-    let saved = one(&asked.id)?;
-    if saved.billing == Some(billing) || !same_key(&saved) {
-        return Ok(());
-    }
-    edit(&asked.id, |server| {
-        if same_key(server) {
-            server.billing = Some(billing);
-        }
-    })
-    .map(|_| ())
 }
 
 /// Names the server; an empty name is the one gwt gave it.
@@ -661,7 +570,6 @@ fn end_of(key: &str) -> String {
 fn take(server: &mut ModelServer, look: Look) {
     server.models = look.models;
     server.formats = look.formats;
-    server.billing = look.billing.or(server.billing);
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -15511,7 +15511,7 @@ impl SchedulerState {
         first
     }
 
-    /// tools-and-accounts FR-043: a company that refused a key for its money,
+    /// tools-and-accounts FR-044: a company that refused a key for its money,
     /// its plan or the key itself says no time. The person mends that in gwt,
     /// which ends the wait, or at the company, which nobody tells gwt.
     fn try_companies_again(&mut self, now: &str) {
@@ -63763,13 +63763,13 @@ mod tests {
         }
     }
 
-    /// tools-and-accounts FR-043.
+    /// tools-and-accounts FR-044.
     #[test]
     fn a_company_that_refused_its_key_is_tried_again_once_it_was_mended() {
         use crate::execution_environments::{companies::tests::computer_with, model_servers};
         let home = tempfile::tempdir().unwrap();
-        let key = "model-server-billed";
-        let _home = computer_with(&home, &["claude"], &[(key, "zai", Some("per_use"))]);
+        let key = "model-server-key";
+        let _home = computer_with(&home, &["claude"], &[(key, "zai", true)]);
         let at = |minutes: i64| {
             (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes))
                 .to_rfc3339()
@@ -63800,7 +63800,7 @@ mod tests {
         let mut monitor = held(at(-10));
         monitor.retry_unknown_quota_hold(&at(0));
         assert!(waits(&monitor), "nothing was done for the key");
-        model_servers::allow_paid_use(key).unwrap();
+        model_servers::turn_on(key).unwrap();
         monitor.retry_unknown_quota_hold(&at(0));
         assert!(!waits(&monitor));
 

@@ -511,20 +511,34 @@ fn model_server_for_launch(
         .filter(|account| account.is_model_server())
         .map(|account| account.account_id.as_str());
     // Work that starts by itself with a model of another company takes the key
-    // that company's models need (tools-and-accounts FR-044). A conversation
+    // that company's models need (tools-and-accounts FR-045). A conversation
     // that goes on, and what a person starts by hand, name theirs.
-    let by_model = (config.execution_account_id.is_none()
+    let decided_by_model = config.execution_account_id.is_none()
         && before.is_none()
         && config.session_mode == gwt_agent::SessionMode::Normal
-        && !started_by_hand(config))
-    .then(|| {
+        && !started_by_hand(config);
+    let by_model = decided_by_model.then(|| {
         execution_environments::companies::key_for_launch(
             config.agent_id.command(),
             config.model.as_deref(),
             project_root,
         )
-    })
-    .flatten();
+    });
+    let by_model = by_model.flatten();
+    // Its key was turned off between the choice and the start. An account of
+    // the tool's own maker has no such model.
+    if decided_by_model && by_model.is_none() {
+        if let Some(company) = execution_environments::companies::registered_for(
+            config.agent_id.command(),
+            config.model.as_deref(),
+        ) {
+            return Err(format!(
+                "The model belongs to {}, and no key of {} is in use here.",
+                company.full_name(),
+                company.name()
+            ));
+        }
+    }
     let Some(id) = config
         .execution_account_id
         .as_deref()
@@ -1268,6 +1282,17 @@ mod tests {
         turn(false);
         let on_zai = || new(AgentId::ClaudeCode, Some("model-server-zai"));
         assert!(start(&mut on_zai(), None).is_err());
+        // tools-and-accounts FR-045: work chosen before that does not start
+        // with a model that the account of the tool lacks.
+        let by_itself = |model: &str| {
+            let mut config = new(AgentId::ClaudeCode, None);
+            config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+            config.model = Some(model.to_owned());
+            start(&mut config, None)
+        };
+        let refused = by_itself("glm-5.4").err().unwrap();
+        assert!(refused.contains("belongs to Z.ai GLM"), "{refused}");
+        assert!(by_itself("opus").unwrap().is_none());
         let mut going_on = crate::session_launch::launch_config_from_persisted_session(&earlier);
         assert!(start(&mut going_on, Some(&earlier)).is_err());
         turn(true);
