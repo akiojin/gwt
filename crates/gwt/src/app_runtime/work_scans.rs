@@ -1157,29 +1157,54 @@ fn takes_away(event: &notify::Event) -> bool {
 #[derive(Clone, PartialEq, Eq)]
 struct RootStamp {
     path: PathBuf,
+    /// Unix may give the number of a folder that is gone to a new one. Windows
+    /// gives a new folder the time of one that just stood at the same path.
     created: Option<SystemTime>,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
+    /// The volume and the number of the folder on it.
+    folder: (u64, u64),
 }
 
 impl RootStamp {
     fn capture(path: PathBuf) -> Option<Self> {
-        let metadata = fs::metadata(&path).ok()?;
-        if !metadata.is_dir() {
-            return None;
-        }
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Some(Self {
+        let (metadata, folder) = Self::look(&path)?;
+        metadata.is_dir().then(|| Self {
             path,
             created: metadata.created().ok(),
-            #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(unix)]
-            inode: metadata.ino(),
+            folder,
         })
+    }
+
+    #[cfg(unix)]
+    fn look(path: &Path) -> Option<(fs::Metadata, (u64, u64))> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata(path).ok()?;
+        let folder = (metadata.dev(), metadata.ino());
+        Some((metadata, folder))
+    }
+
+    #[cfg(windows)]
+    fn look(path: &Path) -> Option<(fs::Metadata, (u64, u64))> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+            },
+        };
+        // Opened as `fs::metadata` does it, without a right to anything.
+        let folder = fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+            .ok()?;
+        let mut information = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open for the call, which only writes `information`.
+        unsafe { GetFileInformationByHandle(HANDLE(folder.as_raw_handle()), &mut information) }
+            .ok()?;
+        let number =
+            (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
+        let volume = information.dwVolumeSerialNumber.into();
+        Some((folder.metadata().ok()?, (volume, number)))
     }
 }
 
@@ -1926,8 +1951,13 @@ mod tests {
         let away = temp.path().join("away");
         let before = inputs.current_revision().unwrap();
         fs::rename(&two, &away).unwrap();
-        wait_for_change(&inputs, before);
+        // Windows does not tell that a watched folder itself was moved. Its
+        // watch goes along, and tells what happens in it.
+        if !cfg!(windows) {
+            wait_for_change(&inputs, before);
+        }
         fs::write(away.join("edited"), "elsewhere").unwrap();
+        wait_for_change(&inputs, before);
         fs::rename(&away, &two).unwrap();
         assert_eq!(scan(&mut inputs, &[&one, &two]), ["two"]);
         // The new watch sees what happens there now.
@@ -1941,6 +1971,29 @@ mod tests {
         wait_for_change(&inputs, before);
         assert!(scan(&mut inputs, &[&one, &two]).is_empty());
         assert!(inputs.current_revision().is_some());
+    }
+
+    /// Windows does not tell of it, and gives the new folder the creation time
+    /// of the one that stood there: the watch stayed with the old one.
+    #[test]
+    fn another_folder_in_the_place_of_a_root_is_watched() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(temp.path());
+        let [one, two] = linked_worktrees(temp.path(), &repo);
+        let paths = [one, two.clone()];
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, &paths).expect("watch");
+
+        let new = temp.path().join("new");
+        fs::create_dir(&new).unwrap();
+        fs::copy(two.join(".git"), new.join(".git")).unwrap();
+        fs::rename(&two, temp.path().join("away")).unwrap();
+        fs::rename(&new, &two).unwrap();
+        inputs.observe_roots(&repo, &paths).expect("watch");
+
+        let before = inputs.current_revision().unwrap();
+        fs::write(two.join("edited"), "in the new folder").unwrap();
+        wait_for_change(&inputs, before);
     }
 
     /// Issue #8631: `work/a` was cleaned up, `work/a/b` came, and nobody
