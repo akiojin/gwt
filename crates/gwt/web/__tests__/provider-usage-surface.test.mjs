@@ -364,7 +364,7 @@ test("Claude account card labels Fable weekly with its reported usage and reset"
     Object.assign(globalThis, previous);
   }
 });
-test("Claude usage credits preserve supplied amounts and missing values", async () => {
+test("Claude usage credits are shown in their currency, and missing values as missing", async () => {
   const { createProviderUsageSurface } = await import(
     pathToFileURL(resolve(here, "../provider-usage-surface.js")).href
   );
@@ -383,7 +383,7 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
       });
       usageCard(surface, document, "claude_code");
     };
-    applyExtraUsage({ is_enabled: true, used_credits: 24.5, monthly_limit: 100,
+    applyExtraUsage({ is_enabled: true, used_credits: 2450, monthly_limit: 10000,
       utilization: 24.5, currency: "USD", disabled_reason: null });
 
     let credits = document.querySelector('[data-usage-credits="true"]');
@@ -391,12 +391,12 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
     assert.equal(credits.querySelector(".op-usage-win__lbl").textContent, "Usage credits");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "25%");
     assert.equal(credits.querySelector(".op-usage-bar__fill").style.width, "25%");
-    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "24.5 / 100 USD");
+    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "24.50 / 100.00 USD");
 
     applyExtraUsage({ is_enabled: true, used_credits: 0, monthly_limit: null,
       utilization: null, currency: "USD", disabled_reason: null });
     credits = document.querySelector('[data-usage-credits="true"]');
-    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "0 / — USD");
+    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "0.00 / — USD");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "—");
     assert.equal(credits.querySelector(".op-usage-bar"), null);
 
@@ -405,6 +405,14 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
     credits = document.querySelector('[data-usage-credits="true"]');
     assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "— / —");
     assert.doesNotMatch(credits.textContent, /0|USD/);
+
+    for (const [currency, shown] of [["JPY", "2450 / 10000 JPY"], ["EUR", "24.50 / 100.00 EUR"],
+      ["KWD", "2.450 / 10.000 KWD"], [null, "— / —"]]) {
+      applyExtraUsage({ is_enabled: true, used_credits: 2450, monthly_limit: 10000,
+        utilization: 24.5, currency, disabled_reason: null });
+      credits = document.querySelector('[data-usage-credits="true"]');
+      assert.equal(credits.querySelector(".op-usage-win__reset").textContent, shown);
+    }
 
     for (const extraUsage of [undefined, null, { is_enabled: false, used_credits: 24.5,
       monthly_limit: 100, utilization: 24.5, currency: "USD", disabled_reason: null }]) {
