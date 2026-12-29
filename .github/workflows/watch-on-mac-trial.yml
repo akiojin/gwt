@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: develop
+          ref: bridge/stores-asked-in-one-go
           persist-credentials: false
       - name: Reset broken pre-installed Rust on macOS runners
         if: runner.os == 'macOS'
@@ -38,32 +38,60 @@ jobs:
           save-if: 'false'
           shared-key: ${{ runner.os == 'macOS' && 'macos-workspace-v3' || 'windows-workspace' }}
         continue-on-error: true
-      - name: Both forms of the file
+      - name: How long a pass asks, one by one and in one go
         shell: bash
         run: |
-          git fetch -q --depth=2 origin bridge/replaced-worktree-watch
-          file=crates/gwt/src/app_runtime/work_scans.rs
-          git show FETCH_HEAD:$file > "$RUNNER_TEMP/fixed.rs"
-          # The tests of the change below the code of develop.
-          git show HEAD:$file | sed '/^#\[cfg(test)\]$/,$d' > "$RUNNER_TEMP/mixed.rs"
-          sed -n '/^#\[cfg(test)\]$/,$p' "$RUNNER_TEMP/fixed.rs" >> "$RUNNER_TEMP/mixed.rs"
-          sed -i 's|^        fs::rename(&new, &two).unwrap();|&\n        eprintln!("taken for the old one: {}", inputs.roots.as_ref().unwrap().stamps.contains(\&RootStamp::capture(two.clone()).unwrap()));|' "$RUNNER_TEMP/mixed.rs"
-          grep -n -A1 "fs::rename(&new" "$RUNNER_TEMP/mixed.rs"
-      - name: The new test without the change of the code
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cp "$RUNNER_TEMP/mixed.rs" crates/gwt/src/app_runtime/work_scans.rs
-          cargo test --locked -p gwt --bin gwt --no-run
-          for round in 1 2 3; do
-            cargo test --locked -p gwt --bin gwt -- another_folder_in_the_place --nocapture 2>&1 | tee -a "$RUNNER_TEMP/before.log" || true
-          done
-          test "$(grep -c "filesystem change did not invalidate the scan" "$RUNNER_TEMP/before.log")" = 3
-      - name: All tests of the watch with the change, three times
+          file=crates/gwt/src/project_work_events/folder_listing.rs
+          sed -i '' -e '$ d' $file
+          cat >> $file <<'RS'
+
+              fn cpu() -> f64 {
+                  let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+                  unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut used) };
+                  let of = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
+                  of(used.ru_utime) + of(used.ru_stime)
+              }
+
+              #[test]
+              fn measured() {
+                  let temp = tempfile::tempdir().unwrap();
+                  let stores: Vec<_> = (0..668).map(|n| temp.path().join(format!("w{n}/.gwt/work/events"))).collect();
+                  for store in &stores {
+                      for bucket in 0..256 {
+                          let bucket = store.join(format!("{bucket:02x}"));
+                          std::fs::create_dir_all(&bucket).unwrap();
+                          std::fs::write(bucket.join("a.jsonl"), "x").unwrap();
+                      }
+                  }
+                  for round in 0..3 {
+                      let _ = std::process::Command::new("sudo").arg("purge").status();
+                      let (began, before) = (std::time::Instant::now(), cpu());
+                      let mut seen = 0;
+                      for store in &stores {
+                          for entry in std::fs::read_dir(store).unwrap() {
+                              seen += usize::from(std::fs::symlink_metadata(entry.unwrap().path()).unwrap().is_dir());
+                          }
+                      }
+                      eprintln!("round {round} one by one: {seen} folders, {:.2} s, cpu {:.2} s", began.elapsed().as_secs_f64(), cpu() - before);
+                      let _ = std::process::Command::new("sudo").arg("purge").status();
+                      let (began, before) = (std::time::Instant::now(), cpu());
+                      let seen: usize = stores.iter().map(|store| list(store).unwrap().len()).sum();
+                      eprintln!("round {round} in one go: {seen} folders, {:.2} s, cpu {:.2} s", began.elapsed().as_secs_f64(), cpu() - before);
+                  }
+              }
+          }
+          RS
+          cargo test --locked -p gwt --lib -- folder_listing::tests::measured --nocapture
+          git checkout -q $file
+      - name: The intake on macOS
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          cp "$RUNNER_TEMP/fixed.rs" crates/gwt/src/app_runtime/work_scans.rs
-          touch crates/gwt/src/app_runtime/work_scans.rs
-          cargo test --locked -p gwt --bin gwt --no-run
-          for round in 1 2 3; do cargo test --locked -p gwt --bin gwt -- work_scans; done
+          git checkout -q crates
+          cargo test --locked -p gwt --lib -- project_work_events
+      - name: Clippy on macOS
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          rustup component add clippy
+          cargo clippy --locked -p gwt --lib --tests -- -D warnings
