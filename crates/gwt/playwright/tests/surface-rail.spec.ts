@@ -1028,7 +1028,7 @@ test.describe("Surface rail", () => {
       await expect(tabs).toHaveCount(settingsPanelIds.length);
       expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
         .toEqual(settingsPanelIds);
-      await tabs.filter({ hasText: "System" }).click();
+      await openSettingsTab(settings, "system");
       await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
       const targets = () => settings.evaluate(root => [...root.querySelectorAll(":is(button, input, select, textarea)")]
         .filter(node => !node.closest(".settings-tabs") && (node as HTMLElement).offsetParent !== null)
