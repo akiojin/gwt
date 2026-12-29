@@ -1088,11 +1088,28 @@ impl Link {
         github: &GitHub,
         repository: &LinkRepository,
     ) -> Result<bool, GitHubError> {
-        if github.find_repository().await?.as_ref() == Some(repository) {
+        let found = github.find_repository().await?;
+        if found.is_some_and(|found| self.is_same_repository(&found, repository)) {
             return Ok(true);
         }
         self.refuse_other_account(github, repository).await?;
         Ok(false)
+    }
+
+    /// Whether GitHub's answer is the repository that this computer knows. It
+    /// keeps the new address if the person's name at GitHub changed.
+    fn is_same_repository(&self, found: &LinkRepository, known: &LinkRepository) -> bool {
+        if found.id != known.id {
+            return false;
+        }
+        if found.full_name != known.full_name {
+            locked(&self.stored).repository = Some(found.clone());
+            if let Err(error) = self.save() {
+                // Asked again after the next start.
+                tracing::warn!(%error, "could not save the repository's new address");
+            }
+        }
+        true
     }
 
     /// Refuse if a phone's key still reaches the repository that this
@@ -1222,8 +1239,15 @@ impl Link {
                     .map_err(|_| GitHubError::Invalid)?;
                 match github.close_slot(repository, one.slot, &ended).await {
                     Ok(()) => {}
-                    Err(GitHubError::NotFound) => {
-                        self.sees_repository(github, repository).await?;
+                    Err(gone @ (GitHubError::NotFound | GitHubError::Moved)) => {
+                        let there = self.sees_repository(github, repository).await?;
+                        // Asked at the old address: the mailbox may still be
+                        // open at the new one.
+                        if locked(&self.stored).repository.as_ref() != Some(repository)
+                            || (gone == GitHubError::Moved && !there)
+                        {
+                            return Err(GitHubError::Moved);
+                        }
                     }
                     Err(error) if error.ends_the_round() => return Err(error),
                     Err(error) => {
@@ -1470,6 +1494,8 @@ struct Runner {
     refused: Option<(u32, Instant, GitHubError)>,
     /// When the repository was last seen to be the person's own private one.
     checked: Option<Instant>,
+    /// GitHub has the repository at another address than the stored one.
+    moved: bool,
     /// Seconds that GitHub asked for with its last answer.
     asked_to_wait: Option<u64>,
 }
@@ -1545,6 +1571,7 @@ impl Runner {
             failures: 0,
             refused: None,
             checked: None,
+            moved: false,
             asked_to_wait: None,
         }
     }
@@ -1636,6 +1663,7 @@ impl Runner {
             Err(error) => {
                 // A refused or lapsed sign-in is read again next time.
                 self.github = None;
+                self.moved = error == GitHubError::Moved;
                 self.failures = self.failures.saturating_add(1);
                 let asked = match error {
                     GitHubError::Limited(seconds) => Some(seconds),
@@ -1679,25 +1707,26 @@ impl Runner {
     async fn check_repository(
         &mut self,
         github: &GitHub,
-        repository: &LinkRepository,
-    ) -> Result<(), GitHubError> {
+        repository: LinkRepository,
+    ) -> Result<LinkRepository, GitHubError> {
         if self
             .checked
             .is_some_and(|checked| checked.elapsed() < REPOSITORY_CHECK)
         {
-            return Ok(());
+            return Ok(repository);
         }
         self.checked = None;
         let found = github.find_repository().await?;
-        if found.as_ref() != Some(repository) {
-            self.link.refuse_other_account(github, repository).await?;
-        }
-        match found {
-            Some(found) if found == *repository => self.checked = Some(Instant::now()),
-            Some(_) => return Err(GitHubError::ForeignRepository),
-            None => return Err(GitHubError::NotFound),
-        }
-        Ok(())
+        let foreign = match found {
+            Some(found) if self.link.is_same_repository(&found, &repository) => {
+                self.checked = Some(Instant::now());
+                return Ok(found);
+            }
+            Some(_) => GitHubError::ForeignRepository,
+            None => GitHubError::NotFound,
+        };
+        self.link.refuse_other_account(github, &repository).await?;
+        Err(foreign)
     }
 
     fn backoff(&self, failures: u32) -> Duration {
@@ -1731,6 +1760,12 @@ impl Runner {
             Some(github) => github,
             None => self.link.sign_in().await.ok_or(GitHubError::Unauthorized)?,
         };
+        if std::mem::take(&mut self.moved) {
+            let known = locked(&self.link.stored).repository.clone();
+            if let Some(known) = known {
+                self.link.sees_repository(&github, &known).await?;
+            }
+        }
         if withdraw {
             let closed = self.link.close_withdrawn(&github).await;
             if let Err(error) = closed {
@@ -1764,12 +1799,12 @@ impl Runner {
         } else {
             usual_wait
         };
-        if let (Some(repository), true) = (&repository, self.awaits_offers()) {
-            self.check_repository(&github, repository).await?;
-            let look = github.look(repository).await?;
+        if let (Some(repository), true) = (repository, self.awaits_offers()) {
+            let repository = self.check_repository(&github, repository).await?;
+            let look = github.look(&repository).await?;
             let waiting = std::mem::take(&mut self.waiting);
             for (issue, body) in look.bodies.unwrap_or(waiting) {
-                if self.offer(&github, repository, issue, &body).await? == Offer::Later {
+                if self.offer(&github, &repository, issue, &body).await? == Offer::Later {
                     self.waiting.push((issue, body));
                 }
             }
@@ -2149,7 +2184,8 @@ async fn prepare(
     // Phones here use the repository of another account: another one in its
     // place would hide them, and the phones of other computers.
     let known = locked(&link.stored).repository.clone();
-    if let Some(known) = known.filter(|known| found.as_ref() != Some(known)) {
+    let found_id = found.as_ref().map(|found| found.id);
+    if let Some(known) = known.filter(|known| found_id != Some(known.id)) {
         link.refuse_other_account(&github, &known)
             .await
             .map_err(at(PairingStep::Repository))?;

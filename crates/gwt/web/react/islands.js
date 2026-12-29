@@ -12078,7 +12078,7 @@ function Pairing({ pairing, page, qr, held, now, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => actions.refuse(pairing.request_id), children: "Decline" }),
           !pairing.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.approve(pairing.request_id), children: "Allow" })
         ] }),
-        pairing.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-left", role: "status", children: "Answer in the window gwt opened on this computer." }),
+        pairing.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-left", role: "status", children: "gwt opened one more window on this computer, in front of the others. Press Allow this phone in it. If you do not see it, look on your other screens or press gwt in the taskbar." }),
         pairing.problem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: pairing.problem })
       ] });
     case "failed":

@@ -385,7 +385,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);
-  machine.mountNotificationOffer(noticesView);
+  machine.mountNotificationOffer(doc.getElementById("operator-notice-stack") || doc.body);
   const VIEWS = Object.entries({ home: homeView, projects: projectsView, setup: setupView,
     environments: environmentsView, open: openView, notifications: allNotices.element,
     settings: machine.settings, updates: machine.updates, logs: machine.logs });

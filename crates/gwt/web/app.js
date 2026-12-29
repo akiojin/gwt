@@ -4163,7 +4163,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       windowCatalogModel.subscribe(model => model.catalog, notificationCenter.projectNamed);
       const notificationSettings = createNotificationSettings({ window, send, onPermissionChange: () => projectPageMetadata.reportAttention() });
       notificationSettings.mount(notificationCenter.footer(), { compact: true });
-      notificationSettings.mountOffer(notificationSurfaceArea, notificationSurfaceArea.firstChild);
+      notificationSettings.mountOffer(document.getElementById("operator-notice-stack"));
       notificationCenter.onOpenChange(open => {
         if (!open) return;
         notificationSettings.refresh();

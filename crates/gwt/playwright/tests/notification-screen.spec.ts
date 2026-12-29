@@ -130,10 +130,13 @@ test("AC-029 / AC-030: kinds narrow the list, and a row opens its issue and is r
 test("AC-032 / AC-033: a waiting question shows a card and one offer that asks only when pressed", async ({ page }, info) => {
   await tellNotices(page, { id: "first", issue_number: 1, message: "Issues launch requested" });
   await expect(page.locator(".toast-alerts__item, .notification-offer")).toHaveCount(0);
+  const surfaces = () => page.locator(".split-surfaces").boundingBox();
+  const before = await surfaces();
   await fill(page);
   await expect(page.locator(".toast-alerts__item")).toHaveCount(2);
   const offer = page.locator(".notification-offer");
   await expect(offer).toBeVisible();
+  expect(await surfaces(), "the offer moves nothing that is about to be pressed").toEqual(before);
   await page.screenshot({ path: info.outputPath("notification-cards.png") });
   expect(await page.evaluate(() => (window as any).__requests)).toBe(0);
   await offer.getByRole("button", { name: "Notify me" }).click();

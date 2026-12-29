@@ -87,8 +87,8 @@ export function createNotificationSettings({ window: windowRef, send, onPermissi
     mount(container, { compact = false } = {}) {
       return mountIsland("notification-settings", createIslandContainer(container), { store: model, actions, compact });
     },
-    mountOffer(container, before = null) {
-      return mountIsland("notification-offer", createIslandContainer(container, before), { store: model, actions });
+    mountOffer(container) {
+      return mountIsland("notification-offer", createIslandContainer(container), { store: model, actions });
     },
     /** A notice waits for the user: offer once, while nothing is decided. */
     decisionArrived() {

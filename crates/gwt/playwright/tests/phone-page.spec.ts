@@ -659,7 +659,7 @@ test("what waits on every computer is answered in the list, each at its own", as
 
   await page.goto(`${ORIGIN}/`);
   const rows = page.locator(".computers li");
-  await expect(rows.filter({ hasText: "Connected · 2 need you" })).toHaveCount(2);
+  await expect(rows.filter({ hasText: "Mac · 2 need you" })).toHaveCount(2);
   await expect(rows.filter({ hasText: "Windows" })).toContainText("Did not answer");
   await expect(rows.filter({ hasText: "Office" })).toContainText("Not checked");
   expect(await at("6th", "host.sent"), "no terminal is asked for").toEqual([{ type: "terminals", on: false }, { type: "project_open" }]);
@@ -667,6 +667,22 @@ test("what waits on every computer is answered in the list, each at its own", as
   await shoot("needs-you");
 
   const of = (name: string) => page.locator(".waits section").filter({ has: page.locator(".from", { hasText: name }) });
+  // What is pressed to choose or add a computer stays where it was, however
+  // many questions come, and an answer never takes its place.
+  const places = () => page.locator(".computers li, .computers .add").evaluateAll(all => all.map(node => node.getBoundingClientRect().top));
+  const placed = await places();
+  await at("6th", '(host.before = host.questions, host.questions = [...Array(7)].map((_, index) => ({ ...host.before[0], id: "more" + index })), host.show())');
+  await expect(rows.filter({ hasText: "Mac · 7 need you" })).toHaveCount(1);
+  await expect(of("6th").locator(".card")).toHaveCount(1);
+  expect(await places()).toEqual(placed);
+  const lowest = await page.locator(".computers .add").evaluate(node => node.getBoundingClientRect().bottom);
+  expect((await page.locator(".waits").boundingBox())!.y).toBeGreaterThan(lowest);
+  await at("6th", "(host.questions = host.before, host.show())");
+  await still();
+  await of("6th").getByRole("button", { name: "Show 1 more" }).click();
+  await still();
+  await of("7th").getByRole("button", { name: "Show 1 more" }).click();
+
   await still();
   // The same question waits at both.
   await of("7th").getByRole("button", { name: "Preferences" }).click();
@@ -715,7 +731,7 @@ test("what waits on every computer is answered in the list, each at its own", as
   await page.getByRole("button", { name: "Terminal" }).click();
   await expect(page.locator(".xterm-rows")).toContainText("screen of 7th gwt");
   await page.getByRole("button", { name: "Your computers" }).click();
-  await expect(rows.filter({ hasText: "7th" })).toContainText("Connected");
+  await expect(rows.filter({ hasText: "7th" })).toContainText("1 needs you");
   expect(await at("7th", '[host.connects, host.open, host.sent.filter(({ type }) => type === "terminals").at(-1).on]')).toEqual([1, true, false]);
   await expect.poll(() => at("6th", "host.connects")).toBe(2);
 });
