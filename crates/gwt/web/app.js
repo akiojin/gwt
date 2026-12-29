@@ -231,7 +231,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // holds is made here and belongs to this call alone, so nothing of it can
       // reach the project that comes after it. `signal` ends its listeners and
       // timers; what else it opened, `leaveProject` closes.
-    function mountProject({ signal, chrome: pageChrome, frame: __op, open: openPage, first, startedAt, place: placeToShow, touched }) {
+    function mountProject({ signal, chrome: pageChrome, frame: __op, open: openPage, gwtAnswered, first, startedAt, place: placeToShow, touched }) {
       const every = (run, ms) => {
         const timer = window.setInterval(run, ms);
         signal.addEventListener("abort", () => window.clearInterval(timer));
@@ -1117,6 +1117,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         ...updateCtaController
       } = createUpdateCtaController({
         document,
+        signal,
         send,
         setVersionState,
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
@@ -1952,6 +1953,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         appChrome.setDevice(hub.device_name);
         renderAppState({ ...appState, app_version: hub.app_version });
         updateCtaController.gwtAnswered(hub.app_version);
+        gwtAnswered(hub.app_version);
       }
 
       function renderAppState(nextState, incomingRuntimeStatus = false) {

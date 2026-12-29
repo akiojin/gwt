@@ -97,7 +97,7 @@ function fixture({ routeProjectKey = null } = {}) {
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
     },
-    clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} },
+    clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} }, gwtAnswered() {},
     advisoryResyncs: [], phoneGrids: { reconnect() {} }, resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
     dispatcherOptions: [],

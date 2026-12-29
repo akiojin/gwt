@@ -84,6 +84,20 @@ test("a press on another project's link opens it in place, at the address of the
   assert.equal(projects[1].signal.aborted, false);
 });
 
+test("once another version of gwt answered, the next project is loaded and gets its scripts", () => {
+  const { projects, log, click, back } = fixture();
+  projects[0].gwtAnswered("1.0.0");
+  click(at(B));
+  projects[1].gwtAnswered("1.0.0");
+  projects[1].gwtAnswered("1.1.0");
+  log.length = 0;
+  assert.equal(click(at(C)), true);
+  assert.deepEqual(log, [["load", at(C)]]);
+  back(at(A));
+  assert.deepEqual(log.at(-1), ["reload"]);
+  assert.equal(projects.length, 2);
+});
+
 test("the browser keeps every other press on a link", () => {
   const { projects, log, click } = fixture();
   for (const [href, event, attributes] of [
@@ -166,7 +180,7 @@ test("only what the person does on the new project counts as touching it", () =>
 
 test("a project that does not open in place is loaded by the browser, once", () => {
   for (const [broken, load] of [["leave", ["load", at(B)]], ["mount", ["reload"]]]) {
-    const { projects, log, errors, click } = fixture({ mount: project => {
+    const { window, projects, log, errors, click } = fixture({ mount: project => {
       if (broken === "leave") project.whenLeft = () => { throw new Error("did not end"); };
       else if (!project.first) throw new Error("did not start");
     } });
@@ -177,6 +191,11 @@ test("a project that does not open in place is loaded by the browser, once", () 
     click(at(C));
     assert.equal(projects.length, seen, "nothing more happens on a page that is going away");
     assert.equal(log.filter(([what]) => what !== "push").length, 1);
+    const shown = persisted => window.dispatchEvent(Object.assign(new globalThis.Event("pageshow"), { persisted }));
+    shown(false);
+    assert.equal(log.filter(([what]) => what !== "push").length, 1);
+    shown(true);
+    assert.deepEqual(log.at(-1), ["reload"], "Back brought the page that gave up out of the browser's memory");
   }
 });
 
@@ -257,6 +276,14 @@ test("Home stays in view until the module of a project is there", async () => {
   assert.equal(projects.length, 2);
   assert.equal(projects[1].path, at(B), "the last one asked for");
   assert.deepEqual(log.filter(([what]) => what === "push"), [["push", at(B)]]);
+});
+
+test("Home does not mix its scripts with those of another version of gwt", () => {
+  const { projects, log } = fixture({ path: "/", project: false });
+  projects[0].gwtAnswered("1.0.0");
+  projects[0].gwtAnswered("1.1.0");
+  projects[0].open(at(A));
+  assert.deepEqual(log, [["load", at(A)]], "the project's module is not asked for");
 });
 
 test("a module that does not load leaves the way to the browser", async () => {

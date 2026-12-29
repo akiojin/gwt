@@ -131,7 +131,7 @@ const HUB_RESULT_KINDS = new Set([
   "project_opened",
 ]);
 
-function createHubApp({ document: doc, window: win, signal, open, touched, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {}, side, setUpdate = () => {}, themeManager = null }) {
+function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = () => {}, touched, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {}, side, setUpdate = () => {}, themeManager = null }) {
   let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let socket = null;
@@ -512,6 +512,7 @@ function createHubApp({ document: doc, window: win, signal, open, touched, setVe
     };
     setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
     machine.setCurrentVersion(catalog.app_version);
+    gwtAnswered(catalog.app_version);
     if (catalog.projects.some(project => project?.project_key)) said.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
     allNotices.refresh();
@@ -769,7 +770,7 @@ function createHubApp({ document: doc, window: win, signal, open, touched, setVe
 
 // Given a `chrome`, the page lends its frame and may take it back (`signal`).
 export function mountHubApp({ window: win, document: doc, chrome: frame = createAppChrome({ document: doc }),
-  signal = new AbortController().signal, open = (url, { replace = false } = {}) => (replace ? win.location.replace(url) : win.location.assign(url)), place = null, touched }) {
+  signal = new AbortController().signal, open = (url, { replace = false } = {}) => (replace ? win.location.replace(url) : win.location.assign(url)), gwtAnswered, place = null, touched }) {
   doc.title = "gwt — Home";
   // Issue #7740: this page shares the header and footer; the version lives in
   // the footer. Issue #7639: the header's PM entry is Home and its Projects
@@ -797,7 +798,7 @@ export function mountHubApp({ window: win, document: doc, chrome: frame = create
   // The dialogs of this page put themselves into the emptied body, and stay
   // there beside the corner the cards show in.
   replacePage(doc, "route-body", [doc.getElementById("operator-notice-stack")].filter(Boolean));
-  app = createHubApp({ window: win, document: doc, signal, open, touched, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
+  app = createHubApp({ window: win, document: doc, signal, open, gwtAnswered, touched, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
     setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate, themeManager });
   const shortcuts = createDetachedIslandContainer(doc);

@@ -17,6 +17,14 @@ export function createPages({ window, document, loadProject }) {
   const resetPage = keepPage(document);
   const kinds = new Map();
   let shown = null, frame = null, waiting = null, left = false;
+  // The scripts of a page are those of the gwt that served it. Once another
+  // version answers, the next page loads its address and gets the new ones.
+  let served = "", outdated = false;
+  const gwtAnswered = version => {
+    if (!version) return;
+    served ||= version;
+    outdated = version !== served;
+  };
 
   // Home narrowed to what waits for the person has an address of its own.
   function pageAt(href) {
@@ -47,7 +55,7 @@ export function createPages({ window, document, loadProject }) {
     shown = { ...page, life, endStores: holdStores(), leave: () => {} };
     // An answer that a page still waited for when it was left moves nobody.
     const openFromHere = (url, how) => { if (!signal.aborted) open(url, how); };
-    shown.leave = kinds.get(page.kind).mount({ window, document, chrome, frame: frame?.value, signal, open: openFromHere,
+    shown.leave = kinds.get(page.kind).mount({ window, document, chrome, frame: frame?.value, signal, open: openFromHere, gwtAnswered,
       first, startedAt, place, ...(!first && { touched: () => used }) });
   }
 
@@ -64,10 +72,16 @@ export function createPages({ window, document, loadProject }) {
     resetPage();
   }
 
+  const load = (url, replace) => { if (replace) window.location.replace(url); else window.location.assign(url); };
+
   // Whatever goes wrong on the way, the browser loads the address as it always
   // did, so nobody stays on half a page.
   function change(page, settings, { url = null, replace = false } = {}) {
     if (left) return;
+    if (outdated) {
+      if (url) load(url, replace); else window.location.reload();
+      return;
+    }
     let moved = !url;
     const giveUp = error => {
       window.console?.error?.("gwt: this page did not open in place", error);
@@ -96,7 +110,7 @@ export function createPages({ window, document, loadProject }) {
   function open(url, { replace = false } = {}) {
     const page = pageAt(url);
     if (!page || page.id === shown.id) {
-      if (replace) window.location.replace(url); else window.location.assign(url);
+      load(url, replace);
       return;
     }
     change(page, { startedAt: window.performance.now() }, { url: page.address, replace });
@@ -114,7 +128,7 @@ export function createPages({ window, document, loadProject }) {
   });
   // Somebody on the way to a project's link will need its module.
   for (const type of ["pointerover", "focusin"]) document.addEventListener(type, event => {
-    if (kinds.has("project") || !shown) return;
+    if (kinds.has("project") || !shown || outdated) return;
     const link = linkOf(event);
     if (link && pageAt(link.href)?.kind === "project") loadProject().catch(() => {});
   });
@@ -125,6 +139,9 @@ export function createPages({ window, document, loadProject }) {
     waiting = null;
     if (page && shown && page.id !== shown.id) change(page, { place: event.state?.gwtPlace ?? null });
   });
+
+  // Back can bring this page out of the browser's memory after it gave up.
+  window.addEventListener("pageshow", event => { if (event.persisted && left) window.location.reload(); });
 
   return {
     // The page that the browser loaded this address for.

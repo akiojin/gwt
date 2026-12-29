@@ -39,7 +39,7 @@ export function createHubMachineScreens({
   const notifications = createNotificationSettings({ window, send });
   const { handleUpdateState, handleUpdateAutoApply, handleUpdateProgress, handleUpdateApplyError, handleUpdateReady, handleUpdateDownloadStatus,
     handleUpdateApplyPendingPersisted, handleUpdateSettings, handleUpdateCheckResult, handleUpdateRestartImpact, ...updateController } = createUpdateCtaController({
-    document, send, setVersionState,
+    document, signal, send, setVersionState,
     // Home says it on the navigation; the screen itself has the buttons.
     showNotice: false,
     showLog: () => openLogs(),
