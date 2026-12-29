@@ -295,8 +295,12 @@ impl OfficialPlaces {
             }
             AgentId::Antigravity | AgentId::Hermes | AgentId::MuseCode => {
                 places.commands = vec![bin];
-                if let Some(programs) = programs.filter(|_| descriptor.command == "agy") {
-                    places.commands.push(programs.join("agy").join("bin"));
+                if let Some(programs) = programs {
+                    places.commands.extend(match descriptor.command {
+                        "agy" => Some(programs.join("agy").join("bin")),
+                        "muse" => Some(programs.join("Programs").join("muse")),
+                        _ => None,
+                    });
                 }
             }
             _ => {}
