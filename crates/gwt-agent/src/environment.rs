@@ -99,8 +99,9 @@ where
 /// Compute the hydrated `PATH` for the given base environment.
 ///
 /// On non-Windows the result includes macOS `/usr/libexec/path_helper` output
-/// and `~/.bun/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/.grok/bin` if they exist. On Windows
-/// the result echoes the input PATH (if any) without modification. Returns
+/// and `~/.bun/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/.grok/bin` if they exist.
+/// On Windows it includes those too, and what the person's own `Path` setting
+/// holds by now: an installer adds its folder there after gwt has started. Returns
 /// `None` only when no PATH entries can be derived (input had no PATH and
 /// hydration found no fallbacks).
 pub fn compute_hydrated_path<I>(base_env: I) -> Option<String>
@@ -678,7 +679,40 @@ fn normalize_windows_path_key(env: &mut HashMap<String, String>) {
 fn normalize_windows_path_key(_env: &mut HashMap<String, String>) {}
 
 #[cfg(windows)]
-fn hydrate_host_path(_env: &mut HashMap<String, String>) {}
+fn hydrate_host_path(env: &mut HashMap<String, String>) {
+    let Some(home) = env
+        .iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case("USERPROFILE") && !value.trim().is_empty())
+        .map(|(_, value)| PathBuf::from(value))
+    else {
+        return;
+    };
+    let before = env.get("PATH").cloned().unwrap_or_default();
+    let mut entries: Vec<_> = std::env::split_paths(&before).collect();
+    let mut push = |path: PathBuf| {
+        let known = |entry: &PathBuf| entry.as_os_str().eq_ignore_ascii_case(path.as_os_str());
+        if !path.as_os_str().is_empty() && !entries.iter().any(known) && path.is_dir() {
+            entries.push(path);
+        }
+    };
+    for relative in [r".bun\bin", r".local\bin", r".cargo\bin", r".grok\bin"] {
+        push(home.join(relative));
+    }
+    // The setting is of the person gwt runs as, not of another home.
+    if dirs_match(&home, gwt_core::env::var_os("USERPROFILE")) {
+        if let Some(path) = gwt_core::process::windows_user_path() {
+            std::env::split_paths(&path).for_each(push);
+        }
+    }
+    if let Ok(path) = std::env::join_paths(&entries) {
+        env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+    }
+}
+
+#[cfg(windows)]
+fn dirs_match(home: &Path, own: Option<std::ffi::OsString>) -> bool {
+    own.is_some_and(|own| home.as_os_str().eq_ignore_ascii_case(own))
+}
 
 #[cfg(not(windows))]
 fn hydrate_host_path(env: &mut HashMap<String, String>) {

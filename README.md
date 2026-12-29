@@ -245,7 +245,8 @@ After installation, the completion message shows how to add the detected CLI
 directory to your shell's PATH. gwt's Installed status does not confirm your
 terminal's PATH. If `claude` or another command is not found, follow the displayed
 bash/zsh, fish, or Windows instructions, open a new terminal, and run the command
-with `--version`. gwt does not edit your shell startup files.
+with `--version`. On macOS and Linux, gwt may add one line to your shell startup
+file for a CLI it installed in your home folder; the completion message says so.
 
 Automatic agent updates are off by default. When enabled, gwt checks installed
 agents with a verified update route at the next app startup and updates only known newer versions.

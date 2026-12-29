@@ -91,13 +91,13 @@ export function Tools({ model, headingRef, actions, children = null }) {
 // (FR-041). What goes is named before anything is pressed.
 function Copies({ tool, disabled, onUseOfficial }) {
   const title = useId();
-  const { several, items, command, source, updates } = tool.copies;
+  const { several, items, command, source, editsShell, updates } = tool.copies;
   const goes = items.filter(item => item.removal && !item.byHand);
   const stays = items.filter(item => !item.official && (item.byHand || !item.removal));
   return (
     <section className="exec-env__detail gwt-tools__copies" aria-labelledby={title}>
       <h2 id={title}>How it is installed</h2>
-      <p>{several ? `This computer has ${items.length} copies of ${tool.name}. gwt uses the first, and updates none of them until one is left.`
+      <p>{several ? `This computer has ${items.length} copies of ${tool.name}. ${tool.keep.kept ? `gwt uses the ${tool.keep.kept} it keeps` : "gwt uses the first"}, and updates none of them until one is left.`
         : `This ${tool.name} did not come from its maker's own installer.${updates ? " gwt goes on updating it as it is." : ""}`}</p>
       <ul className="exec-env__places">
         {items.map(item => <li key={item.path}><b>{item.version}</b>{` · ${item.way} · `}<code>{item.path}</code></li>)}
@@ -108,7 +108,7 @@ function Copies({ tool, disabled, onUseOfficial }) {
         <p key={item.path} className="exec-env__hint">{item.byHand ? "An administrator has to remove this one. Run it in a terminal afterwards: " : "gwt cannot tell how this one was installed, so remove it yourself afterwards: "}<code>{item.byHand ? item.removal : item.path}</code></p>
       ))}
       <details className="exec-env__more"><summary>Commands</summary><ul className="exec-env__places">{[command, ...goes.map(item => item.removal)].filter(Boolean).map(line => <li key={line}><code>{line}</code></li>)}</ul></details>
-      <p className="exec-env__hint">Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too.</p>
+      <p className="exec-env__hint">Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too.{editsShell ? " A line may be added to your shell's startup file, so that new terminals find it." : ""}</p>
       <div className="exec-env__actions"><button type="button" disabled={disabled} onClick={() => onUseOfficial(tool.id)}>Switch to the official one</button></div>
     </section>
   );

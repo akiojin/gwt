@@ -235,8 +235,8 @@ fn is_windows_drive(folder: &Path) -> bool {
 struct OfficialPlaces {
     /// Folders its command is in, also when they are not on the `PATH`.
     commands: Vec<PathBuf>,
-    /// What is under these came from that installer. Empty when nothing but a
-    /// package manager could have put the tool elsewhere.
+    /// What is under these came from that installer. Empty when only the folder
+    /// of the command tells.
     roots: Vec<PathBuf>,
     /// The folder of Grok Build, which its npm package writes to as well.
     grok: Option<PathBuf>,
@@ -329,7 +329,12 @@ impl OfficialPlaces {
                     && !crate::agent_maintenance::grok_is_from_npm(grok)
             }
             None => {
-                self.roots.is_empty() || self.roots.iter().any(|root| resolved.starts_with(root))
+                self.roots.iter().any(|root| resolved.starts_with(root))
+                    || (self.roots.is_empty()
+                        && self
+                            .commands
+                            .iter()
+                            .any(|folder| program.parent() == Some(folder)))
             }
         };
         match official {
@@ -497,14 +502,17 @@ fn host_of(address: &str) -> Option<&str> {
     (!host.is_empty() && !host.contains(['@', ':'])).then_some(host)
 }
 
-/// Whether `reached` is still the maker's own server. OpenAI sends the address
-/// it gives for Codex on to `releases.openai.com`.
+/// Where a maker keeps its installer on a server with another name.
+const OTHER_SERVERS: [(&str, &str); 1] = [("chatgpt.com", "releases.openai.com")];
+
+/// Whether `reached` is still the maker's own server.
 fn same_maker(asked: &str, reached: &str) -> bool {
     let (Some(asked), Some(reached)) = (host_of(asked), host_of(reached)) else {
         return false;
     };
-    let is_of = |host: &str| reached == host || reached.ends_with(&format!(".{host}"));
-    is_of(asked) || (asked == "chatgpt.com" && is_of("openai.com"))
+    reached == asked
+        || reached.ends_with(&format!(".{asked}"))
+        || OTHER_SERVERS.contains(&(asked, reached))
 }
 
 /// Runs the command of [`BuiltinAgentDescriptor::official_install_command`]
@@ -562,7 +570,7 @@ pub(crate) fn run_script(
     }
     let text = std::fs::read_to_string(&script)
         .map_err(|error| format!("Cannot read the installer: {error}"))?;
-    if text.trim().is_empty() || text.trim_start().starts_with('<') {
+    if text.trim().is_empty() || is_a_page(&text) {
         return Err(format!(
             "{} did not answer with an installer. Try again later.",
             host_of(address).unwrap_or(address)
@@ -570,14 +578,33 @@ pub(crate) fn run_script(
     }
     let (program, args) =
         crate::agent_maintenance::shell_command(from_file(command, address, &script));
-    execute(&program, &args, environment, cwd, INSTALL_TIMEOUT)
+    #[cfg(not(test))]
+    let timeout = INSTALL_TIMEOUT;
+    #[cfg(test)]
+    let timeout = SCRIPT_TIMEOUT.get();
+    execute(&program, &args, environment, cwd, timeout)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCRIPT_TIMEOUT: std::cell::Cell<Duration> = const { std::cell::Cell::new(INSTALL_TIMEOUT) };
+}
+
+/// `<#` opens a comment in PowerShell.
+fn is_a_page(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with('<') && !text.starts_with("<#")
 }
 
 /// `command` with the fetched file where it would fetch.
 fn from_file(command: &str, address: &str, script: &Path) -> String {
     let script = script.display().to_string();
     if command.starts_with("powershell") {
-        let read = format!("[IO.File]::ReadAllText('{}')", script.replace('\'', "''"));
+        // A company can turn off calls like `[IO.File]::ReadAllText`.
+        let read = format!(
+            "(Get-Content -Raw -Encoding UTF8 -LiteralPath '{}')",
+            script.replace('\'', "''")
+        );
         command.replace(&format!("irm {address}"), &read)
     } else {
         let read = format!("cat '{}'", script.replace('\'', "'\\''"));
@@ -652,15 +679,31 @@ fn switch(
     };
     result.before_version = version_of(&first.path, environment, cwd);
     let others: Vec<_> = before.iter().filter(|copy| !copy.official).collect();
-    let had_official = others.len() < before.len();
-    // The installer may put its command where one of them has its own.
-    let links: Vec<_> = others
-        .iter()
-        .filter_map(|copy| Some((&copy.path, std::fs::read_link(&copy.path).ok()?)))
+    let places = OfficialPlaces::of(descriptor, &environment.0).commands;
+    // The installer puts its command there, over what the person made.
+    if let Some(own) = others.iter().find(|copy| {
+        copy.way == Way::Unknown
+            && (copy.path.parent()).is_some_and(|folder| places.iter().any(|to| to == folder))
+    }) {
+        return Err(format!(
+            "The installer would replace {}, and gwt cannot tell where that came from. Move it to another folder first. Nothing was changed.",
+            own.path.display()
+        ));
+    }
+    let program = format!(
+        "{}{}",
+        program_name(descriptor),
+        std::env::consts::EXE_SUFFIX
+    );
+    let commands: Vec<_> = (places.iter().map(|folder| folder.join(&program)))
+        .chain(others.iter().map(|copy| copy.path.clone()))
         .collect();
+    let earlier = Commands::remember(&commands)?;
 
-    let output = run_install(descriptor, environment, cwd)
-        .map_err(|error| format!("{error} Nothing was removed."))?;
+    let output = run_install(descriptor, environment, cwd).map_err(|error| {
+        earlier.put_back();
+        format!("{error} Nothing was removed.")
+    })?;
 
     // Folders the installer made are on the `PATH` from now on.
     let environment = host_environment(config_path)?;
@@ -668,12 +711,7 @@ fn switch(
     let official = after.iter().find(|copy| copy.official);
     let version = official.and_then(|copy| version_of(&copy.path, &environment, cwd));
     let (Some(official), Some(version), true) = (official, version, output.success()) else {
-        if let (Some(official), false) = (official, had_official) {
-            put_aside(official);
-        }
-        for (path, target) in links {
-            put_back(path, &target);
-        }
+        earlier.put_back();
         return Err(format!(
             "{} Nothing was removed, and {name} stays as it was.",
             match output.success() {
@@ -690,6 +728,14 @@ fn switch(
         ));
     }
     register_install_directory_on_shell_path(descriptor, &official.path, &environment.0);
+
+    let installed = Commands::remember(std::slice::from_ref(&official.path))?;
+    // `brew uninstall` takes away what nothing else needs any more too, such as
+    // the Node.js that other tools of the person's run on.
+    let mut environment = environment;
+    environment
+        .0
+        .insert("HOMEBREW_NO_AUTOREMOVE".into(), "1".into());
 
     let mut removed = Vec::new();
     let mut left = Vec::new();
@@ -726,6 +772,9 @@ fn switch(
     }
     // A package manager takes the command away by its name, whoever made it.
     if version_of(&official.path, &environment, cwd).is_none() {
+        installed.put_back();
+    }
+    if version_of(&official.path, &environment, cwd).is_none() {
         run_install(descriptor, &environment, cwd)?;
         if version_of(&official.path, &environment, cwd).is_none() {
             return Err(format!("{name} from its maker's installer does not run any more. Install it again under Tools."));
@@ -742,27 +791,68 @@ fn switch(
     }
 }
 
-/// Takes the command of an install that did not work out of the way of the copy
-/// that did. Only a link or file that was not there before.
-fn put_aside(official: &ToolCopy) {
-    if official.way == Way::Official {
-        if let Err(error) = std::fs::remove_file(&official.path) {
-            tracing::warn!(%error, "a tool that did not run could not be put aside");
-        }
-    }
+/// The commands an install may put its own in place of, to put them back.
+struct Commands {
+    /// The files themselves, where a command is no link.
+    kept: tempfile::TempDir,
+    were: Vec<(PathBuf, Was)>,
 }
 
-/// Puts the link of a copy back when an installer that failed took its place.
-fn put_back(path: &Path, target: &Path) {
-    #[cfg(unix)]
-    if std::fs::symlink_metadata(path).is_err() {
-        if let Err(error) = std::os::unix::fs::symlink(target, path) {
-            tracing::warn!(%error, "the command of a tool could not be put back");
+#[derive(PartialEq)]
+enum Was {
+    Nothing,
+    Link(PathBuf),
+    File(String),
+}
+
+impl Commands {
+    fn remember(commands: &[PathBuf]) -> Result<Self, String> {
+        let failed =
+            |error| format!("Cannot keep what is there now: {error}. Nothing was changed.");
+        let kept = tempfile::tempdir().map_err(failed)?;
+        let mut were = Vec::new();
+        for (index, path) in commands.iter().enumerate() {
+            let was = match std::fs::symlink_metadata(path) {
+                Err(_) => Was::Nothing,
+                Ok(found) if found.is_symlink() => {
+                    Was::Link(std::fs::read_link(path).map_err(failed)?)
+                }
+                Ok(_) => {
+                    let name = index.to_string();
+                    std::fs::copy(path, kept.path().join(&name)).map_err(failed)?;
+                    Was::File(name)
+                }
+            };
+            were.push((path.clone(), was));
+        }
+        Ok(Self { kept, were })
+    }
+
+    fn put_back(&self) {
+        for (path, was) in &self.were {
+            let there = std::fs::read_link(path).ok();
+            if matches!(was, Was::Link(target) if there.as_ref() == Some(target)) {
+                continue;
+            }
+            if std::fs::symlink_metadata(path).is_ok() {
+                if let Err(error) = std::fs::remove_file(path) {
+                    tracing::warn!(%error, "the command of a tool could not be put aside");
+                    continue;
+                }
+            }
+            let done = match was {
+                Was::Nothing => Ok(()),
+                Was::File(name) => std::fs::copy(self.kept.path().join(name), path).map(|_| ()),
+                #[cfg(unix)]
+                Was::Link(target) => std::os::unix::fs::symlink(target, path),
+                #[cfg(windows)]
+                Was::Link(target) => std::os::windows::fs::symlink_file(target, path),
+            };
+            if let Err(error) = done {
+                tracing::warn!(%error, "the command of a tool could not be put back");
+            }
         }
     }
-    // Commands are files on Windows, and no two installers share a folder there.
-    #[cfg(not(unix))]
-    let _ = (path, target);
 }
 
 /// Installs a tool its maker's own way.
@@ -1031,6 +1121,121 @@ printf '%s' \"{from}\""
         assert_eq!(machine.runs().as_deref(), Some("codex-cli 2.0.0"));
         assert_eq!(machine.copies().len(), 1);
         assert!(!machine.at(".local").join(PACKAGE).exists());
+    }
+
+    /// The installer would put its command over a script the person wrote.
+    #[test]
+    fn a_program_of_the_persons_is_not_replaced() {
+        let machine = Machine::new("npm");
+        machine.program(".local/bin/codex", "printf 'mine 9.9.9\\n'");
+        let result = machine.switch();
+        assert!(!result.success);
+        assert!(
+            result.message.contains("Nothing was changed"),
+            "{}",
+            result.message
+        );
+        assert_eq!(machine.calls(), "");
+        let mine = std::fs::read_to_string(machine.at(".local/bin/codex")).unwrap();
+        assert!(mine.contains("mine"));
+    }
+
+    #[test]
+    fn codex_comes_from_the_server_openai_keeps_it_on() {
+        let machine = Machine::new("npm");
+        machine.maker_sends(OFFICIAL, "https://releases.openai.com/codex/install.sh");
+        let result = machine.switch();
+        assert!(result.success, "{}", result.message);
+    }
+
+    #[test]
+    fn no_copy_is_lost_when_the_second_install_cannot_run() {
+        let machine = Machine::new(".local");
+        let curl = std::fs::read_to_string(machine.at("tools/curl")).unwrap();
+        let once = curl.replacen(
+            "#!/bin/sh\n",
+            "if [ -f \"$HOME/once\" ]; then exit 6; fi; : > \"$HOME/once\"\n",
+            1,
+        );
+        machine.program("tools/curl", &once);
+        let result = machine.switch();
+        assert!(result.success, "{}", result.message);
+        assert_eq!(machine.runs().as_deref(), Some("codex-cli 2.0.0"));
+    }
+
+    /// An installer that is stopped may have put its command there already.
+    #[test]
+    fn an_installer_that_never_ends_leaves_the_other_copy_running() {
+        for prefix in ["npm", ".local"] {
+            let machine = Machine::new(prefix);
+            machine.maker_sends(&format!("{OFFICIAL}\nsleep 60"), "$1");
+            SCRIPT_TIMEOUT.set(Duration::from_secs(5));
+            let result = machine.switch();
+            SCRIPT_TIMEOUT.set(INSTALL_TIMEOUT);
+            assert!(!result.success);
+            assert!(
+                result.message.contains("Nothing was removed"),
+                "{}",
+                result.message
+            );
+            assert!(
+                machine.at(".codex/packages/standalone").exists(),
+                "it had begun"
+            );
+            assert_eq!(
+                machine.runs().as_deref(),
+                Some("codex-cli 1.0.0"),
+                "{prefix}"
+            );
+            assert!(!machine.calls().contains("uninstall"));
+            machine.is_signed_in();
+        }
+    }
+
+    #[test]
+    fn homebrew_removes_nothing_else() {
+        let machine = Machine::new("npm");
+        std::fs::remove_dir_all(machine.at("npm")).unwrap();
+        machine.program(
+            "brew/Caskroom/codex/1.0.0/codex",
+            "printf 'codex-cli 1.0.0\\n'",
+        );
+        std::fs::create_dir_all(machine.at("npm/bin")).unwrap();
+        symlink(
+            machine.at("brew/Caskroom/codex/1.0.0/codex"),
+            machine.at("npm/bin/codex"),
+        )
+        .unwrap();
+        machine.program(
+            "brew/bin/brew",
+            "printf 'brew %s alone=%s\\n' \"$*\" \"$HOMEBREW_NO_AUTOREMOVE\" >> \"$HOME/calls\"\nrm \"$HOME/npm/bin/codex\"",
+        );
+        let result = machine.switch();
+        assert!(result.success, "{}", result.message);
+        let calls = machine.calls();
+        assert!(
+            calls.contains("brew uninstall --cask codex alone=1"),
+            "{calls}"
+        );
+    }
+
+    #[test]
+    fn what_was_there_is_put_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        std::fs::write(at("file"), "mine").unwrap();
+        symlink("file", at("link")).unwrap();
+        let all = ["file", "link", "nothing"].map(at);
+        let were = Commands::remember(&all).unwrap();
+        for path in &all {
+            let _ = std::fs::remove_file(path);
+            symlink("/somewhere", path).unwrap();
+        }
+        were.put_back();
+        assert_eq!(std::fs::read_to_string(at("file")).unwrap(), "mine");
+        assert!(!at("file").is_symlink());
+        assert_eq!(std::fs::read_link(at("link")).unwrap(), Path::new("file"));
+        assert!(std::fs::symlink_metadata(at("nothing")).is_err());
     }
 
     #[test]

@@ -479,6 +479,12 @@ pub fn run_maintenance(
                 process_failure(&output)
             ));
         }
+        // The installer may have made its folder, or added it to the `PATH`.
+        let environment = LaunchEnvironment::from_active_profile(
+            config_path,
+            gwt_agent::LaunchRuntimeTarget::Host,
+        )?
+        .into_parts();
         let after = AgentDetector::detect_by_command_with_environment(
             agent_id,
             &environment.0,

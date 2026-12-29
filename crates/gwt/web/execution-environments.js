@@ -509,7 +509,7 @@ function copiesOf(agent) {
   const copies = agent.copies || [];
   if (!copies.length) return null;
   return {
-    several: copies.length > 1, command: agent.install?.command || "", source: agent.install?.source || "",
+    several: copies.length > 1, command: agent.install?.command || "", source: agent.install?.source || "", editsShell: Boolean(agent.install?.may_edit_shell_startup),
     updates: copies.length === 1 && copies[0].by === "npm" && !agent.auto_update_refusal,
     items: copies.map(copy => ({
       path: copy.path, official: copy.official, version: toolVersion(copy.version) || "does not run",

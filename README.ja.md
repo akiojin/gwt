@@ -224,7 +224,8 @@ Launch Wizard と Agents 設定の Codex モデル一覧は、ローカルの
 gwt の Installed 表示は、端末側の PATH 設定を確認したことを意味しません。
 `claude` などが見つからない場合は、表示された bash/zsh・fish・Windows 向けの手順で
 設定し、新しい端末でコマンドに `--version` を付けて確認してください。
-gwt がシェルの起動設定ファイルを書き換えることはありません。
+macOS と Linux では、ホームの中に入れた CLI のために、gwt がシェルの起動設定ファイルに
+1 行足すことがあります。足した時は、導入完了の表示に出ます。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
 Codex・Grok・OpenCode・OpenClaw・Qwen Code は npm、Antigravity は platform manifest を照会します。
 gwt は、ツールごとに、作っている会社が一番にすすめる方法だけで入れます。別の方法で入れた物や

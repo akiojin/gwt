@@ -20044,12 +20044,12 @@ function Tools({ model, headingRef, actions, children = null }) {
 }
 function Copies({ tool, disabled, onUseOfficial }) {
   const title = (0, import_react.useId)();
-  const { several, items, command, source, updates } = tool.copies;
+  const { several, items, command, source, editsShell, updates } = tool.copies;
   const goes = items.filter((item) => item.removal && !item.byHand);
   const stays = items.filter((item) => !item.official && (item.byHand || !item.removal));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail gwt-tools__copies", "aria-labelledby": title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: title, children: "How it is installed" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: several ? `This computer has ${items.length} copies of ${tool.name}. gwt uses the first, and updates none of them until one is left.` : `This ${tool.name} did not come from its maker's own installer.${updates ? " gwt goes on updating it as it is." : ""}` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: several ? `This computer has ${items.length} copies of ${tool.name}. ${tool.keep.kept ? `gwt uses the ${tool.keep.kept} it keeps` : "gwt uses the first"}, and updates none of them until one is left.` : `This ${tool.name} did not come from its maker's own installer.${updates ? " gwt goes on updating it as it is." : ""}` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__places", children: items.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: item.version }),
       ` · ${item.way} · `,
@@ -20065,7 +20065,10 @@ function Copies({ tool, disabled, onUseOfficial }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "Commands" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__places", children: [command, ...goes.map((item) => item.removal)].filter(Boolean).map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: line }) }, line)) })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__hint", children: [
+      "Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too.",
+      editsShell ? " A line may be added to your shell's startup file, so that new terminals find it." : ""
+    ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled, onClick: () => onUseOfficial(tool.id), children: "Switch to the official one" }) })
   ] });
 }
