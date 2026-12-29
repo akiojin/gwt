@@ -74,6 +74,30 @@ pub fn redact_line(line: &str) -> String {
     out
 }
 
+/// What the Console keeps of one line that a command printed: no control
+/// sequence and no secret, and only the start of a line that is very long. All
+/// files of a worktree (`git ls-files -z`) are one line of megabytes, and the
+/// Logs window shows 2,000 characters of a line at most.
+pub fn console_text(line: &str) -> String {
+    const LOOKED_AT: usize = 8000;
+    // With what is said of the rest this stays below 2,000.
+    const KEPT: usize = 1900;
+    // A secret may be cut where the looked at part ends, and then looks like none.
+    const NOT_SHOWN: usize = 2048;
+    let clean = |text| redact_line(&super::strip_ansi(text));
+    let Some((end, _)) = line.char_indices().nth(LOOKED_AT) else {
+        return clean(line);
+    };
+    let (start, rest) = line.split_at(end);
+    let mut text = clean(start);
+    let kept = text.chars().count().saturating_sub(NOT_SHOWN).min(KEPT);
+    let cut = text.char_indices().nth(kept).map_or(0, |(at, _)| at);
+    let left_out = text[cut..].chars().count() + rest.chars().count();
+    text.truncate(cut);
+    text.push_str(&format!("… ({left_out} more characters left out)"));
+    text
+}
+
 /// Whether `text` holds a token or a private key, going by its own shape.
 pub fn holds_a_key(text: &str) -> bool {
     api_token_re().is_match(text)
@@ -104,6 +128,34 @@ fn api_token_re() -> &'static Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_console_keeps_the_start_of_a_very_long_line() {
+        assert_eq!(console_text("\x1b[31mred\x1b[0m"), "red");
+        let short = "x".repeat(8000);
+        assert_eq!(console_text(&short), short);
+        let files = "100644 0123 0\tあ.jsonl\0".repeat(100_000);
+        let kept = console_text(&files);
+        let (start, rest) = kept.split_once('…').unwrap();
+        assert!(files.starts_with(start) && kept.chars().count() < 2000);
+        let left_out = files.chars().count() - start.chars().count();
+        assert_eq!(rest, format!(" ({left_out} more characters left out)"));
+    }
+
+    /// Cut before it is looked for, a secret would no longer look like one.
+    #[test]
+    fn no_part_of_a_secret_stays_where_a_line_is_cut() {
+        let secret = format!("ghp_{}", "S".repeat(36));
+        for before in (1850..1950).chain(7950..8050) {
+            for colour in ["", "\x1b[31m"] {
+                let coloured = colour.repeat(before / 6);
+                let plain = "x".repeat(before - coloured.len());
+                let line = format!("{coloured}{plain} {secret} {}", "y".repeat(9000));
+                let kept = console_text(&line);
+                assert!(!kept.contains("ghp_") && !kept.contains('S'), "{before}");
+            }
+        }
+    }
 
     #[test]
     fn redacts_authorization_header() {
