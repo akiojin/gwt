@@ -10,6 +10,7 @@
 //! are machine-wide and are saved with the definitions they reference.
 
 pub mod api_key_accounts;
+pub mod companies;
 pub mod model_servers;
 
 use std::{
@@ -219,8 +220,10 @@ pub(crate) enum WorkIsPaid {
 }
 
 /// Whether gwt gives this tool work without a person who starts it.
-fn takes_work(tool: &str) -> bool {
-    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.supports_monitor_initial_prompt())
+pub(crate) fn takes_work(tool: &str) -> bool {
+    gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some()
+        || gwt_agent::resolve_agent_id(tool)
+            .is_some_and(|tool| tool.supports_monitor_initial_prompt())
 }
 
 /// A sign-in that is billed by use without the person having added it to gwt
@@ -286,7 +289,11 @@ fn tool_command(raw: &str) -> Option<String> {
     gwt_agent::resolve_agent_id(raw).map(|agent| agent.command().to_ascii_lowercase())
 }
 
-fn tool_name(tool: &str) -> String {
+/// What the person calls `tool`, also where it is another company's key.
+pub(crate) fn tool_name(tool: &str) -> String {
+    if let Some(company) = gwt_agent::model_connection::OtherCompany::from_tool(tool) {
+        return company.full_name();
+    }
     gwt_agent::resolve_agent_id(tool).map_or_else(
         || tool.to_string(),
         |agent| agent.display_name().to_string(),
@@ -1047,6 +1054,14 @@ impl Store {
             .collect()
     }
 
+    /// Whether nothing but accounts that are billed for each use could take
+    /// work of `tool`.
+    pub(crate) fn is_billed_for_each_use(&self, tool: &str) -> bool {
+        let pool = self.accounts_without_extra_charge(tool);
+        let mut pool = pool.iter().filter_map(|id| self.account(id)).peekable();
+        pool.peek().is_some() && pool.all(|account| account.uses_api_key() || paid_by_use(account))
+    }
+
     pub fn for_project(self, root: &Path) -> io::Result<Self> {
         let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))?;
         Ok(self.with_accounts_of(&prefs))
@@ -1082,9 +1097,13 @@ impl Store {
                             .is_some_and(|environment| self.runs_in(account, environment))
                     }))
         };
+        let companies = companies::keys();
         account_order(self)
             .into_iter()
-            .filter(|id| self.account(id).is_some_and(used))
+            .filter(|id| match self.account(id) {
+                Some(account) if !companies.contains(id) => used(account),
+                _ => companies.contains(id) && prefs.uses_sign_in(id),
+            })
             .collect()
     }
 
@@ -1466,6 +1485,12 @@ pub fn load() -> io::Result<Store> {
     load_from(&path())
 }
 
+/// The same with the keys of other companies as tools of their own, for what
+/// decides where work starts. It is never saved.
+pub fn load_for_work() -> io::Result<Store> {
+    Ok(load()?.with_companies())
+}
+
 fn load_from(path: &Path) -> io::Result<Store> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -1535,9 +1560,17 @@ pub fn set_account_used(account_id: &str, on: bool) -> io::Result<()> {
         if on && store.account(account_id).is_none() && !servers.iter().any(|id| id == account_id) {
             store.register_account(account_id);
         }
-        Ok(store.set_account_used(account_id, on, &servers)?)
+        store.set_account_used(account_id, on, &servers)?;
+        Ok(on && servers.iter().any(|id| id == account_id))
     })
-    .map(|_| ())
+    .and_then(|(_, turned_on)| {
+        // Whoever turns a key on that is billed for each use agrees to that.
+        if turned_on {
+            model_servers::allow_paid_use(account_id)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        }
+        Ok(())
+    })
 }
 
 /// Register the account of every tool in `tools` that carries its own
@@ -1591,6 +1624,11 @@ impl Store {
 
 pub fn load_for_project(root: &Path) -> io::Result<Store> {
     load()?.for_project(root)
+}
+
+/// The same with the keys of other companies, see [`load_for_work`].
+pub fn load_for_work_of_project(root: &Path) -> io::Result<Store> {
+    load_for_work()?.for_project(root)
 }
 
 /// Discover a native sign-in before registering the isolated account so its
@@ -1793,7 +1831,7 @@ pub fn candidate_as_started(
     mut profile: crate::scheduler::SchedulerLaunchProfile,
     issue_number: Option<u64>,
 ) -> crate::scheduler::SchedulerLaunchProfile {
-    let store = load();
+    let store = load_for_work();
     let work = prefs.work_to_start(
         store.as_ref().ok(),
         issue_number.unwrap_or_default(),
@@ -1809,6 +1847,15 @@ pub fn candidate_as_started(
             // refuses it as stale.
             RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
         };
+    }
+    // From here on it is the tool that runs on the key of another company. Its
+    // model says whose key that is (tools-and-accounts FR-044).
+    let of_company = gwt_agent::model_connection::OtherCompany::from_tool(&profile.agent_id);
+    if of_company.is_some() {
+        profile.agent_id = store
+            .as_ref()
+            .map_or("claude", companies::runner)
+            .to_owned();
     }
     if is_agent || work.reasoning_decided || work.kind.is_some() {
         crate::launch_wizard::apply_reasoning(&mut profile, work.reasoning);
@@ -1862,6 +1909,11 @@ pub fn candidate_as_started(
     }
     if let Some(target) = prefs.runs_on {
         profile.runtime_target = target;
+    }
+    if of_company.is_some() {
+        // Its model has no faster speed of Claude Code or Codex.
+        profile.fast_mode = false;
+        profile.codex_speed = Default::default();
     }
     if model_is_chosen {
         hold_paid_speed(&mut profile, paid_speed_allowed);

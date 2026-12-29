@@ -17,6 +17,9 @@ thread_local! {
 }
 
 const KEY: &str = "example-key-000000001234";
+const PLAN: &str = r#"{"success":true,"data":{"level":"pro","limits":[
+    {"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":10,"nextResetTime":1798536725000}]}}"#;
+const NO_PLAN: &str = r#"{"success":false,"msg":"This key has no coding plan"}"#;
 
 #[derive(Default)]
 struct Keys {
@@ -51,6 +54,8 @@ struct Behaviour {
     speaks: &'static str,
     /// The only key it accepts, or none at all.
     key: Option<&'static str>,
+    /// What it answers about the plan of a key.
+    plan: &'static str,
 }
 
 /// A server that lists models and speaks one format.
@@ -72,7 +77,9 @@ fn server(behaviour: Behaviour) -> (String, Arc<Mutex<Behaviour>>) {
                     break;
                 };
                 if name.eq_ignore_ascii_case("authorization") {
-                    key = value.trim().strip_prefix("Bearer ").map(str::to_owned);
+                    let value = value.trim();
+                    // The plan is asked for with the key as it is.
+                    key = Some(value.strip_prefix("Bearer ").unwrap_or(value).to_owned());
                 } else if name.eq_ignore_ascii_case("content-length") {
                     length = value.trim().parse().expect("length");
                 }
@@ -91,6 +98,8 @@ fn server(behaviour: Behaviour) -> (String, Arc<Mutex<Behaviour>>) {
                     .map(|id| serde_json::json!({ "id": id }))
                     .collect();
                 ("200 OK", serde_json::json!({ "data": data }).to_string())
+            } else if path == "/quota" {
+                ("200 OK", now.plan.to_owned())
             } else if path == now.speaks {
                 ("400 Bad Request", String::new())
             } else {
@@ -111,6 +120,7 @@ fn open_server() -> Behaviour {
         models: vec!["small", "large"],
         speaks: "/v1/responses",
         key: None,
+        plan: "",
     }
 }
 
@@ -120,6 +130,7 @@ fn new<'a>(address: &'a str, key: Option<&'a str>) -> NewModelServer<'a> {
         name: "",
         key,
         model: Some("small"),
+        billing: None,
     }
 }
 
@@ -380,13 +391,16 @@ fn a_key_of_another_company_is_added_without_an_address() {
         models: vec!["glm-5.4", "glm-5.3-flash"],
         speaks: "",
         key: Some(KEY),
+        plan: PLAN,
     });
+    QUOTA_URL.set(Some(format!("{address}/quota")));
     MODELS_URL.set(Some(format!("{address}/v1/models")));
     let new = |key| NewModelServer {
         place: Place::Company(OtherCompany::ZAi),
         name: "",
         key,
         model: Some("glm-5.4"),
+        billing: None,
     };
     for (key, expected) in [
         (None, EndpointProblem::KeyNeeded),
@@ -434,4 +448,107 @@ fn a_key_of_another_company_is_added_without_an_address() {
     assert!(unknown.connect(&mut config, Some(KEY)).is_err());
     assert_eq!(config.args, before);
     MODELS_URL.set(None);
+    QUOTA_URL.set(None);
+}
+
+/// tools-and-accounts FR-040 and FR-041: a key of a plan takes work from the
+/// start, one that is billed for each use only after the person agreed.
+#[test]
+fn a_key_that_costs_money_each_time_waits_for_the_persons_word() {
+    let home = tempfile::tempdir().expect("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let keys = Keys::default();
+    let (address, behaviour) = server(Behaviour {
+        models: vec!["glm-5.3"],
+        speaks: "",
+        key: None,
+        plan: PLAN,
+    });
+    MODELS_URL.set(Some(format!("{address}/v1/models")));
+    QUOTA_URL.set(Some(format!("{address}/quota")));
+    let add = |company, key, told| {
+        let new = NewModelServer {
+            place: Place::Company(company),
+            name: "",
+            key: Some(key),
+            model: Some("glm-5.3"),
+            billing: told,
+        };
+        add(&keys, &new)
+    };
+    let (plan, per_use) = (Some(Billing::Plan), Some(Billing::PerUse));
+    let judged = |server: &ModelServer| (server.billing, server.takes_work_by_itself());
+
+    let of_plan = add(OtherCompany::ZAi, "sk-of-a-plan-0001", None).expect("a plan");
+    assert_eq!(judged(&of_plan), (plan, true));
+
+    behaviour.lock().unwrap().plan = NO_PLAN;
+    // The screen spoke of a plan, or of nothing: no word about paying by use.
+    for (key, told) in [("sk-surprise-00001", plan), ("sk-surprise-00002", None)] {
+        let surprise = add(OtherCompany::ZAi, key, told).expect("a surprise");
+        assert_eq!(judged(&surprise), (per_use, false));
+        assert!(surprise.waits_for_a_yes());
+        assert_eq!(
+            judged(&allow_paid_use(&surprise.id).expect("turned on")),
+            (per_use, true)
+        );
+    }
+    let agreed = add(OtherCompany::ZAi, "sk-agreed-0000001", per_use).expect("agreed");
+    assert_eq!(judged(&agreed), (per_use, true));
+    let other = add(OtherCompany::DeepSeek, "sk-another-company", None).expect("DeepSeek");
+    assert_eq!(judged(&other), (per_use, false), "it has no plans");
+
+    // Nothing says how it is paid: the person does.
+    behaviour.lock().unwrap().plan = "<html>";
+    assert!(matches!(
+        add(OtherCompany::ZAi, "sk-not-clear-0001", None),
+        Err(ModelServerError::BillingUnknown("Z.ai"))
+    ));
+    let said = add(OtherCompany::ZAi, "sk-not-clear-0001", plan).expect("said");
+    assert_eq!(judged(&said), (plan, true));
+    // An answer that says nothing takes nothing back.
+    assert_eq!(
+        judged(&refresh(&keys, &said.id).expect("refresh")),
+        (plan, true)
+    );
+
+    // Another key can be paid in another way.
+    behaviour.lock().unwrap().plan = NO_PLAN;
+    let replaced = set_key(&keys, &of_plan.id, Some("sk-billed-by-use-1")).expect("replace");
+    assert_eq!(judged(&replaced), (per_use, false));
+    let replaced = set_key(&keys, &agreed.id, Some("sk-billed-by-use-2")).expect("replace");
+    assert_eq!(judged(&replaced), (per_use, true), "the yes was for this");
+    MODELS_URL.set(None);
+    QUOTA_URL.set(None);
+}
+
+/// A key from before gwt kept how it is paid starts nothing by itself until
+/// the company says that it belongs to a plan.
+#[test]
+fn a_key_from_an_earlier_gwt_is_judged_by_what_the_company_says() {
+    let home = tempfile::tempdir().expect("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    fs::create_dir_all(path().parent().unwrap()).unwrap();
+    let row = |id| serde_json::json!({"id": id, "name": "Z.ai …1234", "company": "zai", "key_end": "1234", "model": "glm-5.3"});
+    let saved = serde_json::json!({"schema_version": 1, "servers": [row("model-server-a"), row("model-server-b")]});
+    fs::write(path(), saved.to_string()).unwrap();
+    let by_itself = || -> Vec<bool> {
+        let servers = list().expect("list");
+        servers
+            .iter()
+            .map(ModelServer::takes_work_by_itself)
+            .collect()
+    };
+    assert_eq!(by_itself(), [false, false]);
+    note_billing("model-server-a", &KeyPlan::Unclear("rate limited")).expect("unclear");
+    assert_eq!(by_itself(), [false, false]);
+    let plan = KeyPlan::Plan {
+        name: None,
+        windows: Vec::new(),
+    };
+    note_billing("model-server-a", &plan).expect("a plan");
+    note_billing("model-server-b", &KeyPlan::NoPlan).expect("no plan");
+    assert_eq!(by_itself(), [true, false]);
+    allow_paid_use("model-server-b").expect("turned on");
+    assert_eq!(by_itself(), [true, true]);
 }

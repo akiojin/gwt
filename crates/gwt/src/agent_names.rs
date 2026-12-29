@@ -2,6 +2,7 @@
 
 use crate::agent_registry::SessionMember;
 use fs2::FileExt;
+use gwt_agent::model_connection::OtherCompany;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -785,7 +786,7 @@ fn synchronize_roster_tools(
         .map(|profile| canonical_tool(&profile.agent_id))
         .collect::<Result<_, _>>()?;
     // Issue #7647: an agent may be running any of the project's environments.
-    let listed = crate::execution_environments::load()
+    let listed = crate::execution_environments::load_for_work()
         .ok()
         .and_then(|store| prefs.followed_environments(&store))
         .unwrap_or_else(|| {
@@ -824,7 +825,11 @@ fn synchronize_roster_tools(
         if let Some(fixed) = member.agent_id.as_deref() {
             let fixed = canonical_tool(fixed)?;
             if observed.as_ref().is_some_and(|observed| {
-                observed != &fixed && !listed.iter().any(|entry| &entry.tool == observed)
+                observed != &fixed
+                    && !listed.iter().any(|entry| {
+                        // Claude Code or Codex runs on another company's key.
+                        &entry.tool == observed || OtherCompany::from_tool(&entry.tool).is_some()
+                    })
             }) {
                 return Err(format!(
                     "Agent {} has a different live tool; waiting for its exact assignment",
@@ -2242,7 +2247,7 @@ fn reserve_project_member_inner(
             if let Some(index) = prefs.pending_launch_deliveries.iter().position(|pending| {
                 pending.issue_number == number && pending.delivery_id == delivery
             }) {
-                let store = crate::execution_environments::load()?;
+                let store = crate::execution_environments::load_for_work()?;
                 prefs.pending_launch_deliveries[index].environment_switch =
                     prefs.environment_switch(&store, number, tool);
             }
@@ -2251,7 +2256,9 @@ fn reserve_project_member_inner(
     };
     let dead = dead_project_assignments(root, &path, sessions_dir)?;
     let (_, member) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
-        ensure_roster(root, prefs, &path, &seed, sessions_dir, requested_tool.as_deref()).map_err(std::io::Error::other)?;
+        // No place of the roster is one of another company: only its key is.
+        let own_tool = requested_tool.as_deref().filter(|tool| OtherCompany::from_tool(tool).is_none());
+        ensure_roster(root, prefs, &path, &seed, sessions_dir, own_tool).map_err(std::io::Error::other)?;
         use crate::scheduler::AgentSwitchStage;
         let resume = if let Some(intent) =
             issue_number.and_then(|number| prefs.saved_switch_resume(number))

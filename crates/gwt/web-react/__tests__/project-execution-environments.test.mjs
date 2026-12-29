@@ -61,6 +61,19 @@ async function mount(model) {
 const summary = document => document.querySelector(".account-choice__summary").textContent;
 const boxes = document => [...document.querySelectorAll(".account-choice__list label")].map(row => [row.dataset.account, row.querySelector("input").checked]);
 
+// tools-and-accounts FR-040: only what gwt uses without being asked is offered.
+test("the key of another company can be chosen for a project, a model on this computer cannot", () => {
+  const company = { id: "zai", name: "Z.ai", product: "GLM" };
+  const key = { id: "key-1", name: "Z.ai …1234", address: "", company, key_end: "1234", billing: "plan", starts_with: ["glm-5.3"], tools: [{ tool: "claude", name: "Claude Code", installed: true }] };
+  const view = { ...COMPUTER, model_servers: [...COMPUTER.model_servers, key], account_order: [...COMPUTER.account_order, key.id] };
+  const { rows } = accountChoice(view, ["claude"]);
+  assert.deepEqual(rows.map(row => [row.id, row.on]), [["codex", false], ["claude-2", false], ["claude", true], ["key-1", false]]);
+  assert.deepEqual(rows.at(-1).turned, ["claude", "key-1"]);
+  assert.deepEqual([rows.at(-1).product, rows.at(-1).usable], ["Z.ai GLM", true]);
+  const unknown = { ...view, model_servers: [{ ...key, starts_with: [] }] };
+  assert.equal(accountChoice(unknown, null).rows.some(row => row.id === key.id), false);
+});
+
 test("the same accounts as this computer are named in its order, and choosing starts with them", async () => {
   const { document, chosen: saved, press, mode } = await mount(chosen(null));
   assert.equal(summary(document), "Same as this computer · 2 accounts", "one is not signed in");

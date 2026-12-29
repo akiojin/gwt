@@ -4800,7 +4800,7 @@ impl SchedulerPrefs {
         if self.provider_quota_holds.is_empty() {
             return BTreeMap::new();
         }
-        crate::execution_environments::load().map_or_else(
+        crate::execution_environments::load_for_work().map_or_else(
             |_| self.provider_quota_holds.clone(),
             |store| self.holds_by_account(&store),
         )
@@ -5744,6 +5744,7 @@ pub fn usage_provider_for_agent(agent_id: &str) -> Option<gwt_core::usage::Usage
     match normalize_scheduler_provider(agent_id)?.as_str() {
         "codex" => Some(UsageProvider::Codex),
         "claude" => Some(UsageProvider::ClaudeCode),
+        tool if tool == UsageProvider::ZAi.agent_command() => Some(UsageProvider::ZAi),
         _ => None,
     }
 }
@@ -5832,9 +5833,7 @@ pub fn select_launch_profile(
         .filter(|profile| profile.agent_member_id.is_some())
         .and_then(|profile| normalize_scheduler_provider(&profile.agent_id));
     for (index, profile) in pool.iter().enumerate() {
-        if !gwt_agent::resolve_agent_id(&profile.agent_id)
-            .is_some_and(|agent| agent.supports_monitor_initial_prompt())
-        {
+        if !crate::execution_environments::takes_work(&profile.agent_id) {
             selection.skipped.push(LaunchProfileSkip {
                 index,
                 agent_id: profile.agent_id.clone(),
@@ -7190,6 +7189,11 @@ pub struct AutonomousIssueRecord {
     /// authorize a healthy-provider bypass by deadline coincidence alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_hold_provider: Option<String>,
+    /// The tool whose usage limit stopped this work last. Unlike the hold, a
+    /// new launch keeps it: while that limit holds, the work goes on with the
+    /// next tool in the machine's order (launch-resolver FR-024).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at_limit: Option<String>,
     /// SPEC #3200 T-044/T-045/FR-013: RFC3339 of the last observed liveness
     /// signal from the launched agent — the anchor for stuck/idle detection.
     #[serde(default)]
@@ -8241,6 +8245,7 @@ impl AutonomousIssueRecord {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -15320,7 +15325,8 @@ impl SchedulerState {
             .registered_launch_profiles_for_issue(issue_number);
         let profile =
             registered.get(select_launch_profile(&registered, &holds, None, now).selected?)?;
-        let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)?;
+        let started = crate::execution_environments::companies::started_now(&profile.agent_id);
+        let agent_id = gwt_agent::resolve_agent_id(&started)?;
         let custom_agent = match &agent_id {
             // An unreadable definition returns `None` from the whole function,
             // not `None` for the agent: without `skip_permissions_args` the
@@ -26103,7 +26109,9 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("gwt switched the tool from {preferred} to {selected}"),
+                        crate::execution_environments::companies::switch_notice(
+                            &preferred, &selected,
+                        ),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -28255,6 +28263,9 @@ impl SchedulerState {
         let record = self.autonomous_record_mut(issue_number);
         record.retry_not_before = floor;
         record.retry_hold_reason = reason;
+        if retry_hold_provider.is_some() {
+            record.left_at_limit.clone_from(&retry_hold_provider);
+        }
         record.retry_hold_provider = retry_hold_provider;
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         if let Some(item) = self
@@ -36935,6 +36946,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37078,6 +37090,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
             had_started: false,
             pr_number: None,
@@ -37167,6 +37180,7 @@ mod tests {
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
+                left_at_limit: None,
                 last_heartbeat: None,
                 had_started: false,
                 pr_number: None,
@@ -37256,6 +37270,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37334,6 +37349,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -48356,6 +48372,7 @@ mod tests {
         successor_disk.autonomous_records = vec![AutonomousIssueRecord {
             phase: AutonomousPhase::Implementing,
             retry_hold_provider: None,
+            left_at_limit: None,
             ..AutonomousIssueRecord::new(42)
         }];
         let mut observer = test_monitor_with_prefs(SchedulerConfig::default(), durable_reopen);

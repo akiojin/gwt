@@ -58,6 +58,7 @@ fn short_label(provider: UsageProvider) -> &'static str {
         UsageProvider::MuseCode => "MC",
         UsageProvider::QwenCode => "QC",
         UsageProvider::ZCode => "ZC",
+        UsageProvider::ZAi => "ZA",
     }
 }
 
@@ -121,6 +122,18 @@ pub(super) fn default_account_sources<'p>() -> UsageSourceRegistry<PollContext<'
     }
     registry
 }
+
+/// How the plans of Z.ai's keys are named, `row` being the first of them.
+pub(super) fn of_zai(row: &gwt_core::usage::ProviderUsage) -> UsageSourceDescriptor {
+    UsageSourceDescriptor {
+        provider: row.provider,
+        display_name: gwt_agent::model_connection::OtherCompany::ZAi.full_name(),
+        short_label: short_label(row.provider).to_string(),
+        acquisition: UsageAcquisition::Api,
+        default_account_id: row.pool_account_id.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

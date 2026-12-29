@@ -10,7 +10,7 @@
 //! were set.
 
 use crate::agent_names::Proficiency;
-use gwt_agent::AgentId;
+use gwt_agent::{model_connection::OtherCompany, AgentId};
 
 /// Names the table in Session records. Change it with any row.
 pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-25";
@@ -41,6 +41,8 @@ const OTHER_MODELS: [(&str, Proficiency); 8] = [
 /// model that is not in the table, a smaller edition of one included.
 pub(crate) fn level_of_model(model: &str) -> Option<Proficiency> {
     let name = model.trim().to_ascii_lowercase();
+    // `glm-5.3[1m]` is the same model with a longer context.
+    let name = name.split('[').next().unwrap_or_default();
     let name = name.rsplit('/').next().unwrap_or_default();
     let level = |series: [&str; 3], word: &str| {
         let index = series.iter().position(|name| *name == word)?;
@@ -102,6 +104,12 @@ fn codex_model(level: Proficiency) -> RankedModel {
 
 /// The model `tool` starts for `level`. No other level ever stands in for it.
 pub(crate) fn model_for(tool: &str, level: Proficiency) -> RankedModel {
+    if let Some(company) = OtherCompany::from_tool(tool) {
+        return crate::execution_environments::companies::model_for(company, level).map_or(
+            RankedModel::Unavailable { series: None },
+            RankedModel::Model,
+        );
+    }
     gwt_agent::resolve_agent_id(tool)
         .map_or(RankedModel::ToolChooses, |tool| at_level(&tool, level))
 }
@@ -135,9 +143,7 @@ pub(crate) fn level_unavailable(tool: &str, level: Proficiency) -> Option<String
     let RankedModel::Unavailable { series } = model_for(tool, level) else {
         return None;
     };
-    let name = gwt_agent::resolve_agent_id(tool)?
-        .display_name()
-        .to_string();
+    let name = crate::execution_environments::tool_name(tool);
     let level = level as usize + 1;
     Some(match series {
         Some(series) => format!("{name} lists no {series} model, which Level {level} needs"),
@@ -161,8 +167,7 @@ pub(crate) fn rank_record(
     level: Proficiency,
     model: Option<&str>,
 ) -> Option<RankRecord> {
-    let tool = gwt_agent::resolve_agent_id(tool)?;
-    let substituted_for = match at_level(&tool, level) {
+    let substituted_for = match model_for(tool, level) {
         RankedModel::Unavailable { series } if model.is_none() => series,
         RankedModel::Model(name) if Some(name.as_str()) == model => None,
         _ => return None,

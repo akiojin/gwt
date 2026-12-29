@@ -2,7 +2,7 @@
 
 use super::{CloseCause, OwnerCommand, OwnerEvent, OwnerState, WindowProcessStatus, WindowRuntime};
 use crate::account_switch::PoolSwitchAttempt;
-use crate::execution_environments::Account;
+use crate::execution_environments::{companies, Account};
 use gwt_agent::{AccountSwitchReason, Session, SessionLaunchOrigin};
 use gwt_core::timestamp::UtcTimestamp;
 use std::time::Instant;
@@ -240,9 +240,12 @@ impl OwnerState {
             return false;
         };
         let account = agent.snapshot.execution_account.as_ref();
-        if account.is_some_and(|account| account.is_model_server()) {
+        // A model on the user's own computer has no plan to use up.
+        let company = companies::company_of_session(&agent.snapshot);
+        if account.is_some_and(|account| account.is_model_server()) && company.is_none() {
             return false;
         }
+        let tool = company.map_or(agent.active.agent_id.as_str(), |company| company.tool());
         let account_id = account.map(|account| account.account_id.clone());
         let has_feedback = agent.feedback.is_some();
         if self.account_switches.get(id).is_some_and(|state| {
@@ -260,9 +263,7 @@ impl OwnerState {
         let waiting = store.accounts_that_wait_for_a_yes();
         let no_other_account = account_id.as_ref().is_none_or(|current| {
             !store.accounts.iter().any(|account| {
-                account.tool == agent.active.agent_id
-                    && account.id != *current
-                    && !waiting.contains(&account.id)
+                account.tool == tool && account.id != *current && !waiting.contains(&account.id)
             })
         });
         // Only the scheduler can go on with another tool, and an exited pane
@@ -355,11 +356,18 @@ impl OwnerState {
                     .agent
                     .as_ref()
                     .map(|agent| agent.active.agent_id.as_str());
+                let of_company = (runtime.agent.as_ref())
+                    .is_some_and(|agent| companies::company_of_session(&agent.snapshot).is_some());
                 runtime.pane.lock().ok().is_some_and(|pane| {
-                    gwt_core::usage::detect_provider_limit_notice(&pane.screen().contents(), now)
-                        .is_some_and(|notice| {
+                    let screen = pane.screen().contents();
+                    if of_company {
+                        return gwt_core::usage::company_refusal::on_screen(&screen).is_some();
+                    }
+                    gwt_core::usage::detect_provider_limit_notice(&screen, now).is_some_and(
+                        |notice| {
                             notice.provider == super::super::runtime_events::quota_provider(agent)
-                        })
+                        },
+                    )
                 })
             });
         if !quota_pending {
@@ -468,7 +476,7 @@ impl OwnerState {
                 .expect("ready account switch")
                 .snapshot
         };
-        let tool = source.agent_id.command().to_owned();
+        let tool = companies::tool_of_session(source);
         let root = self.root.clone();
         let source_id = source.id.clone();
         let model = source.model.clone();

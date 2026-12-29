@@ -306,6 +306,8 @@ fn model_server_view(
             .other_company()
             .map(|company| other_company_view(company, installed)),
         given_name: server.has_given_name().then(|| server.name.clone()),
+        billing: server.billing,
+        starts_with: server.models_by_itself(),
         id: server.id,
         name: server.name,
         address: server.address,
@@ -329,6 +331,7 @@ fn change_model_server(
             name,
             key,
             model,
+            billing,
         } => model_servers::add(
             keys,
             &model_servers::NewModelServer {
@@ -336,6 +339,7 @@ fn change_model_server(
                 name: &name,
                 key: key.as_ref().map(SecretInput::expose),
                 model: model.as_deref(),
+                billing,
             },
         )
         .map(|_| ()),
@@ -510,7 +514,8 @@ fn accounts_choice(
     if ids.is_empty() {
         return Err("Keep at least one account for this project.".into());
     }
-    if ids.iter().any(|id| store.account(id).is_none()) {
+    let companies = environments::companies::keys();
+    if (ids.iter()).any(|id| store.account(id).is_none() && !companies.contains(id)) {
         return Err("An account on the list no longer exists. Reload and try again.".into());
     }
     Ok(ProjectEnvironmentChoice::of_accounts(Some(
@@ -684,10 +689,20 @@ impl AppRuntime {
                     },
                 );
                 view.model_servers = match model_servers::list() {
-                    Ok(servers) => servers
-                        .into_iter()
-                        .map(|server| model_server_view(server, &is_installed))
-                        .collect(),
+                    Ok(servers) => {
+                        let ids = |chosen: fn(&model_servers::ModelServer) -> bool| {
+                            let chosen = servers.iter().filter(move |server| chosen(server));
+                            chosen.map(|server| server.id.clone()).collect::<Vec<_>>()
+                        };
+                        view.accounts_off
+                            .extend(ids(model_servers::ModelServer::waits_for_a_yes));
+                        view.accounts_paid_by_use
+                            .extend(ids(model_servers::ModelServer::is_billed_by_use));
+                        servers
+                            .into_iter()
+                            .map(|server| model_server_view(server, &is_installed))
+                            .collect()
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "the local models could not be read");
                         Vec::new()
@@ -872,7 +887,14 @@ impl AppRuntime {
                             ),
                             &is_installed,
                         ),
+                        starts_with: match (&company, &look.models) {
+                            (Some(_), Some(models)) => {
+                                environments::companies::models_by_itself(models.iter())
+                            }
+                            _ => Vec::new(),
+                        },
                         models: look.models,
+                        billing: look.billing,
                         sends_in_clear: model_servers::sends_in_clear(&address),
                     }),
                     None,

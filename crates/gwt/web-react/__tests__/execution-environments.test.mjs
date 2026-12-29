@@ -386,8 +386,6 @@ test("the key of another company needs no address, and a model of it is chosen",
   await click(makerOf(document, "company:zai"));
   assert.equal(document.querySelector("h1").textContent, "Add a Z.ai GLM account");
   assert.match(document.body.textContent, /Used by Claude Code, Codex\./);
-  assert.match(document.body.textContent, /Z\.ai bills you for what gwt uses with it, or takes it from the plan/);
-  assert.match(document.body.textContent, /gwt does not start work with it by itself/);
   assert.equal(document.querySelector('[name="address"]'), null);
   assert.deepEqual([button("Check the key").disabled, button("Add").disabled], [true, true]);
   document.querySelector('[name="key"]').value = "fixture-key";
@@ -398,11 +396,21 @@ test("the key of another company needs no address, and a model of it is chosen",
   await look({ found: { tools: ZAI.tools } });
   assert.match(document.body.textContent, /Z\.ai did not list its models, so gwt cannot tell whether it accepts this key/);
   assert.doesNotMatch(document.body.textContent, /accepts this key$/m);
-  await look({ found: { models: ["glm-5.4", "glm-5.3-flash"], tools: ZAI.tools } });
+  assert.match(document.body.textContent, /gwt cannot tell|does not tell gwt how this key is paid/);
+  // A company that does not say how the key is paid leaves that to the person.
+  const [plan, perUse] = document.querySelectorAll('.gwt-account__billing input[type="radio"]');
+  assert.ok(plan.hasAttribute("required"));
+  await click(perUse);
+  assert.match(document.body.textContent, /Each use costs money: Z\.ai bills you/);
+  assert.match(document.body.textContent, /only when no plan has room/);
+  await look({ found: { models: ["glm-5.3", "glm-5.4"], tools: ZAI.tools, billing: "plan", starts_with: ["glm-5.3"] } });
   assert.match(document.body.textContent, /Z\.ai accepts this key/);
-  await change(document.querySelector('[name="model"]'), "glm-5.3-flash");
+  assert.equal(document.querySelector(".gwt-account__billing"), null);
+  assert.match(document.body.textContent, /belongs to a plan with a fixed price/);
+  assert.match(document.body.textContent, /Work that gwt starts by itself uses glm-5\.3\. When a task moves here .* in a new conversation .* goes to Z\.ai\./);
+  await change(document.querySelector('[name="model"]'), "glm-5.4");
   await submit(document);
-  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.3-flash", key: "fixture-key" }]);
+  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.4", billing: "plan", key: "fixture-key" }]);
 });
 
 test("a key of another company is replaced, not taken away", async () => {
@@ -410,6 +418,10 @@ test("a key of another company is replaced, not taken away", async () => {
   const { document, click, button } = await mount({ accounts: [] }, { definitions: { ...DEFAULT_DEFINITIONS, model_servers: [server] }, view: detail("model-server-2") });
   assert.equal(document.querySelector("h1").textContent, "API key ••••9c1d");
   assert.match(document.body.textContent, /API key of Z\.ai/);
+  // From an earlier gwt, before the company was asked how the key is paid.
+  assert.match(document.body.textContent, /does not know yet whether each use of this key costs money/);
+  assert.match(document.body.textContent, /cannot tell how strong these models are/);
+  assert.ok(document.querySelector('[aria-label="Usage and limits"]'));
   assert.doesNotMatch(document.body.textContent, /Address/);
   assert.ok(button("Replace"));
   assert.equal([...document.querySelectorAll("button")].some(item => item.textContent === "Remove"), false);

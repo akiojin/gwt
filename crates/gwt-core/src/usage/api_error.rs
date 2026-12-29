@@ -36,7 +36,7 @@ pub struct ProviderApiError {
 /// status bar) and the CLI writes its "done" line under the error too, so the
 /// error itself sits six or seven lines up before it has even wrapped. Eight
 /// would clear that by nothing at all.
-const TAIL_LINES: usize = 16;
+pub(super) const TAIL_LINES: usize = 16;
 
 /// The longest summary worth carrying into a status row.
 const SUMMARY_MAX_CHARS: usize = 160;
@@ -51,7 +51,44 @@ const PREFIX: &str = "api error";
 /// carries a reset instant this does not), and for an error that has already
 /// scrolled out of the tail.
 pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
-    let lines: Vec<(&str, bool)> = screen
+    let lines = readable_lines(screen);
+    let start = lines.len().saturating_sub(TAIL_LINES);
+    // Last wins: a pane that failed twice is reporting the newer failure.
+    let (line, rest) = lines[start..].iter().rev().find_map(|line| {
+        split_prefix(line.text)
+            .or_else(|| line.native.then(|| split_codex_stop(line.text)).flatten())
+            .map(|rest| (line.text, rest))
+    })?;
+
+    if is_quoted_mention(line, rest) {
+        return None;
+    }
+    let summary = summarize(rest);
+    if summary.is_empty() {
+        return None;
+    }
+    if describes_a_quota_block(&summary.to_ascii_lowercase()) {
+        return None;
+    }
+    let http_status = parse_http_status(&summary);
+    Some(ProviderApiError {
+        transient: is_transient(http_status, &summary.to_ascii_lowercase()),
+        http_status,
+        summary,
+    })
+}
+
+/// A line of the screen that says something.
+pub(super) struct ReadableLine<'a> {
+    pub raw: &'a str,
+    /// Without the signs that the CLI draws before it.
+    pub text: &'a str,
+    /// It starts at the edge of the screen, outside a code block.
+    pub native: bool,
+}
+
+pub(super) fn readable_lines(screen: &str) -> Vec<ReadableLine<'_>> {
+    screen
         .lines()
         .scan(None::<(char, usize)>, |fence, raw| {
             let line = strip_gutter(raw.trim());
@@ -77,34 +114,14 @@ pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
                     }
                 }
             }
-            Some((line, fence.is_none() && raw.trim_end() == line))
+            Some(ReadableLine {
+                raw,
+                text: line,
+                native: fence.is_none() && raw.trim_end() == line,
+            })
         })
-        .filter(|(line, _)| !line.is_empty())
-        .collect();
-    let start = lines.len().saturating_sub(TAIL_LINES);
-    // Last wins: a pane that failed twice is reporting the newer failure.
-    let (line, rest) = lines[start..].iter().rev().find_map(|(line, native)| {
-        split_prefix(line)
-            .or_else(|| native.then(|| split_codex_stop(line)).flatten())
-            .map(|rest| (*line, rest))
-    })?;
-
-    if is_quoted_mention(line, rest) {
-        return None;
-    }
-    let summary = summarize(rest);
-    if summary.is_empty() {
-        return None;
-    }
-    if describes_a_quota_block(&summary.to_ascii_lowercase()) {
-        return None;
-    }
-    let http_status = parse_http_status(&summary);
-    Some(ProviderApiError {
-        transient: is_transient(http_status, &summary.to_ascii_lowercase()),
-        http_status,
-        summary,
-    })
+        .filter(|line| !line.text.is_empty())
+        .collect()
 }
 
 /// Render one line for a reader who will not see the pane, naming the account
@@ -147,7 +164,7 @@ fn strip_gutter(line: &str) -> &str {
 
 /// Split a line on the renderer's prefix, returning what follows it. Both
 /// `API Error:` and `API Error (…)` are produced in the wild.
-fn split_prefix(line: &str) -> Option<&str> {
+pub(super) fn split_prefix(line: &str) -> Option<&str> {
     let lowered = line.to_ascii_lowercase();
     if !lowered.starts_with(PREFIX) {
         return None;
@@ -194,6 +211,8 @@ pub struct TurnFailure {
     /// What it said, where that is the usage limit of the plan, as its screen
     /// shows it. The words need not stand there any more.
     pub plan_limit: Option<String>,
+    /// What the key lacks, where the turn ran on a key of another company.
+    pub company_refusal: Option<super::company_refusal::CompanyRefusal>,
 }
 
 impl TurnFailure {
@@ -242,6 +261,7 @@ impl TurnFailure {
                 summary,
             },
             passes: passes && !plan_limit,
+            company_refusal: super::company_refusal::in_report(cause, said),
             // On a screen this line tells a refusal from talk about one, and a
             // report does not carry it.
             plan_limit: plan_limit.then(|| format!("{}\n/usage-credits ", said.trim())),
@@ -254,7 +274,7 @@ impl TurnFailure {
 /// The give-away is what sits immediately before the prefix: the renderer
 /// writes it at the start of its own line, so anything quoting it has to open
 /// a quote or a code span first.
-fn is_quoted_mention(line: &str, rest: &str) -> bool {
+pub(super) fn is_quoted_mention(line: &str, rest: &str) -> bool {
     let opened = line
         .len()
         .checked_sub(rest.len())

@@ -358,8 +358,9 @@ const paidText = off => off ? "Billed for each use, so gwt uses it only after yo
 
 // Every account of this computer in the order of use, one row each, whatever
 // its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
-// `connectionRows`; a local model has none there.
-export function accountColumn(view, rows) {
+// `connectionRows`, `usage` those of `accountRows` for the keys of other
+// companies; neither has one for a local model.
+export function accountColumn(view, rows, usage = []) {
   const accounts = new Map((view?.accounts || []).map(account => [account.id, account]));
   const servers = new Map((view?.model_servers || []).map(server => [server.id, server]));
   const off = new Set(view?.accounts_off || []);
@@ -367,7 +368,7 @@ export function accountColumn(view, rows) {
   const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
   const column = order.flatMap(id => {
     const server = servers.get(id);
-    if (server) return [serverRow(server)];
+    if (server) return [serverRow(server, !off.has(id), usage.find(item => item.poolAccountId === id) || null)];
     const account = accounts.get(id);
     const row = rows.find(item => item.id === id);
     if (!account || !row) return [];
@@ -394,15 +395,17 @@ export function accountColumn(view, rows) {
   }));
 }
 
-function serverRow(server) {
+function serverRow(server, on, usage) {
   const { company } = server;
   if (company) {
     const key = `API key ••••${server.key_end || ""}`;
     const maker = company.product.startsWith(company.name) ? "" : company.name;
+    const paid = server.billing === "plan" ? "" : paidText(!on);
     return {
-      ...serverState(server), kind: "company", maker, product: company.product,
+      ...serverState(server), ...companyState(server, usage), kind: "company", maker, product: company.product,
       name: server.given_name || key, title: `${company.product} ${server.given_name || key}`,
-      detail: [server.given_name ? key : "", server.model].filter(Boolean).join(" · "),
+      detail: [server.given_name ? key : "", (server.starts_with?.length ? server.starts_with : [server.model]).join(" or "), paid].filter(Boolean).join(" · "),
+      paid, usage,
     };
   }
   const host = server.address.replace(/^https?:\/\//, "");
@@ -412,6 +415,13 @@ function serverRow(server) {
     ...serverState(server), kind: "local", maker: "", product: "Local model",
     name: named ? server.name : host, title: `Local model ${named ? server.name : host}`, detail: named ? [host, about].filter(Boolean).join(" · ") : about,
   };
+}
+
+// The key of another company takes work by itself (tools-and-accounts FR-040),
+// unless gwt knows the strength of none of its models.
+function companyState(server, usage) {
+  if (server.not_ready || !server.starts_with?.length) return {};
+  return { state: rowState({ environment: { installed: server.tools.some(tool => tool.installed) }, signIn: SIGN_IN.unknown, usage }) };
 }
 
 function serverState(server) {
@@ -557,7 +567,7 @@ export function createExecutionEnvironments({
     const agents = supportedAgentsModel?.read()?.agents ?? null;
     const accounts = accountRows(snapshot);
     const rows = connectionRows(definitions, accountPools(definitions, accounts), environmentRows(definitions, snapshot, agents));
-    const column = accountColumn(definitions && order ? { ...definitions, account_order: order } : definitions, rows);
+    const column = accountColumn(definitions && order ? { ...definitions, account_order: order } : definitions, rows, accounts);
     const choices = addChoices(definitions);
     const tools = supportedAgentsModel?.read();
     const projects = (definitions?.project_accounts || []).map(project => ({

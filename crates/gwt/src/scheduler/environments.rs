@@ -1,10 +1,11 @@
 use super::*;
 use crate::agent_names::Proficiency;
 use crate::environment_choice::{self, kept_from_agents, Place};
-use crate::execution_environments::{self, Store};
+use crate::execution_environments::{self, takes_work, tool_name, Store};
 use crate::launch_wizard::model_ranks::{
     first_level_offered, has_levels, level_unavailable, model_for, RankedModel,
 };
+use gwt_agent::model_connection::OtherCompany;
 
 /// Issue #7741 (SPEC #7007 item 82): one entry of a project's "available
 /// execution environments" list. The order of the list is the priority.
@@ -96,11 +97,6 @@ pub(super) fn agent_environment_tools(
     })
 }
 
-/// Whether work can be handed to this tool.
-fn takes_work(tool: &str) -> bool {
-    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.supports_monitor_initial_prompt())
-}
-
 impl SchedulerLaunchProfile {
     /// A candidate that starts `tool` with the tool's own defaults.
     pub fn for_tool(tool: &str) -> Self {
@@ -144,7 +140,7 @@ impl EnvironmentLookups {
     /// `None` when the environments cannot be read.
     pub(super) fn store(&self) -> Option<&Store> {
         self.store
-            .get_or_init(|| execution_environments::load().ok())
+            .get_or_init(|| execution_environments::load_for_work().ok())
             .as_ref()
     }
 
@@ -257,7 +253,7 @@ impl SchedulerPrefs {
     /// The tools the project's agents start with, in the order they are tried,
     /// or `None` when neither the project nor its agents name one.
     pub(super) fn environment_tools(&self) -> Option<Vec<String>> {
-        self.environment_tools_in(execution_environments::load().ok().as_ref())
+        self.environment_tools_in(execution_environments::load_for_work().ok().as_ref())
     }
 
     /// The usage limits in force, for each tool that they stop. One account is
@@ -313,6 +309,15 @@ impl SchedulerPrefs {
         let mut tools = self.listed_environment_tools(store)?;
         // With every tool turned off the work waits.
         tools.retain(|tool| store.is_none_or(|store| !store.tool_is_off(tool)));
+        // The key of another company stays on this computer, so it works in no
+        // container (runtime-environment-model FR-035).
+        if tools
+            .iter()
+            .any(|tool| OtherCompany::from_tool(tool).is_some())
+            && !store.is_some_and(|store| self.runs_on_this_computer(store))
+        {
+            tools.retain(|tool| OtherCompany::from_tool(tool).is_none());
+        }
         Some(tools)
     }
 
@@ -400,7 +405,18 @@ impl SchedulerPrefs {
 
     /// Whether the project uses a sign-in of this computer.
     pub fn uses_sign_in(&self, account_id: &str) -> bool {
-        self.knows(account_id) && !self.sign_ins_off.contains(account_id)
+        // A project with a choice of its own sends work to another company only
+        // where that names the company's key (tools-and-accounts FR-034).
+        let named = || {
+            self.uses_same_accounts()
+                || self
+                    .environments_known
+                    .as_ref()
+                    .is_some_and(|known| known.contains(account_id))
+        };
+        self.knows(account_id)
+            && !self.sign_ins_off.contains(account_id)
+            && (!execution_environments::model_servers::is_server(account_id) || named())
     }
 
     /// Whether the project uses this computer's accounts as they are, also
@@ -439,6 +455,13 @@ impl SchedulerPrefs {
         });
         let first = places.next().unwrap_or_default();
         places.all(|place| place == first).then_some(first)
+    }
+
+    /// Whether the tasks run outside Docker, whatever tool starts them.
+    fn runs_on_this_computer(&self, store: &Store) -> bool {
+        let (_, mut list) = execution_environments::project_list(store, self);
+        list.retain(|entry| OtherCompany::from_tool(&entry.tool).is_none());
+        self.where_tasks_run(store, &list) == Some(gwt_agent::LaunchRuntimeTarget::Host)
     }
 
     /// Whether what is added to this computer later is used here too.
@@ -508,7 +531,7 @@ impl SchedulerPrefs {
         pool: Vec<SchedulerLaunchProfile>,
     ) -> Vec<SchedulerLaunchProfile> {
         let Some(tools) =
-            self.saved_environment_tools(execution_environments::load().ok().as_ref())
+            self.saved_environment_tools(execution_environments::load_for_work().ok().as_ref())
         else {
             return pool;
         };
@@ -540,7 +563,7 @@ impl SchedulerPrefs {
             return self.agent_candidates_on_environment(
                 pool,
                 Some(self.work_to_start(
-                    execution_environments::load().ok().as_ref(),
+                    execution_environments::load_for_work().ok().as_ref(),
                     issue_number.unwrap_or_default(),
                     None,
                 )),
@@ -560,6 +583,14 @@ impl SchedulerPrefs {
         own_tool: Option<&str>,
     ) -> IssueWorkSettings {
         let mut work = self.issue_work_settings(issue_number);
+        work.left_at_limit = store.and_then(|store| {
+            let records = &self.autonomous_records;
+            let record = (records.iter()).find(|record| record.issue_number == issue_number)?;
+            let tool = record.left_at_limit.as_ref()?;
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            hold_reset_after(&self.holds_by_account(store), tool, now)?;
+            Some(tool.clone())
+        });
         if !work.level_decided {
             let tools = self
                 .environment_tools_in(store)
@@ -618,6 +649,7 @@ impl SchedulerPrefs {
                     // Faster speeds of Claude Code are paid; the plans of the
                     // others include theirs, or they have none.
                     gives_the_speed: !fast || tool == "codex",
+                    billed: store.is_billed_for_each_use(&tool),
                     tool,
                 }
             })
@@ -644,7 +676,9 @@ impl SchedulerPrefs {
         };
         let known = tools.iter().any(|tool| has_levels(tool));
         let places = self.places(store, tools.clone(), work.level, fast, &mut usable);
-        if let Some(place) = environment_choice::choose(&places, work.tool.as_deref()) {
+        if let Some(place) =
+            environment_choice::choose(&places, work.tool.as_deref(), work.left_at_limit.is_some())
+        {
             return Some(place.tool.clone());
         }
         let now = gwt_core::timestamp::UtcTimestamp::now();
@@ -684,7 +718,7 @@ impl SchedulerPrefs {
     /// Why each of the project's tools cannot start this Issue now; empty when
     /// one can. The level is never changed instead.
     pub fn unavailable_tools_reason(&self, issue_number: u64) -> String {
-        if let Err(error) = execution_environments::load() {
+        if let Err(error) = execution_environments::load_for_work() {
             return format!(
                 "gwt cannot read its list of tools and accounts, {}: {error}. Repair the file, or \
                  move it away to start with an empty list",
@@ -702,7 +736,7 @@ impl SchedulerPrefs {
     /// The project's tools in the order they are tried, each with why it
     /// cannot start this Issue now.
     pub fn tools_for_issue(&self, issue_number: u64) -> Vec<(String, Option<String>)> {
-        let Ok(store) = execution_environments::load() else {
+        let Ok(store) = execution_environments::load_for_work() else {
             return Vec::new();
         };
         let mut work = self.work_to_start(Some(&store), issue_number, None);
@@ -725,8 +759,7 @@ impl SchedulerPrefs {
             .any(|tool| has_levels(tool) && !used.tool_waits_for_a_yes(tool));
         let holds = self.holds_by_account(&store);
         let reason = |tool: &String| {
-            let name = gwt_agent::resolve_agent_id(tool)
-                .map_or(tool.clone(), |agent| agent.display_name().to_string());
+            let name = tool_name(tool);
             used.tool_waits_for_a_yes(tool)
                 .then(|| execution_environments::paid_use_reason(tool))
                 .or_else(|| level_unavailable(tool, work.level))
@@ -762,7 +795,7 @@ impl SchedulerPrefs {
     }
 
     pub(crate) fn environment_allows_tool(&self, tool: &str) -> bool {
-        execution_environments::load().is_ok_and(|store| {
+        execution_environments::load_for_work().is_ok_and(|store| {
             if self.environments_off.is_some() {
                 let used = self.environment_tools_in(Some(&store));
                 return used.is_some_and(|tools| tools.iter().any(|used| used == tool));
@@ -784,7 +817,7 @@ impl SchedulerPrefs {
         work: Option<IssueWorkSettings>,
         usable: impl Fn(&str) -> bool,
     ) -> Vec<SchedulerLaunchProfile> {
-        let Ok(store) = execution_environments::load() else {
+        let Ok(store) = execution_environments::load_for_work() else {
             return Vec::new();
         };
         let on_list = self.environment_tools_in(Some(&store)).is_some();
@@ -836,7 +869,7 @@ impl SchedulerPrefs {
         issue_number: Option<u64>,
         tool: &str,
     ) -> Option<SchedulerLaunchProfile> {
-        let store = execution_environments::load().ok()?;
+        let store = execution_environments::load_for_work().ok()?;
         self.member_candidate_from(
             &store.with_tool_chosen_by_hand(tool),
             member_id,
@@ -853,7 +886,7 @@ impl SchedulerPrefs {
         issue_number: Option<u64>,
         usable: impl Fn(&str) -> bool,
     ) -> Option<SchedulerLaunchProfile> {
-        let store = execution_environments::load().ok()?;
+        let store = execution_environments::load_for_work().ok()?;
         self.member_candidate_from(&store, member_id, issue_number, usable)
     }
 
@@ -1167,7 +1200,7 @@ impl SchedulerState {
     /// account of it that is not turned off (tools-and-accounts FR-031).
     pub fn set_environment_choice(&mut self, choice: ProjectEnvironmentChoice) {
         let store = (!self.provider_quota_holds.is_empty())
-            .then(execution_environments::load)
+            .then(execution_environments::load_for_work)
             .and_then(Result::ok);
         let used = |monitor: &Self| {
             store.as_ref().map_or_else(Vec::new, |store| {
@@ -1631,6 +1664,104 @@ mod tests {
 
         prefs.execution_environments = listed(&[("codex", "codex")]);
         assert!(prefs.registered_launch_profiles_for_issue(2).is_empty());
+    }
+
+    /// tools-and-accounts AC-043 and AC-047, launch-resolver AC-025: a
+    /// key of another company takes over at a limit like the next tool, in the
+    /// order of the account list, with a model of the level.
+    #[test]
+    fn a_key_of_another_company_takes_over_at_a_limit_in_the_order_of_the_list() {
+        use execution_environments::companies::tests::computer_with;
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &["gpt-6.1-terra"]);
+        let key = "model-server-plan";
+        let _keys = computer_with(&home, &["claude", "codex"], &[(key, "zai", Some("plan"))]);
+        let order = |ids: [&str; 3]| {
+            execution_environments::set_account_order(&ids.map(str::to_string)).unwrap();
+        };
+        order(["claude", key, "codex"]);
+        let mut prefs = roster_prefs();
+        decide(&mut prefs, 1, serde_json::json!({"level": "level_1"}));
+        decide(&mut prefs, 2, serde_json::json!({"level": "level_2"}));
+        assert_eq!(prefs.tools_for_issue(1).len(), 3);
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("claude"));
+
+        let hold = |prefs: &mut SchedulerPrefs, tool: &str| {
+            prefs.provider_quota_holds.insert(tool.into(), LATER.into());
+        };
+        hold(&mut prefs, "claude");
+        // Claude Code runs on the key, and its model says whose it is.
+        let next = started(&prefs, "m-claude", 1).unwrap();
+        assert_eq!(
+            (next.0.as_str(), next.1.as_deref()),
+            ("claude", Some("glm-5.3"))
+        );
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("company-zai"));
+        // The level never changes: GLM has no model of Level 2 in the table.
+        let reason = prefs.unavailable_tools_reason(2);
+        assert!(
+            reason.contains("Z.ai GLM offers no Level 2 model"),
+            "{reason}"
+        );
+
+        order(["claude", "codex", key]);
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("codex"));
+        hold(&mut prefs, "codex");
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("company-zai"));
+        hold(&mut prefs, "company-zai");
+        assert_eq!(pick(&prefs, 1), None, "every tool is at its limit");
+        let reason = prefs.unavailable_tools_reason(1);
+        assert!(
+            reason.contains("Z.ai GLM is at its usage limit"),
+            "{reason}"
+        );
+        prefs.provider_quota_holds.remove("claude");
+        assert_eq!(
+            pick(&prefs, 1).as_deref(),
+            Some("claude"),
+            "it has room again"
+        );
+
+        // Turned off, or not chosen by the project, it gets nothing.
+        prefs.provider_quota_holds.remove("company-zai");
+        hold(&mut prefs, "claude");
+        execution_environments::set_account_used(key, false).unwrap();
+        assert_eq!(pick(&prefs, 1), None);
+        execution_environments::set_account_used(key, true).unwrap();
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("company-zai"));
+        let choose = |prefs: &mut SchedulerPrefs, ids: [&str; 2]| {
+            let ids = ids.map(str::to_string).into_iter().collect();
+            let choice = ProjectEnvironmentChoice::of_accounts(Some(ids));
+            prefs.environments_off = choice.off;
+            prefs.sign_ins_off = choice.sign_ins_off;
+            prefs.environments_known = choice.known;
+        };
+        choose(&mut prefs, ["claude", "codex"]);
+        assert_eq!(pick(&prefs, 1), None);
+        choose(&mut prefs, ["claude", key]);
+        assert_eq!(pick(&prefs, 1).as_deref(), Some("company-zai"));
+    }
+
+    /// launch-resolver FR-024: only the work that the limit stopped follows the
+    /// list. New work still goes where the most is left.
+    #[test]
+    fn work_remembers_the_limit_it_left_while_that_limit_holds() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &[]);
+        let store = execution_environments::load().unwrap();
+        let mut state = SchedulerState::with_prefs(SchedulerConfig::default(), roster_prefs());
+        state.hold_provider_usage_limit_core(1, Some("claude"), None, Some(LATER), None, NOW);
+        let left = |prefs: &SchedulerPrefs, issue| {
+            prefs.work_to_start(Some(&store), issue, None).left_at_limit
+        };
+        let mut prefs = state.prefs();
+        assert_eq!(left(&prefs, 1).as_deref(), Some("claude"));
+        assert_eq!(left(&prefs, 2), None);
+        // The next launch clears the hold of the Issue, not where it came from.
+        state.clear_retry_hold(1);
+        assert_eq!(left(&state.prefs(), 1).as_deref(), Some("claude"));
+        prefs.provider_quota_holds.clear();
+        assert_eq!(left(&prefs, 1), None, "the limit is over");
     }
 
     /// launch-resolver FR-016: the machine has one order. A project says which

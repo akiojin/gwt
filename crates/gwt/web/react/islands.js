@@ -3700,6 +3700,7 @@ var AddAccount_exports = {};
 __export(AddAccount_exports, {
   AddAccount: () => AddAccount,
   CHOSEN_ONLY: () => CHOSEN_ONLY,
+  CompanyUse: () => CompanyUse,
   ModelPicker: () => ModelPicker,
   ServerTools: () => ServerTools,
   unlistedBy: () => unlistedBy
@@ -3744,18 +3745,46 @@ function ServerTools({ tools }) {
   if (!tools.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", children: "No tool of gwt can use this server: it speaks none of the APIs they need." });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `Tools that can use it: ${tools.map((tool) => tool.installed ? tool.name : `${tool.name} (not installed)`).join(", ")}.` });
 }
+function CompanyUse({ service, billing, startsWith = [], on = null }) {
+  const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__hint gwt-account__use", "data-billing": billing || "unknown", children: [
+    billing === "plan" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "This key belongs to a plan with a fixed price. gwt uses it by itself, like your other accounts." }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { "data-paid": true, children: [
+      billing === "per_use" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: `Each use costs money: ${service} bills you for what gwt uses with it.` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt does not know yet whether each use of this key costs money." }),
+      on === false ? " gwt uses it by itself only after you turn it on." : " gwt uses it by itself, but only when no plan has room."
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}. ${sent}` : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent." })
+  ] });
+}
+function Billing({ service, value, onChange }) {
+  const name = (0, import_react.useId)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "exec-env__field gwt-account__billing", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("legend", { children: `${service} does not tell gwt how this key is paid. Which is it?` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name, required: true, checked: value === "plan", onChange: () => onChange("plan") }),
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "It belongs to a plan with a fixed price" })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name, required: true, checked: value === "per_use", onChange: () => onChange("per_use") }),
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Each use costs money" })
+    ] })
+  ] });
+}
 const unlistedBy = (service) => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
 function CompanyFields({ company, service, look, onLook, onForgetLook }) {
   const id = (0, import_react.useId)();
   const [typed, setTyped] = (0, import_react.useState)(false);
   const [model, setModel] = (0, import_react.useState)("");
+  const [told, tell] = (0, import_react.useState)(null);
   const found = look?.found;
+  const billing = found?.billing || told;
   const check = (event) => onLook({ company, key: event.currentTarget.closest("form").querySelector('[name="key"]').value.trim() });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: `${service} bills you for what gwt uses with it, or takes it from the plan the key belongs to.` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Key, { label: `${service} API key`, hint: KEEPS_KEY, onChange: (event) => {
       setTyped(Boolean(event.target.value.trim()));
       setModel("");
+      tell(null);
       onForgetLook();
     } }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
@@ -3765,9 +3794,10 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
     look?.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: look.error }) : null,
     found ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ModelPicker, { id: `${id}-model`, models: found.models, value: model, onChange: setModel, unlisted: unlistedBy(service) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ServerTools, { tools: found.tools })
-    ] }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: CHOSEN_ONLY })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ServerTools, { tools: found.tools }),
+      found.billing ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Billing, { service, value: told, onChange: tell }),
+      billing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompanyUse, { service, billing, startsWith: found.starts_with }) : null
+    ] }) : null
   ] });
 }
 function LocalFields({ look, onLook, onForgetLook }) {
@@ -3830,10 +3860,11 @@ function AddAccount({ model, tool = null, headingRef, actions }) {
     if (!way || model.saving) return;
     const form = event.currentTarget;
     const field = (name) => form.querySelector(`[name="${name}"]`)?.value.trim() || "";
+    const billing = form.querySelector("[data-billing]")?.dataset.billing;
     if (way.kind === "sign_in") actions.onSignIn(choice.tool);
     else if (way.kind === "token") (0, import_AccountPool.submitCopilot)(form, (login, token) => actions.onSaveCopilot(null, login, token));
     else if (way.kind === "api_key") actions.onSaveApiKey(choice.tool, field("key"));
-    else if (model.look?.found) actions.onAddServer({ ...choice.company ? { company: choice.company } : { address: field("address") }, model: field("model"), ...field("key") && { key: field("key") } });
+    else if (model.look?.found) actions.onAddServer({ ...choice.company ? { company: choice.company } : { address: field("address") }, model: field("model"), ...billing && { billing }, ...field("key") && { key: field("key") } });
   };
   const looks = way?.kind === "local" || way?.kind === "company";
   const ready = way && !way.refusal && (!looks || Boolean(model.look?.found));
@@ -3852,7 +3883,7 @@ function AddAccount({ model, tool = null, headingRef, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Key, { label: `${way.service} API key`, hint: KEEPS_KEY })
       ] }) : way.kind === "company" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompanyFields, { company: choice.company, service: way.service, look: model.look, onLook: actions.onLook, onForgetLook: actions.onForgetLook }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LocalFields, { look: model.look, onLook: actions.onLook, onForgetLook: actions.onForgetLook }),
       choice.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: choice.note }) : null,
-      looks ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.LaterProjects, { projects: model.laterProjects || [] }),
+      way.kind === "local" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.LaterProjects, { projects: model.laterProjects || [] }),
       model.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: model.error }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => actions.onNavigate("environments"), children: "Cancel" }),
@@ -6026,6 +6057,10 @@ function Accounts({ model, headingRef, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "When the Project Manager moves to another account" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: PM_MOVES })
         ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-env__moves", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "When a task reaches a limit" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: TASK_MOVES })
+        ] }),
         (model.projectAccounts || []).some((project) => project.url) ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__hint", "data-account-projects": true, children: [
           "A project can use only some of them. Choose in the settings of ",
           model.projectAccounts.filter((project) => project.url).map((project, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
@@ -6063,6 +6098,26 @@ function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: onCheckAgain, children: "Check again" }) })
   ] });
 }
+function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection }) {
+  const usageKnown = usage && usage.status.kind !== "unknown";
+  const used = usage && !usageKnown ? getAccountUsage(usage.provider, usage.poolAccountId)?.consumption : null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Usage and limits", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Usage and limits" }),
+    usageKnown ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__usage-slot", "data-usage-slot": `${usage.provider}:${usage.poolAccountId}`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProviderUsage.ProviderUsage, { ...getAccountUsage(usage.provider, usage.poolAccountId) }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${used ? `${toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.` }),
+      used ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__usage-slot", "data-tokens-used": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProviderUsage.Consumption, { data: used }) }) : null
+    ] }),
+    usage?.windows.some((window) => window.forecast) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one." }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LastLimit, { usage }),
+    usage?.provider === "claude_code" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: usage.collectionEnabled, onChange: () => onSetUsageCollection(usage.provider, !usage.collectionEnabled) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Read how much of the Claude plan is left" })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Applies to every Claude sign-in. gwt reads the saved sign-in and asks Anthropic, at most once every 3 minutes. While this is off, gwt neither reads the sign-in nor connects, and learns of a limit only when a session reaches it." })
+    ] }) : usage?.provider === "codex" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Read from the session files Codex keeps on this computer." }) : null
+  ] });
+}
 function Detail({ model, row, headingRef, actions }) {
   const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
   const back = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("environments"), children: "← Accounts" });
@@ -6078,8 +6133,6 @@ function Detail({ model, row, headingRef, actions }) {
   const onlyForPm = row.listed && new Set((model.rows || []).filter((item) => item.listed).map((item) => item.environment.id)).size === 1;
   const planOf = (item) => item.account?.id || item.environment.accountId;
   const sharing = (model.rows || []).filter((item) => item.id !== row.id && planOf(item) === planOf(row));
-  const usageKnown = usage && usage.status.kind !== "unknown";
-  const used = usage && !usageKnown ? getAccountUsage(usage.provider, usage.poolAccountId)?.consumption : null;
   const save = (change) => {
     const runtime = environment.runtime || {};
     onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
@@ -6144,22 +6197,7 @@ function Detail({ model, row, headingRef, actions }) {
         onlyForPm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "The Project Manager needs at least one tool." }) : null
       ] })
     ] }),
-    account ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Usage and limits", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Usage and limits" }),
-      usageKnown ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__usage-slot", "data-usage-slot": `${usage.provider}:${usage.poolAccountId}`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProviderUsage.ProviderUsage, { ...getAccountUsage(usage.provider, usage.poolAccountId) }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${used ? `${row.toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.` }),
-        used ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__usage-slot", "data-tokens-used": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProviderUsage.Consumption, { data: used }) }) : null
-      ] }),
-      usage?.windows.some((window) => window.forecast) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one." }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LastLimit, { usage }),
-      usage?.provider === "claude_code" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: usage.collectionEnabled, onChange: () => onSetUsageCollection(usage.provider, !usage.collectionEnabled) }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Read how much of the Claude plan is left" })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Applies to every Claude sign-in. gwt reads the saved sign-in and asks Anthropic, at most once every 3 minutes. While this is off, gwt neither reads the sign-in nor connects, and learns of a limit only when a session reaches it." })
-      ] }) : usage?.provider === "codex" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Read from the session files Codex keeps on this computer." }) : null
-    ] }) : null,
+    account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UsageAndLimits, { usage, toolName: row.toolName, getAccountUsage, onSetUsageCollection }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountSessions, { sessions: model.activeSessions || [], rows: actions.rows, account: account?.id ?? row.id, saving: model.saving, onResume: actions.onResumeNextPoolAccount }),
     place ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: place.id, on: place.on, projects: model.projectAccounts || [] }) : null,
     account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.SharedTools, { account: place, choices: row.shares, sharing, saving: model.saving, onOpen: (id) => onNavigate("detail", id), onAdd }) : null,
@@ -6188,6 +6226,7 @@ function Detail({ model, row, headingRef, actions }) {
   ] });
 }
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. An account that is billed for each use comes last, wherever it stands here. The task stays where it went; new tasks use the first account again once its limit is over.";
 const onlyIn = (projects = [], id) => projects.filter((project) => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;
@@ -6267,7 +6306,10 @@ function ExecutionEnvironments({
         actions: { ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }
       }
     ),
-    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate } }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
+    view.name === "add" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.AddAccount, { tool: view.key, model, headingRef, actions: { onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer } }, view.key || "") : view.name === "tools" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tools, { model, headingRef, actions: { onTool, onCopy, onAutoUpdate } }) : view.name === "tool" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Tools.Tool, { model, tool: (model.tools || []).find((item) => item.id === view.key), headingRef, actions: { onNavigate, onTool, onAutoUpdate } }) : server ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LocalModel.LocalModel, { row: server, model, headingRef, onNavigate, onUse, onChange: onChangeServer, children: server.kind === "company" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UsageAndLimits, { usage: server.usage, toolName: server.server.company.name, getAccountUsage, onSetUsageCollection }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: server.id, on: server.on, projects: model.projectAccounts || [] })
+    ] }) : null }, server.id) : view.name === "detail" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { model, row, headingRef, actions: {
       onNavigate,
       onCheckAgain,
       onRename,
@@ -9979,7 +10021,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_AddAccount = require("src/surfaces/AddAccount.jsx");
 var import_ExecutionEnvironmentForms = require("src/surfaces/ExecutionEnvironmentForms.jsx");
-function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
+function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, children }) {
   const id = (0, import_react.useId)();
   const { server } = row;
   const { company } = server;
@@ -10043,8 +10085,9 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: row.on, disabled: saving, onChange: () => onUse(row.id, !row.on) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Use this account on this computer" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: import_AddAccount.CHOSEN_ONLY })
+      company ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.CompanyUse, { service: company.name, billing: server.billing, startsWith: server.starts_with, on: row.on }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: import_AddAccount.CHOSEN_ONLY })
     ] }),
+    children,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__status", role: "status", children: saving ? "Saving…" : model.saved ? "Saved" : "" }),
     model.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: model.error }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [

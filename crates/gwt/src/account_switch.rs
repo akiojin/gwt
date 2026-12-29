@@ -510,16 +510,36 @@ fn model_server_for_launch(
         .and_then(|session| session.execution_account.as_ref())
         .filter(|account| account.is_model_server())
         .map(|account| account.account_id.as_str());
+    // Work that starts by itself with a model of another company takes the key
+    // that company's models need (tools-and-accounts FR-044). A conversation
+    // that goes on, and what a person starts by hand, name theirs.
+    let by_model = (config.execution_account_id.is_none()
+        && before.is_none()
+        && config.session_mode == gwt_agent::SessionMode::Normal
+        && !started_by_hand(config))
+    .then(|| {
+        execution_environments::companies::key_for_launch(
+            config.agent_id.command(),
+            config.model.as_deref(),
+            project_root,
+        )
+    })
+    .flatten();
     let Some(id) = config
         .execution_account_id
         .as_deref()
         .or(before)
+        .or(by_model.as_deref())
         .filter(|id| id.starts_with(model_servers::ID_PREFIX))
+        .map(str::to_owned)
     else {
         return Ok(None);
     };
+    let id = id.as_str();
     let choice = if before == Some(id) {
         AccountChoice::Conversation
+    } else if by_model.is_some() {
+        AccountChoice::Only
     } else {
         AccountChoice::Asked
     };

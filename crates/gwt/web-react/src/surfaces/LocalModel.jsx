@@ -1,10 +1,10 @@
 import { useId, useState } from "react";
-import { CHOSEN_ONLY, ModelPicker, ServerTools, unlistedBy } from "./AddAccount.jsx";
+import { CHOSEN_ONLY, CompanyUse, ModelPicker, ServerTools, unlistedBy } from "./AddAccount.jsx";
 import { EnvironmentName } from "./ExecutionEnvironmentForms.jsx";
 
 // The details of one local model (tools-and-accounts FR-015 to FR-018), or of
 // a key of another company (FR-034), which has no address and keeps its key.
-export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange }) {
+export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, children }) {
   const id = useId();
   const { server } = row;
   const { company } = server;
@@ -56,8 +56,9 @@ export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange
           <input type="checkbox" className="settings-checkbox settings-switch" checked={row.on} disabled={saving} onChange={() => onUse(row.id, !row.on)} />
           <span>Use this account on this computer</span>
         </label>
-        <p className="exec-env__hint">{CHOSEN_ONLY}</p>
+        {company ? <CompanyUse service={company.name} billing={server.billing} startsWith={server.starts_with} on={row.on} /> : <p className="exec-env__hint">{CHOSEN_ONLY}</p>}
       </section>
+      {children}
       <p className="exec-env__status" role="status">{saving ? "Saving…" : model.saved ? "Saved" : ""}</p>
       {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
       <div className="exec-env__actions">

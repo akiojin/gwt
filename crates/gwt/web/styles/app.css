@@ -6887,6 +6887,12 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .exec-env button.gwt-env__open .gwt-account__maker { font-size: var(--type-base); }
 .gwt-account__tools-used { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); color: var(--color-text); font-size: var(--type-xs); }
 .gwt-account__tools-used [data-missing] { color: var(--color-text-muted); }
+/* How a key is paid, where its company does not say it. */
+.gwt-account__billing { display: grid; gap: var(--space-2); min-width: 0; margin: var(--space-4) 0 0; padding: 0; border: 0; }
+.gwt-account__billing legend { margin-block-end: var(--space-2); padding: 0; font-size: var(--type-sm); }
+.gwt-account__billing label { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; font-size: var(--type-sm); }
+.gwt-account__billing input { flex: none; margin: 0; accent-color: var(--color-accent); }
+.gwt-account__use [data-paid] { color: var(--color-text); }
 .gwt-account__makers { display: flex; flex-direction: column; }
 .exec-env .gwt-account__makers button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-0-5) var(--space-3); padding: 11px 14px; border: 0; border-radius: 0; background: transparent; color: var(--color-text); text-align: start; font: 400 var(--type-base) / 1.5 var(--font-body); }
 .exec-env .gwt-account__makers button + button { border-top: 1px solid var(--color-border); }

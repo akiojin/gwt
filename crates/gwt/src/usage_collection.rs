@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gwt_agent::{AgentId, AgentStatus};
+use gwt_agent::{model_connection::OtherCompany, AgentId, AgentStatus};
 use gwt_config::{usage_config::UsageConfig, Settings};
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::usage::{
@@ -25,10 +25,13 @@ use gwt_core::usage::{
     claude, codex,
     forecast::{usage_pace_path, UsagePace},
     state::{age_secs, apply_staleness, should_fetch_claude, DEFAULT_STALE_AFTER_SECS},
-    ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
+    zai, ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
     UsageSnapshot, UsageState, WindowKind,
 };
 use time::Duration as SignedDuration;
+
+use crate::execution_environments::model_servers;
+use crate::github_apps::keys::{OsSecretStore, SecretStore};
 
 #[path = "usage_collection_sources.rs"]
 mod sources;
@@ -201,6 +204,9 @@ pub struct Poller {
     primary: AccountState,
     /// Issue #7841: the other pool accounts, by pool account id.
     pool: HashMap<String, AccountState>,
+    /// What is left on the plans of other companies' keys, by the id of the
+    /// key's row, with the time Z.ai was asked.
+    plans: HashMap<String, (UtcTimestamp, ProviderUsage)>,
     /// Codex conversation id → the pool account with its own home that ran
     /// it. Account homes share `sessions/`, so rollouts are attributed here.
     codex_owners: HashMap<String, String>,
@@ -238,17 +244,19 @@ fn default_account_id(
 }
 
 /// The rows Issues' quota handling and `issue.monitor.status` read: the
-/// default home's Codex and Claude rows, as before accounts were pooled. A
-/// forecast is for people, so none of them sees it (FR-055).
+/// default home's Codex and Claude rows, as before accounts were pooled, and the
+/// plans of other companies' keys (tools-and-accounts FR-042). A forecast is for
+/// people, so none of them sees it (FR-055).
 pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
     let mut seen = HashSet::new();
     accounts
         .iter()
         .filter(|account| {
-            matches!(
+            let of_a_tool = matches!(
                 account.provider,
                 UsageProvider::Codex | UsageProvider::ClaudeCode
-            ) && seen.insert(account.provider)
+            );
+            account.provider == UsageProvider::ZAi || of_a_tool && seen.insert(account.provider)
         })
         .cloned()
         .map(|mut account| {
@@ -501,7 +509,7 @@ impl Poller {
         for account in &mut accounts {
             account.pool_account_id = Some(default_account_id(&store, account.provider));
         }
-        let providers = providers
+        let mut providers: Vec<_> = providers
             .into_iter()
             .map(|mut descriptor| {
                 descriptor.default_account_id =
@@ -510,6 +518,12 @@ impl Poller {
             })
             .collect();
         accounts.extend(self.pool_accounts(&config, &store, now, force).await);
+        let plans = self
+            .company_plans(&OsSecretStore::MODEL_KEYS, now, force)
+            .await;
+        // Z.ai is no tool of gwt, so it is named only where there is a key.
+        providers.extend(plans.first().map(sources::of_zai));
+        accounts.extend(plans);
         gwt_core::usage::account_limits::attach_account_limits(
             &mut accounts,
             &gwt_core::usage::account_limits::read_account_limits(
@@ -624,6 +638,62 @@ impl Poller {
             rows.push(row);
         }
         self.pool.retain(|id, _| kept.contains(id));
+        rows
+    }
+
+    /// One row for every key of Z.ai: what is left of its plan, or that each
+    /// use is billed (tools-and-accounts FR-042). The answer also settles how
+    /// a key is paid that was saved without it.
+    async fn company_plans(
+        &mut self,
+        keys: &dyn SecretStore,
+        now: UtcTimestamp,
+        force: bool,
+    ) -> Vec<ProviderUsage> {
+        let servers = model_servers::list().unwrap_or_else(|error| {
+            tracing::warn!(%error, "the keys of other companies could not be read");
+            Vec::new()
+        });
+        let mut plans = std::mem::take(&mut self.plans);
+        let mut rows = Vec::new();
+        for server in &servers {
+            if server.other_company() != Some(OtherCompany::ZAi) {
+                continue;
+            }
+            let before = plans.remove(&server.id);
+            // A replaced key has a row of its own again.
+            let label = server
+                .key_end
+                .as_ref()
+                .map(|end| format!("API key ••••{end}"));
+            let before = before.filter(|(_, row)| row.account_label == label);
+            let asked = before.as_ref().map(|(asked, _)| *asked);
+            if !force && !should_fetch_claude(asked, now) {
+                let (asked, row) = before.expect("a plan that was asked about");
+                rows.push(serve_cached_or(&Some(row.clone()), now, row.clone()));
+                self.plans.insert(server.id.clone(), (asked, row));
+                continue;
+            }
+            let plan = match model_servers::key_of(keys, server) {
+                Ok(Some(key)) => zai::ask(&model_servers::quota_url(), &key).await,
+                _ => zai::KeyPlan::Unclear("no credentials"),
+            };
+            if let Err(error) = model_servers::note_billing(&server.id, &plan) {
+                tracing::warn!(%error, "how a key is paid could not be saved");
+            }
+            let unclear = matches!(plan, zai::KeyPlan::Unclear(_));
+            let fresh = ProviderUsage {
+                account_label: label,
+                ..zai::usage_row(&server.id, plan, now)
+            };
+            let before = before.map(|(_, row)| row);
+            rows.push(match unclear {
+                true => serve_stale_cached_or(&before, now, fresh.clone()),
+                false => fresh.clone(),
+            });
+            let kept = before.filter(|_| unclear).unwrap_or(fresh);
+            self.plans.insert(server.id.clone(), (now, kept));
+        }
         rows
     }
 
@@ -2718,5 +2788,91 @@ mod tests {
         // untouched without scanning the filesystem.
         let out = poller.consumption(&config, &Default::default(), &[], now(), false);
         assert_eq!(out, cached);
+    }
+
+    /// tools-and-accounts FR-042: a plan of Z.ai is read like the others, its
+    /// last answer outlives a failure, and a key without a plan says so.
+    #[test]
+    fn a_key_of_zai_says_what_is_left_of_its_plan() {
+        use std::io::{BufRead, BufReader, Write};
+
+        struct Keys;
+        impl SecretStore for Keys {
+            fn put(&self, _: &str, _: &str) -> Result<(), String> {
+                unreachable!("nothing is saved")
+            }
+            fn get(&self, name: &str) -> Result<Option<String>, String> {
+                Ok(Some(format!("sk-of-{name}")))
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                unreachable!("nothing is deleted")
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let file = gwt_core::paths::gwt_home().join("machine-state/model-servers.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let row = |id: &str, company: &str| serde_json::json!({"id": id, "name": id, "company": company, "key_end": "1234"});
+        let saved = serde_json::json!({"schema_version": 1, "servers": [
+            row("plan", "zai"), row("no-plan", "zai"), row("other", "deepseek")]});
+        std::fs::write(&file, saved.to_string()).unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (asked, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Each key once, and the plan again after its limits changed.
+            for (count, stream) in listener.incoming().flatten().enumerate() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                while reader.read_line(&mut head).unwrap() > 2 {}
+                let of_plan = head.contains("sk-of-plan");
+                asked.send(head).unwrap();
+                let body = match of_plan {
+                    true => {
+                        r#"{"success":true,"data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":40,"nextResetTime":1798536725000}]}}"#
+                    }
+                    false => r#"{"success":false,"msg":"no coding plan"}"#,
+                };
+                let status = if count < 2 { "200 OK" } else { "503 Busy" };
+                let mut stream = stream;
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        model_servers::QUOTA_URL.set(Some(format!("http://{address}/quota")));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut poller = Poller::default();
+        let mut poll = |at| runtime.block_on(poller.company_plans(&Keys, at, false));
+
+        let first = now();
+        let rows = poll(first);
+        let ids: Vec<_> = rows.iter().map(ProviderUsage::pool_account).collect();
+        assert_eq!(ids, ["plan", "no-plan"], "DeepSeek has no plans");
+        assert_eq!(rows[0].windows[0].used_percent, 40.0);
+        assert_eq!(rows[0].plan.as_deref(), Some("pro"));
+        assert!(matches!(rows[1].state, UsageState::Unknown { .. }));
+        let head = requests.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("authorization: sk-of-plan\r\n"), "{head}");
+        let billed: Vec<_> = model_servers::list().unwrap();
+        let billed: Vec<_> = billed.iter().map(|server| server.billing).collect();
+        use model_servers::Billing::{PerUse, Plan};
+        assert_eq!(billed, [Some(Plan), Some(PerUse), None]);
+        assert_eq!(monitor_rows(&rows), rows);
+
+        requests.recv().unwrap();
+        poll(first + SignedDuration::seconds(30));
+        assert!(requests.try_recv().is_err(), "asked only every few minutes");
+        let later = poll(first + SignedDuration::seconds(200));
+        assert_eq!(later[0].windows[0].used_percent, 40.0);
+        assert!(matches!(later[0].state, UsageState::Stale { .. }));
+        model_servers::QUOTA_URL.set(None);
     }
 }
