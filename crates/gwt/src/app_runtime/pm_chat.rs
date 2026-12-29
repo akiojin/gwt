@@ -531,6 +531,27 @@ impl AppRuntime {
         events
     }
 
+    /// A person turned the work off on the screen. That wins over a yes that
+    /// has not started the project yet, also when the switch could not be saved
+    /// in time. Only a person starts it then.
+    pub(super) fn give_up_the_start_with_the_first_order(&mut self, context: &ProjectContext) {
+        let root = context.project_root.clone();
+        if !gwt::agreed_first_order_waits_for_the_start(&root) {
+            return;
+        }
+        // At once in this process, and for the next one in the file.
+        self.decision_answers_sent
+            .insert(first_order_start_key(&root));
+        let _ = self.blocking_tasks.try_spawn(move || {
+            let path = gwt::scheduler_prefs_path_for_repo_path(&root);
+            if let Err(error) = gwt::mutate_scheduler_prefs(&path, |prefs| {
+                prefs.start_gate.leave_the_start_to_a_person()
+            }) {
+                tracing::warn!(%error, "a start that a person took back is kept only until gwt closes");
+            }
+        });
+    }
+
     /// Home shows every project, so it says which one did not start.
     fn home_hears_why(
         &self,
