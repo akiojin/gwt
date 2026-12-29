@@ -1205,10 +1205,8 @@ pub async fn drive_peer(
     };
     hub.unregister(&client_id);
     // The phone would learn it only from the silence, some 20 seconds later.
-    if !matches!(
-        end,
-        MobileSessionEnd::PeerClosed | MobileSessionEnd::Transport
-    ) {
+    // One that hung up or fell silent itself is no longer alive here.
+    if peer.is_alive() {
         say_goodbye(&mut peer, &socket).await;
     }
     peer.close();
