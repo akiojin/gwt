@@ -13,7 +13,7 @@ use crate::agent_names::Proficiency;
 use gwt_agent::AgentId;
 
 /// Names the table in Session records. Change it with any row.
-pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-25";
+pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-29";
 
 const LEVELS: [Proficiency; 3] = [
     Proficiency::Level1,
@@ -25,12 +25,13 @@ const LEVELS: [Proficiency; 3] = [
 const CLAUDE: [&str; 3] = ["sonnet", "opus", "fable"];
 const OPENAI: [&str; 3] = ["terra", "sol", "astra"];
 
-const OTHER_MODELS: [(&str, Proficiency); 8] = [
+const OTHER_MODELS: [(&str, Proficiency); 9] = [
     ("gemini-4-neon", Proficiency::Level3),
     ("gemini-4-carbon", Proficiency::Level3),
     ("gemini-4-hydrogen", Proficiency::Level2),
     ("gemini-4-argon", Proficiency::Level1),
     ("grok-4.7", Proficiency::Level1),
+    ("glm-5.4", Proficiency::Level1),
     ("glm-5.3", Proficiency::Level1),
     ("kimi-k3.1-pro", Proficiency::Level1),
     ("deepseek-v4.1-flash", Proficiency::Level1),
@@ -235,6 +236,7 @@ mod tests {
             ("gpt-6.1-sol", 2),
             ("gpt-6.1-terra", 1),
             ("zai/glm-5.3", 1),
+            ("glm-5.4", 1),
             ("gemini-4-neon", 3),
             (" grok-4.7 ", 1),
         ] {
@@ -252,6 +254,29 @@ mod tests {
             "local/sol",
         ] {
             assert_eq!(level(model), None, "{model}");
+        }
+    }
+
+    /// AC-015: Levels 3 and 2 have four seats each, one for a series, so that
+    /// a new model takes a seat from another instead of adding one.
+    #[test]
+    fn levels_with_seats_stay_within_them() {
+        // Two versions of a series share its seat: `glm-5.4` and `glm-5.3`.
+        let series = |model: &str| {
+            let words = model.split('-');
+            words
+                .filter(|word| !word.contains(|c: char| c.is_ascii_digit()))
+                .collect::<Vec<_>>()
+                .join("-")
+        };
+        for level in [Proficiency::Level2, Proficiency::Level3] {
+            let index = level as usize;
+            let others = OTHER_MODELS.iter().filter(|(_, offered)| *offered == level);
+            let seated: std::collections::BTreeSet<_> = others
+                .map(|(model, _)| series(model))
+                .chain([CLAUDE[index].to_string(), OPENAI[index].to_string()])
+                .collect();
+            assert!(seated.len() <= 4, "Level {}: {seated:?}", index + 1);
         }
     }
 

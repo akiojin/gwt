@@ -3,6 +3,9 @@ criteria:
   FR-001:
     impl:
       - crates/gwt/src/launch_wizard/model_ranks.rs
+  FR-003:
+    impl:
+      - crates/gwt/src/launch_wizard/model_ranks.rs
   FR-007:
     impl:
       - crates/gwt/src/execution_environments.rs
@@ -47,3 +50,9 @@ criteria:
     verify:
       - crates/gwt-terminal/src/pane.rs
       - crates/gwt/src/project_runtime/runtime_events.rs
+  AC-014:
+    verify:
+      - crates/gwt/src/launch_wizard/model_ranks.rs
+  AC-015:
+    verify:
+      - crates/gwt/src/launch_wizard/model_ranks.rs
