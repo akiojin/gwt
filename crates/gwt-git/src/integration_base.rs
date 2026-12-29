@@ -149,16 +149,22 @@ fn develop_ref_on_disk(root: &Path) -> bool {
     let Some(common) = gwt_core::repo_hash::repository_common_dir(root) else {
         return false;
     };
-    let names_a_commit =
-        |oid: &str| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit());
-    std::fs::read_to_string(common.join(DEVELOP_REF))
-        .is_ok_and(|oid| names_a_commit(oid.trim_end()))
-        || std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|refs| {
+    let names_a_commit = |oid: &str| {
+        matches!(oid.len(), 40 | 64)
+            && oid.bytes().all(|b| b.is_ascii_hexdigit())
+            && oid.bytes().any(|b| b != b'0')
+    };
+    match std::fs::read_to_string(common.join(DEVELOP_REF)) {
+        Ok(oid) => names_a_commit(oid.trim_end()),
+        // A loose ref that is broken or points elsewhere hides the packed one.
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => false,
+        Err(_) => std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|refs| {
             refs.lines().any(|line| {
                 line.split_once(' ')
                     .is_some_and(|(oid, name)| name == DEVELOP_REF && names_a_commit(oid))
             })
-        })
+        }),
+    }
 }
 
 /// [`known_integration_base_branch`], keeping the historical `develop` for a
@@ -269,6 +275,14 @@ mod tests {
         git(&["pack-refs", "--all"]);
         assert!(!temp.path().join(".git").join(DEVELOP_REF).exists());
         same_as_git(true);
+        // A crash can leave a loose ref empty. It hides the packed one from Git.
+        let loose = temp.path().join(".git").join(DEVELOP_REF);
+        std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+        for broken in ["", "junk\n", "0000000000000000000000000000000000000000\n"] {
+            std::fs::write(&loose, broken).unwrap();
+            same_as_git(false);
+        }
+        std::fs::remove_file(&loose).unwrap();
         git(&["commit", "-q", "--allow-empty", "-m", "second"]);
         git(&["update-ref", DEVELOP_REF, "HEAD"]);
         same_as_git(true);
