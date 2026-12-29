@@ -387,8 +387,8 @@ fn requests_work(lower: &str) -> bool {
             r"(?x)^(?:
                 も?(?:いい|良い|よい|よろし|大丈夫|構|かまわ|問題)[^。\n]*[か?？] |
                 い(?:$|[^たい]|た(?:$|[^だ])) | る | た | ま(?:す|した) | あ[るっり] |
-                しま[いうっ] | き(?:た|ま) | は | も(?:$|[^らい良よ大構か問]) |
-                ほしく | 欲しく | くれ(?:た|まし|てあ|てい)
+                しま[いうわっ] | き(?:た|ま) | は | も(?:$|[^らい良よ大構か問]) |
+                ほしく | 欲しく | くれ(?:た|まし|てあ|てい|なくて)
             )",
         )
         .expect("valid Japanese continuation pattern")
@@ -411,6 +411,8 @@ fn requests_work(lower: &str) -> bool {
         .expect("valid English question pattern")
     });
 
+    let kept = without_negated_changes(lower);
+    let lower = kept.as_ref();
     JAPANESE
         .find_iter(lower)
         .any(|verb| !NOT_A_REQUEST.is_match(&lower[verb.end()..]))
@@ -449,16 +451,63 @@ fn without_negated_verification(lower: &str) -> std::borrow::Cow<'_, str> {
     NEGATED.replace_all(lower, " ")
 }
 
+/// An order to leave things as they are, with every verb it refuses: "do not
+/// change, create or delete" refuses three. After "or" the verb belongs to the
+/// refusal even behind an object ("do not edit files or create new ones"). A
+/// verb behind a comma alone starts an order of its own ("don't commit, fix it").
+const REFUSED_CHANGES: &str = r"(?x-u:\b)(?x:
+    (?:(?:do|must|should|may|shall|need)\s+not|(?:don|mustn|shouldn)['’]t|cannot|can['’]t|never|not\s+to|no\s+need\s+to)
+    \s+(?:(?:\w+ly|ever|also|even)\s+)?
+    (?:VERB)(?-u:\b)
+    (?:
+        (?:[^.,;:!?\n]|\.\w)*
+        (?:,\s*(?:VERB)(?-u:\b)(?:[^.,;:!?\n]|\.\w)*)*
+        ,?\s+(?:or|nor)\s+(?:VERB)(?-u:\b)
+    )?)";
+
+fn refused_changes(tail: &str) -> regex::Regex {
+    const VERB: &str = "add|change|close|comment|commit|create|delete|edit|file|fix|implement|\
+         make|merge|modify|move|open|post|publish|push|remove|rename|touch|update|write";
+    let list = REFUSED_CHANGES.replace("VERB", VERB);
+    regex::Regex::new(&format!(
+        r"{list}{tail}|(?-u:\b)do\s+not\s*:\s*\n(?:\s*[-*•][^\n]*(?:\n|$))+"
+    ))
+    .expect("valid refused change pattern")
+}
+
 /// Drop the orders to leave things as they are, so that "do not modify any
 /// files" never reads as an order to modify them.
 fn without_negated_changes(text: &str) -> std::borrow::Cow<'_, str> {
-    static NEGATED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?-u:\b)(?:do\s+not|don't|don’t|never)\s+(?:(?:change|modify|edit|write|commit|push|add|remove|delete)(?:\s+to)?(?:,\s*(?:or\s+)?|\s+or\s+|\s+))+",
-        )
-        .expect("valid negated change pattern")
-    });
+    static NEGATED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| refused_changes(""));
     NEGATED.replace_all(text, " ")
+}
+
+/// Drop what the prompt says not to do with an Issue or a specification, so
+/// that naming one there never reads as a request to update it.
+fn without_refused_issue_updates(lower: &str) -> std::borrow::Cow<'_, str> {
+    // Only as the object: "do not commit until you update the issue" asks for it.
+    const THE_ISSUE: &str = r"(?:(?:\s+(?:to|on|in|the|this|that|an?|any|its|new|linked|related|github|comments?|labels?|of))*\s+(?:issues?|specs?)(?-u:\b))?";
+    static NEGATED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| refused_changes(THE_ISSUE));
+    static JAPANESE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)
+            (?:issues?|イシュー|specs?|起票)[^。、,\n]{0,30}?
+            (?:し(?:ない|なく)|せず|やら(?:ない|なく|ず)|書か(?:ない|なく|ず)|作ら(?:ない|なく|ず)|
+               変え(?:ない|なく|ず)|触ら(?:ない|なく|ず)|不要|いら(?:ない|な[いく]|ん)|必要(?:は|も)?(?:ない|なし|ありません))
+            |
+            (?-u:\b)without\s+\w+ing\s+[^.,;:!?\n]*(?-u:\b)(?:issues?|specs?)(?-u:\b)
+            ",
+        )
+        .expect("valid refused Issue update pattern")
+    });
+    match NEGATED.replace_all(lower, " ") {
+        std::borrow::Cow::Borrowed(text) => JAPANESE.replace_all(text, " "),
+        std::borrow::Cow::Owned(text) => {
+            std::borrow::Cow::Owned(JAPANESE.replace_all(&text, " ").into_owned())
+        }
+    }
 }
 
 /// In a task the user calls read-only, drop what only tells of it: the name to
@@ -565,16 +614,34 @@ pub fn classify_prompt(prompt: &str) -> Option<ObligationKind> {
     {
         return Some(ObligationKind::Verification);
     }
-    if lower.contains("イシュー")
-        || lower.contains("起票")
-        || contains_word(&lower, "issue")
-        || contains_word(&lower, "issues")
-        || contains_word(&lower, "spec")
-        || contains_word(&lower, "specs")
+    let wanted = without_refused_issue_updates(&lower);
+    if wanted.contains("イシュー")
+        || wanted.contains("起票")
+        || contains_word(&wanted, "issue")
+        || contains_word(&wanted, "issues")
+        || contains_word(&wanted, "spec")
+        || contains_word(&wanted, "specs")
     {
         return Some(ObligationKind::IssueUpdate);
     }
     Some(ObligationKind::Implementation)
+}
+
+/// Whether the prompt says which Issue to update, or asks for a new one. Without
+/// that, an agent that works on no Issue has none to update: "fix the issue with
+/// the login" and a file under `specs/` name what the work is about.
+fn names_an_issue_to_update(prompt: &str) -> bool {
+    static NAMED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?xi)
+            \#\d | /issues/\d | (?-u:\b)issue\s+(?:no\.?\s*)?\d | 起票 |
+            (?:issue|イシュー)[^。\n]{0,30}(?:更新|追加|記録|コメント|登録|作成|作っ|書い|追記|まとめ) |
+            (?-u:\b)(?:create|update|open|file|write|add|post|comment|record|report)(?-u:\b)[^.\n]{0,40}(?-u:\b)issues?(?-u:\b)
+            ",
+        )
+        .expect("valid named Issue pattern")
+    });
+    NAMED.is_match(&without_refused_issue_updates(&prompt.to_lowercase()))
 }
 
 /// What the prompt leaves owed. It is the kind of work it asks for, but nothing
@@ -809,13 +876,33 @@ pub fn paused_since(worktree: &Path, session_id: &str) -> Option<UtcTimestamp> {
         .paused_at
 }
 
+/// [`mark_from_prompt_of`] an agent that works on an Issue.
+#[cfg(test)]
+pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::Result<bool> {
+    mark_from_prompt_of(worktree, session_id, prompt, true)
+}
+
 /// UserPromptSubmit entry: arm the gate for producing prompts. Same lease
 /// posture as the intake marker — short bounded wait, unleased fallback,
 /// because a dropped arming fails OPEN (T-149 review convention).
-pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::Result<bool> {
+///
+/// For an agent that works on no Issue (`has_issue` is false), work that names
+/// no Issue to update is owed as work (managed-hooks-v2 FR-144): nothing it can
+/// run would settle an Issue update.
+pub fn mark_from_prompt_of(
+    worktree: &Path,
+    session_id: &str,
+    prompt: &str,
+    has_issue: bool,
+) -> io::Result<bool> {
     let withdrawn = withdrawal(prompt);
     let asked = withdrawn.unwrap_or(prompt);
-    let base_kind = owed_by(asked);
+    let base_kind = owed_by(asked).map(|kind| match kind {
+        ObligationKind::IssueUpdate if !has_issue && !names_an_issue_to_update(asked) => {
+            ObligationKind::Implementation
+        }
+        kind => kind,
+    });
     let paused = if user_directive::sent_by_gwt(prompt) {
         None
     } else if user_directive::user_directive(prompt) == Some(UserDirective::Pause) {
@@ -1357,6 +1444,131 @@ mod tests {
             "add a prefix to the name",
         ] {
             assert_eq!(classify_prompt(prompt), None, "{prompt}");
+        }
+    }
+
+    /// managed-hooks-v2 FR-144: a refusal covers every verb it lists.
+    #[test]
+    fn a_list_of_refused_changes_asks_for_nothing() {
+        for prompt in [
+            // What an agent that only reads was held for at Stop.
+            "Read the files under specs/monitor one at a time and tell me what is unclear. Do not change, create or delete any file, do not commit or push, and do not write to GitHub.",
+            "Read the specs. Do not modify any files or create new ones.",
+            "Look at issue 42. Don't edit config.yaml or update the issue.",
+            "Compare the specs with the code. Never add, update, or remove tests.",
+            "Explain the spec. You must not commit, create a branch, or fix anything.",
+            "Tell me about the issue. Do not:\n- create files\n- update the issue\n",
+            "仕様を読んでください。勝手に直してしまわないでください",
+            "issue を読んで教えてください。更新してくれなくて大丈夫です",
+        ] {
+            assert_eq!(classify_prompt(prompt), None, "{prompt}");
+        }
+        // What is asked for beside a refusal is owed, and by its own kind.
+        for (prompt, kind) in [
+            (
+                "Do not commit, fix the login bug",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Don't add logs, just fix the bug or update the docs",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Do not change or delete the config. Create a new page for the list.",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Do not:\n- change the config\n\nThen fix the login bug",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Fix the login bug. Do not update the issue.",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Fix the login bug without updating the issue",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Issue は更新しないで、バグを修正して",
+                ObligationKind::Implementation,
+            ),
+            (
+                "起票は不要です。バグを修正して",
+                ObligationKind::Implementation,
+            ),
+            (
+                "Do not change or create any file, but update issue #42 with what you found",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "ファイルは変更しないで、Issue #42 に結果を記録して",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "失敗しないように Issue を更新して",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "Issue に書いた原因を直さないで、Issue を更新して",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "Don't forget to update issue #42",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "Do not commit until you update issue #42",
+                ObligationKind::IssueUpdate,
+            ),
+            (
+                "Do not create or edit docs; create a PR",
+                ObligationKind::Pr,
+            ),
+        ] {
+            assert_eq!(classify_prompt(prompt), Some(kind), "{prompt}");
+        }
+    }
+
+    /// managed-hooks-v2 FR-144: an agent that works on no Issue owes an update
+    /// only of one that the prompt names or asks for.
+    #[test]
+    fn without_an_issue_only_a_named_one_is_owed_an_update() {
+        let owed = |prompt: &str, has_issue: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            mark_from_prompt_of(dir.path(), "sess-1", prompt, has_issue).unwrap();
+            open_kinds(dir.path(), "sess-1")
+        };
+        for prompt in [
+            "Fix the bug described in specs/gui/tasks.md",
+            "Fix the issue with the login",
+            "specs の表記ゆれを直して",
+        ] {
+            assert_eq!(
+                owed(prompt, true),
+                [ObligationKind::IssueUpdate],
+                "{prompt}"
+            );
+            assert_eq!(
+                owed(prompt, false),
+                [ObligationKind::Implementation],
+                "{prompt}"
+            );
+        }
+        for prompt in [
+            "Issue #42 にコメントを追加して",
+            "結果を Issue に記録して",
+            "この不具合を起票して。直して",
+            "Create an issue for the login bug",
+            "update https://github.com/o/r/issues/42 with the result, the spec is attached",
+        ] {
+            for has_issue in [true, false] {
+                assert_eq!(
+                    owed(prompt, has_issue),
+                    [ObligationKind::IssueUpdate],
+                    "{prompt}"
+                );
+            }
         }
     }
 

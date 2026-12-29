@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 14
+version: 15
 revision: 1
 status: current
 depends_on: []
@@ -294,6 +294,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-143: Failed, partial, stale, cross-owner, cross-session, or wrong-revision evidence must not settle obligations. Settlement failures must produce Gate Decision Records and recovery actions
 - FR-144: Non-producing question/status prompts may be closed by typed `status_response` / `question_answered` records only when no producing action is requested or promised. They cannot substitute for Issue/SPEC, execution, verification, PR, or recovery evidence.
   - 読むだけの仕事（2026-12-29 に明記）：利用者が頼みの文で「読むだけです」のように、仕事の全体が読むだけだと1つの文で書いた時は、答えの表や一覧を作ること、作業名を登録することを、残りの仕事に数えない。同じ文で、検証やテストの実行、直すこと、書くこと、Issue や PR への操作も頼んでいる時は、今までどおり数える。「ほかのファイルは変更しないで」「コードは読むだけで」のような、作る物の隣に付けた制限も、今までどおり数える。数えない根拠は利用者の言葉だけで、担当が何も変えなかったことは根拠にしない。
+  - しないでと言われたこと（2026-12-29 に明記）：「しないで」の文は、その文が並べた物の全部に効く（「変更、作成、削除はしないで」「do not change, create or delete」）。それだけの頼みは、残りの仕事に数えない。別の仕事と一緒に「Issue は更新しないで」と言われた時は、頼まれた仕事だけを数え、Issue の更新は数えない。「しないで」の後に頼まれたことは、今までどおり数える。
+  - Issue を担当していない席（2026-12-29 に明記）：Issue の更新を残りの仕事に数えるのは、頼みの文が Issue を番号か URL で名指しした時、Issue へ書くか新しく作るよう頼んだ時だけとする。仕様のファイルや「issue」という言葉が、直す物の説明として出てくるだけの時は、直す仕事として数える。Issue を担当しているかを記録から読めない時は、今までどおりとする。
 - FR-145: Action Bundles and Intake handoff must carry unresolved producing obligations into the Primary Execution Owner launch context, including bundled-required owner obligations and dependent-follow-up deferrals.
 - FR-146: Execution completion and PR handoff must reject open producing obligations unless they are settled by trusted evidence or explicitly deferred/blocked with machine-readable owner, reason, and next action
 - FR-147: Gate Doctor Recovery Action Plans must create recovery obligations, and `execution.refresh_owner_context`, reverify, store repair, backfill, PR blocker repair, user verification request, and transport intent refresh must emit settlement evidence.
@@ -979,3 +981,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v12 r1（2026-12-27、#8149）：意味変更。FR-263 の今の形を書いた。`pr.ready` は、未解決の指摘が残っている PR と、指摘を読めなかった PR を断る。CodeRabbit の審査が無いことは断る理由にしない。
 - v13 r1（2026-12-27、#7007）：意味変更。どの確認も見ていなかった `workflow_bypass` と `workflow.bypass` を無くした（FR-081）。
 - v14 r1（2026-12-29）：意味変更。何も変えない仕事だと利用者が書いた頼みでも、文の中の「テスト」の一言で検証を求め、担当が途中で終わることがあったため、FR-144 に、読むだけの仕事で残りの仕事に数えない物を書いた。
+- v15 r1（2026-12-29、#8149）：意味変更。読むだけの担当が、「変更、作成、削除はしないで」と並べた文の「作成」を頼みと読まれ、片付けようのない Issue の更新を求められて、終われないことがあったため、FR-144 に、「しないで」の効く範囲と、Issue を担当していない席の数え方を書いた。
