@@ -21,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: develop
           persist-credentials: false
       - name: Reset broken pre-installed Rust on macOS runners
         if: runner.os == 'macOS'
@@ -37,20 +38,9 @@ jobs:
           save-if: 'false'
           shared-key: ${{ runner.os == 'macOS' && 'macos-workspace-v3' || 'windows-workspace' }}
         continue-on-error: true
-      - name: The watch, told by the system
+      - name: The old test as it stands in develop
         shell: bash
         run: |
-          cargo test --locked -p gwt --bin gwt --no-run
-          for round in 1 2 3 4 5; do
-            cargo test --locked -p gwt --bin gwt -- the_watch_tells_the_intake --nocapture
-          done
-      - name: All tests of the watch
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          RUST_BACKTRACE: "1"
-        run: cargo test --locked -p gwt --bin gwt -- work_scans
-      - name: The intake
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: cargo test --locked -p gwt --lib -- project_work_events::store_watch project_work_events::incremental
+          sed -i 's|^    fn wait_for_change|    #[track_caller]\n&|' crates/gwt/src/app_runtime/work_scans.rs
+          git diff --stat
+          cargo test --locked -p gwt --bin gwt -- a_root_that_goes --nocapture
