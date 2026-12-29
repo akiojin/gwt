@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::OsString,
     fs,
     path::{Component, Path, PathBuf},
@@ -16,6 +16,8 @@ use ignore::{
 use serde::Deserialize;
 
 const INDEX_PATH_POLICY_SOURCE: &str = include_str!("../../runtime/index_path_policy.json");
+/// Names what Git keeps but a search leaves out. ripgrep reads the same file.
+const IGNORE_FILE: &str = ".ignore";
 static INDEX_PATH_POLICY: OnceLock<IndexPathPolicy> = OnceLock::new();
 
 #[cfg(test)]
@@ -37,36 +39,57 @@ pub struct IndexPathPolicy {
     pub binary_extensions: HashSet<String>,
 }
 
+/// What the project itself keeps out of the index: `info/exclude`, the
+/// `.gitignore` files and the `.ignore` files.
 #[derive(Debug, Clone)]
 pub struct ProjectIgnoreMatcher {
-    scopes: Vec<ScopedGitignore>,
+    /// From the weakest to the strongest: the last scope that names a path decides.
+    scopes: Vec<IgnoreScope>,
 }
 
+/// The rules of one folder, named from the project root.
 #[derive(Debug, Clone)]
-struct ScopedGitignore {
+struct IgnoreScope {
     base: PathBuf,
-    gitignore: Gitignore,
+    rules: Gitignore,
 }
 
 impl ProjectIgnoreMatcher {
-    fn is_ignored(&self, _root: &Path, path: &Path) -> bool {
-        let canonical_path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let is_dir = path.is_dir();
-        let mut ignored = false;
-        for scope in &self.scopes {
-            if !canonical_path.starts_with(&scope.base) {
-                continue;
+    fn is_ignored(&self, root: &Path, path: &Path) -> bool {
+        self.hides(
+            &relative_path(root, path),
+            path.is_dir(),
+            &mut HashMap::new(),
+        )
+    }
+
+    /// As in Git and ripgrep, nothing below an ignored folder comes back.
+    /// `folders` keeps the answer for the folders already asked about.
+    fn hides(&self, relative: &Path, is_dir: bool, folders: &mut HashMap<PathBuf, bool>) -> bool {
+        if let Some(parent) = relative.parent().filter(|it| !it.as_os_str().is_empty()) {
+            let hidden = match folders.get(parent) {
+                Some(hidden) => *hidden,
+                None => {
+                    let hidden = self.hides(parent, true, folders);
+                    folders.insert(parent.to_path_buf(), hidden);
+                    hidden
+                }
+            };
+            if hidden {
+                return true;
             }
-            let rel = canonical_path
-                .strip_prefix(&scope.base)
-                .unwrap_or(&canonical_path);
-            match scope.gitignore.matched_path_or_any_parents(rel, is_dir) {
-                Match::Ignore(_) => ignored = true,
-                Match::Whitelist(_) => ignored = false,
+        }
+        for scope in self.scopes.iter().rev() {
+            let Ok(inside) = relative.strip_prefix(&scope.base) else {
+                continue;
+            };
+            match scope.rules.matched(inside, is_dir) {
+                Match::Ignore(_) => return true,
+                Match::Whitelist(_) => return false,
                 Match::None => {}
             }
         }
-        ignored
+        false
     }
 }
 
@@ -82,9 +105,31 @@ pub fn default_index_path_policy() -> IndexPathPolicy {
 pub fn build_project_ignore_matcher(root: &Path) -> ProjectIgnoreMatcher {
     let policy = default_index_path_policy();
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let mut scopes = Vec::new();
-    add_gitignore_files(&policy, &root, &root, &mut scopes);
-    ProjectIgnoreMatcher { scopes }
+    let mut folders = Vec::new();
+    collect_folders(&policy, &root, &root, &mut folders);
+    matcher_of_folders(&root, &folders)
+}
+
+/// `folders` are named from `root`, a folder before what is in it.
+///
+/// The order is ripgrep's: any `.ignore` is stronger than any `.gitignore`,
+/// which is stronger than `info/exclude`, and a deeper file is stronger than
+/// the same kind of file above it.
+fn matcher_of_folders(root: &Path, folders: &[PathBuf]) -> ProjectIgnoreMatcher {
+    let info_exclude =
+        git_info_exclude_path(root).and_then(|file| ignore_scope(root, Path::new(""), &file));
+    let scopes_of = |name: &'static str| {
+        folders
+            .iter()
+            .filter_map(move |folder| ignore_scope(root, folder, &root.join(folder).join(name)))
+    };
+    ProjectIgnoreMatcher {
+        scopes: info_exclude
+            .into_iter()
+            .chain(scopes_of(".gitignore"))
+            .chain(scopes_of(IGNORE_FILE))
+            .collect(),
+    }
 }
 
 impl IndexPathPolicy {
@@ -139,6 +184,81 @@ impl IndexPathPolicy {
             !self.is_builtin_denied_relative_path(&rel, path)
         });
         paths
+    }
+
+    /// Apply the project's `.ignore` files to an inventory that Git has already
+    /// filtered, without reading anything more for a project that has none.
+    ///
+    /// `.ignore` can also bring back what `.gitignore` hides. `ignored_by_git`
+    /// is asked for that, a wholly ignored folder as one path, only when a
+    /// `.ignore` file has such a rule.
+    pub fn apply_ignore_files<E>(
+        &self,
+        root: &Path,
+        mut paths: Vec<PathBuf>,
+        ignored_by_git: impl FnOnce() -> Result<Vec<PathBuf>, E>,
+    ) -> Result<Vec<PathBuf>, E> {
+        let mut folders = BTreeSet::from([PathBuf::new()]);
+        for path in &paths {
+            let mut relative = path.strip_prefix(root).unwrap_or(path);
+            while let Some(parent) = relative.parent() {
+                if !folders.insert(parent.to_path_buf()) {
+                    break;
+                }
+                relative = parent;
+            }
+        }
+        let folders: Vec<_> = folders.into_iter().collect();
+        let ignore_files: Vec<_> = folders
+            .iter()
+            .filter_map(|folder| ignore_scope(root, folder, &root.join(folder).join(IGNORE_FILE)))
+            .collect();
+        if ignore_files.is_empty() {
+            return Ok(paths);
+        }
+        let brings_back = ignore_files
+            .iter()
+            .any(|scope| scope.rules.num_whitelists() > 0);
+        let matcher = if brings_back {
+            matcher_of_folders(root, &folders)
+        } else {
+            ProjectIgnoreMatcher {
+                scopes: ignore_files,
+            }
+        };
+        let mut known = HashMap::new();
+        let mut hides = |path: &Path, is_dir: bool| {
+            matcher.hides(path.strip_prefix(root).unwrap_or(path), is_dir, &mut known)
+        };
+        paths.retain(|path| !hides(path, false));
+        if brings_back {
+            let mut left = ignored_by_git()?;
+            while let Some(path) = left.pop() {
+                let Ok(kind) = fs::symlink_metadata(&path).map(|it| it.file_type()) else {
+                    continue;
+                };
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                if self.is_builtin_denied_relative_path(relative, &path)
+                    || hides(&path, kind.is_dir())
+                {
+                    continue;
+                }
+                if kind.is_dir() {
+                    left.extend(
+                        fs::read_dir(&path)
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .map(|it| it.path()),
+                    );
+                } else if kind.is_file() {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+            paths.dedup();
+        }
+        Ok(paths)
     }
 
     fn is_builtin_denied_relative_path(&self, rel: &Path, path: &Path) -> bool {
@@ -213,61 +333,37 @@ fn ordinary_batch_path(
     true
 }
 
-fn add_gitignore_files(
+fn collect_folders(
     policy: &IndexPathPolicy,
     root: &Path,
-    dir: &Path,
-    scopes: &mut Vec<ScopedGitignore>,
+    folder: &Path,
+    folders: &mut Vec<PathBuf>,
 ) {
-    // The last matching rule wins, so info/exclude comes before .gitignore.
-    let mut files = Vec::new();
-    if dir == root {
-        if let Some(info_exclude) = git_info_exclude_path(root) {
-            if info_exclude.is_file() {
-                files.push(info_exclude);
-            }
-        }
-    }
-    let ignore_file = dir.join(".gitignore");
-    if ignore_file.is_file() {
-        files.push(ignore_file);
-    }
-    if let Some(scope) = build_scoped_gitignore(dir, files) {
-        scopes.push(scope);
-    }
-
-    let Ok(entries) = fs::read_dir(dir) else {
+    folders.push(folder.strip_prefix(root).unwrap_or(folder).to_path_buf());
+    let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
-
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && !policy.is_builtin_denied_path(root, &path)
+        {
+            collect_folders(policy, root, &path, folders);
         }
-        if policy.is_builtin_denied_path(root, &path) {
-            continue;
-        }
-        add_gitignore_files(policy, root, &path, scopes);
     }
 }
 
-fn build_scoped_gitignore(base: &Path, files: Vec<PathBuf>) -> Option<ScopedGitignore> {
-    if files.is_empty() {
+fn ignore_scope(root: &Path, base: &Path, file: &Path) -> Option<IgnoreScope> {
+    if !file.is_file() {
         return None;
     }
-    let base = dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
-    let mut builder = GitignoreBuilder::new(&base);
-    for file in files {
-        let _ = builder.add(file);
-    }
-    builder
-        .build()
-        .ok()
-        .map(|gitignore| ScopedGitignore { base, gitignore })
+    let mut builder = GitignoreBuilder::new(root.join(base));
+    let _ = builder.add(file);
+    let rules = builder.build().ok()?;
+    Some(IgnoreScope {
+        base: base.to_path_buf(),
+        rules,
+    })
 }
 
 fn git_info_exclude_path(root: &Path) -> Option<PathBuf> {

@@ -1,0 +1,16 @@
+# Raw measurements and the scripts that took them stay out of a search.
+# The written reports (*.md) stay in. Named by type, not as `*` and `!*.md`:
+# gwt asks Git for one more list whenever a `!` line may bring a file back.
+*.csv
+*.gz
+*.json
+*.jsonl
+*.log
+*.mjs
+*.png
+*.ps1
+*.py
+*.rs
+*.sh
+*.txt
+*.zip

@@ -2329,6 +2329,10 @@ gwt keeps project knowledge close to the agent workspace:
   their reasons; JSON responses include `partial` and `unavailable_scopes`.
   Select `reports` to find durable digest and Q&A reports, including questions,
   answers, and Issue references. Index shows the report kind, date, and related Issues.
+- To keep files in Git but out of searches, name them in a `.ignore` file, in the project
+  or in any folder of it. It is written like `.gitignore`. The index follows a change by
+  itself, and `rg` (ripgrep) reads the same file, so agents are told to search text with
+  `rg`; `grep` and `git grep` do not read it. The Repository screen still shows the files.
 - The Work Item Knowledge Bridge combines cache-backed list/detail views for
   plain and `gwt-spec` tagged Issues with semantic ranking, exact-match
   priority, and match percentages.

@@ -458,6 +458,8 @@ fn files_are_listed_one_level_at_a_time_without_hidden_ones() {
         ("debug.log", "noise"),
         ("local/notes.txt", "noise"),
         ("tasks/todo.md", "record"),
+        // Only a search reads this file; the screen shows what Git keeps.
+        (".ignore", "src/\nREADME.md\nnew file.txt\n"),
         ("src/node_modules/x/index.js", "noise"),
         ("new file.txt", "not committed yet"),
         ("--odd.txt", "odd"),
@@ -484,6 +486,7 @@ fn files_are_listed_one_level_at_a_time_without_hidden_ones() {
             ("--odd.txt", false),
             (".env.example", false),
             (".gitignore", false),
+            (".ignore", false),
             #[cfg(unix)]
             (":(glob)*.txt", false),
             ("new file.txt", false),
