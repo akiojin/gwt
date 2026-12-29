@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,10 +34,21 @@ jobs:
         with:
           node-version: 24
         timeout-minutes: 5
+      - name: Cache Linux GTK dependency packages
+        if: runner.os == 'Linux'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
       - name: Install tray + GTK dependencies (Linux)
         if: runner.os == 'Linux'
-        # Not under `~/.cache`: root would own it, and the installers write there.
-        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$RUNNER_TEMP/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        # `~/.cache` first: root would own it, and the installers write there.
+        run: |
+          mkdir -p "$HOME/.cache"
+          sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
         timeout-minutes: 18
       - uses: dtolnay/rust-toolchain@1.99.1
       - name: Build
