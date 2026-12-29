@@ -6876,7 +6876,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account:only-child { border-radius: var(--radius-lg); }
 .gwt-account + .gwt-account { border-top: 1px solid var(--color-border); }
 /* An account that is off reads quieter, and can still be read: its switch is there. */
-.gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins, .gwt-env__open *, .gwt-account__tools-used *) { color: var(--color-text-disabled); }
+.gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins, .op-usage-win__forecast, .gwt-env__open *, .gwt-account__tools-used *) { color: var(--color-text-disabled); }
 .gwt-account[data-off] .op-usage-bar { opacity: 0.55; }
 .gwt-account[data-moved] { background: var(--color-accent-soft); }
 .gwt-account[data-dragging] { position: relative; z-index: 1; border-radius: var(--radius-md); box-shadow: var(--shadow-2); }

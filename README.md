@@ -384,8 +384,9 @@ accounts, and starting a project again after you stopped it.
 
 **Accounts** is one list for this computer, in the order of use. Move a row to
 change the order, or turn an account off without deleting it. A row shows what is
-left of the plan and when it starts again; `—` or **Usage unknown** means that the
-provider does not say.
+left of the plan and when it starts again. Under each limit, gwt estimates whether
+it lasts until then at the present pace, or around when it runs out. `—` or
+**Usage unknown** means that the provider does not say.
 
 - **Add account** asks for the company or product first, then how you use it: sign
   in with a plan, or enter an API key. The provider bills an API key for what gwt
